@@ -9,7 +9,7 @@ RB_LIBS="$(pkg-config --libs rubberband)"
 USE_AEC=0
 AEC_OBJS=()
 AEC_LIBS=""
-if pkg-config --exists webrtc-audio-processing-1; then
+if pkg-config --print-errors --exists webrtc-audio-processing-1; then
   echo "Building with WebRTC echo cancellation (webrtc-audio-processing-1)"
   AEC_CFLAGS="$(pkg-config --cflags webrtc-audio-processing-1)"
   AEC_LIBS="$(pkg-config --libs webrtc-audio-processing-1)"
@@ -18,6 +18,9 @@ if pkg-config --exists webrtc-audio-processing-1; then
   USE_AEC=1
 else
   echo "webrtc-audio-processing-1 not found; building without Windows AEC" >&2
+  if [[ "${REQUIRE_AEC:-0}" == "1" ]]; then
+    exit 1
+  fi
 fi
 
 WIN_FLAGS=(-DWIN32_LEAN_AND_MEAN)

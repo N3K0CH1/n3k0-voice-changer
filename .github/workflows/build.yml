@@ -25,10 +25,13 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-rubberband
+            mingw-w64-ucrt-x86_64-abseil-cpp
             mingw-w64-ucrt-x86_64-webrtc-audio-processing-1
 
       - name: Build voicechanger_engine.exe
         shell: msys2 {0}
+        env:
+          REQUIRE_AEC: "1"
         run: ./build_win.sh
 
       - name: Bundle runtime DLLs
@@ -41,20 +44,28 @@ jobs:
           done
           ls -la win_deps/
 
-      - name: Smoke test Windows engine (device list + offline DSP)
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          ./voicechanger_engine.exe --list-devices || echo "(no WASAPI devices on headless runner)"
-          python3 -c 'import struct; open("in_test.f32","wb").write(struct.pack("<48000f", *[0.0]*48000))'
-          ./voicechanger_engine.exe --offline in_test.f32 out_test.f32
-          test -s out_test.f32
-          rm -f in_test.f32 out_test.f32
-
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Smoke test bundled Windows engine (outside MSYS2 PATH)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path smoke_dir | Out-Null
+          Copy-Item voicechanger_engine.exe smoke_dir/
+          Copy-Item win_deps/*.dll smoke_dir/
+          $out = & ./smoke_dir/voicechanger_engine.exe --list-devices
+          Write-Host "devices: $out"
+          if ($LASTEXITCODE -ne 0) { throw "--list-devices failed with $LASTEXITCODE" }
+          python -c "import struct; open('smoke_dir/in.f32','wb').write(struct.pack('<48000f', *[0.0]*48000))"
+          & ./smoke_dir/voicechanger_engine.exe --offline smoke_dir/in.f32 smoke_dir/out.f32
+          if ($LASTEXITCODE -ne 0) { throw "--offline failed with $LASTEXITCODE" }
+          $len = (Get-Item smoke_dir/out.f32).Length
+          Write-Host "offline output bytes: $len"
+          if ($len -lt 192000) { throw "unexpected offline output size: $len" }
+          Remove-Item -Recurse -Force smoke_dir
 
       - name: Package GUI with PyInstaller
         shell: pwsh
