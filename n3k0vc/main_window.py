@@ -38,11 +38,11 @@ def pitch_word(hz: float) -> str:
 def timbre_word(gm: float) -> str:
     if gm <= 0:
         return ""
-    if gm < 1150:
+    if gm < 1070:
         return "large, deep resonance"
-    if gm < 1320:
+    if gm < 1220:
         return "average male resonance"
-    if gm < 1420:
+    if gm < 1310:
         return "androgynous resonance"
     return "feminine resonance"
 
@@ -288,6 +288,7 @@ class MainWindow(QMainWindow):
         self.tabs.setDocumentMode(True)
         self.tabs.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.tabs.addTab(self._tab_devices(), "Devices")
+        self.tabs.addTab(self._tab_character(), "Character")
         self.tabs.addTab(self._tab_tone(), "Tone")
         self.tabs.addTab(self._tab_dynamics(), "Dynamics")
         self.tabs.addTab(self._tab_test(), "Test recording")
@@ -341,7 +342,7 @@ class MainWindow(QMainWindow):
         self.mon_toggle.toggle.toggled.connect(self._on_monitor)
         lay.addWidget(self.mon_toggle)
         lay.addWidget(self._param_row("mon_gain"))
-        self.lowlat = ToggleRow("Low latency mode", "About 85 ms instead of 120 ms, slightly grainier sound.",
+        self.lowlat = ToggleRow("Low latency mode", "About 115 ms instead of 145 ms, slightly grainier sound.",
                                 False)
         self.lowlat.toggle.toggled.connect(lambda _v: self._devices_changed())
         lay.addWidget(self.lowlat)
@@ -350,6 +351,27 @@ class MainWindow(QMainWindow):
                                 False)
         self.defmic.toggle.toggled.connect(self._on_default_mic)
         lay.addWidget(self.defmic)
+        lay.addStretch(1)
+        return self._scroll(w)
+
+    def _tab_character(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 12, 4, 4)
+        lay.setSpacing(8)
+        lay.addWidget(label("Cues beyond pitch and resonance that make a voice read as female – melody, "
+                            "vocal weight, breath and fricatives. Set by the presets; fine-tune here.",
+                            "Muted", wrap=True))
+        for k in C.CHARACTER_KEYS:
+            lay.addWidget(self._param_row(k))
+        row = QHBoxLayout()
+        row.addWidget(label("Double-click any slider to reset it to the preset value.", "Faint"))
+        row.addStretch(1)
+        b = QPushButton("Reset to preset")
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.clicked.connect(self.reset_to_preset)
+        row.addWidget(b)
+        lay.addLayout(row)
         lay.addStretch(1)
         return self._scroll(w)
 
@@ -428,7 +450,7 @@ class MainWindow(QMainWindow):
         self.close_tray = ToggleRow("Keep running in the tray when the window is closed", "", False)
         self.close_tray.toggle.toggled.connect(lambda _v: self._schedule_save())
         lay.addWidget(self.close_tray)
-        lay.addWidget(label(f"{C.APP_NAME} {C.VERSION} · RubberBand R3 engine · PipeWire virtual microphone · "
+        lay.addWidget(label(f"{C.APP_NAME} {C.VERSION} · RubberBand R3 + source-filter DSP · PipeWire virtual microphone · "
                             "Shortcuts: Space start/stop · B bypass · 1/2/3 presets · M monitor", "Faint", wrap=True))
         lay.addStretch(1)
         return self._scroll(w)
@@ -561,7 +583,7 @@ class MainWindow(QMainWindow):
         self.graph.target = self.rows["target_hz"].value() if mode == C.PITCH_AUTO else None
         if mode == C.PITCH_AUTO:
             hint = (f"Your average pitch is moved to ≈{self.rows['target_hz'].value():.0f} Hz "
-                    f"(at most +{self.rows['max_st'].value():.1f} semitones); your intonation stays yours.")
+                    f"(at most +{self.rows['max_st'].value():.1f} semitones); speech melody is kept and lifted.")
         elif mode == C.PITCH_FIXED:
             hint = f"Pitch is always raised by {self.rows['pitch_st'].value():+.1f} semitones."
         else:
@@ -898,7 +920,7 @@ class MainWindow(QMainWindow):
     def _start_demo(self) -> None:
         self.state = "stopped"
         self._set_state("live")
-        self.lat_lbl.setText("≈ 118 ms latency")
+        self.lat_lbl.setText("≈ 145 ms latency")
         self.demo_t0 = time.monotonic()
         self.demo_timer = QTimer(self, interval=43)
         self.demo_timer.timeout.connect(self._demo_tick)
@@ -924,8 +946,8 @@ class MainWindow(QMainWindow):
         self._on_meter(None, {
             "in": -24 + random.uniform(-3, 3) if voiced else -63, "out": -19 + random.uniform(-3, 2) if voiced else -95,
             "peak": -7 + random.uniform(-2, 1) if voiced else -90, "gate": 1.0 if voiced else 0.0, "f0": f0,
-            "f0est": 112.4, "st": 7.6, "pready": 1, "pprog": 1, "formant": 1.14, "timbre": 1238, "tprog": 1,
-            "gthr": -51, "noise": -63, "lvl": 4.5})
+            "f0est": 112.4, "st": 8.0, "pready": 1, "pprog": 1, "formant": 1.24, "timbre": 1142, "tprog": 1,
+            "gthr": -51, "noise": -63, "lvl": 4.5, "ct": 0.4, "h1": 1.4})
 
     # ================================================================== shutdown
     def closeEvent(self, e: QCloseEvent) -> None:

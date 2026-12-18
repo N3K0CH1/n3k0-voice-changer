@@ -3,9 +3,9 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.0.0-8b5cf6?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.1.0-8b5cf6?style=for-the-badge">
   <img alt="platform" src="https://img.shields.io/badge/Linux-PipeWire-ec4899?style=for-the-badge&logo=linux&logoColor=white">
-  <img alt="engine" src="https://img.shields.io/badge/DSP-RubberBand%20R3-a78bfa?style=for-the-badge">
+  <img alt="engine" src="https://img.shields.io/badge/DSP-RubberBand%20R3%20%2B%20STFT-a78bfa?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-22c55e?style=for-the-badge">
 </p>
@@ -27,8 +27,9 @@
 |---|---|
 | 🎚️ **Three strength presets** | **Light** (soft, androgynous), **Medium** (natural feminine), **Strong** (clearly female, bright). Switch with keys `1` `2` `3`. |
 | 🧠 **Adapts to every voice** | Learns your average **pitch** and your **vocal-tract size** (formants) while you talk, then tailors the shift. Deep voices get a little more, voices that are already high get less (down to none). The profile is remembered, and a new speaker is detected automatically. |
-| 🗣️ **Keeps your intonation** | Auto mode moves your *average* pitch to a feminine target and keeps your melody, so you don't sound robotic. |
-| 🎤 **Natural highs** | Breath and "s" sounds above ~5 kHz keep their natural envelope (dual-engine band split), which avoids the lisping "chipmunk" artifacts. |
+| 🗣️ **Livelier female melody** | Auto mode moves your *average* pitch to a feminine target while rise-biased intonation expansion widens upward inflections so speech never sounds flat or robotic. |
+| 🌬️ **Full vocal character** | Beyond pitch and uniform formants: non-uniform (Peterson & Barney) formant warping, adaptive lighter vocal weight (H1–H2), pulse-synchronous breathiness, and brighter feminine s/sh fricatives — all pure DSP, no neural models. |
+| 🎤 **Natural highs & clean bypass** | Breath and "s" sounds above ~5 kHz avoid phase-vocoder artifacts, and already-female voices bypass both stretchers cleanly. |
 | 🎵 **Singing mode** | *Off · singing* keeps your key and changes only the timbre. |
 | 🔇 **Smart cleanup** | A noise gate that follows the room noise floor, with 10 ms look-ahead so word starts are never clipped. Also an automatic level and a soft compressor. |
 | 📈 **Live pitch graph** | See your pitch and the output pitch over the last 10 s, against the typical male and female ranges. |
@@ -57,27 +58,27 @@ Press the big button (or `Space`), then choose **"N3K0 Voice Changer Mic"** as t
 
 ```mermaid
 flowchart LR
-    MIC["🎤 Mic"] --> HPF["85 Hz high-pass"]
-    HPF --> PT["Pitch tracker<br/>(YIN)"]
+    MIC["🎤 Mic"] --> HPF["80 Hz 4th-order HPF"]
+    HPF --> PT["Pitch tracker<br/>(YIN + median F0)"]
     HPF --> TT["Timbre tracker<br/>(LPC formants)"]
     HPF --> NF["Noise-floor tracker"]
     HPF --> A["RubberBand R3 A<br/>pitch + formants"]
     HPF --> B["RubberBand R3 B<br/>pitch only"]
-    PT -- "auto pitch" --> A & B
+    PT -- "auto pitch +<br/>rise-biased melody" --> A & B
     TT -- "auto timbre" --> A
     A -- "< 5 kHz" --> X["LR4 crossover"]
     B -- "> 5 kHz" --> X
-    X --> EQ["Tone EQ +<br/>soft compressor"] --> LV["Leveller"] --> G["Look-ahead gate"] --> LIM["−0.5 dBFS limiter"] --> VM["🔊 Virtual mic"]
+    X --> SF["Source-Filter STFT<br/>Fant warp · H1 weight<br/>breath · fricatives"] --> EQ["Tone EQ +<br/>soft compressor"] --> LV["Leveller"] --> G["Look-ahead gate"] --> LIM["−0.5 dBFS limiter"] --> VM["🔊 Virtual mic"]
     NF -- "threshold" --> G
 ```
 
-| Preset | Timbre (avg. male voice) | Target pitch | Max pitch shift |
-|---|---|---|---|
-| Light | 1.08× | 155 Hz | +6 st |
-| Medium | 1.13× | 180 Hz | +8 st |
-| Strong | 1.17× | 205 Hz | +10 st |
+| Preset | Timbre (avg. male voice) | Target pitch | Max shift | Melody | Resonance shape | Light weight | Breath | Fricative lift |
+|---|---|---|---|---|---|---|---|---|
+| **Light** | 1.18× | 165 Hz | +6 st | 1.15× | 50% | 25% | 25% | 1.06× |
+| **Medium** | 1.24× | 185 Hz | +8 st | 1.25× | 50% | 30% | 30% | 1.10× |
+| **Strong** | 1.30× | 205 Hz | +10 st | 1.30× | 50% | 35% | 40% | 1.12× |
 
-**Speaker adaptation.** The timbre tracker estimates the geometric mean of your first three formants (F1–F3), which scales with vocal-tract length. The preset amount is defined for an average adult male (≈1250 Hz). Your measured value scales it by up to ‑18 % / +6 %. A typical female voice ends up at **1.00×** with **0 st**, so it passes through almost untouched.
+**Speaker adaptation.** The timbre tracker estimates the geometric mean of your first three formants (F1–F3), which scales with vocal-tract length. The preset amount is calibrated for an average adult male (≈1140 Hz on this LPC estimator, calibrated on Mini LibriSpeech). Your measured value scales it automatically (up to −20 % / +15 %), while H1–H2 vocal weight adapts to how light your voice already is. A typical female voice ends up near **1.00×** with **0 st** and bypasses the stretchers cleanly. Latency is ≈145 ms in standard mode (≈115 ms in low-latency mode).
 
 ## ⌨️ Shortcuts
 
@@ -92,8 +93,9 @@ flowchart LR
 ## 🖼️ More screenshots
 
 <p align="center">
-  <img src="docs/screenshot-tone.png" width="49%" alt="Tone settings">
-  <img src="docs/screenshot-dynamics.png" width="49%" alt="Dynamics settings">
+  <img src="docs/screenshot-character.png" width="92%" alt="Character settings"><br>
+  <img src="docs/screenshot-tone.png" width="46%" alt="Tone settings">
+  <img src="docs/screenshot-dynamics.png" width="46%" alt="Dynamics settings">
 </p>
 
 ## 🧪 Tests
@@ -108,16 +110,17 @@ flowchart LR
 The engine also has an offline mode for experiments:
 
 ```bash
-./voicechanger_engine --offline in.f32 out.f32 --set formant=1.13 --set pitch_mode=2   # mono float32 @ 48 kHz
+./voicechanger_engine --offline in.f32 out.f32 --set formant=1.24 --set target_hz=185 --set pitch_mode=2   # mono float32 @ 48 kHz
 ```
 
 ## 🗂️ Project layout
 
 ```
-voicechanger_engine.c   real-time DSP engine (C, RubberBand R3, libpulse-simple)
+voicechanger_engine.c   real-time DSP engine (C, RubberBand R3 + STFT source-filter, libpulse-simple)
 app.py                  GUI entry point
 n3k0vc/                 Qt GUI package (theme, custom widgets, audio/engine glue, config)
 assets/                 icon + UI assets
+calibration/            offline acoustic analysis & multi-speaker calibration harness
 tests/                  offline DSP, adaptation and live GUI tests
 build.sh / launch.sh    build the engine / run the app
 install.sh              add a desktop menu entry

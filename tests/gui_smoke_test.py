@@ -51,8 +51,14 @@ def _():
 def _():
     check(win.state == "live", f"engine live (state={win.state}, detail={win.status_detail.text()})")
     check(len(meters) > 20, f"telemetry flowing ({len(meters)} meter lines)")
-    check(all(k in meters[-1] for k in ("f0", "formant", "timbre", "gthr", "lvl")), "telemetry has adaptation keys")
+    check(all(k in meters[-1] for k in ("f0", "formant", "timbre", "gthr", "lvl", "ct", "h1")),
+          "telemetry has adaptation and character keys")
+    check(all(k in win.rows for k in C.CHARACTER_KEYS), "character tab sliders exist")
     win.apply_preset("Strong")
+    win.rows["breath"].set_value(0.55, emit=True)
+    check(win.preset_cards["Strong"].modified, "preset shows 'edited' after character slider change")
+    win.apply_preset("Strong")
+    check(not win.preset_cards["Strong"].modified, "preset 'edited' clears on re-apply")
     win.mode.set_value(C.PITCH_FIXED)
     win._on_mode(C.PITCH_FIXED)
     win.bypass_btn.setChecked(True)

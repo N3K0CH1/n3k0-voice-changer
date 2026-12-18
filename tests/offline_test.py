@@ -108,11 +108,15 @@ def median_f0(y, onsets, lat):
 
 
 FLAT = dict(formant=1.0, pitch_mode=0, body=0, eq_pres=0, eq_sib=0, eq_air=0, comp=0, gate=-90, wet=1,
-            auto_formant=0, auto_gate=0, auto_level=0)
+            auto_formant=0, auto_gate=0, auto_level=0, intonation=1.0, warp=0.0, light=0.0,
+            breath=0.0, fric=1.0)
 PRESETS = {
-    "light": dict(formant=1.08, pitch_mode=2, target_hz=155, max_st=6, crossover=5000, body=-2, eq_pres=1, eq_sib=0, eq_air=1, comp=0.4),
-    "medium": dict(formant=1.13, pitch_mode=2, target_hz=180, max_st=8, crossover=5000, body=-3, eq_pres=1.5, eq_sib=-0.5, eq_air=1.5, comp=0.5),
-    "strong": dict(formant=1.17, pitch_mode=2, target_hz=205, max_st=10, crossover=5200, body=-4, eq_pres=2, eq_sib=-1, eq_air=2, comp=0.55),
+    "light": dict(formant=1.18, pitch_mode=2, target_hz=165, max_st=6, crossover=5000, body=-2, eq_pres=1, eq_sib=0,
+                  eq_air=1, comp=0.4, intonation=1.15, warp=0.5, light=0.25, breath=0.25, fric=1.06),
+    "medium": dict(formant=1.24, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
+                   eq_sib=-0.5, eq_air=1.5, comp=0.5, intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.10),
+    "strong": dict(formant=1.30, pitch_mode=2, target_hz=205, max_st=10, crossover=5200, body=-4, eq_pres=2, eq_sib=-1,
+                   eq_air=2, comp=0.55, intonation=1.30, warp=0.5, light=0.35, breath=0.4, fric=1.12),
 }
 
 def main():
@@ -134,6 +138,7 @@ def main():
         resp = [10 * np.log10(B[(f >= lo) & (f < hi)].sum() / A[(f >= lo) & (f < hi)].sum()) for lo, hi in bands]
         print(f"[transparency ll={ll}] latency={info['latency_ms']}ms corr={c:.3f} band gains dB={np.round(resp, 2)} underflows={info['underflows_a']}/{info['underflows_b']}")
         ok &= int(info["underflows_a"]) == 0 and max(abs(r) for r in resp) < 1.5
+        ok &= float(info["latency_ms"]) + 32.0 <= 150.0  # DSP + PA I/O stays within 150 ms budget
 
     # 2) Presets on synthetic male speech (auto pitch learns the speaker)
     for name, sets in PRESETS.items():
@@ -164,6 +169,30 @@ def main():
     print(f"[gate] first-15ms onset level ratio median={np.median(ratios):.2f} min={np.min(ratios):.2f}; "
           f"silence level={20*np.log10(np.sqrt(np.mean(silence**2))+1e-12):.1f} dBFS (input floor -66)")
     ok &= np.median(ratios) > 0.7
+
+    # 5) 60 Hz mains hum rejection: female voice + strong 60 Hz hum must not lock onto 60 Hz
+    t_all = np.arange(len(x)) / SR
+    xf, _ = male_speech(dur=6.0, f0=215.0)
+    xf_hum = (xf + 0.08 * np.sin(2 * np.pi * 60.0 * t_all[:len(xf)])).astype(np.float32)
+    y_hum, info_hum, _, _ = run(xf_hum, PRESETS["medium"])
+    print(f"[60Hz hum rejection] f0_est={info_hum['f0_est']}Hz shift={info_hum['shift_st']}st (expected ~215 Hz, 0 st)")
+    ok &= float(info_hum["f0_est"]) > 180.0 and float(info_hum["shift_st"]) < 0.5
+
+    # 6) Source-filter cues active on voiced speech + sibilant fricative lift
+    y_sf, info_sf, _, _ = run(x, PRESETS["medium"])
+    sib = resonate(rng.standard_normal(SR * 2), [(5500, 1400)])
+    sib = (sib / (np.max(np.abs(sib)) + 1e-9) * 0.2).astype(np.float32)
+    y_s0, _, _, _ = run(sib, dict(FLAT, fric=1.0))
+    y_s1, info_s1, _, _ = run(sib, dict(FLAT, fric=1.15))
+    def centroid(sig):
+        S = np.abs(np.fft.rfft(sig[SR // 2:3 * SR // 2])) ** 2
+        ff = np.fft.rfftfreq(SR, 1 / SR)
+        m = (ff >= 2000) & (ff <= 12000)
+        return float((ff[m] * S[m]).sum() / (S[m].sum() + 1e-12))
+    c0, c1 = centroid(y_s0), centroid(y_s1)
+    print(f"[source-filter] sf_voiced={info_sf['sf_voiced']} h1boost={info_sf['h1boost']} "
+          f"sib_fric={info_s1['sf_fric']} centroid={c0:.0f}->{c1:.0f}Hz")
+    ok &= float(info_sf["sf_voiced"]) > 0.2 and float(info_s1["sf_fric"]) > 0.5 and c1 > c0 + 250.0
 
     print("ALL OK" if ok else "SOME CHECKS FAILED")
     sys.exit(0 if ok else 1)

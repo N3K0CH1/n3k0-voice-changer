@@ -3,20 +3,22 @@
  *
  * Signal flow (mono, 48 kHz, 512-sample blocks):
  *
- *   mic -> input gain -> 85 Hz HPF -+-> pitch tracker (YIN @ 12 kHz)  -> auto pitch (speaker-adaptive)
- *                                   +-> timbre tracker (LPC @ 16 kHz) -> auto formant ratio (speaker-adaptive)
- *                                   +-> noise-floor tracker            -> auto gate threshold
- *                                   +-> RubberBand A (pitch p, formants F)  -> low band  (< crossover)
- *                                   +-> RubberBand B (pitch p, formants kept) -> high band (> crossover)
- *                                   +-> delayed dry  (used for high band when pitch is off, bypass, wet/dry)
- *   bands -> LR4 sum -> tone EQ -> soft optical compressor -> leveller -> look-ahead expander/gate
- *         -> wet/dry + bypass -> -0.5 dBFS soft limiter -> virtual sink (+ optional monitor)
+ *   mic -> input gain -> 80 Hz 4th-order HPF -+-> pitch tracker (YIN @ 12 kHz)  -> auto pitch + rise-biased intonation
+ *                                             +-> timbre tracker (LPC @ 16 kHz) -> auto formant ratio (speaker-adaptive)
+ *                                             +-> noise-floor tracker           -> auto gate threshold
+ *                                             +-> RubberBand A (pitch p, formants F)  -> low band  (< crossover)
+ *                                             +-> RubberBand B (pitch p, formants 1)  -> high band (> crossover)
+ *                                             +-> delayed dry (identity bypass, wet/dry, A/B bypass)
+ *   bands -> LR4 sum -> Source-Filter STFT (non-uniform Fant warp, adaptive H1 weight,
+ *            pulse-synchronous breathiness, fricative lift) -> tone EQ -> soft optical compressor
+ *         -> leveller -> look-ahead expander/gate -> wet/dry + bypass -> -0.5 dBFS soft limiter
+ *         -> virtual sink (+ optional monitor)
  *
  * Control protocol on stdin (one command per line):
  *   set <key> <value>
  *   quit
  * Telemetry on stdout (key=value pairs):
- *   METER in= out= peak= gate= f0= f0est= st= pready= pprog= formant= timbre= tprog= gthr= noise= lvl=
+ *   METER in= out= peak= gate= f0= f0est= st= pready= pprog= formant= timbre= tprog= gthr= noise= lvl= ct= h1=
  * Status on stderr:
  *   READY latency_ms=<ms> mode=<standard|short>     WARN <msg>     ERROR <msg>
  *
@@ -48,7 +50,8 @@
 #define FIFO_CAP 32768 /* power of two */
 #define FIFO_MASK (FIFO_CAP - 1)
 #define MON_RING_CAP 16384
-#define CUSHION 256          /* jitter cushion for RubberBand output (5.3 ms) */
+#define CUSHION 768          /* jitter cushion for RubberBand output (16 ms); dynamic pitch needs headroom */
+#define SF_VTHR 0.07         /* source-filter stage: cepstral peak (nepers) for "voiced" */
 #define GATE_LOOKAHEAD 480   /* 10 ms */
 
 /* ------------------------------------------------------------------ */
@@ -206,15 +209,20 @@ typedef struct {
     int auto_formant; /* adapt timbre shift to the speaker's measured vocal-tract resonances */
     int auto_gate;    /* gate threshold follows the measured noise floor */
     int auto_level;   /* slow output leveller (keeps loud/quiet speakers consistent) */
+    double intonation; /* pitch-contour expansion around the speaker's mean (1 = unchanged) */
+    double warp;       /* 0..1 non-uniform (Fant) formant warp on top of the uniform ratio */
+    double light;      /* 0..1 lighter vocal weight: adaptive H1 emphasis */
+    double breath;     /* 0..1 pulse-synchronous aspiration noise */
+    double fric;       /* fricative (s/sh) spectral lift ratio, 1 = off */
 } Params;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static Params g_p = {
-    .formant = 1.13,
+    .formant = 1.24,
     .pitch_mode = PITCH_AUTO,
-    .pitch_st = 5.0,
-    .target_hz = 190.0,
-    .max_st = 7.0,
+    .pitch_st = 6.0,
+    .target_hz = 185.0,
+    .max_st = 8.0,
     .crossover = 5000.0,
     .body_db = -3.0,
     .pres_db = 1.5,
@@ -225,12 +233,17 @@ static Params g_p = {
     .gate_db = -55.0,
     .comp = 0.5,
     .wet = 1.0,
-    .mon_gain_db = -6.0,
+    .mon_gain_db = -8.0,
     .bypass = 0,
     .mon_enable = 0,
     .auto_formant = 1,
     .auto_gate = 1,
     .auto_level = 1,
+    .intonation = 1.25,
+    .warp = 0.50,
+    .light = 0.30,
+    .breath = 0.30,
+    .fric = 1.10,
 };
 static int g_dirty = 1;
 static int g_relearn = 0;
@@ -262,6 +275,11 @@ static void apply_param(const char *key, double v) {
     else if (!strcmp(key, "auto_formant")) p->auto_formant = v >= 0.5;
     else if (!strcmp(key, "auto_gate")) p->auto_gate = v >= 0.5;
     else if (!strcmp(key, "auto_level")) p->auto_level = v >= 0.5;
+    else if (!strcmp(key, "intonation")) p->intonation = clampd(v, 0.5, 2.0);
+    else if (!strcmp(key, "warp")) p->warp = clampd(v, 0.0, 1.5);
+    else if (!strcmp(key, "light")) p->light = clampd(v, 0.0, 1.0);
+    else if (!strcmp(key, "breath")) p->breath = clampd(v, 0.0, 1.0);
+    else if (!strcmp(key, "fric")) p->fric = clampd(v, 0.9, 1.25);
     else if (!strcmp(key, "relearn")) g_relearn = 1;
     g_dirty = 1;
     pthread_mutex_unlock(&g_lock);
@@ -447,7 +465,7 @@ static void *stdin_thread(void *arg) {
 #define PT_BUF 1024
 #define PT_W 300
 #define PT_MINLAG 22  /* ~545 Hz */
-#define PT_MAXLAG 200 /* 60 Hz */
+#define PT_MAXLAG 171 /* ~70 Hz (stays clear of 50/60 Hz mains hum) */
 #define PT_INIT_N 15
 
 typedef struct {
@@ -459,13 +477,15 @@ typedef struct {
     int ready, init_n, outliers;
     int speaker_changed; /* set when a consistently different voice forced a relearn */
     double init_vals[PT_INIT_N];
+    double hist[3], f0_med;
+    int hist_n, was_voiced;
 } PitchTracker;
 
 static void pt_init(PitchTracker *t, double f0_init) {
     memset(t, 0, sizeof(*t));
     bq_lowpass_sr(&t->aa1, 2200.0, 0.5412, SAMPLE_RATE);
     bq_lowpass_sr(&t->aa2, 2200.0, 1.3066, SAMPLE_RATE);
-    if (f0_init >= 60.0 && f0_init <= 500.0) {
+    if (f0_init >= 70.0 && f0_init <= 500.0) {
         t->est_log2 = log2(f0_init);
         t->ready = 1;
     }
@@ -488,7 +508,9 @@ static int cmp_double(const void *a, const void *b) {
 
 static void pt_analyze(PitchTracker *t, double min_rms) {
     const int N = PT_W + PT_MAXLAG + 1;
+    t->was_voiced = t->f0_now > 0.0;
     t->f0_now = 0.0;
+    t->f0_med = 0.0;
     if (t->filled < (unsigned)N) return;
     float x[PT_W + PT_MAXLAG + 1];
     unsigned start = (t->wpos + PT_BUF - (unsigned)N) % PT_BUF;
@@ -523,8 +545,24 @@ static void pt_analyze(PitchTracker *t, double min_rms) {
     double a = cm[best - 1], b = cm[best], c = cm[best + 1];
     double den = a - 2 * b + c, shift = (fabs(den) > 1e-12) ? 0.5 * (a - c) / den : 0.0;
     double f0 = PT_SR / ((double)best + clampd(shift, -1.0, 1.0));
-    if (f0 < 60.0 || f0 > 550.0) return;
+    if (f0 < 70.0 || f0 > 550.0) return;
+    /* octave-error correction against the learned average (halving/doubling errors) */
+    if (t->ready) {
+        double d = log2(f0) - t->est_log2;
+        double nd = d - floor(d + 0.5);
+        if (fabs(d) > 0.75 && fabs(nd) < 0.2) f0 = pow(2.0, t->est_log2 + nd);
+    }
     t->f0_now = f0;
+    /* 3-point median over consecutive voiced frames for the intonation contour */
+    if (!t->was_voiced) t->hist_n = 0;
+    t->hist[t->hist_n % 3] = f0;
+    t->hist_n++;
+    if (t->hist_n >= 3) {
+        double h0 = t->hist[0], h1 = t->hist[1], h2 = t->hist[2];
+        t->f0_med = fmax(fmin(h0, h1), fmin(fmax(h0, h1), h2));
+    } else {
+        t->f0_med = f0;
+    }
 
     double l = log2(f0);
     if (!t->ready) {
@@ -571,7 +609,8 @@ static void pt_reset(PitchTracker *t) {
 #define TT_FLO 150.0
 #define TT_FHI 4600.0
 #define TT_INIT_N 25
-#define REF_MALE_GM 1250.0 /* geometric mean F1-F3 of an average adult male (Peterson & Barney) */
+#define REF_MALE_GM 1140.0 /* this estimator's median for adult male speakers (calibrated on Mini LibriSpeech:
+                              male 1140, female 1361 -> ratio 1.19, matching Peterson & Barney's ~1.17) */
 
 static double tt_cos[TT_NF][TT_P + 1], tt_sin[TT_NF][TT_P + 1];
 static int tt_tables_ready = 0;
@@ -719,6 +758,347 @@ static int tt_analyze(TimbreTracker *t) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Source-filter stage (STFT 1024 / hop 256, sqrt-Hann, OLA).          */
+/* Works on the band-split output of the stretchers and adds what a    */
+/* pitch/formant shifter cannot do on its own:                         */
+/*  - non-uniform (Fant / Peterson-Barney) formant warp: the female /  */
+/*    male formant ratio depends on frequency (F2 of front vowels      */
+/*    moves most, back-vowel F2 least); applied as a residual envelope */
+/*    warp on top of RubberBand's uniform formant scale                */
+/*  - lighter vocal weight: adaptive H1 emphasis towards a target      */
+/*    H1-H2 (female voices have a stronger fundamental)                */
+/*  - breathiness: envelope-shaped aspiration noise above ~2 kHz,      */
+/*    amplitude-modulated synchronously with the output pitch          */
+/*  - fricative lift: unvoiced s/sh spectra moved up (female /s/ is    */
+/*    higher)                                                          */
+/* Envelope: cepstral smoothing with a pitch-adaptive lifter.          */
+/* Latency: SF_N - SF_HOP samples.                                     */
+/* ------------------------------------------------------------------ */
+#define SF_N 1024
+#define SF_HOP 256
+#define SF_NB (SF_N / 2 + 1)
+#define SF_LAT (SF_N - SF_HOP)
+
+typedef struct {
+    double re, im;
+} Cpx;
+
+static Cpx sf_tw[SF_N / 2];
+static int sf_bitrev[SF_N];
+
+static void fft_init(void) {
+    for (int k = 0; k < SF_N / 2; k++) {
+        sf_tw[k].re = cos(-2.0 * M_PI * k / SF_N);
+        sf_tw[k].im = sin(-2.0 * M_PI * k / SF_N);
+    }
+    int bits = 0;
+    while ((1 << bits) < SF_N) bits++;
+    for (int i = 0; i < SF_N; i++) {
+        int r = 0;
+        for (int b = 0; b < bits; b++)
+            if (i & (1 << b)) r |= 1 << (bits - 1 - b);
+        sf_bitrev[i] = r;
+    }
+}
+
+/* radix-2 complex FFT of size SF_N; inverse includes the 1/N scaling */
+static void fft(Cpx *x, int inverse) {
+    for (int i = 0; i < SF_N; i++) {
+        int j = sf_bitrev[i];
+        if (i < j) {
+            Cpx t = x[i];
+            x[i] = x[j];
+            x[j] = t;
+        }
+    }
+    for (int len = 2; len <= SF_N; len <<= 1) {
+        int half = len / 2, step = SF_N / len;
+        for (int i = 0; i < SF_N; i += len) {
+            for (int j = 0; j < half; j++) {
+                Cpx w = sf_tw[j * step];
+                if (inverse) w.im = -w.im;
+                Cpx u = x[i + j], v = x[i + j + half];
+                Cpx t = {v.re * w.re - v.im * w.im, v.re * w.im + v.im * w.re};
+                x[i + j].re = u.re + t.re;
+                x[i + j].im = u.im + t.im;
+                x[i + j + half].re = u.re - t.re;
+                x[i + j + half].im = u.im - t.im;
+            }
+        }
+    }
+    if (inverse)
+        for (int i = 0; i < SF_N; i++) {
+            x[i].re /= SF_N;
+            x[i].im /= SF_N;
+        }
+}
+
+typedef struct {
+    double formant;   /* uniform ratio already applied by RubberBand */
+    double warp;      /* 0..1.5 non-uniformity */
+    double light;     /* 0..1 */
+    double h1_target; /* dB */
+    double breath;    /* 0..1 */
+    double fric;      /* ratio */
+    double min_rms;   /* frames below this are left untouched */
+} SFCtl;
+
+typedef struct {
+    double win[SF_N];
+    double hist[SF_N];
+    double newbuf[SF_HOP];
+    int fill;
+    double ola[SF_N], nola[SF_N];
+    double gs[SF_NB];
+    double rtab[SF_NB], ftab[SF_NB];
+    double tab_formant, tab_warp, tab_fric;
+    double h12_ema;
+    double phase, mod_f0, mod_amp;
+    uint32_t rng;
+    double f0, voicing;
+    int voiced, fricative;
+    long frames, voiced_frames, fric_frames;
+    double h1_boost_db;
+} SFStage;
+
+/* Female/male formant ratio as a function of frequency, from Peterson & Barney (1952)
+ * vowel means: F1 region ~1.14, back-vowel F2 ~1.11, front-vowel F2 ~1.23, F3 ~1.17,
+ * higher resonances progressively less. */
+static const double PB_F[] = {0, 200, 500, 800, 1100, 1400, 1800, 2300, 2700, 3200, 4000, 5000, 6000};
+static const double PB_R[] = {1.14, 1.14, 1.14, 1.15, 1.115, 1.17, 1.23, 1.22, 1.18, 1.15, 1.10, 1.06, 1.04};
+#define PB_N (int)(sizeof(PB_F) / sizeof(PB_F[0]))
+#define PB_MEAN 1.16
+
+static double pb_ratio(double f) {
+    if (f <= PB_F[0]) return PB_R[0];
+    for (int i = 1; i < PB_N; i++)
+        if (f <= PB_F[i]) {
+            double t = (f - PB_F[i - 1]) / (PB_F[i] - PB_F[i - 1]);
+            return PB_R[i - 1] + t * (PB_R[i] - PB_R[i - 1]);
+        }
+    return PB_R[PB_N - 1];
+}
+
+static double smoothstep(double a, double b, double x) {
+    double t = clampd((x - a) / (b - a), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+static void sf_init(SFStage *s) {
+    memset(s, 0, sizeof(*s));
+    for (int n = 0; n < SF_N; n++) s->win[n] = sqrt(0.5 - 0.5 * cos(2.0 * M_PI * n / SF_N)); /* periodic sqrt-Hann */
+    s->rng = 0x9E3779B9u;
+    s->h12_ema = 10.0;
+    s->tab_formant = s->tab_warp = s->tab_fric = -1.0;
+    for (int k = 0; k < SF_NB; k++) s->rtab[k] = s->ftab[k] = k;
+}
+
+static void sf_tables(SFStage *s, const SFCtl *c) {
+    if (fabs(c->formant - s->tab_formant) < 1e-4 && fabs(c->warp - s->tab_warp) < 1e-4 &&
+        fabs(c->fric - s->tab_fric) < 1e-4)
+        return;
+    const double Fu = c->formant;
+    for (int k = 0; k < SF_NB; k++) {
+        double f = (double)k * SAMPLE_RATE / SF_N;
+        /* desired total warp w(f) = 1 + (Fu-1) * (1 + warp*(shape(f)-1)), shape normalised to mean 1 */
+        double shape = (pb_ratio(f) - 1.0) / (PB_MEAN - 1.0);
+        double w = 1.0 + (Fu - 1.0) * (1.0 + c->warp * (shape - 1.0));
+        double r = w / Fu;                                  /* residual relative to the uniform shift */
+        r = 1.0 + (r - 1.0) * (1.0 - smoothstep(4500.0, 5500.0, f)); /* leave the high band alone */
+        s->rtab[k] = (f / r) * SF_N / SAMPLE_RATE;
+        double sr = 1.0 + (c->fric - 1.0) * smoothstep(1500.0, 2500.0, f);
+        s->ftab[k] = (f / sr) * SF_N / SAMPLE_RATE;
+    }
+    s->tab_formant = c->formant;
+    s->tab_warp = c->warp;
+    s->tab_fric = c->fric;
+}
+
+static inline double interp_bin(const double *a, double pos) {
+    if (pos <= 0.0) return a[0];
+    if (pos >= SF_NB - 1) return a[SF_NB - 1];
+    int i = (int)pos;
+    double t = pos - i;
+    return a[i] + t * (a[i + 1] - a[i]);
+}
+
+static inline double sf_rand(SFStage *s) { /* uniform [0,1) */
+    s->rng ^= s->rng << 13;
+    s->rng ^= s->rng >> 17;
+    s->rng ^= s->rng << 5;
+    return (s->rng >> 8) * (1.0 / 16777216.0);
+}
+
+static void sf_frame(SFStage *s, const SFCtl *c) {
+    static Cpx X[SF_N], C[SF_N], Z[SF_N];
+    static double logm[SF_NB], env[SF_NB], G[SF_NB], cep[SF_N];
+    double e = 0.0;
+    for (int n = 0; n < SF_N; n++) {
+        X[n].re = s->hist[n] * s->win[n];
+        X[n].im = 0.0;
+        e += s->hist[n] * s->hist[n];
+    }
+    double rms = sqrt(e / SF_N);
+    fft(X, 0);
+    double e_tot = 1e-20, e_hf = 0.0;
+    for (int k = 0; k < SF_NB; k++) {
+        double p = X[k].re * X[k].re + X[k].im * X[k].im;
+        logm[k] = 0.5 * log(p + 1e-18);
+        e_tot += p;
+        if (k * (double)SAMPLE_RATE / SF_N > 3000.0) e_hf += p;
+    }
+    /* real cepstrum */
+    for (int k = 0; k < SF_N; k++) {
+        C[k].re = logm[k <= SF_N / 2 ? k : SF_N - k];
+        C[k].im = 0.0;
+    }
+    fft(C, 1);
+    for (int n = 0; n < SF_N; n++) cep[n] = C[n].re;
+
+    /* cepstral pitch + voicing (output-aligned, so H1 and breath modulation match exactly) */
+    const int qlo = SAMPLE_RATE / 450, qhi = SAMPLE_RATE / 96;
+    int qb = qlo;
+    for (int q = qlo + 1; q <= qhi; q++)
+        if (cep[q] > cep[qb]) qb = q;
+    double vpk = cep[qb];
+    double qf = qb;
+    if (qb > qlo && qb < qhi) {
+        double a = cep[qb - 1], b = cep[qb], cc = cep[qb + 1], den = a - 2 * b + cc;
+        if (fabs(den) > 1e-12) qf = qb + clampd(0.5 * (a - cc) / den, -0.5, 0.5);
+    }
+    int active = rms > c->min_rms;
+    s->voiced = active && vpk > SF_VTHR;
+    s->voicing = vpk;
+    s->f0 = s->voiced ? SAMPLE_RATE / qf : 0.0;
+    s->fricative = active && !s->voiced && (e_hf / e_tot) > 0.45;
+    s->frames++;
+    if (s->voiced) s->voiced_frames++;
+    if (s->fricative) s->fric_frames++;
+
+    /* spectral envelope by liftering (cut below the pitch period) */
+    int L = s->voiced ? (int)clampd(0.55 * qf, 30.0, 120.0) : 40;
+    for (int n = 0; n < SF_N; n++) {
+        int q = n <= SF_N / 2 ? n : SF_N - n;
+        double w = 0.0;
+        if (q < L) w = (q < L * 3 / 4) ? 1.0 : 0.5 + 0.5 * cos(M_PI * (q - L * 3 / 4) / (L / 4.0));
+        C[n].re = cep[n] * w;
+        C[n].im = 0.0;
+    }
+    fft(C, 0);
+    for (int k = 0; k < SF_NB; k++) env[k] = C[k].re;
+
+    /* ---- gains (log domain, nepers) ---- */
+    memset(G, 0, sizeof(G));
+    sf_tables(s, c);
+    if (c->light <= 0.0) s->h1_boost_db = 0.0;
+    if (s->voiced) {
+        if (fabs(c->formant - 1.0) > 1e-3 && c->warp > 0.0)
+            for (int k = 1; k < SF_NB; k++) G[k] += interp_bin(env, s->rtab[k]) - env[k];
+        if (c->light > 0.0) {
+            /* measure H1-H2 on the actual (shifted) output and boost H1 toward the target */
+            double bf = s->f0 * SF_N / SAMPLE_RATE;
+            double h1 = -1e9, h2 = -1e9;
+            for (int k = (int)(bf * 0.8); k <= (int)(bf * 1.2) + 1 && k < SF_NB; k++) h1 = fmax(h1, logm[k]);
+            for (int k = (int)(bf * 1.8); k <= (int)(bf * 2.2) + 1 && k < SF_NB; k++) h2 = fmax(h2, logm[k]);
+            double h12 = 8.6859 * (h1 - h2);
+            if (h12 > -30.0 && h12 < 40.0) s->h12_ema += 0.03 * (h12 - s->h12_ema);
+            double boost = clampd(c->h1_target - s->h12_ema, 0.0, 6.0) * c->light;
+            s->h1_boost_db = boost;
+            if (boost > 0.05)
+                for (int k = 1; k < SF_NB; k++) {
+                    double z = log2(((double)k / bf)) / 0.30;
+                    if (fabs(z) < 4.0) G[k] += boost / 8.6859 * exp(-0.5 * z * z);
+                }
+        }
+    } else if (s->fricative && c->fric > 1.0005) {
+        for (int k = 1; k < SF_NB; k++) G[k] += interp_bin(env, s->ftab[k]) - env[k];
+    }
+    const double gmax = 10.0 / 8.6859;
+    for (int k = 0; k < SF_NB; k++) {
+        double g = clampd(G[k], -gmax, gmax);
+        s->gs[k] = 0.35 * s->gs[k] + 0.65 * g; /* light temporal smoothing: no musical noise */
+    }
+
+    /* ---- apply and resynthesise ---- */
+    static double X_hf_pow[SF_NB];
+    for (int k = 0; k < SF_NB; k++) {
+        double g = exp(s->gs[k]);
+        X[k].re *= g;
+        X[k].im *= g;
+        X_hf_pow[k] = X[k].re * X[k].re + X[k].im * X[k].im;
+    }
+    for (int k = 1; k < SF_N / 2; k++) {
+        X[SF_N - k].re = X[k].re;
+        X[SF_N - k].im = -X[k].im;
+    }
+    fft(X, 1);
+    for (int n = 0; n < SF_N; n++) s->ola[n] += X[n].re * s->win[n] * 0.5;
+
+    /* ---- aspiration noise (voiced frames only) ---- */
+    double vamt = s->voiced ? clampd((s->voicing - SF_VTHR) / SF_VTHR, 0.0, 1.0) : 0.0;
+    if (c->breath > 0.0 && vamt > 0.0) {
+        /* noise follows the spectral envelope shape; its level is set relative to the actual voice
+         * energy in 2-8 kHz (log-cepstral envelopes sit far below harmonic peaks, so an absolute
+         * envelope scale would be inaudible). breath=1 -> aspiration as loud as the harmonics there. */
+        double e_voice = 0.0, e_shape = 0.0;
+        static double shp[SF_NB];
+        for (int k = 1; k < SF_NB; k++) {
+            double f = (double)k * SAMPLE_RATE / SF_N;
+            double hp = smoothstep(1800.0, 3500.0, f) * (1.0 - smoothstep(13000.0, 18000.0, f));
+            shp[k] = hp > 0.0 ? exp(env[k] + s->gs[k]) * hp : 0.0;
+            if (f >= 2000.0 && f <= 8000.0) {
+                e_voice += X_hf_pow[k];
+                e_shape += shp[k] * shp[k];
+            }
+        }
+        double ratio_db = -20.0 + 20.0 * c->breath; /* breath=1: aspiration as strong as the harmonics in 2-8 kHz */
+        double scale = e_shape > 1e-30 ? sqrt(e_voice * pow(10.0, ratio_db / 10.0) / e_shape) * (0.5 + 0.5 * vamt) : 0.0;
+        Z[0].re = Z[0].im = 0.0;
+        for (int k = 1; k < SF_NB; k++) {
+            double mag = shp[k] * scale;
+            double ph = 2.0 * M_PI * sf_rand(s);
+            Z[k].re = mag * cos(ph);
+            Z[k].im = mag * sin(ph);
+        }
+        Z[SF_N / 2].im = 0.0;
+        for (int k = 1; k < SF_N / 2; k++) {
+            Z[SF_N - k].re = Z[k].re;
+            Z[SF_N - k].im = -Z[k].im;
+        }
+        fft(Z, 1);
+        for (int n = 0; n < SF_N; n++) s->nola[n] += Z[n].re * s->win[n] * 0.5;
+        s->mod_f0 = s->f0;
+    }
+}
+
+/* push one engine block (BLOCK_SIZE, multiple of SF_HOP); returns the block delayed by SF_LAT */
+static void sf_process(SFStage *s, const double *in, double *out, const SFCtl *c) {
+    int o = 0;
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        s->newbuf[s->fill++] = in[i];
+        if (s->fill < SF_HOP) continue;
+        s->fill = 0;
+        memmove(s->hist, s->hist + SF_HOP, sizeof(double) * (SF_N - SF_HOP));
+        memcpy(s->hist + SF_N - SF_HOP, s->newbuf, sizeof(double) * SF_HOP);
+        sf_frame(s, c);
+        for (int j = 0; j < SF_HOP; j++) {
+            /* pulse-synchronous modulation: aspiration is strongest in the open phase */
+            double m = 0.25 + 0.75 * 0.5 * (1.0 + cos(s->phase));
+            if (s->mod_f0 > 0.0) {
+                s->phase += 2.0 * M_PI * s->mod_f0 / SAMPLE_RATE;
+                if (s->phase > 2.0 * M_PI) s->phase -= 2.0 * M_PI;
+            }
+            out[o++] = s->ola[j] + s->nola[j] * m;
+        }
+        memmove(s->ola, s->ola + SF_HOP, sizeof(double) * (SF_N - SF_HOP));
+        memmove(s->nola, s->nola + SF_HOP, sizeof(double) * (SF_N - SF_HOP));
+        memset(s->ola + SF_N - SF_HOP, 0, sizeof(double) * SF_HOP);
+        memset(s->nola + SF_N - SF_HOP, 0, sizeof(double) * SF_HOP);
+    }
+    for (; o < BLOCK_SIZE; o++) out[o] = 0.0; /* never happens: BLOCK_SIZE % SF_HOP == 0 */
+}
+
+/* ------------------------------------------------------------------ */
 /* Engine                                                              */
 /* ------------------------------------------------------------------ */
 typedef struct {
@@ -728,7 +1108,7 @@ typedef struct {
     FlagFifo flags;
     unsigned latency; /* samples from input to output (DSP part) */
 
-    Biquad hpf, xlpA1, xlpA2, xhpB1, xhpB2;
+    Biquad hpf1, hpf2, xlpA1, xlpA2, xhpB1, xhpB2;
     Biquad contour, body, pres, sib, air;
     PitchTracker pt;
     TimbreTracker tt;
@@ -753,9 +1133,14 @@ typedef struct {
     double gate_gain;
 
     double comp_env;
-    double sm_in, sm_makeup, sm_wet, byp, hf_blend;
+    double sm_in, sm_makeup, sm_wet, byp, hf_blend, lo_blend;
     double cur_st, applied_st, applied_formant;
     int was_ready, fast_slew;
+    double contour_st; /* per-block intonation expansion term */
+
+    SFStage sf;
+    double dl_dry[SF_LAT], dl_gate[SF_LAT];
+    int dl_pos;
 
     double m_in_sq, m_out_sq, m_peak;
     int m_blocks;
@@ -811,9 +1196,9 @@ static double formant_target(const Engine *e, const Params *p) {
     double mult = pow(2.0, w * (log2(REF_MALE_GM) - e->tt.est_log2));
     /* conservative range: mainly avoids over-shifting voices that are already bright/feminine,
      * and adds only a little extra for very deep voices */
-    mult = clampd(mult, 0.82, 1.06);
+    mult = clampd(mult, 0.80, 1.15);
     double f = p->formant * mult;
-    if (p->formant >= 1.0) f = clampd(f, 1.0, 1.35); /* never make a voice more masculine */
+    if (p->formant >= 1.0) f = clampd(f, 1.0, fmax(1.35, p->formant)); /* never make a voice more masculine */
     return f;
 }
 
@@ -834,14 +1219,15 @@ static void engine_update_filters(Engine *e, const Params *p) {
 }
 
 static void engine_apply_rb(Engine *e) {
-    double ps = pow(2.0, e->cur_st / 12.0);
+    double total = e->cur_st + e->contour_st;
+    double ps = pow(2.0, total / 12.0);
     /* R3 formant scale is relative to the pitch-shifted envelope (measured):
      * absolute formant ratio F  ->  formant_scale = F / pitch_scale. */
     rubberband_set_pitch_scale(e->rbA, ps);
     rubberband_set_formant_scale(e->rbA, e->formant_cur / ps);
     rubberband_set_pitch_scale(e->rbB, ps);
     rubberband_set_formant_scale(e->rbB, 1.0 / ps); /* keep high-band envelope (sibilants) natural */
-    e->applied_st = e->cur_st;
+    e->applied_st = total;
     e->applied_formant = e->formant_cur;
 }
 
@@ -913,16 +1299,20 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
         e->flags.d[(e->flags.head + e->flags.count) & FIFO_MASK] = 0;
         e->flags.count++;
     }
-    e->latency = dry_fill;
+    e->latency = dry_fill + SF_LAT; /* + source-filter stage */
+    fft_init();
+    sf_init(&e->sf);
 
-    bq_highpass(&e->hpf, 85.0, M_SQRT1_2);
+    bq_highpass(&e->hpf1, 80.0, 0.5412); /* 4th-order Butterworth: rejects 50/60 Hz mains hum */
+    bq_highpass(&e->hpf2, 80.0, 1.3066);
     engine_update_filters(e, &p);
     e->gate_gain = 0.0;
     e->sm_in = pow(10.0, p.input_gain_db / 20.0);
     e->sm_makeup = pow(10.0, p.makeup_db / 20.0);
     e->sm_wet = p.wet;
     e->byp = p.bypass ? 1.0 : 0.0;
-    e->hf_blend = (p.pitch_mode == PITCH_OFF && e->cur_st == 0.0) ? 0.0 : 1.0;
+    e->hf_blend = (fabs(e->cur_st) < 0.01) ? 0.0 : 1.0;
+    e->lo_blend = (fabs(e->cur_st) < 0.01 && fabs(e->formant_cur - 1.0) < 0.003) ? 0.0 : 1.0;
     return 0;
 }
 
@@ -950,6 +1340,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
     if (relearn || e->pt.speaker_changed) { /* new speaker: learn pitch and timbre again */
         pt_reset(&e->pt);
         tt_reset(&e->tt);
+        e->sf.h12_ema = 10.0;
         e->pt.speaker_changed = 0;
     }
 
@@ -973,8 +1364,27 @@ static void engine_process(Engine *e, const float *in, float *out) {
     if (diff < -max_step) diff = -max_step;
     e->cur_st += diff;
     if (fabs(e->cur_st - tgt) < 1e-6) e->cur_st = tgt;
-    if (fabs(e->cur_st - e->applied_st) > 0.005 || fabs(e->formant_cur - e->applied_formant) > 0.0015 ||
-        (e->cur_st != e->applied_st && e->cur_st == tgt) ||
+
+    /* ---- intonation: expand the melody around the speaker's own average (female speech uses a
+     * wider semitone range); smoothed per block, decays to neutral in unvoiced gaps ---- */
+    double ctgt = 0.0;
+    /* weight: only voices that are being shifted noticeably get the livelier melody */
+    const double iw = clampd(e->cur_st / 3.0, 0.0, 1.0);
+    if (p.pitch_mode != PITCH_OFF && e->pt.ready && e->pt.f0_med > 0.0 && fabs(p.intonation - 1.0) > 1e-3 &&
+        iw > 0.0) {
+        double dev = clampd(12.0 * (log2(e->pt.f0_med) - e->pt.est_log2), -8.0, 8.0);
+        /* rise-biased: rises are expanded fully, dips only slightly (expanding the low parts of
+         * the melody pulls it back toward the male range; feminine intonation is "more upward") */
+        double k = p.intonation - 1.0;
+        ctgt = clampd(iw * (dev > 0.0 ? k * dev : 0.3 * k * dev), -4.0, 4.0);
+        e->contour_st += 0.25 * (ctgt - e->contour_st);
+    } else {
+        e->contour_st *= 0.85;
+        if (fabs(e->contour_st) < 1e-4) e->contour_st = 0.0;
+    }
+    double total_st = e->cur_st + e->contour_st;
+    if (fabs(total_st - e->applied_st) > 0.02 || fabs(e->formant_cur - e->applied_formant) > 0.0015 ||
+        (total_st != e->applied_st && e->contour_st == 0.0 && e->cur_st == tgt) ||
         (e->formant_cur != e->applied_formant && e->formant_cur == ftgt))
         engine_apply_rb(e);
 
@@ -992,7 +1402,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
     double blk_sq = 0.0;
     for (int i = 0; i < BLOCK_SIZE; i++) {
         e->sm_in += 0.002 * (tgt_in - e->sm_in);
-        double m = bq_run(&e->hpf, in[i] * e->sm_in);
+        double m = bq_run(&e->hpf2, bq_run(&e->hpf1, in[i] * e->sm_in));
         mono[i] = (float)m;
         e->m_in_sq += m * m;
         blk_sq += m * m;
@@ -1012,7 +1422,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
             f->count++;
         }
     }
-    pt_analyze(&e->pt, fmax(open_thr * 0.5, 0.0015));
+    pt_analyze(&e->pt, e->det_open ? fmax(open_thr * 0.5, 0.0015) : 1e9);
     /* formant analysis every 2nd block on clearly voiced, gate-open audio */
     if (++e->tt_tick >= 2) {
         e->tt_tick = 0;
@@ -1050,7 +1460,11 @@ static void engine_process(Engine *e, const float *in, float *out) {
 
     /* ---- output stage ---- */
     const double tgt_mk = pow(10.0, p.makeup_db / 20.0);
-    const double hf_tgt = (p.pitch_mode == PITCH_OFF && e->cur_st == 0.0) ? 0.0 : 1.0;
+    /* identity bypass: when no pitch shift is applied the highs come straight from the input, and
+     * when additionally no timbre change is applied the lows do too (already-female voices pass
+     * through untouched by the phase vocoder) */
+    const double hf_tgt = (fabs(e->applied_st) < 0.01) ? 0.0 : 1.0;
+    const double lo_tgt = (fabs(e->applied_st) < 0.01 && fabs(e->formant_cur - 1.0) < 0.003) ? 0.0 : 1.0;
     const double comp_att = exp(-1.0 / (0.008 * SAMPLE_RATE));
     const double comp_rel = exp(-1.0 / (0.120 * SAMPLE_RATE));
     const double g_att = exp(-1.0 / (0.004 * SAMPLE_RATE));
@@ -1063,6 +1477,8 @@ static void engine_process(Engine *e, const float *in, float *out) {
     const double knee_db = 8.0;
     const double lvl_target = p.auto_level ? pow(10.0, e->lvl_gain_db / 20.0) : 1.0;
 
+    /* pass 1: band split + look-ahead gate (aligned with the dry signal) */
+    static double vbs[BLOCK_SIZE], vsf[BLOCK_SIZE], dryb[BLOCK_SIZE], gateb[BLOCK_SIZE];
     for (int i = 0; i < BLOCK_SIZE; i++) {
         double a = fifo_pop(&e->fa);
         double b = fifo_pop(&e->fb);
@@ -1083,10 +1499,38 @@ static void engine_process(Engine *e, const float *in, float *out) {
 
         /* band split: formant-shifted lows + natural highs (pitch-matched when shifting) */
         e->hf_blend += 0.003 * (hf_tgt - e->hf_blend);
+        e->lo_blend += 0.003 * (lo_tgt - e->lo_blend);
         double hi_src = e->hf_blend * b + (1.0 - e->hf_blend) * dry;
-        double lo = bq_run(&e->xlpA2, bq_run(&e->xlpA1, a));
+        double lo_src = e->lo_blend * a + (1.0 - e->lo_blend) * dry;
+        double lo = bq_run(&e->xlpA2, bq_run(&e->xlpA1, lo_src));
         double hi = bq_run(&e->xhpB2, bq_run(&e->xhpB1, hi_src));
-        double v = lo + hi;
+        vbs[i] = lo + hi;
+
+        /* delay dry and gate by the source-filter stage latency */
+        dryb[i] = e->dl_dry[e->dl_pos];
+        gateb[i] = e->dl_gate[e->dl_pos];
+        e->dl_dry[e->dl_pos] = dry;
+        e->dl_gate[e->dl_pos] = e->gate_gain;
+        e->dl_pos = (e->dl_pos + 1) % SF_LAT;
+    }
+
+    /* source-filter stage: non-uniform formant warp, vocal weight, breath, fricatives */
+    SFCtl sc = {
+        .formant = e->formant_cur,
+        .warp = p.warp,
+        .light = p.light,
+        .h1_target = 12.0,
+        .breath = p.breath,
+        .fric = p.fric,
+        .min_rms = 0.5 * open_thr,
+    };
+    sf_process(&e->sf, vbs, vsf, &sc);
+
+    /* pass 2: tone, dynamics, mix, limiter */
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        double v = vsf[i];
+        double dry = dryb[i];
+        double gate = gateb[i];
 
         v = bq_run(&e->contour, v);
         v = bq_run(&e->body, v);
@@ -1112,14 +1556,14 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->sm_makeup += 0.002 * (tgt_mk - e->sm_makeup);
         e->sm_wet += 0.002 * (p.wet - e->sm_wet);
         v *= e->sm_makeup;
-        if (e->gate_gain > 0.5) {
+        if (gate > 0.5) {
             e->lvl_acc += v * v;
             e->lvl_n++;
         }
         e->lvl_sm += 0.0005 * (lvl_target - e->lvl_sm);
         v *= e->lvl_sm;
         double y = e->sm_wet * v + (1.0 - e->sm_wet) * dry;
-        y *= e->gate_gain;
+        y *= gate;
         e->byp += 0.002 * ((p.bypass ? 1.0 : 0.0) - e->byp);
         y = (1.0 - e->byp) * y + e->byp * dry;
 
@@ -1154,12 +1598,12 @@ static void engine_meter(Engine *e, FILE *fp) {
     double timbre_prog = e->tt.ready ? clampd(e->tt.frames / 250.0, 0.0, 1.0) : 0.0;
     fprintf(fp,
             "METER in=%.1f out=%.1f peak=%.1f gate=%.2f f0=%.1f f0est=%.1f st=%.2f pready=%d pprog=%.2f "
-            "formant=%.3f timbre=%.0f tprog=%.2f gthr=%.1f noise=%.1f lvl=%.1f\n",
+            "formant=%.3f timbre=%.0f tprog=%.2f gthr=%.1f noise=%.1f lvl=%.1f ct=%.2f h1=%.1f\n",
             10.0 * log10(e->m_in_sq / n + 1e-12), 10.0 * log10(e->m_out_sq / n + 1e-12),
             20.0 * log10(e->m_peak + 1e-9), e->gate_gain, e->pt.f0_now,
             e->pt.ready ? pow(2.0, e->pt.est_log2) : 0.0, e->cur_st, e->pt.ready, pitch_prog, e->formant_cur,
             e->tt.ready ? pow(2.0, e->tt.est_log2) : 0.0, timbre_prog, e->gate_thr_db, e->noise_db,
-            e->lvl_gain_db);
+            e->lvl_gain_db, e->contour_st, e->sf.h1_boost_db);
     fflush(fp);
     e->m_in_sq = e->m_out_sq = e->m_peak = 0.0;
     e->m_blocks = 0;
@@ -1189,10 +1633,11 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
     }
     fprintf(stderr,
             "DONE underflows_a=%u underflows_b=%u underflows_dry=%u f0_est=%.1f shift_st=%.2f timbre=%.0f "
-            "formant=%.3f noise=%.1f gthr=%.1f lvl=%.1f\n",
+            "formant=%.3f noise=%.1f gthr=%.1f lvl=%.1f sf_voiced=%.3f sf_fric=%.3f h12=%.1f h1boost=%.1f\n",
             e.fa.underflows, e.fb.underflows, e.dry.underflows, e.pt.ready ? pow(2.0, e.pt.est_log2) : 0.0,
             e.cur_st, e.tt.ready ? pow(2.0, e.tt.est_log2) : 0.0, e.formant_cur, e.noise_db, e.gate_thr_db,
-            e.lvl_gain_db);
+            e.lvl_gain_db, (double)e.sf.voiced_frames / (e.sf.frames + 1), (double)e.sf.fric_frames / (e.sf.frames + 1),
+            e.sf.h12_ema, e.sf.h1_boost_db);
     fclose(fi);
     fclose(fo);
     engine_free(&e);

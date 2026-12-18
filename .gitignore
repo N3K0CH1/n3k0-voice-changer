@@ -9,3 +9,6 @@ __pycache__/
 config.json
 *.wav
 *.f32
+*.mp3
+calibration/recordings/
+calibration/previews/
