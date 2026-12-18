@@ -254,9 +254,13 @@ static int g_dirty = 1;
 static int g_relearn = 0;
 static volatile sig_atomic_t g_running = 1;
 
-static double clampd(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+static double clampd(double v, double lo, double hi) {
+    if (!isfinite(v)) return lo;
+    return v < lo ? lo : (v > hi ? hi : v);
+}
 
 static void apply_param(const char *key, double v) {
+    if (!isfinite(v)) return;
     pthread_mutex_lock(&g_lock);
     Params *p = &g_p;
     if (!strcmp(key, "formant")) p->formant = clampd(v, 0.7, 1.5);
@@ -995,7 +999,7 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
     /* ---- gains (log domain, nepers) ---- */
     memset(G, 0, sizeof(G));
     sf_tables(s, c);
-    if (c->light <= 0.0) s->h1_boost_db = 0.0;
+    if (c->light <= 0.0 || !s->voiced) s->h1_boost_db = 0.0;
     if (s->voiced) {
         if (fabs(c->formant - 1.0) > 1e-3 && c->warp > 0.0)
             for (int k = 1; k < SF_NB; k++) G[k] += interp_bin(env, s->rtab[k]) - env[k];
@@ -1065,6 +1069,7 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
             Z[k].re = mag * cos(ph);
             Z[k].im = mag * sin(ph);
         }
+        Z[SF_N / 2].re = shp[SF_N / 2] * scale;
         Z[SF_N / 2].im = 0.0;
         for (int k = 1; k < SF_N / 2; k++) {
             Z[SF_N - k].re = Z[k].re;
@@ -1750,7 +1755,12 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
 
     e->rbA = rubberband_new(SAMPLE_RATE, 1, opts, 1.0, ps);
     e->rbB = rubberband_new(SAMPLE_RATE, 1, opts, 1.0, ps);
-    if (!e->rbA || !e->rbB) return -1;
+    if (!e->rbA || !e->rbB) {
+        if (e->rbA) rubberband_delete(e->rbA);
+        if (e->rbB) rubberband_delete(e->rbB);
+        e->rbA = e->rbB = NULL;
+        return -1;
+    }
     rubberband_set_max_process_size(e->rbA, BLOCK_SIZE);
     rubberband_set_max_process_size(e->rbB, BLOCK_SIZE);
     engine_apply_rb(e);
@@ -2116,7 +2126,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         if (fabs(y) > e->m_peak) e->m_peak = fabs(y);
     }
     /* leveller: steer voiced output RMS toward -20 dBFS, max 2 dB/s, range -6..+12 dB */
-    if (p.auto_level && e->lvl_n >= BLOCK_SIZE / 2 && e->pt.f0_now > 0.0) {
+    if (p.auto_level && e->lvl_n >= BLOCK_SIZE / 2 && e->ps.last_f0 > 0.0f) {
         double lvl = 10.0 * log10(e->lvl_acc / e->lvl_n + 1e-12);
         e->lvl_db = lvl;
         /* lvl is measured before the leveller gain, so steer the gain toward the gain that would put
@@ -2194,6 +2204,10 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
             e.backend == BK_PSOLA ? "psola" : "rubberband", e.ps.lat, e.latency);
     fclose(fi);
     fclose(fo);
+    if (g_f0dump) {
+        fclose(g_f0dump);
+        g_f0dump = NULL;
+    }
     engine_free(&e);
     return 0;
 }
@@ -2274,6 +2288,8 @@ int main(int argc, char **argv) {
     static Engine e;
     if (engine_init(&e, low_latency, f0_init, timbre_init) != 0) {
         fprintf(stderr, "ERROR cannot create RubberBand stretchers\n");
+        p_pa_simple_free(pa_in);
+        p_pa_simple_free(pa_out);
         return 4;
     }
 

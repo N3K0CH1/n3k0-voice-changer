@@ -56,7 +56,7 @@ class MainWindow(QMainWindow):
         self.vmic = audio.VirtualMic()
         self.state = "stopped"
         self.quitting = False
-        self.prev_default_source: str | None = None
+        self.prev_default_source: str | None = self.cfg.get("prev_default_source") or None
         self.sources: list[tuple[str, str]] = []
         self.sinks: list[tuple[str, str]] = []
         self.rec_proc: subprocess.Popen | None = None
@@ -100,6 +100,14 @@ class MainWindow(QMainWindow):
         if demo:
             self._start_demo()
         else:
+            if self.prev_default_source and audio.default_device("sources") == C.VIRTUAL_MIC:
+                try:
+                    audio.set_default_source(self.prev_default_source)
+                except Exception:
+                    pass
+                self.prev_default_source = None
+                self.cfg["prev_default_source"] = ""
+                C.save(self.cfg)
             if not self.vmic.ensure():
                 self.toast.show_message("Could not create the virtual microphone (pw-loopback).", T.RED, 6000)
             if self.cfg["autostart"]:
@@ -457,11 +465,19 @@ class MainWindow(QMainWindow):
         return self._scroll(w)
 
     def _shortcuts(self) -> None:
+        def guard(fn):
+            def run() -> None:
+                if any(cb.view().isVisible() for cb in (self.in_combo, self.mon_combo)):
+                    return
+                fn()
+            return run
+
         for seq, fn in (("Space", self.toggle), ("B", lambda: self.bypass_btn.toggle()),
                         ("M", lambda: self.mon_toggle.toggle.toggle()),
                         ("1", lambda: self.apply_preset("Light")), ("2", lambda: self.apply_preset("Medium")),
-                        ("3", lambda: self.apply_preset("Strong")), ("Ctrl+Q", self.quit_app)):
-            QShortcut(QKeySequence(seq), self, activated=fn)
+                        ("3", lambda: self.apply_preset("Strong"))):
+            QShortcut(QKeySequence(seq), self, activated=guard(fn))
+        QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.quit_app)
 
     def _tray(self) -> None:
         self.tray = None
@@ -672,10 +688,14 @@ class MainWindow(QMainWindow):
             current = audio.default_device("sources")
             if enable and current != C.VIRTUAL_MIC:
                 self.prev_default_source = current
+                self.cfg["prev_default_source"] = current
+                C.save(self.cfg)
                 audio.set_default_source(C.VIRTUAL_MIC)
             elif not enable and current == C.VIRTUAL_MIC and self.prev_default_source:
                 audio.set_default_source(self.prev_default_source)
                 self.prev_default_source = None
+                self.cfg["prev_default_source"] = ""
+                C.save(self.cfg)
         except Exception as exc:
             self.toast.show_message(f"Could not change the default mic: {exc}", T.AMBER)
 
@@ -800,9 +820,8 @@ class MainWindow(QMainWindow):
             if self.lat_lbl.text() != txt:
                 self.lat_lbl.setText(txt)
         f0, st = g("f0", 0.0), g("st", 0.0)
-        if self.bypass_btn.isChecked():
-            st = 0.0
-        self.graph.add(f0, f0 * 2 ** (st / 12) if f0 > 0 else 0.0)
+        st_out = 0.0 if self.bypass_btn.isChecked() else st + g("ct", 0.0)
+        self.graph.add(f0, f0 * 2 ** (st_out / 12) if f0 > 0 else 0.0)
         voiced = g("gate", 0) > 0.5
         self.gate_lbl.setText(
             ("●  voice detected" if voiced else "○  silence – gate closed")
@@ -858,6 +877,9 @@ class MainWindow(QMainWindow):
     # ================================================================== test recording
     def record_sample(self) -> None:
         if self.rec_proc:
+            return
+        if self.demo:
+            self.toast.show_message("Recording is disabled in demo mode", T.AMBER)
             return
         if self.state != "live":
             self.toast.show_message("Start the voice changer first", T.AMBER)
@@ -921,7 +943,10 @@ class MainWindow(QMainWindow):
 
     def open_folder(self) -> None:
         C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
-        subprocess.Popen(["xdg-open", str(C.RECORD_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            subprocess.Popen(["xdg-open", str(C.RECORD_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except FileNotFoundError:
+            self.toast.show_message("xdg-open is not installed", T.RED)
 
     # ================================================================== demo (screenshots)
     def _start_demo(self) -> None:

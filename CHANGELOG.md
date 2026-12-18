@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.1 (2026-12-18)
+
+Bug-fix release addressing issues found during the post-1.2.0 audit.
+
+### Voice engine
+- Reject non-finite (`NaN`/`Inf`) parameter values in `apply_param()` and `clampd()` so bad CLI or stdin input cannot poison DSP state.
+- Output leveller now gates on the Viterbi tracker's `ps.last_f0` instead of the raw YIN `pt.f0_now`, improving alignment and reducing dropouts on short voiced syllables.
+- Fixed Nyquist bin magnitude in the source-filter breathiness synthesizer and cleared `h1_boost_db` when unvoiced.
+- Close `--dump-f0` output file cleanly and free allocated RubberBand / PulseAudio handles on init error paths.
+
+### App & scripts
+- Fixed invisible `Toast` notifications intercepting mouse clicks after fading out (enabled `WA_TransparentForMouseEvents` and hid the widget once opacity reaches 0).
+- `VirtualMic.ensure()` now verifies `N3K0_VoiceChanger_Sink` actually exists even if `pw-loopback` is still alive, and cleans up `pw-loopback` on timeout.
+- Persisted `prev_default_source` in `config.json` while active so the system default mic can be restored on next launch after a crash or `SIGKILL`.
+- Made v1.0/v1.1 → v1.2 preset migration check the full old preset signature so customized presets keep their edits; guarded `config_version` parsing.
+- Live pitch graph now includes the intonation contour offset (`ct`).
+- Guarded single-key shortcuts while a device dropdown popup is open, disabled test recording in `--demo` mode, caught missing `xdg-open` in `open_folder()`, and quoted `Exec=` in `install.sh`.
+
 ## 1.2.0 (2026-12-18)
 
 A new speech engine that removes most of the "processed" sound. It is still pure DSP with no neural models, and it has lower latency.

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 PKG_DIR = Path(__file__).resolve().parent
 ROOT_DIR = PKG_DIR.parent
@@ -111,6 +111,7 @@ DEFAULTS: dict = {
     "mon_gain": -8.0,
     "low_latency": False,
     "set_default_mic": False,
+    "prev_default_source": "",
     "autostart": False,
     "tray": True,
     "close_to_tray": False,
@@ -132,7 +133,10 @@ def load() -> dict:
         try:
             data = json.loads(CONFIG_PATH.read_text())
             if isinstance(data, dict):
-                old_ver = int(data.get("config_version", 1))
+                try:
+                    old_ver = int(data.get("config_version", 1))
+                except (TypeError, ValueError):
+                    old_ver = 1
                 for k, v in data.items():
                     if k in DEFAULTS and (type(v) is type(DEFAULTS[k]) or
                                           (isinstance(DEFAULTS[k], float) and isinstance(v, (int, float)))):
@@ -144,9 +148,25 @@ def load() -> dict:
     if old_ver < 3:
         # Untouched presets from v1.0 / v1.1 move to the v1.2 values (re-tuned for the PSOLA engine);
         # devices, voice profile and customised presets are kept.
-        old_formants = {"Light": (1.08, 1.18), "Medium": (1.13, 1.24), "Strong": (1.17, 1.30)}
+        old_sigs = {
+            "Light": (
+                (1.08, 155.0, 4.0, 6.0, 5000.0, -2.0, 1.0, 0.0, 1.0, 0.40),
+                (1.18, 165.0, 4.0, 6.0, 5000.0, -2.0, 1.0, 0.0, 1.0, 0.40),
+            ),
+            "Medium": (
+                (1.13, 180.0, 6.0, 8.0, 5000.0, -3.0, 1.5, -0.5, 1.5, 0.50),
+                (1.24, 185.0, 6.0, 8.0, 5000.0, -3.0, 1.5, -0.5, 1.5, 0.50),
+            ),
+            "Strong": (
+                (1.17, 205.0, 8.0, 10.0, 5200.0, -4.0, 2.0, -1.0, 2.0, 0.55),
+                (1.30, 205.0, 8.0, 10.0, 5200.0, -4.0, 2.0, -1.0, 2.0, 0.55),
+            ),
+        }
+        sig_keys = ("formant", "target_hz", "pitch_st", "max_st", "crossover",
+                    "body", "eq_pres", "eq_sib", "eq_air", "comp")
         p = cfg["preset"]
-        if any(abs(float(cfg["formant"]) - f) < 1e-4 for f in old_formants[p]):
+        cur_sig = tuple(float(cfg[k]) for k in sig_keys)
+        if any(all(abs(a - b) < 1e-4 for a, b in zip(cur_sig, s)) for s in old_sigs[p]):
             for k in PRESET_KEYS:
                 cfg[k] = PRESETS[p][k]
         cfg["config_version"] = 3

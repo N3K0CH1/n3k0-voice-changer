@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.2.0-8b5cf6?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.2.1-8b5cf6?style=for-the-badge">
   <img alt="platform" src="https://img.shields.io/badge/Linux-PipeWire-ec4899?style=for-the-badge&logo=linux&logoColor=white">
   <img alt="engine" src="https://img.shields.io/badge/DSP-PSOLA%20%2B%20RubberBand%20R3-a78bfa?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">

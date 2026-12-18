@@ -744,14 +744,20 @@ class Toast(QLabel):
         super().__init__(parent)
         self.setObjectName("Toast")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.effect = QGraphicsOpacityEffect(self)
         self.setGraphicsEffect(self.effect)
         self.effect.setOpacity(0.0)
         self.anim = QVariantAnimation(self, duration=250)
         self.anim.valueChanged.connect(lambda v: self.effect.setOpacity(float(v)))
+        self.anim.finished.connect(self._on_anim_finished)
         self.hide_timer = QTimer(self, singleShot=True)
         self.hide_timer.timeout.connect(self._fade_out)
         self.hide()
+
+    def _on_anim_finished(self) -> None:
+        if self.effect.opacity() <= 0.01:
+            self.hide()
 
     def show_message(self, text: str, color: str = T.TEXT, ms: int = 3200) -> None:
         self.setText(text)

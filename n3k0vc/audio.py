@@ -77,7 +77,9 @@ class VirtualMic:
 
     def ensure(self) -> bool:
         if self.proc and self.proc.poll() is None:
-            return True
+            if sink_exists(VIRTUAL_SINK):
+                return True
+            self.close()
         if sink_exists(VIRTUAL_SINK):
             return True
         try:
@@ -98,7 +100,10 @@ class VirtualMic:
             if self.proc.poll() is not None:
                 return False
             time.sleep(0.05)
-        return sink_exists(VIRTUAL_SINK)
+        ok = sink_exists(VIRTUAL_SINK)
+        if not ok:
+            self.close()
+        return ok
 
     def close(self) -> None:
         if self.proc and self.proc.poll() is None:
