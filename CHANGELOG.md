@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.2 (2026-12-18)
+
+Fixes random timbre spikes (e.g. jumping up to 1.20×+) when speaking in a higher or lighter voice.
+
+### Voice engine
+- **Prevented LPC formant tracker from locking onto fundamental pitch (`F0`):** excluded peaks below `max(250, 1.15 × F0)` when searching for `F1` and widened the LPC lag-window bandwidth from 40 Hz to 80 Hz so individual harmonics don't masquerade as `F1` (which previously shifted `F1`/`F2`/`F3` down by one slot and collapsed the timbre estimate on higher/lighter speech).
+- **Prevented false speaker resets & timbre jumps:** tightened the timbre acceptance window from `±0.5` to `±0.45` octaves, decayed pitch/timbre outlier counters during silence and in-range speech instead of letting them accumulate indefinitely, and switched automatic timbre relearning to hold the previous estimate until 25 fresh frames are ready instead of snapping back to the unadapted preset ratio.
+- **Recalibrated `REF_MALE_GM` to `1163 Hz`** on Mini LibriSpeech (ratio `1.19`). On high-register reference speech, timbre now tracks stably around `1300 Hz` (instead of dropping to `1029 Hz` and spiking timbre to `1.20×+`).
+
+### App
+- Updated voice-profile resonance description thresholds to match the recalibrated LPC reference (`1163 Hz`).
+
 ## 1.2.1 (2026-12-18)
 
 Bug-fix release addressing issues found during the post-1.2.0 audit.

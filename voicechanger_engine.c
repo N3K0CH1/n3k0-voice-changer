@@ -528,7 +528,10 @@ static void pt_analyze(PitchTracker *t, double min_rms) {
         x[i] = t->buf[(start + (unsigned)i) % PT_BUF];
         if (i < PT_W) e += (double)x[i] * x[i];
     }
-    if (sqrt(e / PT_W) < min_rms) return;
+    if (sqrt(e / PT_W) < min_rms) {
+        if (t->outliers > 0) t->outliers--;
+        return;
+    }
 
     double cm[PT_MAXLAG + 2];
     double run = 0.0;
@@ -589,7 +592,7 @@ static void pt_analyze(PitchTracker *t, double min_rms) {
         const double alpha = 1.0 - exp(-((double)BLOCK_SIZE / SAMPLE_RATE) / 3.0);
         t->est_log2 += alpha * (l - t->est_log2);
         t->outliers = 0;
-    } else if (++t->outliers > 80) { /* consistently different voice -> relearn */
+    } else if (fabs(l - t->est_log2) >= 0.75 && ++t->outliers > 80) { /* consistently different voice -> relearn */
         t->ready = 0;
         t->init_n = 0;
         t->outliers = 0;
@@ -618,8 +621,8 @@ static void pt_reset(PitchTracker *t) {
 #define TT_FLO 150.0
 #define TT_FHI 4600.0
 #define TT_INIT_N 25
-#define REF_MALE_GM 1140.0 /* this estimator's median for adult male speakers (calibrated on Mini LibriSpeech:
-                              male 1140, female 1361 -> ratio 1.19, matching Peterson & Barney's ~1.17) */
+#define REF_MALE_GM 1163.0 /* this estimator's median for adult male speakers (calibrated on Mini LibriSpeech:
+                              male 1163, female 1385 -> ratio 1.19, matching Peterson & Barney's ~1.17) */
 
 static double tt_cos[TT_NF][TT_P + 1], tt_sin[TT_NF][TT_P + 1];
 static int tt_tables_ready = 0;
@@ -629,7 +632,7 @@ typedef struct {
     float buf[TT_BUF];
     unsigned wpos, filled, phase;
     double est_log2; /* log2(Hz) of the speaker's average formant geometric mean */
-    int ready, init_n, outliers, frames;
+    int ready, init_n, outliers, frames, relearning;
     double init_vals[TT_INIT_N];
     double last_gm;
 } TimbreTracker;
@@ -660,6 +663,17 @@ static void tt_reset(TimbreTracker *t) {
     t->init_n = 0;
     t->outliers = 0;
     t->frames = 0;
+    t->relearning = 0;
+}
+
+static void tt_relearn(TimbreTracker *t) {
+    if (!t->ready) {
+        tt_reset(t);
+        return;
+    }
+    t->init_n = 0;
+    t->outliers = 0;
+    t->relearning = 1;
 }
 
 static inline void tt_feed(TimbreTracker *t, double x) {
@@ -673,7 +687,7 @@ static inline void tt_feed(TimbreTracker *t, double x) {
 }
 
 /* returns 1 if a frame was accepted */
-static int tt_analyze(TimbreTracker *t) {
+static int tt_analyze(TimbreTracker *t, double f0_now) {
     if (t->filled < TT_N + 1) return 0;
     double x[TT_N], r[TT_P + 1], a[TT_P + 1], tmp[TT_P + 1];
     unsigned start = (t->wpos + TT_BUF - TT_N - 1) % TT_BUF;
@@ -691,7 +705,7 @@ static int tt_analyze(TimbreTracker *t) {
     }
     if (r[0] < 1e-10) return 0;
     r[0] *= 1.0001; /* white-noise correction */
-    for (int k = 1; k <= TT_P; k++) r[k] *= exp(-0.5 * pow(2.0 * M_PI * 40.0 * k / TT_SR, 2)); /* lag window */
+    for (int k = 1; k <= TT_P; k++) r[k] *= exp(-0.5 * pow(2.0 * M_PI * 80.0 * k / TT_SR, 2)); /* lag window */
 
     /* Levinson-Durbin */
     double err = r[0];
@@ -729,11 +743,13 @@ static int tt_analyze(TimbreTracker *t) {
             pk[np++] = TT_FLO + df * (k + clampd(sh, -0.5, 0.5));
         }
     }
+    /* exclude fundamental pitch F0 so high/light voices don't lock F1 onto F0 */
+    const double f1_lo = fmax(250.0, 1.15 * f0_now);
     double F1 = 0, F2 = 0, F3 = 0;
     for (int i = 0; i < np; i++) {
         double f = pk[i];
         if (!F1) {
-            if (f >= 250.0 && f <= 1000.0) F1 = f;
+            if (f >= f1_lo && f <= 1000.0) F1 = f;
         } else if (!F2) {
             if (f >= F1 + 250.0 && f <= 2900.0) F2 = f;
         } else if (!F3) {
@@ -744,24 +760,26 @@ static int tt_analyze(TimbreTracker *t) {
     double g = (log2(F1) + log2(F2) + log2(F3)) / 3.0;
     t->last_gm = pow(2.0, g);
 
-    if (!t->ready) {
+    if (!t->ready || t->relearning) {
         t->init_vals[t->init_n++] = g;
         if (t->init_n >= TT_INIT_N) {
             qsort(t->init_vals, TT_INIT_N, sizeof(double), cmp_double);
             t->est_log2 = t->init_vals[TT_INIT_N / 2];
             t->ready = 1;
+            t->relearning = 0;
             t->frames = TT_INIT_N;
+            t->outliers = 0;
         }
         return 1;
     }
-    if (fabs(g - t->est_log2) < 0.5) {
+    if (fabs(g - t->est_log2) < 0.45) {
         /* ~6 s of voiced analysis frames: averages over many different vowels */
         const double alpha = 1.0 - exp(-(2.0 * BLOCK_SIZE / SAMPLE_RATE) / 6.0);
         t->est_log2 += alpha * (g - t->est_log2);
         if (t->frames < 100000) t->frames++;
-        t->outliers = 0;
+        if (t->outliers > 0) t->outliers--;
     } else if (++t->outliers > 150) {
-        tt_reset(t);
+        tt_relearn(t);
     }
     return 1;
 }
@@ -1818,7 +1836,8 @@ static void engine_process(Engine *e, const float *in, float *out) {
     pthread_mutex_unlock(&g_lock);
     if (relearn || e->pt.speaker_changed) { /* new speaker: learn pitch and timbre again */
         pt_reset(&e->pt);
-        tt_reset(&e->tt);
+        if (relearn) tt_reset(&e->tt);
+        else tt_relearn(&e->tt); /* automatic switch: keep previous estimate until new one is ready */
         e->sf.h12_ema = 10.0;
         e->pt.speaker_changed = 0;
     }
@@ -1934,7 +1953,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
     /* formant analysis every 2nd block on clearly voiced, gate-open audio */
     if (++e->tt_tick >= 2) {
         e->tt_tick = 0;
-        if (e->pt.f0_now > 0.0 && e->det_open) tt_analyze(&e->tt);
+        if (e->pt.f0_now > 0.0 && e->det_open) tt_analyze(&e->tt, e->pt.f0_now);
     }
 
     /* noise floor: 10th percentile of block levels over the last ~8 s */

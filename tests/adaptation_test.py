@@ -54,6 +54,11 @@ ok &= abs(ratio - 1.17) < 0.06
 ok &= float(iff["formant"]) < float(im["formant"])  # female speaker gets less timbre shift
 ok &= float(iff["shift_st"]) < 0.5                  # and essentially no pitch shift
 
+# high-pitch regression check: F0 (~255 Hz) must not be mistaken for F1 and collapse timbre
+yh, ih, _, _ = run(speech(255, 1.17), MEDIUM)
+print(f"[high female 255 Hz] timbre est={ih['timbre']} Hz f0_est={ih['f0_est']} Hz formant={ih['formant']}")
+ok &= float(ih["timbre"]) > 1300.0 and float(ih["formant"]) < 1.10
+
 stem = ""
 if os.path.exists(stem):
     raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", stem, "-ac", "1", "-ar", "48000", "-f", "f32le", "-"],

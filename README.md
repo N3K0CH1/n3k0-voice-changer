@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.2.1-8b5cf6?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.2.2-8b5cf6?style=for-the-badge">
   <img alt="platform" src="https://img.shields.io/badge/Linux-PipeWire-ec4899?style=for-the-badge&logo=linux&logoColor=white">
   <img alt="engine" src="https://img.shields.io/badge/DSP-PSOLA%20%2B%20RubberBand%20R3-a78bfa?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
@@ -95,7 +95,7 @@ The objective scores below come from UTMOS (a naturalness predictor, 1–5) and 
 
 Medium's 1.19× equals the female/male formant ratio measured on LibriSpeech with this estimator (1361 / 1140 Hz). The adaptive timbre is capped at 1.25×, because formants shifted much further than natural female/male differences start to sound like a child.
 
-**Speaker adaptation.** The timbre tracker estimates the geometric mean of your first three formants (F1–F3), which scales with vocal-tract length. The preset amount is calibrated for an average adult male (≈1140 Hz on this LPC estimator, calibrated on Mini LibriSpeech). Your measured value scales it automatically, while H1–H2 vocal weight adapts to how light your voice already is. A typical female voice ends up near **1.00×** with **0 st** and passes through untouched.
+**Speaker adaptation.** The timbre tracker estimates the geometric mean of your first three formants (F1–F3), which scales with vocal-tract length. The preset amount is calibrated for an average adult male (≈1163 Hz on this LPC estimator, calibrated on Mini LibriSpeech). Your measured value scales it automatically, while H1–H2 vocal weight adapts to how light your voice already is. A typical female voice ends up near **1.00×** with **0 st** and passes through untouched.
 
 **Latency** (DSP plus PipeWire I/O): speech ≈119 ms (≈104 ms in low-latency mode); singing ≈145 ms (≈113 ms).
 

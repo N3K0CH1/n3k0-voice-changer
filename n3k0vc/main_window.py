@@ -38,11 +38,11 @@ def pitch_word(hz: float) -> str:
 def timbre_word(gm: float) -> str:
     if gm <= 0:
         return ""
-    if gm < 1070:
+    if gm < 1090:
         return "large, deep resonance"
-    if gm < 1220:
+    if gm < 1245:
         return "average male resonance"
-    if gm < 1310:
+    if gm < 1335:
         return "androgynous resonance"
     return "feminine resonance"
 
