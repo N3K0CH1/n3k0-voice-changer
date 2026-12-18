@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Adds "N3K0 Voice Changer" to your application menu (user-level, no root needed).
+set -euo pipefail
+DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+ICONS="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
+mkdir -p "$APPS" "$ICONS"
+cp "$DIR/assets/icon.svg" "$ICONS/n3k0-voice-changer.svg"
+cat > "$APPS/n3k0-voice-changer.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=N3K0 Voice Changer
+GenericName=Voice Changer
+Comment=Real-time voice feminization with a PipeWire virtual microphone
+Exec=$DIR/launch.sh
+Icon=n3k0-voice-changer
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=voice;changer;microphone;pipewire;female;
+StartupWMClass=n3k0-voice-changer
+EOF
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" >/dev/null 2>&1 || true
+echo "Installed menu entry: $APPS/n3k0-voice-changer.desktop"

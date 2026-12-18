@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Entry point for the N3K0 Voice Changer GUI.
+
+Options:
+  --demo                 show the UI with simulated telemetry (no audio devices are touched)
+  --screenshot PATH      save a screenshot of the window after --delay ms and exit
+  --delay MS             delay before the screenshot (default 2500)
+  --tab N                select a settings tab before the screenshot
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import signal
+import sys
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from n3k0vc import config as C
+from n3k0vc import theme
+
+
+def acquire_lock():
+    C.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    fh = open(C.LOCK_PATH, "w")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=C.APP_NAME)
+    ap.add_argument("--demo", action="store_true")
+    ap.add_argument("--screenshot")
+    ap.add_argument("--delay", type=int, default=2500)
+    ap.add_argument("--tab", type=int, default=0)
+    args, qt_args = ap.parse_known_args()
+
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    QGuiApplication.setDesktopFileName("n3k0-voice-changer")
+    app = QApplication([sys.argv[0], *qt_args])
+    app.setApplicationName(C.APP_NAME)
+    app.setApplicationVersion(C.VERSION)
+    app.setQuitOnLastWindowClosed(False)
+    theme.FONT_FAMILY = theme.pick_font_family()
+    app.setFont(theme.font(10))
+    app.setStyleSheet(theme.stylesheet(str(C.ASSETS / "chevron.svg")))
+
+    lock = None
+    if not args.demo:
+        lock = acquire_lock()
+        if lock is None:
+            QMessageBox.information(None, C.APP_NAME, "N3K0 Voice Changer is already running.")
+            return 0
+
+    from n3k0vc.main_window import MainWindow  # import after QApplication exists
+
+    win = MainWindow(demo=args.demo)
+    win.show()
+
+    # Ctrl+C / SIGTERM -> clean shutdown (restores default mic, removes the virtual device)
+    signal.signal(signal.SIGINT, lambda *_: QTimer.singleShot(0, win.quit_app))
+    signal.signal(signal.SIGTERM, lambda *_: QTimer.singleShot(0, win.quit_app))
+    pulse = QTimer()
+    pulse.start(200)
+    pulse.timeout.connect(lambda: None)  # let Python handle signals while Qt's loop runs
+
+    if args.screenshot:
+        def shoot() -> None:
+            win.tabs.setCurrentIndex(args.tab)
+            QTimer.singleShot(300, lambda: (win.grab().save(args.screenshot), win.quit_app()))
+        QTimer.singleShot(args.delay, shoot)
+
+    rc = app.exec()
+    win.shutdown()
+    del lock
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

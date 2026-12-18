@@ -1,0 +1,106 @@
+"""Live GUI smoke test: real engine + virtual mic; cycles presets, modes and toggles, then quits."""
+import os
+import subprocess
+import sys
+import tempfile
+
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="n3k0cfg-")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from n3k0vc import config as C  # noqa: E402
+from n3k0vc import theme  # noqa: E402
+
+app = QApplication(sys.argv)
+theme.FONT_FAMILY = theme.pick_font_family()
+app.setStyleSheet(theme.stylesheet(str(C.ASSETS / "chevron.svg")))
+from n3k0vc.main_window import MainWindow  # noqa: E402
+
+win = MainWindow()
+win.show()
+log, meters = [], []
+win.engine.meter.connect(lambda _p, m: meters.append(m))
+failures = []
+
+
+def check(cond, msg):
+    log.append(("OK   " if cond else "FAIL ") + msg)
+    if not cond:
+        failures.append(msg)
+
+
+steps = []
+
+
+def at(ms):
+    def deco(fn):
+        steps.append((ms, fn))
+        return fn
+    return deco
+
+
+@at(300)
+def _():
+    win.start()
+
+
+@at(3500)
+def _():
+    check(win.state == "live", f"engine live (state={win.state}, detail={win.status_detail.text()})")
+    check(len(meters) > 20, f"telemetry flowing ({len(meters)} meter lines)")
+    check(all(k in meters[-1] for k in ("f0", "formant", "timbre", "gthr", "lvl")), "telemetry has adaptation keys")
+    win.apply_preset("Strong")
+    win.mode.set_value(C.PITCH_FIXED)
+    win._on_mode(C.PITCH_FIXED)
+    win.bypass_btn.setChecked(True)
+
+
+@at(4200)
+def _():
+    win.bypass_btn.setChecked(False)
+    win.mode.set_value(C.PITCH_OFF)
+    win._on_mode(C.PITCH_OFF)
+    win.rows["formant"].set_value(1.2, emit=True)
+    check(win.preset_cards["Strong"].modified, "preset shows 'edited' after manual change")
+    win.adapt.toggle.setChecked(False)
+    win.autogate.toggle.setChecked(False)
+    check(win.rows["gate"].isEnabled(), "manual gate slider enabled when auto gate is off")
+    win.relearn()
+
+
+@at(5000)
+def _():
+    check(abs(meters[-1].get("formant", 0) - 1.2) < 0.02, f"manual timbre applied in engine ({meters[-1].get('formant')})")
+    win.adapt.toggle.setChecked(True)
+    win.autogate.toggle.setChecked(True)
+    win.mode.set_value(C.PITCH_AUTO)
+    win._on_mode(C.PITCH_AUTO)
+    win.apply_preset("Medium")
+    win.lowlat.toggle.setChecked(True)  # live restart
+
+
+@at(8000)
+def _():
+    check(win.state == "live", "live again after low-latency restart")
+    check("ms" in win.lat_lbl.text(), f"latency label: {win.lat_lbl.text()}")
+    win.stop()
+    check(win.state == "stopped", "stopped")
+
+
+@at(8600)
+def _():
+    win.quit_app()
+
+
+for ms, fn in steps:
+    QTimer.singleShot(ms, fn)
+app.exec()
+win.shutdown()
+print("\n".join(log))
+left = subprocess.run(["pgrep", "-fa", "voicechanger_engine|N3K0_VoiceChanger"], capture_output=True, text=True)
+leftover = [l for l in left.stdout.splitlines() if "pgrep" not in l]
+print("leftover processes:", leftover or "none")
+sys.exit(1 if failures or leftover else 0)

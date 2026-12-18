@@ -1,0 +1,965 @@
+"""Main window of the N3K0 Voice Changer."""
+from __future__ import annotations
+
+import math
+import random
+import signal
+import subprocess
+import time
+from datetime import datetime
+
+from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QComboBox, QGridLayout, QHBoxLayout, QMainWindow, QMenu,
+                               QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QTabWidget,
+                               QVBoxLayout, QWidget)
+
+from . import audio
+from . import config as C
+from . import theme as T
+from .widgets import (Backdrop, Card, LevelMeter, Logo, ParamRow, PitchGraph, PowerButton, PresetCard, Segmented,
+                      ThinBar, Toast, ToggleRow, label)
+
+
+def pitch_word(hz: float) -> str:
+    if hz <= 0:
+        return ""
+    if hz < 100:
+        return "very deep"
+    if hz < 135:
+        return "typical male range"
+    if hz < 165:
+        return "between male and female"
+    if hz < 255:
+        return "typical female range"
+    return "high"
+
+
+def timbre_word(gm: float) -> str:
+    if gm <= 0:
+        return ""
+    if gm < 1150:
+        return "large, deep resonance"
+    if gm < 1320:
+        return "average male resonance"
+    if gm < 1420:
+        return "androgynous resonance"
+    return "feminine resonance"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, demo: bool = False) -> None:
+        super().__init__()
+        self.demo = demo
+        self.cfg = C.load()
+        self.engine = audio.Engine()
+        self.vmic = audio.VirtualMic()
+        self.state = "stopped"
+        self.quitting = False
+        self.prev_default_source: str | None = None
+        self.sources: list[tuple[str, str]] = []
+        self.sinks: list[tuple[str, str]] = []
+        self.rec_proc: subprocess.Popen | None = None
+        self.play_proc: subprocess.Popen | None = None
+        self.last_recording = None
+        self.rec_left = 0
+        self.last_pready = 0.0
+        self.manual_relearn_t = 0.0
+        self.last_info_t = 0.0
+        self.errors: list[str] = []
+
+        self.setWindowTitle(C.APP_NAME)
+        icon_path = C.ASSETS / "icon.svg"
+        self.app_icon = QIcon(str(icon_path)) if icon_path.exists() else QIcon()
+        self.setWindowIcon(self.app_icon)
+
+        self.save_timer = QTimer(self, singleShot=True, interval=600)
+        self.save_timer.timeout.connect(self.save_config)
+        self.rec_timer = QTimer(self, interval=1000)
+        self.rec_timer.timeout.connect(self._rec_tick)
+
+        self.engine.ready.connect(self._on_ready)
+        self.engine.meter.connect(self._on_meter)
+        self.engine.warning.connect(lambda p, m: p is self.engine.proc and self.toast.show_message(m, T.AMBER))
+        self.engine.error.connect(self._on_error)
+        self.engine.exited.connect(self._on_exit)
+
+        self._build()
+        self._load_values()
+        self._refresh_devices()
+        self._shortcuts()
+        self._tray()
+        self._set_state("stopped")
+
+        geo = self.cfg.get("geometry")
+        if geo:
+            self.restoreGeometry(QByteArray.fromBase64(geo.encode()))
+        else:
+            self.resize(1320, 960)
+
+        if demo:
+            self._start_demo()
+        else:
+            if not self.vmic.ensure():
+                self.toast.show_message("Could not create the virtual microphone (pw-loopback).", T.RED, 6000)
+            if self.cfg["autostart"]:
+                QTimer.singleShot(400, self.start)
+
+    # ================================================================== UI construction
+    def _build(self) -> None:
+        root = Backdrop()
+        root.setObjectName("Root")
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(22, 18, 22, 20)
+        outer.setSpacing(16)
+
+        # ---- top bar
+        top = QHBoxLayout()
+        top.setSpacing(14)
+        top.addWidget(Logo(46))
+        tcol = QVBoxLayout()
+        tcol.setSpacing(0)
+        tcol.addWidget(label(C.APP_NAME, "AppTitle"))
+        tcol.addWidget(label("Real-time voice feminization that adapts to your voice", "AppSubtitle"))
+        top.addLayout(tcol)
+        top.addStretch(1)
+        self.bypass_btn = QPushButton("A/B  Bypass")
+        self.bypass_btn.setObjectName("Chip")
+        self.bypass_btn.setCheckable(True)
+        self.bypass_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.bypass_btn.setToolTip("Compare with your unprocessed voice (B)")
+        self.bypass_btn.toggled.connect(self._on_bypass)
+        top.addWidget(self.bypass_btn)
+        ver = label(f"v{C.VERSION}", "Faint")
+        top.addWidget(ver)
+        outer.addLayout(top)
+
+        cols = QHBoxLayout()
+        cols.setSpacing(16)
+        outer.addLayout(cols, 1)
+
+        # ---------------------------------------------------------- left column
+        left = QVBoxLayout()
+        left.setSpacing(16)
+        left_w = QWidget()
+        left_w.setLayout(left)
+        left_w.setFixedWidth(460)
+        cols.addWidget(left_w)
+
+        hero = Card()
+        hl = QHBoxLayout()
+        hl.setSpacing(14)
+        self.power = PowerButton(92)
+        self.power.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.power.setToolTip("Start / stop (Space)")
+        self.power.clicked.connect(self.toggle)
+        hl.addWidget(self.power)
+        sc = QVBoxLayout()
+        sc.setSpacing(3)
+        sc.addStretch(1)
+        self.status_title = label("Ready", "StatusTitle")
+        sc.addWidget(self.status_title)
+        self.status_detail = label("Press the button to start", "Muted", wrap=True)
+        sc.addWidget(self.status_detail)
+        sc.addSpacing(6)
+        mic_row = QHBoxLayout()
+        mic_row.setSpacing(6)
+        mic_row.addWidget(label("Apps use", "Faint"))
+        mic_row.addWidget(label(f"🎤 {C.VIRTUAL_MIC_DESC}", "MicName"))
+        mic_row.addStretch(1)
+        sc.addLayout(mic_row)
+        sc.addStretch(1)
+        hl.addLayout(sc, 1)
+        hero.body.addLayout(hl)
+        left.addWidget(hero)
+
+        voice = Card("Voice", "presets 1 · 2 · 3")
+        prow = QHBoxLayout()
+        prow.setSpacing(10)
+        self.preset_cards: dict[str, PresetCard] = {}
+        for i, (name, p) in enumerate(C.PRESETS.items(), start=1):
+            card = PresetCard(name, p["desc"], p["intensity"], str(i))
+            card.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            card.clicked.connect(lambda _c=False, n=name: self.apply_preset(n))
+            prow.addWidget(card)
+            self.preset_cards[name] = card
+        voice.body.addLayout(prow)
+        voice.body.addSpacing(4)
+        voice.body.addWidget(label("Pitch", "Muted"))
+        self.mode = Segmented([
+            (C.PITCH_AUTO, "Auto · speech",
+             "Learns your average pitch and moves it to the target pitch. Keeps your intonation."),
+            (C.PITCH_FIXED, "Fixed shift", "Always shifts by a fixed number of semitones."),
+            (C.PITCH_OFF, "Off · singing", "Keeps your pitch / key and only changes the timbre."),
+        ])
+        self.mode.changed.connect(self._on_mode)
+        voice.body.addWidget(self.mode)
+        self.rows: dict[str, ParamRow] = {}
+        for key in ("formant", "target_hz", "pitch_st"):
+            voice.body.addWidget(self._param_row(key))
+        self.adapt = ToggleRow("Adapt to my voice",
+                               "Measures your pitch and vocal-tract size and tailors the shift, "
+                               "so it works for deep, average and already-high voices.", True)
+        self.adapt.toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.adapt.toggle.toggled.connect(self._on_adapt)
+        voice.body.addWidget(self.adapt)
+        self.mode_hint = label("", "Faint", wrap=True)
+        voice.body.addWidget(self.mode_hint)
+        left.addWidget(voice)
+
+        lv = Card("Levels")
+        self.lat_lbl = label("", "Faint")
+        lv.header.addWidget(self.lat_lbl)
+        lg = QGridLayout()
+        lg.setHorizontalSpacing(10)
+        lg.setVerticalSpacing(8)
+        lg.addWidget(label("Mic", "Muted"), 0, 0)
+        self.in_meter = LevelMeter(T.CYAN, "#60a5fa")
+        lg.addWidget(self.in_meter, 0, 1)
+        self.in_db = label("–", "Faint")
+        self.in_db.setMinimumWidth(52)
+        lg.addWidget(self.in_db, 0, 2)
+        lg.addWidget(label("Output", "Muted"), 1, 0)
+        self.out_meter = LevelMeter(T.VIOLET, T.PINK)
+        lg.addWidget(self.out_meter, 1, 1)
+        self.out_db = label("–", "Faint")
+        lg.addWidget(self.out_db, 1, 2)
+        lg.setColumnStretch(1, 1)
+        lv.body.addLayout(lg)
+        self.gate_lbl = label("", "Muted")
+        lv.body.addWidget(self.gate_lbl)
+        self.level_hint = label("", "Faint", wrap=True)
+        lv.body.addWidget(self.level_hint)
+        left.addWidget(lv)
+        left.addStretch(1)
+
+        # ---------------------------------------------------------- right column
+        right = QVBoxLayout()
+        right.setSpacing(16)
+        cols.addLayout(right, 1)
+
+        graph = Card("Live pitch")
+        legend = QHBoxLayout()
+        legend.setSpacing(14)
+        for text, col in (("● you", T.CYAN), ("● output", T.PINK_HI), ("╌ target", "#fde68a")):
+            l = label(text)
+            l.setStyleSheet(f"color: {col}; font-size: 9.5pt; font-weight: 600;")
+            legend.addWidget(l)
+        graph.header.addLayout(legend)
+        self.graph = PitchGraph()
+        graph.body.addWidget(self.graph)
+        right.addWidget(graph, 4)
+
+        prof = Card("Your voice profile", "learned automatically while you talk")
+        self.relearn_btn = QPushButton("Relearn")
+        self.relearn_btn.setObjectName("Link")
+        self.relearn_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.relearn_btn.setToolTip("Forget the learned voice (e.g. when someone else talks)")
+        self.relearn_btn.clicked.connect(self.relearn)
+        prof.header.addWidget(self.relearn_btn)
+        g = QGridLayout()
+        g.setHorizontalSpacing(28)
+        g.setVerticalSpacing(4)
+        for col, title in enumerate(("Your pitch", "Your timbre", "Applied now")):
+            g.addWidget(label(title, "Muted"), 0, col)
+        self.p_val = label("–", "BigValue")
+        self.t_val = label("–", "BigValue")
+        self.a_val = label("–", "BigValue")
+        g.addWidget(self.p_val, 1, 0)
+        g.addWidget(self.t_val, 1, 1)
+        g.addWidget(self.a_val, 1, 2)
+        self.p_word = label("", "Faint")
+        self.t_word = label("", "Faint")
+        self.applied_lbl = label("", "Faint")
+        g.addWidget(self.p_word, 2, 0)
+        g.addWidget(self.t_word, 2, 1)
+        g.addWidget(self.applied_lbl, 2, 2)
+        self.p_bar, self.t_bar = ThinBar(), ThinBar()
+        g.addWidget(self.p_bar, 3, 0)
+        g.addWidget(self.t_bar, 3, 1)
+        for c in range(3):
+            g.setColumnStretch(c, 1)
+        prof.body.addLayout(g)
+        right.addWidget(prof)
+
+        tabs_card = Card()
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.tabs.addTab(self._tab_devices(), "Devices")
+        self.tabs.addTab(self._tab_tone(), "Tone")
+        self.tabs.addTab(self._tab_dynamics(), "Dynamics")
+        self.tabs.addTab(self._tab_test(), "Test recording")
+        self.tabs.addTab(self._tab_app(), "App")
+        tabs_card.body.addWidget(self.tabs)
+        right.addWidget(tabs_card, 5)
+
+        self.toast = Toast(root)
+
+    def _param_row(self, key: str) -> ParamRow:
+        title, lo, hi, step, fmt, tip, origin = C.PARAMS[key]
+        row = ParamRow(key, title, lo, hi, step, fmt, float(self.cfg[key]), tip, origin)
+        row.changed.connect(self._on_param)
+        row.reset.connect(self._reset_param)
+        self.rows[key] = row
+        return row
+
+    def _scroll(self, inner: QWidget) -> QScrollArea:
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QScrollArea.Shape.NoFrame)
+        sa.setWidget(inner)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        return sa
+
+    def _tab_devices(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 12, 4, 4)
+        lay.setSpacing(10)
+        g = QGridLayout()
+        g.setHorizontalSpacing(12)
+        g.setVerticalSpacing(10)
+        g.addWidget(label("Microphone", "Muted"), 0, 0)
+        self.in_combo = QComboBox()
+        self.in_combo.activated.connect(lambda _i: self._devices_changed())
+        g.addWidget(self.in_combo, 0, 1)
+        refresh = QPushButton("⟳")
+        refresh.setToolTip("Rescan audio devices")
+        refresh.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        refresh.clicked.connect(self._refresh_devices)
+        g.addWidget(refresh, 0, 2)
+        g.addWidget(label("Hear myself on", "Muted"), 1, 0)
+        self.mon_combo = QComboBox()
+        self.mon_combo.activated.connect(lambda _i: self._devices_changed())
+        g.addWidget(self.mon_combo, 1, 1, 1, 2)
+        g.setColumnStretch(1, 1)
+        lay.addLayout(g)
+        self.mon_toggle = ToggleRow("Hear myself (M)",
+                                    "Use headphones. A short delay is normal for this kind of effect.", False)
+        self.mon_toggle.toggle.toggled.connect(self._on_monitor)
+        lay.addWidget(self.mon_toggle)
+        lay.addWidget(self._param_row("mon_gain"))
+        self.lowlat = ToggleRow("Low latency mode", "About 85 ms instead of 120 ms, slightly grainier sound.",
+                                False)
+        self.lowlat.toggle.toggled.connect(lambda _v: self._devices_changed())
+        lay.addWidget(self.lowlat)
+        self.defmic = ToggleRow("Make it the system default mic while live",
+                                "Apps that use the default microphone pick up the changed voice automatically.",
+                                False)
+        self.defmic.toggle.toggled.connect(self._on_default_mic)
+        lay.addWidget(self.defmic)
+        lay.addStretch(1)
+        return self._scroll(w)
+
+    def _tab_tone(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 12, 4, 4)
+        lay.setSpacing(8)
+        for k in C.TONE_KEYS:
+            lay.addWidget(self._param_row(k))
+        row = QHBoxLayout()
+        row.addWidget(label("Double-click any slider to reset it to the preset value.", "Faint"))
+        row.addStretch(1)
+        b = QPushButton("Reset to preset")
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.clicked.connect(self.reset_to_preset)
+        row.addWidget(b)
+        lay.addLayout(row)
+        lay.addStretch(1)
+        return self._scroll(w)
+
+    def _tab_dynamics(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 12, 4, 4)
+        lay.setSpacing(8)
+        self.autogate = ToggleRow("Automatic noise gate", "Measures the room noise and sets the gate just above it.",
+                                  True)
+        self.autogate.toggle.toggled.connect(self._on_autogate)
+        lay.addWidget(self.autogate)
+        lay.addWidget(self._param_row("gate"))
+        self.autolevel = ToggleRow("Automatic level", "Keeps quiet and loud speakers at a consistent volume.", True)
+        self.autolevel.toggle.toggled.connect(lambda v: self._send_flag("auto_level", v))
+        lay.addWidget(self.autolevel)
+        for k in ("input_gain", "makeup", "wet", "max_st"):
+            lay.addWidget(self._param_row(k))
+        lay.addStretch(1)
+        return self._scroll(w)
+
+    def _tab_test(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 12, 4, 4)
+        lay.setSpacing(10)
+        lay.addWidget(label("Record a few sentences through the virtual mic and listen back – the most honest way "
+                            "to judge how you sound (no monitoring delay to confuse you).", "Muted", wrap=True))
+        row = QHBoxLayout()
+        self.rec_btn = QPushButton(f"⏺  Record {C.RECORD_SECONDS} s")
+        self.rec_btn.setObjectName("Primary")
+        self.rec_btn.clicked.connect(self.record_sample)
+        self.play_btn = QPushButton("▶  Play back")
+        self.play_btn.clicked.connect(self.play_sample)
+        folder = QPushButton("Open folder")
+        folder.clicked.connect(self.open_folder)
+        for b in (self.rec_btn, self.play_btn, folder):
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.rec_lbl = label(f"Recordings are saved in {C.RECORD_DIR}", "Faint", wrap=True)
+        lay.addWidget(self.rec_lbl)
+        lay.addStretch(1)
+        return self._scroll(w)
+
+    def _tab_app(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 12, 4, 4)
+        lay.setSpacing(10)
+        self.autostart = ToggleRow("Start live when the app opens", "", False)
+        self.autostart.toggle.toggled.connect(lambda _v: self._schedule_save())
+        lay.addWidget(self.autostart)
+        self.tray_toggle = ToggleRow("Show tray icon", "Quick start/stop and bypass from the system tray.", True)
+        self.tray_toggle.toggle.toggled.connect(self._on_tray_toggle)
+        lay.addWidget(self.tray_toggle)
+        self.close_tray = ToggleRow("Keep running in the tray when the window is closed", "", False)
+        self.close_tray.toggle.toggled.connect(lambda _v: self._schedule_save())
+        lay.addWidget(self.close_tray)
+        lay.addWidget(label(f"{C.APP_NAME} {C.VERSION} · RubberBand R3 engine · PipeWire virtual microphone · "
+                            "Shortcuts: Space start/stop · B bypass · 1/2/3 presets · M monitor", "Faint", wrap=True))
+        lay.addStretch(1)
+        return self._scroll(w)
+
+    def _shortcuts(self) -> None:
+        for seq, fn in (("Space", self.toggle), ("B", lambda: self.bypass_btn.toggle()),
+                        ("M", lambda: self.mon_toggle.toggle.toggle()),
+                        ("1", lambda: self.apply_preset("Light")), ("2", lambda: self.apply_preset("Medium")),
+                        ("3", lambda: self.apply_preset("Strong")), ("Ctrl+Q", self.quit_app)):
+            QShortcut(QKeySequence(seq), self, activated=fn)
+
+    def _tray(self) -> None:
+        self.tray = None
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(self.app_icon, self)
+        menu = QMenu()
+        self.tray_start = QAction("Start", self, triggered=self.toggle)
+        self.tray_bypass = QAction("Bypass", self, checkable=True, triggered=lambda v: self.bypass_btn.setChecked(v))
+        menu.addAction(QAction("Show window", self, triggered=self._show_window))
+        menu.addAction(self.tray_start)
+        menu.addAction(self.tray_bypass)
+        menu.addSeparator()
+        menu.addAction(QAction("Quit", self, triggered=self.quit_app))
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(lambda r: r == QSystemTrayIcon.ActivationReason.Trigger and self._show_window())
+        self.tray.setToolTip(C.APP_NAME)
+        if self.cfg["tray"]:
+            self.tray.show()
+
+    def _show_window(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    # ================================================================== values & config
+    def _load_values(self) -> None:
+        cfg = self.cfg
+        self.mode.set_value(int(cfg["pitch_mode"]), animate=False)
+        for t, key in ((self.adapt, "auto_formant"), (self.autogate, "auto_gate"), (self.autolevel, "auto_level"),
+                       (self.mon_toggle, "mon_enable"), (self.lowlat, "low_latency"),
+                       (self.defmic, "set_default_mic"), (self.autostart, "autostart"), (self.tray_toggle, "tray"),
+                       (self.close_tray, "close_to_tray")):
+            t.toggle.blockSignals(True)
+            t.toggle.setChecked(bool(cfg[key]))
+            t.toggle.sync()
+            t.toggle.blockSignals(False)
+        self._update_mode_ui()
+        self._update_presets()
+        self.rows["gate"].setEnabled(not cfg["auto_gate"])
+        self._update_profile({})
+
+    def _schedule_save(self) -> None:
+        self.save_timer.start()
+
+    def save_config(self) -> None:
+        c = self.cfg
+        for k, row in self.rows.items():
+            c[k] = round(row.value(), 4)
+        c.update(
+            pitch_mode=self.mode.value(), auto_formant=self.adapt.toggle.isChecked(),
+            auto_gate=self.autogate.toggle.isChecked(), auto_level=self.autolevel.toggle.isChecked(),
+            mon_enable=self.mon_toggle.toggle.isChecked(), low_latency=self.lowlat.toggle.isChecked(),
+            set_default_mic=self.defmic.toggle.isChecked(), autostart=self.autostart.toggle.isChecked(),
+            tray=self.tray_toggle.toggle.isChecked(), close_to_tray=self.close_tray.toggle.isChecked(),
+            input_device=self._sel(self.in_combo, self.sources) or c["input_device"],
+            monitor_device=self._sel(self.mon_combo, self.sinks) or c["monitor_device"],
+            geometry=bytes(self.saveGeometry().toBase64()).decode(),
+        )
+        if not self.demo:
+            C.save(c)
+
+    def engine_params(self) -> dict[str, float]:
+        p = {k: row.value() for k, row in self.rows.items()}
+        p["pitch_mode"] = float(self.mode.value())
+        p["auto_formant"] = float(self.adapt.toggle.isChecked())
+        p["auto_gate"] = float(self.autogate.toggle.isChecked())
+        p["auto_level"] = float(self.autolevel.toggle.isChecked())
+        p["mon_enable"] = float(self.mon_toggle.toggle.isChecked())
+        p["bypass"] = float(self.bypass_btn.isChecked())
+        return p
+
+    # ================================================================== presets & parameters
+    def apply_preset(self, name: str) -> None:
+        preset = C.PRESETS[name]
+        for k in C.PRESET_KEYS:
+            self.rows[k].set_value(preset[k])
+            self.engine.send(k, float(preset[k]))
+        self.cfg["preset"] = name
+        self._update_presets()
+        self._update_mode_ui()
+        self.graph.target = self.rows["target_hz"].value() if self.mode.value() == C.PITCH_AUTO else None
+        self.toast.show_message(f"{name} · {preset['desc']}", T.TEXT, 1600)
+        self._schedule_save()
+
+    def reset_to_preset(self) -> None:
+        self.apply_preset(self.cfg["preset"])
+
+    def _reset_param(self, key: str) -> None:
+        val = C.PRESETS[self.cfg["preset"]][key] if key in C.PRESET_KEYS else C.DEFAULTS[key]
+        self.rows[key].set_value(float(val))
+        self._on_param(key, float(val))
+
+    def _on_param(self, key: str, value: float) -> None:
+        self.engine.send(key, value)
+        if key in C.PRESET_KEYS:
+            self._update_presets()
+        if key == "target_hz" and self.mode.value() == C.PITCH_AUTO:
+            self.graph.target = value
+        self._update_mode_ui()
+        self._schedule_save()
+
+    def _update_presets(self) -> None:
+        active = self.cfg["preset"]
+        for name, card in self.preset_cards.items():
+            card.setChecked(name == active)
+            card.modified = name == active and any(
+                abs(self.rows[k].value() - C.PRESETS[name][k]) > 1e-6 for k in C.PRESET_KEYS)
+            card.update()
+
+    def _on_mode(self, mode: int) -> None:
+        self.engine.send("pitch_mode", float(mode))
+        self._update_mode_ui()
+        self._schedule_save()
+
+    def _update_mode_ui(self) -> None:
+        mode = self.mode.value()
+        self.rows["target_hz"].setVisible(mode == C.PITCH_AUTO)
+        self.rows["pitch_st"].setVisible(mode == C.PITCH_FIXED)
+        self.graph.target = self.rows["target_hz"].value() if mode == C.PITCH_AUTO else None
+        if mode == C.PITCH_AUTO:
+            hint = (f"Your average pitch is moved to ≈{self.rows['target_hz'].value():.0f} Hz "
+                    f"(at most +{self.rows['max_st'].value():.1f} semitones); your intonation stays yours.")
+        elif mode == C.PITCH_FIXED:
+            hint = f"Pitch is always raised by {self.rows['pitch_st'].value():+.1f} semitones."
+        else:
+            hint = "Pitch and key stay untouched – only the timbre changes. Ideal for singing along to music."
+        self.mode_hint.setText(hint)
+
+    def _on_adapt(self, on: bool) -> None:
+        self._send_flag("auto_formant", on)
+        self.toast.show_message("Adapting to your voice" if on else "Using fixed preset amounts", T.TEXT, 1600)
+
+    def _on_autogate(self, on: bool) -> None:
+        self.rows["gate"].setEnabled(not on)
+        self._send_flag("auto_gate", on)
+
+    def _send_flag(self, key: str, on: bool) -> None:
+        self.engine.send(key, 1.0 if on else 0.0)
+        self._schedule_save()
+
+    def _on_bypass(self, on: bool) -> None:
+        self.engine.send("bypass", 1.0 if on else 0.0)
+        if self.tray:
+            self.tray_bypass.setChecked(on)
+        self.toast.show_message("Bypass on – you hear your real voice" if on else "Bypass off", T.AMBER if on else T.TEXT,
+                                1400)
+
+    def _on_monitor(self, on: bool) -> None:
+        self.engine.send("mon_enable", 1.0 if on else 0.0)
+        self._schedule_save()
+
+    def relearn(self) -> None:
+        self.cfg["f0_est"] = 0.0
+        self.cfg["timbre_est"] = 0.0
+        self.manual_relearn_t = time.monotonic()
+        self.engine.send("relearn", 1.0)
+        self._update_profile({})
+        self.toast.show_message("Voice profile cleared – just keep talking", T.TEXT)
+        self._schedule_save()
+
+    # ================================================================== devices
+    def _refresh_devices(self) -> None:
+        if self.demo:
+            self.sources = [("demo_mic", "USB Studio Microphone")]
+            self.sinks = [("demo_out", "Studio Headphones")]
+        else:
+            self.sources = audio.list_devices("sources")
+            self.sinks = audio.list_devices("sinks")
+        self._fill(self.in_combo, self.sources, self.cfg["input_device"] or audio.default_device("sources"))
+        self._fill(self.mon_combo, self.sinks, self.cfg["monitor_device"] or audio.default_device("sinks"))
+        if not self.sources:
+            self.toast.show_message("No microphone found – plug one in and press ⟳", T.AMBER, 5000)
+
+    @staticmethod
+    def _fill(combo: QComboBox, items: list[tuple[str, str]], wanted: str) -> None:
+        combo.blockSignals(True)
+        combo.clear()
+        for name, desc in items:
+            combo.addItem(desc, name)
+        idx = next((i for i, (n, _d) in enumerate(items) if n == wanted), 0)
+        if items:
+            combo.setCurrentIndex(idx)
+        combo.blockSignals(False)
+
+    @staticmethod
+    def _sel(combo: QComboBox, items: list[tuple[str, str]]) -> str:
+        i = combo.currentIndex()
+        return items[i][0] if 0 <= i < len(items) else ""
+
+    def _devices_changed(self) -> None:
+        self.cfg["input_device"] = self._sel(self.in_combo, self.sources)
+        self.cfg["monitor_device"] = self._sel(self.mon_combo, self.sinks)
+        self._schedule_save()
+        if self.state in ("starting", "live"):
+            self.restart()
+
+    def _on_default_mic(self, on: bool) -> None:
+        if self.state == "live":
+            self._apply_default_mic(on)
+        self._schedule_save()
+
+    def _apply_default_mic(self, enable: bool) -> None:
+        if self.demo:
+            return
+        try:
+            current = audio.default_device("sources")
+            if enable and current != C.VIRTUAL_MIC:
+                self.prev_default_source = current
+                audio.set_default_source(C.VIRTUAL_MIC)
+            elif not enable and current == C.VIRTUAL_MIC and self.prev_default_source:
+                audio.set_default_source(self.prev_default_source)
+                self.prev_default_source = None
+        except Exception as exc:
+            self.toast.show_message(f"Could not change the default mic: {exc}", T.AMBER)
+
+    def _on_tray_toggle(self, on: bool) -> None:
+        if self.tray:
+            self.tray.setVisible(on)
+        self._schedule_save()
+
+    # ================================================================== engine lifecycle
+    def toggle(self) -> None:
+        if self.state in ("starting", "live"):
+            self.stop()
+        else:
+            self.start()
+
+    def start(self) -> None:
+        if self.demo or self.state in ("starting", "live"):
+            return
+        if not C.ENGINE_BIN.exists():
+            QMessageBox.critical(self, C.APP_NAME, f"The audio engine is missing:\n{C.ENGINE_BIN}\n\nRun ./build.sh")
+            return
+        mic = self._sel(self.in_combo, self.sources)
+        if not mic:
+            self._refresh_devices()
+            mic = self._sel(self.in_combo, self.sources)
+        if not mic:
+            self._set_state("error", "No microphone selected")
+            return
+        if not self.vmic.ensure():
+            self._set_state("error", "Could not create the virtual microphone – is PipeWire running?")
+            return
+        args = ["--in", mic, "--out", C.VIRTUAL_SINK, "--low-latency", "1" if self.lowlat.toggle.isChecked() else "0",
+                "--f0-init", f"{float(self.cfg['f0_est']):.2f}", "--timbre-init", f"{float(self.cfg['timbre_est']):.1f}"]
+        mon = self._sel(self.mon_combo, self.sinks)
+        if mon:
+            args += ["--mon", mon]
+        for k, v in self.engine_params().items():
+            args += ["--set", f"{k}={v:.6f}"]
+        self.errors.clear()
+        self._set_state("starting")
+        self.engine.start(args)
+
+    def stop(self) -> None:
+        self.engine.stop()
+        if self.defmic.toggle.isChecked():
+            self._apply_default_mic(False)
+        self._set_state("stopped")
+
+    def restart(self) -> None:
+        self.engine.stop()
+        self.state = "stopped"
+        self.start()
+
+    def _on_ready(self, proc, info: dict) -> None:
+        if proc is not self.engine.proc:
+            return
+        self.lat_lbl.setText(f"≈ {info.get('latency_ms', '?')} ms latency")
+        self._set_state("live")
+        if self.defmic.toggle.isChecked():
+            self._apply_default_mic(True)
+
+    def _on_error(self, proc, msg: str) -> None:
+        if proc is self.engine.proc:
+            self.errors.append(msg)
+
+    def _on_exit(self, proc, rc: int) -> None:
+        if proc is not self.engine.proc:
+            return
+        self.engine.proc = None
+        if self.defmic.toggle.isChecked():
+            self._apply_default_mic(False)
+        msg = self.errors[-1] if self.errors else f"The audio engine stopped unexpectedly (code {rc})."
+        self._set_state("error", msg)
+
+    def _set_state(self, state: str, detail: str = "") -> None:
+        self.state = state
+        self.power.set_state(state)
+        live = state == "live"
+        titles = {"stopped": ("Ready", "Press the button to start", T.TEXT),
+                  "starting": ("Starting…", "Opening microphone and virtual mic", T.AMBER),
+                  "live": ("Live", "Select the virtual mic in Discord, OBS, your browser…", "#86efac"),
+                  "error": ("Error", detail, "#fca5a5")}
+        t, d, col = titles[state]
+        self.status_title.setText(t)
+        self.status_title.setStyleSheet(f"color: {col};")
+        self.status_detail.setText(detail or d)
+        self.graph.live = live
+        if self.tray:
+            self.tray_start.setText("Stop" if state in ("starting", "live") else "Start")
+            self.tray.setToolTip(f"{C.APP_NAME} – {t}")
+        if not live:
+            self.in_meter.reset()
+            self.out_meter.reset()
+            self.in_db.setText("–")
+            self.out_db.setText("–")
+            self.gate_lbl.setText("")
+            self.level_hint.setText("")
+            self.power.set_level(0.0)
+            if state != "starting":
+                self.lat_lbl.setText("")
+        if state == "error":
+            self.toast.show_message(detail, T.RED, 6000)
+        self._update_profile({})
+
+    # ================================================================== telemetry
+    def _on_meter(self, proc, m: dict) -> None:
+        if proc is not self.engine.proc and not self.demo:
+            return
+        if self.state != "live":
+            return
+        g = m.get
+        in_db, out_db, peak = g("in", -90), g("out", -90), g("peak", -90)
+        gthr = g("gthr", -90)
+        self.in_meter.set(in_db, in_db + 3, gthr if self.autogate.toggle.isChecked() or gthr > -89 else None)
+        self.out_meter.set(out_db, peak)
+        self.in_db.setText(f"{in_db:.0f} dB" if in_db > -89 else "–")
+        self.out_db.setText(f"{out_db:.0f} dB" if out_db > -89 else "–")
+        self.power.set_level((out_db + 50) / 40)
+        f0, st = g("f0", 0.0), g("st", 0.0)
+        if self.bypass_btn.isChecked():
+            st = 0.0
+        self.graph.add(f0, f0 * 2 ** (st / 12) if f0 > 0 else 0.0)
+        voiced = g("gate", 0) > 0.5
+        self.gate_lbl.setText(
+            ("●  voice detected" if voiced else "○  silence – gate closed")
+            + f"   ·   noise {g('noise', -90):.0f} dB   ·   level {g('lvl', 0):+.1f} dB")
+        self.gate_lbl.setStyleSheet(f"color: {'#86efac' if voiced else T.MUTED};")
+
+        pready = g("pready", 0.0)
+        if self.last_pready > 0.5 and pready < 0.5 and time.monotonic() - self.manual_relearn_t > 3:
+            self.toast.show_message("New voice detected – adapting…", T.PINK_HI)
+        self.last_pready = pready
+
+        now = time.monotonic()
+        if now - self.last_info_t > 0.25:
+            self.last_info_t = now
+            if peak > -1.0:
+                self.level_hint.setText("Output is hitting the limiter – lower Mic gain.")
+            elif in_db < -52 and voiced:
+                self.level_hint.setText("Mic level is very low – raise Mic gain or move closer.")
+            else:
+                self.level_hint.setText("")
+            self._update_profile(m)
+            changed = False
+            if pready > 0.5 and abs(g("f0est", 0) - float(self.cfg["f0_est"])) > 1.0:
+                self.cfg["f0_est"] = round(g("f0est", 0), 1)
+                changed = True
+            if g("tprog", 0) >= 0.6 and abs(g("timbre", 0) - float(self.cfg["timbre_est"])) > 3.0:
+                self.cfg["timbre_est"] = round(g("timbre", 0), 0)
+                changed = True
+            if changed:
+                self._schedule_save()
+
+    def _update_profile(self, m: dict) -> None:
+        live = self.state == "live"
+        if m:
+            f0e, pprog, tim, tprog = m.get("f0est", 0), m.get("pprog", 0), m.get("timbre", 0), m.get("tprog", 0)
+        else:
+            f0e, pprog = float(self.cfg["f0_est"]), 1.0 if self.cfg["f0_est"] else 0.0
+            tim, tprog = float(self.cfg["timbre_est"]), 0.6 if self.cfg["timbre_est"] else 0.0
+        self.p_val.setText(f"{f0e:.0f} Hz" if f0e > 0 else "–")
+        self.t_val.setText(f"{tim:.0f} Hz" if tim > 0 else "–")
+        self.p_word.setText(pitch_word(f0e) if f0e > 0 else (f"learning… {pprog:.0%}" if live else "not learned yet"))
+        self.t_word.setText(timbre_word(tim) if tim > 0 else ("learning…" if live else "not learned yet"))
+        self.p_bar.set(pprog)
+        self.t_bar.set(tprog)
+        if m and live:
+            st, fr = m.get("st", 0), m.get("formant", 1)
+            self.a_val.setText(f"{st:+.1f} st")
+            self.applied_lbl.setText(f"pitch shift  ·  timbre {fr:.2f}×")
+        elif not live:
+            self.a_val.setText("–")
+            self.applied_lbl.setText("remembered between sessions")
+
+    # ================================================================== test recording
+    def record_sample(self) -> None:
+        if self.rec_proc:
+            return
+        if self.state != "live":
+            self.toast.show_message("Start the voice changer first", T.AMBER)
+            return
+        C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        path = C.RECORD_DIR / f"sample-{datetime.now():%Y%m%d-%H%M%S}.wav"
+        try:
+            self.rec_proc = subprocess.Popen(
+                ["pw-record", "--target", C.VIRTUAL_MIC, "--rate", "48000", "--channels", "1", str(path)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=audio.set_pdeathsig)
+        except FileNotFoundError:
+            self.toast.show_message("pw-record is not installed", T.RED)
+            return
+        self.last_recording = path
+        self.rec_left = C.RECORD_SECONDS
+        self.rec_btn.setObjectName("Danger")
+        self.rec_btn.setStyle(self.rec_btn.style())
+        self._rec_tick()
+        self.rec_timer.start()
+
+    def _rec_tick(self) -> None:
+        if not self.rec_proc:
+            self.rec_timer.stop()
+            return
+        if self.rec_left > 0:
+            self.rec_btn.setText(f"⏺  Recording… {self.rec_left}")
+            self.rec_lbl.setText("Talk now!")
+            self.rec_left -= 1
+            return
+        self.rec_timer.stop()
+        self.rec_proc.send_signal(signal.SIGINT)
+        try:
+            self.rec_proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.rec_proc.kill()
+        self.rec_proc = None
+        self.rec_btn.setText(f"⏺  Record {C.RECORD_SECONDS} s")
+        self.rec_btn.setObjectName("Primary")
+        self.rec_btn.setStyle(self.rec_btn.style())
+        self.rec_lbl.setText(f"Saved {self.last_recording.name} – playing back")
+        self.play_sample()
+
+    def play_sample(self) -> None:
+        if not self.last_recording or not self.last_recording.exists():
+            files = sorted(C.RECORD_DIR.glob("sample-*.wav")) if C.RECORD_DIR.exists() else []
+            if not files:
+                self.toast.show_message("Nothing recorded yet", T.AMBER)
+                return
+            self.last_recording = files[-1]
+        if self.play_proc and self.play_proc.poll() is None:
+            self.play_proc.terminate()
+        args = ["pw-play"]
+        mon = self._sel(self.mon_combo, self.sinks)
+        if mon:
+            args += ["--target", mon]
+        try:
+            self.play_proc = subprocess.Popen(args + [str(self.last_recording)], stdout=subprocess.DEVNULL,
+                                              stderr=subprocess.DEVNULL, preexec_fn=audio.set_pdeathsig)
+        except FileNotFoundError:
+            self.toast.show_message("pw-play is not installed", T.RED)
+
+    def open_folder(self) -> None:
+        C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen(["xdg-open", str(C.RECORD_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # ================================================================== demo (screenshots)
+    def _start_demo(self) -> None:
+        self.state = "stopped"
+        self._set_state("live")
+        self.lat_lbl.setText("≈ 118 ms latency")
+        self.demo_t0 = time.monotonic()
+        self.demo_timer = QTimer(self, interval=43)
+        self.demo_timer.timeout.connect(self._demo_tick)
+        self.demo_timer.start()
+        # pre-fill ten seconds of history
+        now = time.monotonic()
+        for i in range(240):
+            t = now - 10 + i * 10 / 240
+            f_in = self._demo_f0(t - now + 30)
+            self.graph.points.append((t, f_in, f_in * 2 ** (7.6 / 12) if f_in else 0.0))
+
+    @staticmethod
+    def _demo_f0(t: float) -> float:
+        phrase = (t % 2.6)
+        if phrase > 1.9 or (0.8 < phrase < 0.92):
+            return 0.0
+        return 112 * (1 + 0.10 * math.sin(t * 5.1) + 0.05 * math.sin(t * 13.7)) * (1.06 - 0.05 * phrase)
+
+    def _demo_tick(self) -> None:
+        t = time.monotonic() - self.demo_t0 + 30
+        f0 = self._demo_f0(t)
+        voiced = f0 > 0
+        self._on_meter(None, {
+            "in": -24 + random.uniform(-3, 3) if voiced else -63, "out": -19 + random.uniform(-3, 2) if voiced else -95,
+            "peak": -7 + random.uniform(-2, 1) if voiced else -90, "gate": 1.0 if voiced else 0.0, "f0": f0,
+            "f0est": 112.4, "st": 7.6, "pready": 1, "pprog": 1, "formant": 1.14, "timbre": 1238, "tprog": 1,
+            "gthr": -51, "noise": -63, "lvl": 4.5})
+
+    # ================================================================== shutdown
+    def closeEvent(self, e: QCloseEvent) -> None:
+        if not self.quitting and self.tray and self.tray.isVisible() and self.close_tray.toggle.isChecked():
+            e.ignore()
+            self.hide()
+            self.tray.showMessage(C.APP_NAME, "Still running in the tray.", self.app_icon, 2500)
+            return
+        self.shutdown()
+        e.accept()
+        QApplication.quit()
+
+    def quit_app(self) -> None:
+        self.quitting = True
+        self.close()
+
+    def shutdown(self) -> None:
+        if getattr(self, "_shut", False):
+            return
+        self._shut = True
+        self.save_timer.stop()
+        self.save_config()
+        for p in (self.rec_proc, self.play_proc):
+            if p and p.poll() is None:
+                p.terminate()
+        self.engine.stop()
+        if self.defmic.toggle.isChecked():
+            self._apply_default_mic(False)
+        self.vmic.close()
+        if self.tray:
+            self.tray.hide()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        if self.toast.isVisible():
+            self.toast.move((self.centralWidget().width() - self.toast.width()) // 2,
+                            self.centralWidget().height() - self.toast.height() - 26)

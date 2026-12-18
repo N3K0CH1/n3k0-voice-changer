@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0c0e16"/>
+      <stop offset="1" stop-color="#1a1030"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="0.12" cy="0.1" r="0.6">
+      <stop offset="0" stop-color="#8b5cf6" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="0.92" cy="1" r="0.6">
+      <stop offset="0" stop-color="#ec4899" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ec4899" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="acc" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8b5cf6"/>
+      <stop offset="1" stop-color="#ec4899"/>
+    </linearGradient>
+    <linearGradient id="line" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ec4899" stop-opacity="0"/>
+      <stop offset="0.3" stop-color="#f472b6"/>
+      <stop offset="1" stop-color="#f472b6"/>
+    </linearGradient>
+    <linearGradient id="line2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#38bdf8" stop-opacity="0"/>
+      <stop offset="0.3" stop-color="#38bdf8" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#38bdf8" stop-opacity="0.8"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="320" rx="28" fill="url(#bg)"/>
+  <rect width="1280" height="320" rx="28" fill="url(#glow1)"/>
+  <rect width="1280" height="320" rx="28" fill="url(#glow2)"/>
+  <path d="M700 230 C 760 200, 800 250, 860 222 S 960 190, 1010 226 S 1110 250, 1240 214" fill="none" stroke="url(#line2)" stroke-width="5" stroke-linecap="round"/>
+  <path d="M700 150 C 760 118, 800 168, 860 140 S 960 108, 1010 144 S 1110 168, 1240 130" fill="none" stroke="url(#line)" stroke-width="6" stroke-linecap="round"/>
+  <g transform="translate(80 92)">
+    <rect width="136" height="136" rx="38" fill="url(#acc)"/>
+    <g stroke="#fff" stroke-width="10" stroke-linecap="round">
+      <line x1="30" y1="55" x2="30" y2="81"/>
+      <line x1="46" y1="42" x2="46" y2="94"/>
+      <line x1="62" y1="29" x2="62" y2="107"/>
+      <line x1="78" y1="47" x2="78" y2="89"/>
+      <line x1="94" y1="36" x2="94" y2="100"/>
+      <line x1="110" y1="53" x2="110" y2="83"/>
+    </g>
+  </g>
+  <text x="250" y="160" font-family="Inter, 'Noto Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="58" font-weight="800" fill="#eef0f7">N3K0 Voice Changer</text>
+  <text x="252" y="208" font-family="Inter, 'Noto Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="24" fill="#a3a9bd">Real-time voice feminization for Linux · adapts to every voice</text>
+</svg>

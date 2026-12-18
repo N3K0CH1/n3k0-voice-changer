@@ -1,0 +1,66 @@
+"""Speaker-adaptation checks: timbre / pitch estimates for synthetic male vs female voices and a real stem."""
+import os
+import subprocess
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(__file__))
+from offline_test import ENGINE, SR, MALE_VOWELS, glottal, resonate, rng, run  # noqa: E402
+
+MEDIUM = dict(formant=1.13, pitch_mode=2, target_hz=180, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
+              eq_sib=-0.5, eq_air=1.5, comp=0.5, auto_formant=1, auto_gate=1, auto_level=1)
+
+
+def speech(f0, fscale, dur=12.0, seed=3):
+    r = np.random.default_rng(seed)
+    n = int(SR * dur)
+    out = np.zeros(n)
+    t = int(0.3 * SR)
+    k = 0
+    while t < n - int(0.6 * SR):
+        seg = int(r.uniform(0.25, 0.45) * SR)
+        tt = np.arange(seg) / SR
+        contour = f0 * (1 + 0.12 * np.sin(2 * np.pi * r.uniform(1.5, 3) * tt + r.uniform(0, 6)))
+        forms = [(fc * fscale, bw * fscale) for fc, bw in MALE_VOWELS[k % 4]]
+        v = resonate(glottal(contour), forms)
+        env = np.minimum(1, np.minimum(tt / 0.02, (tt[-1] - tt) / 0.04))
+        out[t:t + seg] += v / (np.max(np.abs(v)) + 1e-9) * 0.3 * env
+        t += seg + int(r.uniform(0.15, 0.4) * SR)
+        k += 1
+    out += 10 ** (-62 / 20) * r.standard_normal(n)
+    return out.astype(np.float32)
+
+
+def expected_gm(fscale):
+    g = [np.mean(np.log2([f for f, _ in v])) for v in MALE_VOWELS]
+    return 2 ** np.mean(g) * fscale
+
+
+ok = True
+for label, f0, fs in [("male 105 Hz", 105, 1.0), ("deep male 90 Hz", 90, 0.92), ("female 205 Hz", 205, 1.17)]:
+    y, info, _, _ = run(speech(f0, fs), MEDIUM)
+    print(f"[{label}] timbre est={info['timbre']} Hz (true vowel-set GM {expected_gm(fs):.0f})  "
+          f"f0_est={info['f0_est']}  shift={info['shift_st']} st  formant={info['formant']}  "
+          f"noise={info['noise']} dB gate_thr={info['gthr']} dB level={info['lvl']} dB")
+
+# ratio check: female/male timbre estimate should be ~1.17
+ym, im, _, _ = run(speech(105, 1.0), MEDIUM)
+yf, iff, _, _ = run(speech(205, 1.17), MEDIUM)
+ratio = float(iff["timbre"]) / float(im["timbre"])
+print(f"female/male timbre ratio measured {ratio:.3f} (true 1.170)")
+ok &= abs(ratio - 1.17) < 0.06
+ok &= float(iff["formant"]) < float(im["formant"])  # female speaker gets less timbre shift
+ok &= float(iff["shift_st"]) < 0.5                  # and essentially no pitch shift
+
+stem = ""
+if os.path.exists(stem):
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", stem, "-ac", "1", "-ar", "48000", "-f", "f32le", "-"],
+                         capture_output=True, check=True).stdout
+    x = np.frombuffer(raw, np.float32)[:SR * 40]
+    y, info, _, _ = run(x, MEDIUM)
+    print(f"[real vocal stem (singing)] timbre est={info['timbre']} Hz f0_est={info['f0_est']} Hz "
+          f"shift={info['shift_st']} st formant={info['formant']}")
+
+print("ADAPT OK" if ok else "ADAPT CHECKS FAILED")
+sys.exit(0 if ok else 1)

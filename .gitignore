@@ -1,0 +1,11 @@
+# build output
+voicechanger_engine
+voicechanger_engine.tmp
+# python
+.venv/
+__pycache__/
+*.pyc
+# local settings / recordings
+config.json
+*.wav
+*.f32

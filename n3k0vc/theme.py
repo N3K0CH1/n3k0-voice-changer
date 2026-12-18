@@ -1,0 +1,134 @@
+"""Colours, fonts and the global Qt style sheet."""
+from __future__ import annotations
+
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QLinearGradient
+
+BG_TOP = "#0c0e16"
+BG_BOTTOM = "#150f24"
+CARD = "rgba(255,255,255,0.045)"
+CARD_BORDER = "rgba(255,255,255,0.08)"
+SURFACE = "#1d2030"
+SURFACE_HI = "#262a3d"
+TEXT = "#eef0f7"
+MUTED = "#8c93a8"
+FAINT = "#5a6078"
+VIOLET = "#8b5cf6"
+VIOLET_HI = "#a78bfa"
+PINK = "#ec4899"
+PINK_HI = "#f472b6"
+CYAN = "#38bdf8"
+GREEN = "#22c55e"
+AMBER = "#f59e0b"
+RED = "#ef4444"
+
+
+def qc(hex_or_rgba: str, alpha: float | None = None) -> QColor:
+    c = QColor(hex_or_rgba)
+    if alpha is not None:
+        c.setAlphaF(alpha)
+    return c
+
+
+def accent_gradient(x1: float, y1: float, x2: float, y2: float) -> QLinearGradient:
+    g = QLinearGradient(x1, y1, x2, y2)
+    g.setColorAt(0.0, QColor(VIOLET))
+    g.setColorAt(1.0, QColor(PINK))
+    return g
+
+
+def pick_font_family() -> str:
+    families = set(QFontDatabase.families())
+    for fam in ("Inter", "Inter Variable", "Noto Sans", "Cantarell", "DejaVu Sans"):
+        if fam in families:
+            return fam
+    return QFont().defaultFamily()
+
+
+def font(size: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
+    f = QFont(FONT_FAMILY)
+    f.setPointSizeF(size)
+    f.setWeight(weight)
+    return f
+
+
+FONT_FAMILY = "Noto Sans"
+
+
+def stylesheet(chevron: str = "") -> str:
+    return f"""
+* {{ font-family: "{FONT_FAMILY}"; color: {TEXT}; }}
+QMainWindow, #Root {{ background: transparent; }}
+QToolTip {{
+    background: #23263a; color: {TEXT}; border: 1px solid {CARD_BORDER};
+    padding: 6px 9px; border-radius: 8px; font-size: 9.5pt;
+}}
+#Card {{
+    background: {CARD}; border: 1px solid {CARD_BORDER}; border-radius: 18px;
+}}
+#CardTitle {{ font-size: 11.5pt; font-weight: 700; }}
+#CardSubtitle, #Muted {{ color: {MUTED}; font-size: 9.5pt; }}
+#Faint {{ color: {FAINT}; font-size: 9pt; }}
+#Value {{ color: {VIOLET_HI}; font-weight: 700; font-size: 10pt; }}
+#BigValue {{ font-size: 17pt; font-weight: 700; }}
+#AppTitle {{ font-size: 17pt; font-weight: 800; }}
+#AppSubtitle {{ color: {MUTED}; font-size: 9.5pt; }}
+#StatusTitle {{ font-size: 15pt; font-weight: 800; }}
+#MicName {{ color: {PINK_HI}; font-weight: 700; font-size: 10.5pt; }}
+#Toast {{
+    background: rgba(30,32,48,0.96); border: 1px solid {CARD_BORDER}; border-radius: 14px;
+    padding: 10px 16px; font-size: 10pt;
+}}
+
+QPushButton {{
+    background: {SURFACE}; border: 1px solid {CARD_BORDER}; border-radius: 11px;
+    padding: 7px 14px; font-size: 10pt;
+}}
+QPushButton:hover {{ background: {SURFACE_HI}; }}
+QPushButton:pressed {{ background: #30354c; }}
+QPushButton:disabled {{ color: {FAINT}; }}
+QPushButton#Primary {{
+    border: none; font-weight: 700;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {VIOLET}, stop:1 {PINK});
+}}
+QPushButton#Primary:hover {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {VIOLET_HI}, stop:1 {PINK_HI});
+}}
+QPushButton#Danger {{ background: rgba(239,68,68,0.18); border: 1px solid rgba(239,68,68,0.45); }}
+QPushButton#Chip {{ border-radius: 13px; padding: 5px 12px; font-size: 9.5pt; }}
+QPushButton#Chip:checked {{
+    background: rgba(245,158,11,0.22); border: 1px solid rgba(245,158,11,0.7); color: #fde68a;
+}}
+QPushButton#Link {{ background: transparent; border: none; color: {VIOLET_HI}; padding: 2px 4px; }}
+QPushButton#Link:hover {{ color: {PINK_HI}; }}
+
+QComboBox {{
+    background: {SURFACE}; border: 1px solid {CARD_BORDER}; border-radius: 10px;
+    padding: 6px 12px; min-height: 22px; font-size: 10pt;
+}}
+QComboBox:hover {{ background: {SURFACE_HI}; }}
+QComboBox::drop-down {{ border: none; width: 26px; }}
+QComboBox::down-arrow {{ image: url("{chevron}"); width: 14px; height: 14px; margin-right: 10px; }}
+QComboBox QAbstractItemView {{
+    background: #1f2233; border: 1px solid {CARD_BORDER}; border-radius: 8px; padding: 4px;
+    selection-background-color: {VIOLET}; outline: none;
+}}
+
+QTabWidget::pane {{ border: none; top: -1px; }}
+QTabBar {{ qproperty-drawBase: 0; }}
+QTabBar::tab {{
+    background: transparent; color: {MUTED}; padding: 8px 16px; margin-right: 4px;
+    border-radius: 10px; font-size: 10pt; font-weight: 600;
+}}
+QTabBar::tab:selected {{ background: {SURFACE_HI}; color: {TEXT}; }}
+QTabBar::tab:hover:!selected {{ color: {TEXT}; }}
+
+QScrollArea {{ background: transparent; border: none; }}
+QScrollArea > QWidget > QWidget {{ background: transparent; }}
+QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: rgba(255,255,255,0.14); border-radius: 4px; min-height: 30px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QMenu {{ background: #1f2233; border: 1px solid {CARD_BORDER}; padding: 6px; border-radius: 10px; }}
+QMenu::item {{ padding: 6px 18px; border-radius: 6px; }}
+QMenu::item:selected {{ background: {VIOLET}; }}
+"""
