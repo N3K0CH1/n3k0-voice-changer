@@ -113,7 +113,7 @@ def _win_raw_devices() -> dict[str, list[tuple[str, str]]]:
         return {"sources": [], "sinks": []}
     try:
         out = subprocess.check_output(
-            [str(ENGINE_BIN), "--list-devices"], text=True, timeout=6,
+            [str(ENGINE_BIN), "--list-devices"], text=True, encoding="utf-8", errors="replace", timeout=6,
             stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
         data = json.loads(out)
         return {
@@ -357,7 +357,7 @@ class Engine(QObject):
     def start(self, args: list[str]) -> None:
         self.proc = subprocess.Popen(
             [str(ENGINE_BIN), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, bufsize=1, **_popen_kwargs())
+            text=True, encoding="utf-8", errors="replace", bufsize=1, **_popen_kwargs())
         _attach_win_job(self.proc)
         proc = self.proc
         t_err = threading.Thread(target=self._read_err, args=(proc,), daemon=True)

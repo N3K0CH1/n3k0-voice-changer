@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -148,7 +148,7 @@ def load() -> dict:
     old_ver = 3
     if CONFIG_PATH.exists():
         try:
-            data = json.loads(CONFIG_PATH.read_text())
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 try:
                     old_ver = int(data.get("config_version", 1))
@@ -198,7 +198,7 @@ def save(cfg: dict) -> None:
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         tmp = CONFIG_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(cfg, indent=2))
+        tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
         tmp.replace(CONFIG_PATH)
     except Exception as exc:
         print(f"config save failed: {exc}", file=sys.stderr)

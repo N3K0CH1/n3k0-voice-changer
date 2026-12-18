@@ -46,7 +46,7 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)
     theme.FONT_FAMILY = theme.pick_font_family()
     app.setFont(theme.font(10))
-    app.setStyleSheet(theme.stylesheet(str(C.ASSETS / "chevron.svg")))
+    app.setStyleSheet(theme.stylesheet((C.ASSETS / "chevron.svg").as_posix()))
 
     lock = None
     if not args.demo:

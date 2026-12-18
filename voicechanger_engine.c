@@ -314,7 +314,7 @@ static void apply_param(const char *key, double v) {
     else if (!strcmp(key, "light")) p->light = clampd(v, 0.0, 1.0);
     else if (!strcmp(key, "breath")) p->breath = clampd(v, 0.0, 1.0);
     else if (!strcmp(key, "fric")) p->fric = clampd(v, 0.9, 1.25);
-    else if (!strcmp(key, "relearn")) g_relearn = 1;
+    else if (!strcmp(key, "relearn")) { if (v >= 0.5) g_relearn = 1; }
     g_dirty = 1;
     pthread_mutex_unlock(&g_lock);
 }
@@ -494,7 +494,9 @@ static void wav_stop(void) {
 static void wav_start(const char *path) {
     wav_stop();
     pthread_mutex_lock(&g_wav.lock);
-    FILE *fp = fopen(path, "wb");
+    wchar_t wpath[4096];
+    int wn = MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, (int)(sizeof(wpath) / sizeof(wpath[0])));
+    FILE *fp = wn > 0 ? _wfopen(wpath, L"wb") : fopen(path, "wb");
     if (fp) {
         unsigned char zeros[44];
         memset(zeros, 0, sizeof(zeros));
@@ -514,7 +516,8 @@ static void wav_write(const float *mono, int n) {
     if (g_wav.fp) {
         for (int i = 0; i < n; i++) {
             float v = mono[i];
-            if (v > 1.0f) v = 1.0f;
+            if (!isfinite(v)) v = 0.0f;
+            else if (v > 1.0f) v = 1.0f;
             else if (v < -1.0f) v = -1.0f;
             pcm[i] = (int16_t)(v * 32767.0f);
         }
@@ -717,7 +720,7 @@ static void handle_line(char *line) {
     while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
     char cmd[32], key[64];
     double v;
-    if (!strncmp(line, "quit", 4)) {
+    if (!strcmp(line, "quit")) {
         g_running = 0;
         wake_all();
         return;
@@ -2504,10 +2507,16 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
     FILE *fi = fopen(inp, "rb"), *fo = fopen(outp, "wb");
     if (!fi || !fo) {
         fprintf(stderr, "ERROR cannot open offline files\n");
+        if (fi) fclose(fi);
+        if (fo) fclose(fo);
         return 1;
     }
     static Engine e;
-    if (engine_init(&e, low_latency, f0_init, timbre_init) != 0) return 1;
+    if (engine_init(&e, low_latency, f0_init, timbre_init) != 0) {
+        fclose(fi);
+        fclose(fo);
+        return 1;
+    }
     fprintf(stderr, "READY latency_ms=%.1f latency_samples=%u mode=%s\n", 1000.0 * e.latency / SAMPLE_RATE,
             e.latency, low_latency ? "short" : "standard");
     float in[BLOCK_SIZE], out[BLOCK_SIZE];
@@ -2681,7 +2690,7 @@ int main(int argc, char **argv) {
         aec = aec_new(SAMPLE_RATE);
         if (aec) {
             ma_device_config c_loop = ma_device_config_init(ma_device_type_loopback);
-            c_loop.capture.pDeviceID = mon_id; /* NULL = default Windows playback device */
+            c_loop.capture.pDeviceID = NULL; /* always capture default Windows playback device */
             c_loop.capture.format = ma_format_f32;
             c_loop.capture.channels = 1;
             c_loop.sampleRate = SAMPLE_RATE;
@@ -2769,8 +2778,8 @@ int main(int argc, char **argv) {
 
     g_running = 0;
     wake_all();
-    wav_stop();
     pthread_join(th_in, NULL);
+    wav_stop();
     if (has_loop) ma_device_uninit(&dev_loop);
 #ifdef N3K0_HAVE_AEC
     if (aec) aec_free(aec);

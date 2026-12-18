@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4.1 (2026-12-18)
+
+Bug-fix release from a full-codebase audit covering both Windows and Linux.
+
+### Windows fixes
+- **Fixed WebRTC AEC3 loopback source (`voicechanger_engine.c`):** capture from the actual Windows default playback device (`pDeviceID = NULL`) instead of the monitor dropdown selection (which defaulted to the first listed output device on Windows).
+- **Fixed UTF-8 handling on Windows (`config.py`, `audio.py`, `voicechanger_engine.c`):** explicitly use UTF-8 for `config.json`, `--list-devices` JSON, and engine stdio pipes, and open recording WAV paths with `_wfopen()` via UTF-16 conversion so non-ASCII usernames/device names work properly.
+- **Fixed `QComboBox` dropdown arrow on Windows (`app.py`):** pass `(C.ASSETS / "chevron.svg").as_posix()` into Qt QSS so backslashes are not parsed as CSS escapes.
+- **Fixed shutdown race & `NaN` safety in WAV writer (`voicechanger_engine.c`):** join `stdin_thread` before calling `wav_stop()`, and guard `wav_write()` against non-finite samples before converting to 16-bit PCM.
+
+### Cross-platform & Linux fixes
+- **Fixed recording state cleanup (`main_window.py`):** stopping, restarting, or losing the engine mid-recording now cancels the timer, terminates any active `pw-record` process, and resets the Record button/label.
+- **Fixed bogus "New voice detected" toast (`main_window.py`):** reset `last_pready` when stopping or clicking **Relearn**.
+- **Hardened `apply_param()`, `handle_line()`, and `run_offline()` (`voicechanger_engine.c`):** exact `"quit"` command match, `relearn` only triggers when `v >= 0.5`, and close open offline file handles on error paths.
+- **Widget edge-case guards (`widgets.py`):** prevent division by zero in `Segmented._seg_at()` at zero width, and wrap/clamp `Toast.show_message()` inside narrow windows.
+
 ## 1.4.0 (2026-12-18)
 
 Adds native Windows 10/11 (x64) support alongside Linux, built automatically via GitHub Actions.

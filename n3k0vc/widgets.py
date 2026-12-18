@@ -276,7 +276,8 @@ class Segmented(QWidget):
             self.changed.emit(self.options[i][0])
 
     def _seg_at(self, x: float) -> int:
-        return max(0, min(len(self.options) - 1, int(x / (self.width() / len(self.options)))))
+        seg_w = max(1e-6, self.width() / len(self.options))
+        return max(0, min(len(self.options) - 1, int(x / seg_w)))
 
     def mousePressEvent(self, e: QMouseEvent) -> None:
         self._select(self._seg_at(e.position().x()), True, True)
@@ -762,9 +763,11 @@ class Toast(QLabel):
     def show_message(self, text: str, color: str = T.TEXT, ms: int = 3200) -> None:
         self.setText(text)
         self.setStyleSheet(f"color: {color};")
-        self.adjustSize()
         par = self.parentWidget()
-        self.move((par.width() - self.width()) // 2, par.height() - self.height() - 26)
+        self.setMaximumWidth(max(200, par.width() - 48))
+        self.setWordWrap(True)
+        self.adjustSize()
+        self.move(max(12, (par.width() - self.width()) // 2), max(12, par.height() - self.height() - 26))
         self.show()
         self.raise_()
         self.anim.stop()

@@ -650,6 +650,7 @@ class MainWindow(QMainWindow):
     def relearn(self) -> None:
         self.cfg["f0_est"] = 0.0
         self.cfg["timbre_est"] = 0.0
+        self.last_pready = 0.0
         self.manual_relearn_t = time.monotonic()
         self.engine.send("relearn", 1.0)
         self._update_profile({})
@@ -782,6 +783,7 @@ class MainWindow(QMainWindow):
         self.engine.start(args)
 
     def stop(self) -> None:
+        self._cancel_recording()
         self.engine.stop()
         self.echo.close()
         if self.defmic.toggle.isChecked():
@@ -789,6 +791,7 @@ class MainWindow(QMainWindow):
         self._set_state("stopped")
 
     def restart(self) -> None:
+        self._cancel_recording()
         self.engine.stop()
         self.state = "stopped"
         self.start()
@@ -817,6 +820,7 @@ class MainWindow(QMainWindow):
     def _on_exit(self, proc, rc: int) -> None:
         if proc is not self.engine.proc:
             return
+        self._cancel_recording()
         self.engine.proc = None
         self.echo.close()
         if self.defmic.toggle.isChecked():
@@ -841,6 +845,7 @@ class MainWindow(QMainWindow):
             self.tray_start.setText("Stop" if state in ("starting", "live") else "Start")
             self.tray.setToolTip(f"{C.APP_NAME} – {t}")
         if not live:
+            self.last_pready = 0.0
             self.in_meter.reset()
             self.out_meter.reset()
             self.in_db.setText("–")
@@ -931,6 +936,28 @@ class MainWindow(QMainWindow):
             self.applied_lbl.setText("remembered between sessions")
 
     # ================================================================== test recording
+    def _cancel_recording(self) -> None:
+        if not self.rec_proc and not self.rec_win_active and not self.rec_timer.isActive():
+            return
+        self.rec_timer.stop()
+        if self.rec_win_active:
+            self.engine.send_line("record_stop")
+            self.rec_win_active = False
+        if self.rec_proc:
+            if self.rec_proc.poll() is None:
+                self.rec_proc.terminate()
+                try:
+                    self.rec_proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    self.rec_proc.kill()
+            self.rec_proc = None
+        if hasattr(self, "rec_btn"):
+            self.rec_btn.setText(f"⏺  Record {C.RECORD_SECONDS} s")
+            self.rec_btn.setObjectName("Primary")
+            self.rec_btn.setStyle(self.rec_btn.style())
+        if hasattr(self, "rec_lbl"):
+            self.rec_lbl.setText(f"Recordings are saved in {C.RECORD_DIR}")
+
     def record_sample(self) -> None:
         if self.rec_proc or self.rec_win_active:
             return
@@ -1082,12 +1109,9 @@ class MainWindow(QMainWindow):
         self._shut = True
         self.save_timer.stop()
         self.save_config()
-        for p in (self.rec_proc, self.play_proc):
-            if p and p.poll() is None:
-                p.terminate()
-        if self.rec_win_active:
-            self.engine.send_line("record_stop")
-            self.rec_win_active = False
+        self._cancel_recording()
+        if self.play_proc and self.play_proc.poll() is None:
+            self.play_proc.terminate()
         if C.IS_WIN:
             try:
                 import winsound
