@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 
 PKG_DIR = Path(__file__).resolve().parent
 ROOT_DIR = PKG_DIR.parent
@@ -23,6 +23,9 @@ VIRTUAL_SINK = "N3K0_VoiceChanger_Sink"
 VIRTUAL_SINK_DESC = "N3K0 Voice Changer (internal - do not select)"
 VIRTUAL_MIC = "N3K0_VoiceChanger_Mic"
 VIRTUAL_MIC_DESC = "N3K0 Voice Changer Mic"
+ECHO_MIC = "N3K0_VoiceChanger_AEC"
+ECHO_MIC_DESC = "N3K0 Echo-Cancelled Mic (internal - do not select)"
+ECHO_CONF_PATH = CONFIG_DIR / "echo-cancel.conf"
 
 PITCH_OFF, PITCH_FIXED, PITCH_AUTO = 0, 1, 2
 
@@ -110,6 +113,7 @@ DEFAULTS: dict = {
     "mon_enable": False,
     "mon_gain": -8.0,
     "low_latency": False,
+    "echo_cancel": False,
     "set_default_mic": False,
     "prev_default_source": "",
     "autostart": False,

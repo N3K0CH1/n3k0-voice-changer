@@ -54,6 +54,7 @@ class MainWindow(QMainWindow):
         self.cfg = C.load()
         self.engine = audio.Engine()
         self.vmic = audio.VirtualMic()
+        self.echo = audio.EchoCancel()
         self.state = "stopped"
         self.quitting = False
         self.prev_default_source: str | None = self.cfg.get("prev_default_source") or None
@@ -325,11 +326,11 @@ class MainWindow(QMainWindow):
     def _tab_devices(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(4, 12, 4, 4)
-        lay.setSpacing(10)
+        lay.setContentsMargins(4, 8, 4, 4)
+        lay.setSpacing(6)
         g = QGridLayout()
         g.setHorizontalSpacing(12)
-        g.setVerticalSpacing(10)
+        g.setVerticalSpacing(8)
         g.addWidget(label("Microphone", "Muted"), 0, 0)
         self.in_combo = QComboBox()
         self.in_combo.activated.connect(lambda _i: self._devices_changed())
@@ -354,6 +355,11 @@ class MainWindow(QMainWindow):
                                 "robust pitch tracking.", False)
         self.lowlat.toggle.toggled.connect(lambda _v: self._devices_changed())
         lay.addWidget(self.lowlat)
+        self.echo_toggle = ToggleRow("Echo cancellation (ignore PC audio)",
+                                     "Removes games, videos and calls from your mic via PipeWire WebRTC (≈+10 ms).",
+                                     False)
+        self.echo_toggle.toggle.toggled.connect(lambda _v: self._devices_changed())
+        lay.addWidget(self.echo_toggle)
         self.defmic = ToggleRow("Make it the system default mic while live",
                                 "Apps that use the default microphone pick up the changed voice automatically.",
                                 False)
@@ -509,6 +515,7 @@ class MainWindow(QMainWindow):
         self.mode.set_value(int(cfg["pitch_mode"]), animate=False)
         for t, key in ((self.adapt, "auto_formant"), (self.autogate, "auto_gate"), (self.autolevel, "auto_level"),
                        (self.mon_toggle, "mon_enable"), (self.lowlat, "low_latency"),
+                       (self.echo_toggle, "echo_cancel"),
                        (self.defmic, "set_default_mic"), (self.autostart, "autostart"), (self.tray_toggle, "tray"),
                        (self.close_tray, "close_to_tray")):
             t.toggle.blockSignals(True)
@@ -531,6 +538,7 @@ class MainWindow(QMainWindow):
             pitch_mode=self.mode.value(), auto_formant=self.adapt.toggle.isChecked(),
             auto_gate=self.autogate.toggle.isChecked(), auto_level=self.autolevel.toggle.isChecked(),
             mon_enable=self.mon_toggle.toggle.isChecked(), low_latency=self.lowlat.toggle.isChecked(),
+            echo_cancel=self.echo_toggle.toggle.isChecked(),
             set_default_mic=self.defmic.toggle.isChecked(), autostart=self.autostart.toggle.isChecked(),
             tray=self.tray_toggle.toggle.isChecked(), close_to_tray=self.close_tray.toggle.isChecked(),
             input_device=self._sel(self.in_combo, self.sources) or c["input_device"],
@@ -690,7 +698,13 @@ class MainWindow(QMainWindow):
                 self.prev_default_source = current
                 self.cfg["prev_default_source"] = current
                 C.save(self.cfg)
-                audio.set_default_source(C.VIRTUAL_MIC)
+                try:
+                    audio.set_default_source(C.VIRTUAL_MIC)
+                except Exception:
+                    self.prev_default_source = None
+                    self.cfg["prev_default_source"] = ""
+                    C.save(self.cfg)
+                    raise
             elif not enable and current == C.VIRTUAL_MIC and self.prev_default_source:
                 audio.set_default_source(self.prev_default_source)
                 self.prev_default_source = None
@@ -727,7 +741,15 @@ class MainWindow(QMainWindow):
         if not self.vmic.ensure():
             self._set_state("error", "Could not create the virtual microphone – is PipeWire running?")
             return
-        args = ["--in", mic, "--out", C.VIRTUAL_SINK, "--low-latency", "1" if self.lowlat.toggle.isChecked() else "0",
+        in_dev = mic
+        if self.echo_toggle.toggle.isChecked():
+            if self.echo.ensure(mic):
+                in_dev = C.ECHO_MIC
+            else:
+                self.toast.show_message("Echo cancellation unavailable – using raw microphone", T.AMBER, 5000)
+        else:
+            self.echo.close()
+        args = ["--in", in_dev, "--out", C.VIRTUAL_SINK, "--low-latency", "1" if self.lowlat.toggle.isChecked() else "0",
                 "--f0-init", f"{float(self.cfg['f0_est']):.2f}", "--timbre-init", f"{float(self.cfg['timbre_est']):.1f}"]
         mon = self._sel(self.mon_combo, self.sinks)
         if mon:
@@ -740,6 +762,7 @@ class MainWindow(QMainWindow):
 
     def stop(self) -> None:
         self.engine.stop()
+        self.echo.close()
         if self.defmic.toggle.isChecked():
             self._apply_default_mic(False)
         self._set_state("stopped")
@@ -752,7 +775,12 @@ class MainWindow(QMainWindow):
     def _on_ready(self, proc, info: dict) -> None:
         if proc is not self.engine.proc:
             return
-        self.lat_lbl.setText(f"≈ {info.get('latency_ms', '?')} ms latency")
+        lat = info.get("latency_ms")
+        try:
+            extra = 10.0 if self.echo.proc and self.echo.proc.poll() is None else 0.0
+            self.lat_lbl.setText(f"≈ {float(lat) + extra:.0f} ms latency")
+        except (TypeError, ValueError):
+            self.lat_lbl.setText(f"≈ {lat or '?'} ms latency")
         self._set_state("live")
         if self.defmic.toggle.isChecked():
             self._apply_default_mic(True)
@@ -765,6 +793,7 @@ class MainWindow(QMainWindow):
         if proc is not self.engine.proc:
             return
         self.engine.proc = None
+        self.echo.close()
         if self.defmic.toggle.isChecked():
             self._apply_default_mic(False)
         msg = self.errors[-1] if self.errors else f"The audio engine stopped unexpectedly (code {rc})."
@@ -816,6 +845,8 @@ class MainWindow(QMainWindow):
         self.power.set_level((out_db + 50) / 40)
         lat = g("lat", 0.0)
         if lat > 0:
+            if self.echo.proc and self.echo.proc.poll() is None:
+                lat += 10.0
             txt = f"≈ {lat:.0f} ms latency"
             if self.lat_lbl.text() != txt:
                 self.lat_lbl.setText(txt)
@@ -1006,6 +1037,7 @@ class MainWindow(QMainWindow):
             if p and p.poll() is None:
                 p.terminate()
         self.engine.stop()
+        self.echo.close()
         if self.defmic.toggle.isChecked():
             self._apply_default_mic(False)
         self.vmic.close()

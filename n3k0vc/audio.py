@@ -12,7 +12,8 @@ import time
 
 from PySide6.QtCore import QObject, Signal
 
-from .config import ENGINE_BIN, VIRTUAL_MIC, VIRTUAL_MIC_DESC, VIRTUAL_SINK, VIRTUAL_SINK_DESC
+from .config import (CONFIG_DIR, ECHO_CONF_PATH, ECHO_MIC, ECHO_MIC_DESC, ENGINE_BIN, VIRTUAL_MIC, VIRTUAL_MIC_DESC,
+                     VIRTUAL_SINK, VIRTUAL_SINK_DESC)
 
 
 def set_pdeathsig() -> None:
@@ -47,7 +48,8 @@ def list_devices(kind: str) -> list[tuple[str, str]]:
                     items[-1] = (cur, line.split(":", 1)[1].strip())
         except Exception:
             return []
-    return [(n, d) for n, d in items if n and not n.endswith(".monitor") and n not in (VIRTUAL_MIC, VIRTUAL_SINK)]
+    return [(n, d) for n, d in items
+            if n and not n.endswith(".monitor") and n not in (VIRTUAL_MIC, VIRTUAL_SINK, ECHO_MIC)]
 
 
 def default_device(kind: str) -> str:
@@ -67,6 +69,99 @@ def sink_exists(name: str) -> bool:
                    for cols in (l.split("\t") for l in pactl("list", "short", "sinks").splitlines()))
     except Exception:
         return False
+
+
+def source_exists(name: str) -> bool:
+    try:
+        return any(len(cols) > 1 and cols[1] == name
+                   for cols in (l.split("\t") for l in pactl("list", "short", "sources").splitlines()))
+    except Exception:
+        return False
+
+
+class EchoCancel:
+    """Owns a PipeWire WebRTC echo-cancel client in monitor mode (cancels PC playback from the mic)."""
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen | None = None
+        self.mic: str = ""
+
+    def ensure(self, mic_name: str) -> bool:
+        if self.proc and self.proc.poll() is None and self.mic == mic_name and source_exists(ECHO_MIC):
+            return True
+        self.close()
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        cfg = f"""context.properties = {{
+    log.level = 0
+}}
+context.spa-libs = {{
+    audio.convert.* = audioconvert/libspa-audioconvert
+    support.*       = support/libspa-support
+}}
+context.modules = [
+    {{ name = libpipewire-module-rt }}
+    {{ name = libpipewire-module-protocol-native }}
+    {{ name = libpipewire-module-client-node }}
+    {{ name = libpipewire-module-adapter }}
+    {{ name = libpipewire-module-echo-cancel
+        args = {{
+            library.name = aec/libspa-aec-webrtc
+            monitor.mode = true
+            node.latency = 480/48000
+            aec.args = {{
+                webrtc.gain_control      = false
+                webrtc.noise_suppression = false
+                webrtc.high_pass_filter  = false
+            }}
+            capture.props = {{
+                node.name     = "{ECHO_MIC}_Cap"
+                target.object = {json.dumps(mic_name)}
+                node.passive  = true
+            }}
+            source.props = {{
+                node.name        = "{ECHO_MIC}"
+                node.description = "{ECHO_MIC_DESC}"
+                node.virtual     = true
+            }}
+            sink.props = {{
+                node.name           = "{ECHO_MIC}_Mon"
+                node.passive        = true
+                stream.capture.sink = true
+            }}
+        }}
+    }}
+]
+"""
+        try:
+            ECHO_CONF_PATH.write_text(cfg)
+            self.proc = subprocess.Popen(
+                ["pipewire", "-c", str(ECHO_CONF_PATH)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=set_pdeathsig)
+        except OSError:
+            self.proc = None
+            return False
+        self.mic = mic_name
+        for _ in range(60):
+            if source_exists(ECHO_MIC):
+                return True
+            if self.proc.poll() is not None:
+                self.close()
+                return False
+            time.sleep(0.05)
+        ok = source_exists(ECHO_MIC)
+        if not ok:
+            self.close()
+        return ok
+
+    def close(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+        self.mic = ""
 
 
 class VirtualMic:

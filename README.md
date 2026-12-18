@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.2.2-8b5cf6?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.3.0-8b5cf6?style=for-the-badge">
   <img alt="platform" src="https://img.shields.io/badge/Linux-PipeWire-ec4899?style=for-the-badge&logo=linux&logoColor=white">
   <img alt="engine" src="https://img.shields.io/badge/DSP-PSOLA%20%2B%20RubberBand%20R3-a78bfa?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
@@ -32,7 +32,7 @@
 | 🌬️ **Full vocal character** | Beyond pitch and uniform formants: non-uniform (Peterson & Barney) formant warping, adaptive lighter vocal weight (H1–H2), pulse-synchronous breathiness, and brighter feminine s/sh fricatives — all pure DSP, no neural models. |
 | 🎤 **Clean bypass** | Already-female voices (0 st, ~1.00× timbre) pass through untouched. |
 | 🎵 **Singing mode** | *Off · singing* keeps your key and changes only the timbre (RubberBand R3 band-split engine; the app switches engines seamlessly). |
-| 🔇 **Smart cleanup** | A noise gate that follows the room noise floor, with 10 ms look-ahead so word starts are never clipped. Also an automatic level and a soft compressor. |
+| 🔇 **Smart cleanup & echo cancellation** | Adaptive noise gate (10 ms look-ahead so word starts are never clipped), automatic level, soft compressor, and optional **PipeWire WebRTC echo cancellation** to ignore games, videos and calls playing on your PC. |
 | 📈 **Live pitch graph** | See your pitch and the output pitch over the last 10 s, against the typical male and female ranges. |
 | 🎧 **Monitor & test** | Hear yourself on headphones, or record an 8-second sample and play it back. |
 | 🖥️ **Polished app** | Dark glass UI, A/B bypass, tray icon, keyboard shortcuts, optional "system default mic while live". |

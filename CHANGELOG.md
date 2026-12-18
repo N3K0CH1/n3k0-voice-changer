@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.0 (2026-12-18)
+
+Adds optional acoustic echo cancellation so PC playback (games, videos, calls) is ignored by the microphone.
+
+### App
+- **Echo cancellation (ignore PC audio):** new toggle in the **Devices** tab powered by PipeWire's built-in WebRTC echo canceller (`libpipewire-module-echo-cancel` + `libspa-aec-webrtc`) in `monitor.mode = true`.
+  - Runs as a self-contained `pipewire -c` client (`preexec_fn=set_pdeathsig`, cleaned up automatically on stop, crash, or quit) — no extra packages or system config edits needed.
+  - Automatically taps the monitor of your default playback output so games, browsers, and calls don't need any routing changes.
+  - Disables WebRTC's extra AGC, noise suppression, and HPF so it cancels echo without coloring your voice or fighting the engine's own filters.
+  - Excludes the internal `N3K0_VoiceChanger_AEC` source from the microphone picker, updates the live latency readout (`≈+10 ms`), and falls back cleanly to the raw mic if unavailable.
+- **Audit fixes:**
+  - Close the echo-cancel helper cleanly if the engine exits unexpectedly (`_on_exit()`).
+  - Roll back saved `prev_default_source` if setting the system default mic fails.
+  - Set `node.virtual = true` on the echo-cancel virtual source and tightened the toggle description so all Devices-tab controls fit comfortably without scrolling.
+
 ## 1.2.2 (2026-12-18)
 
 Fixes random timbre spikes (e.g. jumping up to 1.20×+) when speaking in a higher or lighter voice.
