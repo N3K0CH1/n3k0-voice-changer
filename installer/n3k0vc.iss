@@ -1,0 +1,58 @@
+; Inno Setup script for N3K0 Voice Changer (Windows x64).
+; Build from repo root with:
+;   ISCC.exe /DAppVersion=1.4.1 installer\n3k0vc.iss
+
+#ifndef AppVersion
+  #define AppVersion "1.4.1"
+#endif
+
+#define AppName "N3K0 Voice Changer"
+#define AppExeName "N3K0VoiceChanger.exe"
+#define AppPublisher "N3K0CH1"
+#define AppURL "https://github.com/N3K0CH1/n3k0-voice-changer"
+
+[Setup]
+AppId={{B8C2E6A4-5F31-4C9B-A8D7-2E4A19F0C31D}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion}
+AppPublisher={#AppPublisher}
+AppPublisherURL={#AppURL}
+AppSupportURL={#AppURL}/issues
+AppUpdatesURL={#AppURL}/releases
+AppComments=Requires VB-Cable (https://vb-audio.com/Cable/) for the virtual microphone.
+DefaultDirName={autopf}\{#AppName}
+DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
+LicenseFile=..\LICENSE
+OutputDir=..\dist\installer
+OutputBaseFilename=n3k0-voice-changer-{#AppVersion}-windows-x64-setup
+SetupIconFile=..\assets\icon.ico
+UninstallDisplayIcon={app}\{#AppExeName}
+UninstallDisplayName={#AppName}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+RestartApplications=no
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "..\dist\N3K0VoiceChanger\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\{#AppExeName}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopicon
+
+[Run]
+Filename: "https://vb-audio.com/Cable/"; Description: "Open VB-Cable download page (required if not already installed)"; Flags: shellexec postinstall unchecked skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
