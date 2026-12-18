@@ -10,11 +10,10 @@ Options:
 from __future__ import annotations
 
 import argparse
-import fcntl
 import signal
 import sys
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QLockFile, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -22,15 +21,13 @@ from n3k0vc import config as C
 from n3k0vc import theme
 
 
-def acquire_lock():
+def acquire_lock() -> QLockFile | None:
     C.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    fh = open(C.LOCK_PATH, "w")
-    try:
-        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        fh.close()
+    lf = QLockFile(str(C.LOCK_PATH))
+    lf.setStaleLockTime(0)
+    if not lf.tryLock(100):
         return None
-    return fh
+    return lf
 
 
 def main() -> int:
@@ -78,7 +75,8 @@ def main() -> int:
 
     rc = app.exec()
     win.shutdown()
-    del lock
+    if lock is not None:
+        lock.unlock()
     return rc
 
 

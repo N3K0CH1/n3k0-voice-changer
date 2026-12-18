@@ -7,13 +7,25 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
+IS_WIN = sys.platform == "win32"
+
+if getattr(sys, "frozen", False):
+    ROOT_DIR = Path(sys.executable).resolve().parent
+    _MEIPASS = Path(getattr(sys, "_MEIPASS", ROOT_DIR))
+    ASSETS = _MEIPASS / "assets" if (_MEIPASS / "assets").exists() else ROOT_DIR / "assets"
+else:
+    ROOT_DIR = Path(__file__).resolve().parent.parent
+    ASSETS = ROOT_DIR / "assets"
 
 PKG_DIR = Path(__file__).resolve().parent
-ROOT_DIR = PKG_DIR.parent
-ENGINE_BIN = ROOT_DIR / "voicechanger_engine"
-ASSETS = ROOT_DIR / "assets"
-CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "n3k0-voice-changer"
+ENGINE_BIN = ROOT_DIR / ("voicechanger_engine.exe" if IS_WIN else "voicechanger_engine")
+
+if IS_WIN:
+    CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "n3k0-voice-changer"
+else:
+    CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "n3k0-voice-changer"
+
 CONFIG_PATH = CONFIG_DIR / "config.json"
 LOCK_PATH = CONFIG_DIR / "instance.lock"
 RECORD_DIR = Path.home() / "Music" / "N3K0 Voice Changer"
@@ -22,7 +34,8 @@ RECORD_SECONDS = 8
 VIRTUAL_SINK = "N3K0_VoiceChanger_Sink"
 VIRTUAL_SINK_DESC = "N3K0 Voice Changer (internal - do not select)"
 VIRTUAL_MIC = "N3K0_VoiceChanger_Mic"
-VIRTUAL_MIC_DESC = "N3K0 Voice Changer Mic"
+VIRTUAL_MIC_DESC = "CABLE Output (VB-Audio Virtual Cable)" if IS_WIN else "N3K0 Voice Changer Mic"
+VBCABLE_HINT = "CABLE Input"
 ECHO_MIC = "N3K0_VoiceChanger_AEC"
 ECHO_MIC_DESC = "N3K0 Echo-Cancelled Mic (internal - do not select)"
 ECHO_CONF_PATH = CONFIG_DIR / "echo-cancel.conf"

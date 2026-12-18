@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import random
 import signal
 import subprocess
@@ -61,6 +62,7 @@ class MainWindow(QMainWindow):
         self.sources: list[tuple[str, str]] = []
         self.sinks: list[tuple[str, str]] = []
         self.rec_proc: subprocess.Popen | None = None
+        self.rec_win_active = False
         self.play_proc: subprocess.Popen | None = None
         self.last_recording = None
         self.rec_left = 0
@@ -101,7 +103,7 @@ class MainWindow(QMainWindow):
         if demo:
             self._start_demo()
         else:
-            if self.prev_default_source and audio.default_device("sources") == C.VIRTUAL_MIC:
+            if not C.IS_WIN and self.prev_default_source and audio.default_device("sources") == C.VIRTUAL_MIC:
                 try:
                     audio.set_default_source(self.prev_default_source)
                 except Exception:
@@ -110,7 +112,9 @@ class MainWindow(QMainWindow):
                 self.cfg["prev_default_source"] = ""
                 C.save(self.cfg)
             if not self.vmic.ensure():
-                self.toast.show_message("Could not create the virtual microphone (pw-loopback).", T.RED, 6000)
+                msg = ("VB-Cable not found. Install it from vb-audio.com/Cable and restart the app."
+                       if C.IS_WIN else "Could not create the virtual microphone (pw-loopback).")
+                self.toast.show_message(msg, T.RED, 7000)
             if self.cfg["autostart"]:
                 QTimer.singleShot(400, self.start)
 
@@ -355,15 +359,18 @@ class MainWindow(QMainWindow):
                                 "robust pitch tracking.", False)
         self.lowlat.toggle.toggled.connect(lambda _v: self._devices_changed())
         lay.addWidget(self.lowlat)
-        self.echo_toggle = ToggleRow("Echo cancellation (ignore PC audio)",
-                                     "Removes games, videos and calls from your mic via PipeWire WebRTC (≈+10 ms).",
-                                     False)
+        echo_tip = ("Removes games, videos and calls from your mic via WebRTC AEC3 (≈+10 ms)."
+                    if C.IS_WIN else
+                    "Removes games, videos and calls from your mic via PipeWire WebRTC (≈+10 ms).")
+        self.echo_toggle = ToggleRow("Echo cancellation (ignore PC audio)", echo_tip, False)
         self.echo_toggle.toggle.toggled.connect(lambda _v: self._devices_changed())
         lay.addWidget(self.echo_toggle)
         self.defmic = ToggleRow("Make it the system default mic while live",
                                 "Apps that use the default microphone pick up the changed voice automatically.",
                                 False)
         self.defmic.toggle.toggled.connect(self._on_default_mic)
+        if C.IS_WIN:
+            self.defmic.setVisible(False)
         lay.addWidget(self.defmic)
         lay.addStretch(1)
         return self._scroll(w)
@@ -464,8 +471,9 @@ class MainWindow(QMainWindow):
         self.close_tray = ToggleRow("Keep running in the tray when the window is closed", "", False)
         self.close_tray.toggle.toggled.connect(lambda _v: self._schedule_save())
         lay.addWidget(self.close_tray)
+        vmic_note = "WASAPI + VB-Cable virtual microphone" if C.IS_WIN else "PipeWire virtual microphone"
         lay.addWidget(label(f"{C.APP_NAME} {C.VERSION} · pitch-synchronous PSOLA speech engine · RubberBand R3 for singing · "
-                            "PipeWire virtual microphone · "
+                            f"{vmic_note} · "
                             "Shortcuts: Space start/stop · B bypass · 1/2/3 presets · M monitor", "Faint", wrap=True))
         lay.addStretch(1)
         return self._scroll(w)
@@ -690,7 +698,7 @@ class MainWindow(QMainWindow):
         self._schedule_save()
 
     def _apply_default_mic(self, enable: bool) -> None:
-        if self.demo:
+        if self.demo or C.IS_WIN:
             return
         try:
             current = audio.default_device("sources")
@@ -729,7 +737,8 @@ class MainWindow(QMainWindow):
         if self.demo or self.state in ("starting", "live"):
             return
         if not C.ENGINE_BIN.exists():
-            QMessageBox.critical(self, C.APP_NAME, f"The audio engine is missing:\n{C.ENGINE_BIN}\n\nRun ./build.sh")
+            hint = "Re-extract the release archive." if C.IS_WIN else "Run ./build.sh"
+            QMessageBox.critical(self, C.APP_NAME, f"The audio engine is missing:\n{C.ENGINE_BIN}\n\n{hint}")
             return
         mic = self._sel(self.in_combo, self.sources)
         if not mic:
@@ -738,19 +747,31 @@ class MainWindow(QMainWindow):
         if not mic:
             self._set_state("error", "No microphone selected")
             return
-        if not self.vmic.ensure():
-            self._set_state("error", "Could not create the virtual microphone – is PipeWire running?")
-            return
-        in_dev = mic
-        if self.echo_toggle.toggle.isChecked():
-            if self.echo.ensure(mic):
-                in_dev = C.ECHO_MIC
-            else:
-                self.toast.show_message("Echo cancellation unavailable – using raw microphone", T.AMBER, 5000)
+        if C.IS_WIN:
+            out_dev = audio.find_vbcable_sink()
+            if not out_dev:
+                self._set_state("error", "VB-Cable not found – install it from vb-audio.com/Cable")
+                return
+            in_dev = mic
+            echo_arg = ["1"] if self.echo_toggle.toggle.isChecked() else ["0"]
         else:
-            self.echo.close()
-        args = ["--in", in_dev, "--out", C.VIRTUAL_SINK, "--low-latency", "1" if self.lowlat.toggle.isChecked() else "0",
+            if not self.vmic.ensure():
+                self._set_state("error", "Could not create the virtual microphone – is PipeWire running?")
+                return
+            out_dev = C.VIRTUAL_SINK
+            in_dev = mic
+            echo_arg = []
+            if self.echo_toggle.toggle.isChecked():
+                if self.echo.ensure(mic):
+                    in_dev = C.ECHO_MIC
+                else:
+                    self.toast.show_message("Echo cancellation unavailable – using raw microphone", T.AMBER, 5000)
+            else:
+                self.echo.close()
+        args = ["--in", in_dev, "--out", out_dev, "--low-latency", "1" if self.lowlat.toggle.isChecked() else "0",
                 "--f0-init", f"{float(self.cfg['f0_est']):.2f}", "--timbre-init", f"{float(self.cfg['timbre_est']):.1f}"]
+        if echo_arg:
+            args += ["--echo-cancel", echo_arg[0]]
         mon = self._sel(self.mon_combo, self.sinks)
         if mon:
             args += ["--mon", mon]
@@ -775,9 +796,13 @@ class MainWindow(QMainWindow):
     def _on_ready(self, proc, info: dict) -> None:
         if proc is not self.engine.proc:
             return
+        if C.IS_WIN:
+            self.echo.set_win_active(info.get("aec") == "1")
+            if self.echo_toggle.toggle.isChecked() and not self.echo.active:
+                self.toast.show_message("Echo cancellation unavailable – using raw microphone", T.AMBER, 5000)
         lat = info.get("latency_ms")
         try:
-            extra = 10.0 if self.echo.proc and self.echo.proc.poll() is None else 0.0
+            extra = 10.0 if (not C.IS_WIN and self.echo.active) else 0.0
             self.lat_lbl.setText(f"≈ {float(lat) + extra:.0f} ms latency")
         except (TypeError, ValueError):
             self.lat_lbl.setText(f"≈ {lat or '?'} ms latency")
@@ -845,7 +870,7 @@ class MainWindow(QMainWindow):
         self.power.set_level((out_db + 50) / 40)
         lat = g("lat", 0.0)
         if lat > 0:
-            if self.echo.proc and self.echo.proc.poll() is None:
+            if self.echo.active:
                 lat += 10.0
             txt = f"≈ {lat:.0f} ms latency"
             if self.lat_lbl.text() != txt:
@@ -907,7 +932,7 @@ class MainWindow(QMainWindow):
 
     # ================================================================== test recording
     def record_sample(self) -> None:
-        if self.rec_proc:
+        if self.rec_proc or self.rec_win_active:
             return
         if self.demo:
             self.toast.show_message("Recording is disabled in demo mode", T.AMBER)
@@ -917,13 +942,17 @@ class MainWindow(QMainWindow):
             return
         C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
         path = C.RECORD_DIR / f"sample-{datetime.now():%Y%m%d-%H%M%S}.wav"
-        try:
-            self.rec_proc = subprocess.Popen(
-                ["pw-record", "--target", C.VIRTUAL_MIC, "--rate", "48000", "--channels", "1", str(path)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=audio.set_pdeathsig)
-        except FileNotFoundError:
-            self.toast.show_message("pw-record is not installed", T.RED)
-            return
+        if C.IS_WIN:
+            self.engine.send_line(f"record {path}")
+            self.rec_win_active = True
+        else:
+            try:
+                self.rec_proc = subprocess.Popen(
+                    ["pw-record", "--target", C.VIRTUAL_MIC, "--rate", "48000", "--channels", "1", str(path)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=audio.set_pdeathsig)
+            except FileNotFoundError:
+                self.toast.show_message("pw-record is not installed", T.RED)
+                return
         self.last_recording = path
         self.rec_left = C.RECORD_SECONDS
         self.rec_btn.setObjectName("Danger")
@@ -932,7 +961,7 @@ class MainWindow(QMainWindow):
         self.rec_timer.start()
 
     def _rec_tick(self) -> None:
-        if not self.rec_proc:
+        if not self.rec_proc and not self.rec_win_active:
             self.rec_timer.stop()
             return
         if self.rec_left > 0:
@@ -941,17 +970,24 @@ class MainWindow(QMainWindow):
             self.rec_left -= 1
             return
         self.rec_timer.stop()
-        self.rec_proc.send_signal(signal.SIGINT)
-        try:
-            self.rec_proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            self.rec_proc.kill()
-        self.rec_proc = None
+        if self.rec_win_active:
+            self.engine.send_line("record_stop")
+            self.rec_win_active = False
+        elif self.rec_proc:
+            self.rec_proc.send_signal(signal.SIGINT)
+            try:
+                self.rec_proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.rec_proc.kill()
+            self.rec_proc = None
         self.rec_btn.setText(f"⏺  Record {C.RECORD_SECONDS} s")
         self.rec_btn.setObjectName("Primary")
         self.rec_btn.setStyle(self.rec_btn.style())
         self.rec_lbl.setText(f"Saved {self.last_recording.name} – playing back")
-        self.play_sample()
+        if C.IS_WIN:
+            QTimer.singleShot(150, self.play_sample)
+        else:
+            self.play_sample()
 
     def play_sample(self) -> None:
         if not self.last_recording or not self.last_recording.exists():
@@ -960,6 +996,13 @@ class MainWindow(QMainWindow):
                 self.toast.show_message("Nothing recorded yet", T.AMBER)
                 return
             self.last_recording = files[-1]
+        if C.IS_WIN:
+            try:
+                import winsound
+                winsound.PlaySound(str(self.last_recording), winsound.SND_FILENAME | winsound.SND_ASYNC)
+            except Exception as exc:
+                self.toast.show_message(f"Playback failed: {exc}", T.RED)
+            return
         if self.play_proc and self.play_proc.poll() is None:
             self.play_proc.terminate()
         args = ["pw-play"]
@@ -974,6 +1017,12 @@ class MainWindow(QMainWindow):
 
     def open_folder(self) -> None:
         C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        if C.IS_WIN:
+            try:
+                os.startfile(str(C.RECORD_DIR))
+            except OSError as exc:
+                self.toast.show_message(f"Could not open folder: {exc}", T.RED)
+            return
         try:
             subprocess.Popen(["xdg-open", str(C.RECORD_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except FileNotFoundError:
@@ -1036,6 +1085,15 @@ class MainWindow(QMainWindow):
         for p in (self.rec_proc, self.play_proc):
             if p and p.poll() is None:
                 p.terminate()
+        if self.rec_win_active:
+            self.engine.send_line("record_stop")
+            self.rec_win_active = False
+        if C.IS_WIN:
+            try:
+                import winsound
+                winsound.PlaySound(None, 0)
+            except Exception:
+                pass
         self.engine.stop()
         self.echo.close()
         if self.defmic.toggle.isChecked():

@@ -1,4 +1,4 @@
-"""PipeWire helpers: device lists, the virtual microphone and the DSP engine process."""
+"""Audio helpers: device lists, the virtual microphone and the DSP engine process."""
 from __future__ import annotations
 
 import ctypes
@@ -12,12 +12,84 @@ import time
 
 from PySide6.QtCore import QObject, Signal
 
-from .config import (CONFIG_DIR, ECHO_CONF_PATH, ECHO_MIC, ECHO_MIC_DESC, ENGINE_BIN, VIRTUAL_MIC, VIRTUAL_MIC_DESC,
-                     VIRTUAL_SINK, VIRTUAL_SINK_DESC)
+from .config import (CONFIG_DIR, ECHO_CONF_PATH, ECHO_MIC, ECHO_MIC_DESC, ENGINE_BIN, IS_WIN, VBCABLE_HINT,
+                     VIRTUAL_MIC, VIRTUAL_MIC_DESC, VIRTUAL_SINK, VIRTUAL_SINK_DESC)
+
+CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
+_WIN_JOB = None
+
+
+def _ensure_win_job():
+    """Create a Win32 Job Object that kills child processes if the GUI crashes or exits."""
+    global _WIN_JOB
+    if _WIN_JOB is not None or not IS_WIN:
+        return _WIN_JOB
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        k32.CreateJobObjectW.restype = ctypes.c_void_p
+        k32.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+        k32.SetInformationJobObject.restype = ctypes.c_int
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in
+                        ("ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                         "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+        class BASIC_LIMIT(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", ctypes.c_uint32),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", ctypes.c_uint32),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", ctypes.c_uint32),
+                ("SchedulingClass", ctypes.c_uint32),
+            ]
+
+        class EXTENDED_LIMIT(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", BASIC_LIMIT),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        info = EXTENDED_LIMIT()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+        _WIN_JOB = job
+        return job
+    except Exception:
+        return None
+
+
+def _attach_win_job(proc: subprocess.Popen) -> None:
+    if not IS_WIN:
+        return
+    job = _ensure_win_job()
+    if not job:
+        return
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        k32.AssignProcessToJobObject.restype = ctypes.c_int
+        k32.AssignProcessToJobObject(job, ctypes.c_void_p(int(proc._handle)))
+    except Exception:
+        pass
 
 
 def set_pdeathsig() -> None:
     """Child processes die together with the GUI (no orphaned virtual devices)."""
+    if IS_WIN:
+        return
     try:
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
         libc.prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
@@ -25,13 +97,50 @@ def set_pdeathsig() -> None:
         pass
 
 
+def _popen_kwargs() -> dict:
+    if IS_WIN:
+        return {"creationflags": CREATE_NO_WINDOW}
+    return {"preexec_fn": set_pdeathsig}
+
+
 def pactl(*args: str) -> str:
     env = dict(os.environ, LC_ALL="C")
     return subprocess.check_output(["pactl", *args], env=env, text=True, timeout=5)
 
 
+def _win_raw_devices() -> dict[str, list[tuple[str, str]]]:
+    if not ENGINE_BIN.exists():
+        return {"sources": [], "sinks": []}
+    try:
+        out = subprocess.check_output(
+            [str(ENGINE_BIN), "--list-devices"], text=True, timeout=6,
+            stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+        data = json.loads(out)
+        return {
+            "sources": [(a, b) for a, b in data.get("sources", []) if a],
+            "sinks": [(a, b) for a, b in data.get("sinks", []) if a],
+        }
+    except Exception:
+        return {"sources": [], "sinks": []}
+
+
+def find_vbcable_sink() -> str:
+    """Return the exact Windows playback device name for VB-Cable Input, or ''."""
+    if not IS_WIN:
+        return VIRTUAL_SINK
+    hint = VBCABLE_HINT.lower()
+    for name, _desc in _win_raw_devices()["sinks"]:
+        if hint in name.lower():
+            return name
+    return ""
+
+
 def list_devices(kind: str) -> list[tuple[str, str]]:
     """(name, description) of real sources ('sources') or sinks ('sinks')."""
+    if IS_WIN:
+        raw = _win_raw_devices().get(kind, [])
+        skip = "cable output" if kind == "sources" else "cable input"
+        return [(n, d) for n, d in raw if skip not in n.lower()]
     items: list[tuple[str, str]] = []
     try:
         for d in json.loads(pactl("-f", "json", "list", kind)):
@@ -53,6 +162,8 @@ def list_devices(kind: str) -> list[tuple[str, str]]:
 
 
 def default_device(kind: str) -> str:
+    if IS_WIN:
+        return ""
     try:
         return pactl("get-default-source" if kind == "sources" else "get-default-sink").strip()
     except Exception:
@@ -80,13 +191,25 @@ def source_exists(name: str) -> bool:
 
 
 class EchoCancel:
-    """Owns a PipeWire WebRTC echo-cancel client in monitor mode (cancels PC playback from the mic)."""
+    """Owns a PipeWire WebRTC echo-cancel client on Linux; tracks in-engine AEC3 on Windows."""
 
     def __init__(self) -> None:
         self.proc: subprocess.Popen | None = None
         self.mic: str = ""
+        self._win_active: bool = False
+
+    @property
+    def active(self) -> bool:
+        if IS_WIN:
+            return self._win_active
+        return self.proc is not None and self.proc.poll() is None
+
+    def set_win_active(self, on: bool) -> None:
+        self._win_active = bool(on)
 
     def ensure(self, mic_name: str) -> bool:
+        if IS_WIN:
+            return True
         if self.proc and self.proc.poll() is None and self.mic == mic_name and source_exists(ECHO_MIC):
             return True
         self.close()
@@ -154,6 +277,7 @@ context.modules = [
         return ok
 
     def close(self) -> None:
+        self._win_active = False
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:
@@ -165,12 +289,14 @@ context.modules = [
 
 
 class VirtualMic:
-    """Owns a pw-loopback pair: an internal sink the engine plays into, and a virtual source apps record."""
+    """Linux: owns a pw-loopback virtual mic pair. Windows: checks for VB-Cable Input."""
 
     def __init__(self) -> None:
         self.proc: subprocess.Popen | None = None
 
     def ensure(self) -> bool:
+        if IS_WIN:
+            return bool(find_vbcable_sink())
         if self.proc and self.proc.poll() is None:
             if sink_exists(VIRTUAL_SINK):
                 return True
@@ -231,7 +357,8 @@ class Engine(QObject):
     def start(self, args: list[str]) -> None:
         self.proc = subprocess.Popen(
             [str(ENGINE_BIN), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, bufsize=1, preexec_fn=set_pdeathsig)
+            text=True, bufsize=1, **_popen_kwargs())
+        _attach_win_job(self.proc)
         proc = self.proc
         t_err = threading.Thread(target=self._read_err, args=(proc,), daemon=True)
         t_err.start()
@@ -268,10 +395,13 @@ class Engine(QObject):
                 self.error.emit(proc, line[6:] if line.startswith("ERROR") else line)
 
     def send(self, key: str, value: float) -> None:
+        self.send_line(f"set {key} {value:.6f}")
+
+    def send_line(self, line: str) -> None:
         with self.lock:
             if self.proc and self.proc.poll() is None and self.proc.stdin:
                 try:
-                    self.proc.stdin.write(f"set {key} {value:.6f}\n")
+                    self.proc.stdin.write(f"{line}\n")
                     self.proc.stdin.flush()
                 except (BrokenPipeError, OSError, ValueError):
                     pass

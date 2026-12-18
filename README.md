@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.3.0-8b5cf6?style=for-the-badge">
-  <img alt="platform" src="https://img.shields.io/badge/Linux-PipeWire-ec4899?style=for-the-badge&logo=linux&logoColor=white">
+  <img alt="version" src="https://img.shields.io/badge/version-1.4.0-8b5cf6?style=for-the-badge">
+  <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-ec4899?style=for-the-badge&logo=linux&logoColor=white">
   <img alt="engine" src="https://img.shields.io/badge/DSP-PSOLA%20%2B%20RubberBand%20R3-a78bfa?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-22c55e?style=for-the-badge">
@@ -32,12 +32,14 @@
 | 🌬️ **Full vocal character** | Beyond pitch and uniform formants: non-uniform (Peterson & Barney) formant warping, adaptive lighter vocal weight (H1–H2), pulse-synchronous breathiness, and brighter feminine s/sh fricatives — all pure DSP, no neural models. |
 | 🎤 **Clean bypass** | Already-female voices (0 st, ~1.00× timbre) pass through untouched. |
 | 🎵 **Singing mode** | *Off · singing* keeps your key and changes only the timbre (RubberBand R3 band-split engine; the app switches engines seamlessly). |
-| 🔇 **Smart cleanup & echo cancellation** | Adaptive noise gate (10 ms look-ahead so word starts are never clipped), automatic level, soft compressor, and optional **PipeWire WebRTC echo cancellation** to ignore games, videos and calls playing on your PC. |
+| 🔇 **Smart cleanup & echo cancellation** | Adaptive noise gate (10 ms look-ahead so word starts are never clipped), automatic level, soft compressor, and optional **WebRTC echo cancellation** (PipeWire on Linux, built-in WebRTC AEC3 on Windows) to ignore games, videos and calls playing on your PC. |
 | 📈 **Live pitch graph** | See your pitch and the output pitch over the last 10 s, against the typical male and female ranges. |
 | 🎧 **Monitor & test** | Hear yourself on headphones, or record an 8-second sample and play it back. |
 | 🖥️ **Polished app** | Dark glass UI, A/B bypass, tray icon, keyboard shortcuts, optional "system default mic while live". |
 
 ## 🚀 Quick start
+
+### Linux (PipeWire)
 
 ```bash
 git clone https://github.com/N3K0CH1/n3k0-voice-changer.git
@@ -49,11 +51,19 @@ brew install rubberband      # or your distro's rubberband (>= 3.0) dev package
 
 Press the big button (or `Space`), then choose **"N3K0 Voice Changer Mic"** as the microphone in your app.
 
-### Requirements
-
+**Requirements (Linux):**
 - Linux with **PipeWire** (`pw-loopback`, `pactl`, `pw-record`, `pw-play`)
 - `gcc` and **RubberBand ≥ 3.0** (R3 engine). Homebrew works great on immutable distros such as Bazzite or Silverblue.
 - Python ≥ 3.10. `launch.sh` creates a local `.venv` with PySide6 (using `uv` if it is installed).
+
+### Windows 10 / 11 (x64)
+
+1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed virtual audio driver) and reboot once if prompted.
+2. Download `n3k0-voice-changer-1.4.0-windows-x64.zip` from the [Releases](https://github.com/N3K0CH1/n3k0-voice-changer/releases) page and extract it anywhere.
+3. Run **`N3K0VoiceChanger.exe`**, pick your microphone in **Devices**, and press the big button (or `Space`).
+4. In Discord, OBS, games or your browser, select **"CABLE Output (VB-Audio Virtual Cable)"** as your microphone.
+
+*(Building from source on Windows uses MSYS2 UCRT64 via `./build_win.sh` and PyInstaller via `n3k0vc.spec` — see [`.github/workflows/build.yml`](.github/workflows/build.yml).)*
 
 ## 🎛️ How it sounds natural
 

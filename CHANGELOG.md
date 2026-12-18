@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4.0 (2026-12-18)
+
+Adds native Windows 10/11 (x64) support alongside Linux, built automatically via GitHub Actions.
+
+### Windows port
+- **WASAPI audio backend (`voicechanger_engine.c`):** added a `#ifdef _WIN32` audio path powered by vendored [`miniaudio.h`](third_party/miniaudio.h) (v0.11.26) for low-latency capture, playback to **VB-Cable** (`CABLE Input`), headphone monitoring, and WASAPI loopback capture, plus `--list-devices` JSON enumeration.
+- **In-engine WebRTC AEC3 (`aec_win.h`, `aec_win.cpp`):** optional echo cancellation on Windows powered by MSYS2's `webrtc-audio-processing-1` with 10 ms frame buffering (`cap_in` / `cap_out`), controlled via `--echo-cancel 1` and single-threaded reference feeding to avoid data races.
+- **Zero-dependency test recording on Windows:** added `record <path>` / `record_stop` stdin commands in the engine writing standard 48 kHz mono 16-bit PCM WAV files, with async playback via stdlib `winsound`.
+- **MSYS2 build & CI packaging (`build_win.sh`, `n3k0vc.spec`, `.github/workflows/build.yml`):** compiles `voicechanger_engine.exe` under MSYS2 UCRT64, bundles all `/ucrt64/bin/*.dll` dependencies, runs headless smoke tests (`--list-devices` + `--offline`), packages the GUI with PyInstaller, and attaches `n3k0-voice-changer-<version>-windows-x64.zip` to tagged GitHub Releases.
+
+### Cross-platform app fixes
+- Replaced Linux-only `fcntl.flock` single-instance locking in `app.py` with Qt's cross-platform `QLockFile`.
+- Added frozen PyInstaller path resolution and `%APPDATA%\n3k0-voice-changer` config storage in `n3k0vc/config.py`.
+- Added a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and `CREATE_NO_WINDOW` in `n3k0vc/audio.py` so `voicechanger_engine.exe` never flashes a console or outlives the GUI.
+- Added `EchoCancel.active` tracking across Linux and Windows, hid the Linux-only default-mic toggle on Windows, and used `os.startfile()` for opening the recordings folder on Windows.
+
 ## 1.3.0 (2026-12-18)
 
 Adds optional acoustic echo cancellation so PC playback (games, videos, calls) is ignored by the microphone.

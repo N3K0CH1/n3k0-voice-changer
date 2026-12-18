@@ -30,11 +30,18 @@
  *   voicechanger_engine --offline in.f32 out.f32 [--set key=value ...] [--set-at SECONDS:key=value ...]
  *                       [--dump-f0 track.txt]
  */
+#ifndef _WIN32
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <poll.h>
+#include <sys/prctl.h>
+#include <unistd.h>
+#else
+#include <ctype.h>
+#include <windows.h>
+#endif
 #include <errno.h>
 #include <math.h>
-#include <poll.h>
 #include <pthread.h>
 #include <rubberband/rubberband-c.h>
 #include <signal.h>
@@ -42,9 +49,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/prctl.h>
 #include <time.h>
-#include <unistd.h>
+
+#ifdef _WIN32
+#define MINIAUDIO_IMPLEMENTATION
+#define MA_NO_ENCODING
+#define MA_NO_DECODING
+#define MA_NO_GENERATION
+#define MA_NO_NODE_GRAPH
+#define MA_NO_RESOURCE_MANAGER
+#define MA_NO_ENGINE
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include "miniaudio.h"
+#pragma GCC diagnostic pop
+#ifdef N3K0_HAVE_AEC
+#include "aec_win.h"
+#endif
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -59,6 +82,7 @@
 #define SF_VTHR 0.07         /* source-filter stage: cepstral peak (nepers) for "voiced" */
 #define GATE_LOOKAHEAD 480   /* 10 ms */
 
+#ifndef _WIN32
 /* ------------------------------------------------------------------ */
 /* Minimal ABI for libpulse-simple.so.0 (no -devel headers required)   */
 /* ------------------------------------------------------------------ */
@@ -107,6 +131,7 @@ static int load_pulse_simple(void) {
     }
     return 0;
 }
+#endif /* !_WIN32 */
 
 /* ------------------------------------------------------------------ */
 /* Biquads (RBJ cookbook, double precision, TDF-II)                    */
@@ -305,7 +330,7 @@ static int apply_kv(const char *kv) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Monitor (hear yourself) ring + thread                               */
+/* Monitor (hear yourself) ring + platform audio I/O                   */
 /* ------------------------------------------------------------------ */
 static struct {
     float buf[MON_RING_CAP];
@@ -315,10 +340,273 @@ static struct {
     char dev[256];
 } g_mon = {.lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
 
+#ifdef _WIN32
+typedef struct {
+    float buf[MON_RING_CAP];
+    unsigned rpos, count;
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+} WinRing;
+
+static WinRing g_in_ring = {.lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
+static WinRing g_out_ring = {.lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
+static WinRing g_aec_ref = {.lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
+
+static void wring_push(WinRing *r, const float *src, unsigned n, unsigned max_keep) {
+    pthread_mutex_lock(&r->lock);
+    for (unsigned i = 0; i < n; i++) {
+        if (r->count >= MON_RING_CAP) {
+            r->rpos = (r->rpos + 1) % MON_RING_CAP;
+            r->count--;
+        }
+        r->buf[(r->rpos + r->count) % MON_RING_CAP] = src[i];
+        r->count++;
+    }
+    if (max_keep > 0 && r->count > max_keep) {
+        unsigned drop = r->count - max_keep / 2;
+        r->rpos = (r->rpos + drop) % MON_RING_CAP;
+        r->count -= drop;
+    }
+    pthread_cond_signal(&r->cond);
+    pthread_mutex_unlock(&r->lock);
+}
+
+static unsigned wring_pop_nb(WinRing *r, float *dst, unsigned n) {
+    pthread_mutex_lock(&r->lock);
+    unsigned got = r->count < n ? r->count : n;
+    for (unsigned i = 0; i < got; i++) dst[i] = r->buf[(r->rpos + i) % MON_RING_CAP];
+    r->rpos = (r->rpos + got) % MON_RING_CAP;
+    r->count -= got;
+    pthread_mutex_unlock(&r->lock);
+    return got;
+}
+
+static void win_cap_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
+    (void)dev;
+    (void)out;
+    if (!in || frames == 0) return;
+    wring_push(&g_in_ring, (const float *)in, (unsigned)frames, BLOCK_SIZE * 6);
+}
+
+static void win_loop_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
+    (void)dev;
+    (void)out;
+    if (!in || frames == 0) return;
+    wring_push(&g_aec_ref, (const float *)in, (unsigned)frames, BLOCK_SIZE * 6);
+}
+
+static void win_out_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
+    (void)dev;
+    (void)in;
+    float *o = (float *)out;
+    float tmp[BLOCK_SIZE];
+    ma_uint32 done = 0;
+    while (done < frames) {
+        ma_uint32 chunk = frames - done;
+        if (chunk > BLOCK_SIZE) chunk = BLOCK_SIZE;
+        unsigned got = wring_pop_nb(&g_out_ring, tmp, chunk);
+        for (unsigned i = 0; i < got; i++) o[2 * (done + i)] = o[2 * (done + i) + 1] = tmp[i];
+        for (ma_uint32 i = got; i < chunk; i++) o[2 * (done + i)] = o[2 * (done + i) + 1] = 0.0f;
+        done += chunk;
+    }
+}
+
+static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
+    (void)dev;
+    (void)in;
+    float *o = (float *)out;
+    int enabled;
+    float gain;
+    pthread_mutex_lock(&g_lock);
+    enabled = g_p.mon_enable;
+    gain = (float)pow(10.0, g_p.mon_gain_db / 20.0);
+    pthread_mutex_unlock(&g_lock);
+    if (!enabled) {
+        memset(o, 0, frames * 2 * sizeof(float));
+        pthread_mutex_lock(&g_mon.lock);
+        g_mon.count = 0;
+        pthread_mutex_unlock(&g_mon.lock);
+        return;
+    }
+    pthread_mutex_lock(&g_mon.lock);
+    if (g_mon.count > BLOCK_SIZE * 4) {
+        unsigned drop = g_mon.count - BLOCK_SIZE * 2;
+        g_mon.rpos = (g_mon.rpos + drop) % MON_RING_CAP;
+        g_mon.count -= drop;
+    }
+    unsigned got = g_mon.count < frames ? g_mon.count : frames;
+    for (unsigned i = 0; i < got; i++) {
+        float v = g_mon.buf[(g_mon.rpos + i) % MON_RING_CAP] * gain;
+        o[2 * i] = v;
+        o[2 * i + 1] = v;
+    }
+    g_mon.rpos = (g_mon.rpos + got) % MON_RING_CAP;
+    g_mon.count -= got;
+    pthread_mutex_unlock(&g_mon.lock);
+    for (ma_uint32 i = got; i < frames; i++) o[2 * i] = o[2 * i + 1] = 0.0f;
+}
+
+/* Minimal 48 kHz mono 16-bit PCM WAV recorder for Windows test recordings */
+static struct {
+    FILE *fp;
+    uint32_t data_bytes;
+    pthread_mutex_t lock;
+} g_wav = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static void wav_put_u32(unsigned char *p, uint32_t v) {
+    p[0] = (unsigned char)(v & 0xFF);
+    p[1] = (unsigned char)((v >> 8) & 0xFF);
+    p[2] = (unsigned char)((v >> 16) & 0xFF);
+    p[3] = (unsigned char)((v >> 24) & 0xFF);
+}
+
+static void wav_put_u16(unsigned char *p, uint16_t v) {
+    p[0] = (unsigned char)(v & 0xFF);
+    p[1] = (unsigned char)((v >> 8) & 0xFF);
+}
+
+static void wav_stop(void) {
+    pthread_mutex_lock(&g_wav.lock);
+    if (g_wav.fp) {
+        unsigned char hdr[44];
+        memset(hdr, 0, sizeof(hdr));
+        memcpy(hdr, "RIFF", 4);
+        wav_put_u32(hdr + 4, 36 + g_wav.data_bytes);
+        memcpy(hdr + 8, "WAVEfmt ", 8);
+        wav_put_u32(hdr + 16, 16);
+        wav_put_u16(hdr + 20, 1); /* PCM */
+        wav_put_u16(hdr + 22, 1); /* mono */
+        wav_put_u32(hdr + 24, SAMPLE_RATE);
+        wav_put_u32(hdr + 28, SAMPLE_RATE * 2);
+        wav_put_u16(hdr + 32, 2);
+        wav_put_u16(hdr + 34, 16);
+        memcpy(hdr + 36, "data", 4);
+        wav_put_u32(hdr + 40, g_wav.data_bytes);
+        fseek(g_wav.fp, 0, SEEK_SET);
+        fwrite(hdr, 1, sizeof(hdr), g_wav.fp);
+        fclose(g_wav.fp);
+        g_wav.fp = NULL;
+        g_wav.data_bytes = 0;
+    }
+    pthread_mutex_unlock(&g_wav.lock);
+}
+
+static void wav_start(const char *path) {
+    wav_stop();
+    pthread_mutex_lock(&g_wav.lock);
+    FILE *fp = fopen(path, "wb");
+    if (fp) {
+        unsigned char zeros[44];
+        memset(zeros, 0, sizeof(zeros));
+        fwrite(zeros, 1, sizeof(zeros), fp);
+        g_wav.fp = fp;
+        g_wav.data_bytes = 0;
+    } else {
+        fprintf(stderr, "WARN cannot open recording file: %s\n", path);
+    }
+    pthread_mutex_unlock(&g_wav.lock);
+}
+
+static void wav_write(const float *mono, int n) {
+    int16_t pcm[BLOCK_SIZE];
+    if (n > BLOCK_SIZE) n = BLOCK_SIZE;
+    pthread_mutex_lock(&g_wav.lock);
+    if (g_wav.fp) {
+        for (int i = 0; i < n; i++) {
+            float v = mono[i];
+            if (v > 1.0f) v = 1.0f;
+            else if (v < -1.0f) v = -1.0f;
+            pcm[i] = (int16_t)(v * 32767.0f);
+        }
+        size_t wr = fwrite(pcm, sizeof(int16_t), (size_t)n, g_wav.fp);
+        g_wav.data_bytes += (uint32_t)(wr * sizeof(int16_t));
+    }
+    pthread_mutex_unlock(&g_wav.lock);
+}
+
+static void print_json_str(FILE *fp, const char *s) {
+    fputc('"', fp);
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == '"' || *p == '\\') {
+            fputc('\\', fp);
+            fputc((int)*p, fp);
+        } else if (*p < 0x20) {
+            fprintf(fp, "\\u%04x", (unsigned)*p);
+        } else {
+            fputc((int)*p, fp);
+        }
+    }
+    fputc('"', fp);
+}
+
+static int win_list_devices(void) {
+    ma_context ctx;
+    ma_backend backends[] = {ma_backend_wasapi};
+    if (ma_context_init(backends, 1, NULL, &ctx) != MA_SUCCESS) {
+        fprintf(stderr, "ERROR cannot initialize WASAPI context\n");
+        return 1;
+    }
+    ma_device_info *play = NULL, *cap = NULL;
+    ma_uint32 nplay = 0, ncap = 0;
+    if (ma_context_get_devices(&ctx, &play, &nplay, &cap, &ncap) != MA_SUCCESS) {
+        fprintf(stderr, "ERROR cannot enumerate WASAPI devices\n");
+        ma_context_uninit(&ctx);
+        return 1;
+    }
+    fputs("{\"sources\":[", stdout);
+    for (ma_uint32 i = 0; i < ncap; i++) {
+        if (i > 0) fputc(',', stdout);
+        fputc('[', stdout);
+        print_json_str(stdout, cap[i].name);
+        fputc(',', stdout);
+        print_json_str(stdout, cap[i].name);
+        fputc(']', stdout);
+    }
+    fputs("],\"sinks\":[", stdout);
+    for (ma_uint32 i = 0; i < nplay; i++) {
+        if (i > 0) fputc(',', stdout);
+        fputc('[', stdout);
+        print_json_str(stdout, play[i].name);
+        fputc(',', stdout);
+        print_json_str(stdout, play[i].name);
+        fputc(']', stdout);
+    }
+    fputs("]}\n", stdout);
+    fflush(stdout);
+    ma_context_uninit(&ctx);
+    return 0;
+}
+
+static int ci_contains(const char *hay, const char *needle) {
+    if (!needle || !*needle) return 0;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+static const ma_device_id *win_find_device(const ma_device_info *list, ma_uint32 count, const char *wanted) {
+    if (!wanted || !*wanted) return NULL;
+    for (ma_uint32 i = 0; i < count; i++)
+        if (!strcmp(list[i].name, wanted)) return &list[i].id;
+    for (ma_uint32 i = 0; i < count; i++)
+        if (ci_contains(list[i].name, wanted)) return &list[i].id;
+    return NULL;
+}
+#endif /* _WIN32 */
+
 static void wake_all(void) {
     pthread_mutex_lock(&g_mon.lock);
     pthread_cond_broadcast(&g_mon.cond);
     pthread_mutex_unlock(&g_mon.lock);
+#ifdef _WIN32
+    pthread_mutex_lock(&g_in_ring.lock);
+    pthread_cond_broadcast(&g_in_ring.cond);
+    pthread_mutex_unlock(&g_in_ring.lock);
+#endif
 }
 
 static void handle_sig(int sig) {
@@ -337,6 +625,7 @@ static void mon_push(const float *mono, int n) {
     pthread_mutex_unlock(&g_mon.lock);
 }
 
+#ifndef _WIN32
 static void *monitor_thread(void *arg) {
     (void)arg;
     pa_simple *mon = NULL;
@@ -417,12 +706,15 @@ static void *monitor_thread(void *arg) {
     if (mon) p_pa_simple_free(mon);
     return NULL;
 }
+#endif /* !_WIN32 */
 
 /* ------------------------------------------------------------------ */
-/* Control thread (stdin). Uses raw read() so buffered lines are never */
-/* stranded behind poll() (stdio buffering bug in the old version).    */
+/* Control thread (stdin). Uses raw read() on POSIX so buffered lines  */
+/* are never stranded behind poll().                                   */
 /* ------------------------------------------------------------------ */
 static void handle_line(char *line) {
+    size_t l = strlen(line);
+    while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
     char cmd[32], key[64];
     double v;
     if (!strncmp(line, "quit", 4)) {
@@ -430,11 +722,30 @@ static void handle_line(char *line) {
         wake_all();
         return;
     }
+#ifdef _WIN32
+    if (!strcmp(line, "record_stop")) {
+        wav_stop();
+        return;
+    }
+    if (!strncmp(line, "record ", 7) && line[7] != '\0') {
+        wav_start(line + 7);
+        return;
+    }
+#endif
     if (sscanf(line, "%31s %63s %lf", cmd, key, &v) == 3 && !strcmp(cmd, "set")) apply_param(key, v);
 }
 
 static void *stdin_thread(void *arg) {
     (void)arg;
+#ifdef _WIN32
+    char buf[4096];
+    while (g_running && fgets(buf, (int)sizeof(buf), stdin) != NULL) {
+        handle_line(buf);
+    }
+    g_running = 0;
+    wake_all();
+    return NULL;
+#else
     char buf[4096];
     size_t len = 0;
     struct pollfd pfd = {.fd = STDIN_FILENO, .events = POLLIN};
@@ -464,6 +775,7 @@ static void *stdin_thread(void *arg) {
         if (len >= sizeof(buf) - 1) len = 0; /* overlong garbage line */
     }
     return NULL;
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -2236,7 +2548,7 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
 /* ------------------------------------------------------------------ */
 int main(int argc, char **argv) {
     const char *in_dev = NULL, *out_dev = NULL, *mon_dev = NULL, *off_in = NULL, *off_out = NULL;
-    int low_latency = 0;
+    int low_latency = 0, list_devs = 0, echo_cancel = 0;
     double f0_init = 0.0, timbre_init = 0.0;
 
     for (int i = 1; i < argc; i++) {
@@ -2244,6 +2556,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_dev = argv[++i];
         else if (!strcmp(argv[i], "--mon") && i + 1 < argc) mon_dev = argv[++i];
         else if (!strcmp(argv[i], "--low-latency") && i + 1 < argc) low_latency = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--echo-cancel") && i + 1 < argc) echo_cancel = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--list-devices")) list_devs = 1;
         else if (!strcmp(argv[i], "--f0-init") && i + 1 < argc) f0_init = atof(argv[++i]);
         else if (!strcmp(argv[i], "--timbre-init") && i + 1 < argc) timbre_init = atof(argv[++i]);
         else if (!strcmp(argv[i], "--set") && i + 1 < argc) {
@@ -2263,14 +2577,211 @@ int main(int argc, char **argv) {
         }
     }
     if (off_in) return run_offline(off_in, off_out, low_latency, f0_init, timbre_init);
+#ifdef _WIN32
+    if (list_devs) return win_list_devices();
+#else
+    (void)list_devs;
+    (void)echo_cancel;
+#endif
     if (!in_dev || !out_dev) {
         fprintf(stderr, "Usage: %s --in <source> --out <sink> [--mon <sink>] [--low-latency 0|1] "
-                        "[--f0-init Hz] [--timbre-init Hz] [--set key=value ...]\n",
+                        "[--echo-cancel 0|1] [--f0-init Hz] [--timbre-init Hz] [--set key=value ...]\n",
                 argv[0]);
         return 1;
     }
     if (mon_dev) snprintf(g_mon.dev, sizeof(g_mon.dev), "%s", mon_dev);
 
+#ifdef _WIN32
+    signal(SIGINT, handle_sig);
+    signal(SIGTERM, handle_sig);
+
+    ma_context ctx;
+    ma_backend backends[] = {ma_backend_wasapi};
+    if (ma_context_init(backends, 1, NULL, &ctx) != MA_SUCCESS) {
+        fprintf(stderr, "ERROR cannot initialize WASAPI context\n");
+        return 1;
+    }
+    ma_device_info *play = NULL, *cap = NULL;
+    ma_uint32 nplay = 0, ncap = 0;
+    if (ma_context_get_devices(&ctx, &play, &nplay, &cap, &ncap) != MA_SUCCESS) {
+        fprintf(stderr, "ERROR cannot enumerate WASAPI devices\n");
+        ma_context_uninit(&ctx);
+        return 1;
+    }
+    const ma_device_id *in_id = win_find_device(cap, ncap, in_dev);
+    if (!in_id) {
+        fprintf(stderr, "ERROR microphone not found: %s\n", in_dev);
+        ma_context_uninit(&ctx);
+        return 2;
+    }
+    const ma_device_id *out_id = win_find_device(play, nplay, out_dev);
+    if (!out_id) {
+        fprintf(stderr, "ERROR virtual output not found: %s (install VB-Cable)\n", out_dev);
+        ma_context_uninit(&ctx);
+        return 3;
+    }
+    const ma_device_id *mon_id = (mon_dev && mon_dev[0]) ? win_find_device(play, nplay, mon_dev) : NULL;
+
+    static Engine e;
+    if (engine_init(&e, low_latency, f0_init, timbre_init) != 0) {
+        fprintf(stderr, "ERROR cannot create RubberBand stretchers\n");
+        ma_context_uninit(&ctx);
+        return 4;
+    }
+
+    ma_device dev_in, dev_out, dev_mon, dev_loop;
+    int has_mon = 0, has_loop = 0;
+#ifdef N3K0_HAVE_AEC
+    AecState *aec = NULL;
+#endif
+
+    ma_device_config c_in = ma_device_config_init(ma_device_type_capture);
+    c_in.capture.pDeviceID = in_id;
+    c_in.capture.format = ma_format_f32;
+    c_in.capture.channels = 1;
+    c_in.sampleRate = SAMPLE_RATE;
+    c_in.periodSizeInFrames = BLOCK_SIZE;
+    c_in.dataCallback = win_cap_cb;
+    if (ma_device_init(&ctx, &c_in, &dev_in) != MA_SUCCESS) {
+        fprintf(stderr, "ERROR cannot open microphone '%s'\n", in_dev);
+        engine_free(&e);
+        ma_context_uninit(&ctx);
+        return 2;
+    }
+
+    ma_device_config c_out = ma_device_config_init(ma_device_type_playback);
+    c_out.playback.pDeviceID = out_id;
+    c_out.playback.format = ma_format_f32;
+    c_out.playback.channels = 2;
+    c_out.sampleRate = SAMPLE_RATE;
+    c_out.periodSizeInFrames = BLOCK_SIZE;
+    c_out.dataCallback = win_out_cb;
+    if (ma_device_init(&ctx, &c_out, &dev_out) != MA_SUCCESS) {
+        fprintf(stderr, "ERROR cannot open virtual output '%s'\n", out_dev);
+        ma_device_uninit(&dev_in);
+        engine_free(&e);
+        ma_context_uninit(&ctx);
+        return 3;
+    }
+
+    if (mon_id) {
+        ma_device_config c_mon = ma_device_config_init(ma_device_type_playback);
+        c_mon.playback.pDeviceID = mon_id;
+        c_mon.playback.format = ma_format_f32;
+        c_mon.playback.channels = 2;
+        c_mon.sampleRate = SAMPLE_RATE;
+        c_mon.periodSizeInFrames = BLOCK_SIZE;
+        c_mon.dataCallback = win_mon_cb;
+        if (ma_device_init(&ctx, &c_mon, &dev_mon) == MA_SUCCESS) has_mon = 1;
+        else fprintf(stderr, "WARN monitor device unavailable: %s\n", mon_dev);
+    }
+
+    if (echo_cancel) {
+#ifdef N3K0_HAVE_AEC
+        aec = aec_new(SAMPLE_RATE);
+        if (aec) {
+            ma_device_config c_loop = ma_device_config_init(ma_device_type_loopback);
+            c_loop.capture.pDeviceID = mon_id; /* NULL = default Windows playback device */
+            c_loop.capture.format = ma_format_f32;
+            c_loop.capture.channels = 1;
+            c_loop.sampleRate = SAMPLE_RATE;
+            c_loop.periodSizeInFrames = BLOCK_SIZE;
+            c_loop.dataCallback = win_loop_cb;
+            if (ma_device_init(&ctx, &c_loop, &dev_loop) == MA_SUCCESS) {
+                has_loop = 1;
+            } else {
+                fprintf(stderr, "WARN echo cancellation loopback unavailable\n");
+                aec_free(aec);
+                aec = NULL;
+            }
+        } else {
+            fprintf(stderr, "WARN echo cancellation init failed\n");
+        }
+#else
+        fprintf(stderr, "WARN echo cancellation was not compiled into this build\n");
+#endif
+    }
+
+    if (ma_device_start(&dev_in) != MA_SUCCESS || ma_device_start(&dev_out) != MA_SUCCESS) {
+        fprintf(stderr, "ERROR failed to start audio streams\n");
+        if (has_loop) ma_device_uninit(&dev_loop);
+#ifdef N3K0_HAVE_AEC
+        if (aec) aec_free(aec);
+#endif
+        if (has_mon) ma_device_uninit(&dev_mon);
+        ma_device_uninit(&dev_out);
+        ma_device_uninit(&dev_in);
+        engine_free(&e);
+        ma_context_uninit(&ctx);
+        return 5;
+    }
+    if (has_mon) ma_device_start(&dev_mon);
+    if (has_loop) ma_device_start(&dev_loop);
+
+    pthread_t th_in;
+    pthread_create(&th_in, NULL, stdin_thread, NULL);
+
+    double lat_ms = 1000.0 * (e.latency + 3 * BLOCK_SIZE) / SAMPLE_RATE + (has_loop ? 10.0 : 0.0);
+    fprintf(stderr, "READY latency_ms=%.0f mode=%s aec=%d\n", lat_ms, low_latency ? "short" : "standard", has_loop);
+    fflush(stderr);
+
+    float in[BLOCK_SIZE], out[BLOCK_SIZE], ref[BLOCK_SIZE];
+    while (g_running) {
+        pthread_mutex_lock(&g_in_ring.lock);
+        while (g_running && g_in_ring.count < BLOCK_SIZE) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 50000000L;
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec++;
+                ts.tv_nsec -= 1000000000L;
+            }
+            if (pthread_cond_timedwait(&g_in_ring.cond, &g_in_ring.lock, &ts) == ETIMEDOUT) break;
+        }
+        if (!g_running || g_in_ring.count < BLOCK_SIZE) {
+            pthread_mutex_unlock(&g_in_ring.lock);
+            continue;
+        }
+        for (int i = 0; i < BLOCK_SIZE; i++) in[i] = g_in_ring.buf[(g_in_ring.rpos + i) % MON_RING_CAP];
+        g_in_ring.rpos = (g_in_ring.rpos + BLOCK_SIZE) % MON_RING_CAP;
+        g_in_ring.count -= BLOCK_SIZE;
+        pthread_mutex_unlock(&g_in_ring.lock);
+
+#ifdef N3K0_HAVE_AEC
+        if (aec && has_loop) {
+            unsigned rn;
+            while ((rn = wring_pop_nb(&g_aec_ref, ref, BLOCK_SIZE)) > 0) aec_render(aec, ref, (int)rn);
+            aec_process(aec, in, BLOCK_SIZE);
+        }
+#else
+        (void)ref;
+#endif
+        engine_process(&e, in, out);
+        wring_push(&g_out_ring, out, BLOCK_SIZE, BLOCK_SIZE * 6);
+        int mon_on;
+        pthread_mutex_lock(&g_lock);
+        mon_on = g_p.mon_enable;
+        pthread_mutex_unlock(&g_lock);
+        if (mon_on && has_mon) mon_push(out, BLOCK_SIZE);
+        wav_write(out, BLOCK_SIZE);
+        engine_meter(&e, stdout);
+    }
+
+    g_running = 0;
+    wake_all();
+    wav_stop();
+    pthread_join(th_in, NULL);
+    if (has_loop) ma_device_uninit(&dev_loop);
+#ifdef N3K0_HAVE_AEC
+    if (aec) aec_free(aec);
+#endif
+    if (has_mon) ma_device_uninit(&dev_mon);
+    ma_device_uninit(&dev_out);
+    ma_device_uninit(&dev_in);
+    engine_free(&e);
+    ma_context_uninit(&ctx);
+    return 0;
+#else
     prctl(PR_SET_PDEATHSIG, SIGTERM); /* never outlive the GUI */
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -2352,4 +2863,5 @@ int main(int argc, char **argv) {
     p_pa_simple_free(pa_in);
     p_pa_simple_free(pa_out);
     return rc;
+#endif
 }

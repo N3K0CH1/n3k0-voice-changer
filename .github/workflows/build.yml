@@ -1,0 +1,95 @@
+name: Build Windows Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-rubberband
+            mingw-w64-ucrt-x86_64-webrtc-audio-processing-1
+
+      - name: Build voicechanger_engine.exe
+        shell: msys2 {0}
+        run: ./build_win.sh
+
+      - name: Bundle runtime DLLs
+        shell: msys2 {0}
+        run: |
+          mkdir -p win_deps
+          ldd voicechanger_engine.exe | awk '/\/ucrt64\/bin\// {print $3}' | sort -u | while read -r dll; do
+            echo "Bundling $dll"
+            cp "$dll" win_deps/
+          done
+          ls -la win_deps/
+
+      - name: Smoke test Windows engine (device list + offline DSP)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          ./voicechanger_engine.exe --list-devices || echo "(no WASAPI devices on headless runner)"
+          python3 -c 'import struct; open("in_test.f32","wb").write(struct.pack("<48000f", *[0.0]*48000))'
+          ./voicechanger_engine.exe --offline in_test.f32 out_test.f32
+          test -s out_test.f32
+          rm -f in_test.f32 out_test.f32
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Package GUI with PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install PySide6-Essentials pyinstaller
+          pyinstaller --noconfirm n3k0vc.spec
+          Copy-Item voicechanger_engine.exe dist/N3K0VoiceChanger/
+          Copy-Item win_deps/*.dll dist/N3K0VoiceChanger/
+          Copy-Item LICENSE, README.md dist/N3K0VoiceChanger/
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "dev" }
+          $zip = "n3k0-voice-changer-$tag-windows-x64.zip"
+          Compress-Archive -Path "dist/N3K0VoiceChanger/*" -DestinationPath $zip -Force
+          echo "ZIP_NAME=$zip" >> $env:GITHUB_ENV
+          Get-Item $zip | Select-Object Name, Length
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_NAME }}
+
+      - name: Attach Windows build to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            gh release view "${{ github.ref_name }}" *> $null
+            if ($LASTEXITCODE -eq 0) {
+              gh release upload "${{ github.ref_name }}" "${{ env.ZIP_NAME }}" --clobber
+              exit 0
+            }
+            Write-Host "Waiting for release ${{ github.ref_name }} to be created..."
+            Start-Sleep -Seconds 10
+          }
+          Write-Host "Release not found yet; artifact is attached to this workflow run."
