@@ -65,11 +65,11 @@ def male_speech(dur=8.0, f0=112.0):
     return out.astype(np.float32), onsets
 
 
-def run(x, sets, low_latency=0, f0_init=0):
+def run(x, sets, low_latency=0, f0_init=0, extra=()):
     with tempfile.TemporaryDirectory() as td:
         fi, fo = os.path.join(td, "in.f32"), os.path.join(td, "out.f32")
         x.astype(np.float32).tofile(fi)
-        cmd = [ENGINE, "--offline", fi, fo, "--low-latency", str(low_latency), "--f0-init", str(f0_init)]
+        cmd = [ENGINE, "--offline", fi, fo, "--low-latency", str(low_latency), "--f0-init", str(f0_init), *extra]
         for k, v in sets.items():
             cmd += ["--set", f"{k}={v}"]
         t0 = time.perf_counter()
@@ -111,12 +111,12 @@ FLAT = dict(formant=1.0, pitch_mode=0, body=0, eq_pres=0, eq_sib=0, eq_air=0, co
             auto_formant=0, auto_gate=0, auto_level=0, intonation=1.0, warp=0.0, light=0.0,
             breath=0.0, fric=1.0)
 PRESETS = {
-    "light": dict(formant=1.18, pitch_mode=2, target_hz=165, max_st=6, crossover=5000, body=-2, eq_pres=1, eq_sib=0,
-                  eq_air=1, comp=0.4, intonation=1.15, warp=0.5, light=0.25, breath=0.25, fric=1.06),
-    "medium": dict(formant=1.24, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
-                   eq_sib=-0.5, eq_air=1.5, comp=0.5, intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.10),
-    "strong": dict(formant=1.30, pitch_mode=2, target_hz=205, max_st=10, crossover=5200, body=-4, eq_pres=2, eq_sib=-1,
-                   eq_air=2, comp=0.55, intonation=1.30, warp=0.5, light=0.35, breath=0.4, fric=1.12),
+    "light": dict(formant=1.13, pitch_mode=2, target_hz=165, max_st=6, crossover=5000, body=-2, eq_pres=1, eq_sib=0,
+                  eq_air=1, comp=0.4, intonation=1.15, warp=0.5, light=0.25, breath=0.25, fric=1.0),
+    "medium": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
+                   eq_sib=-0.5, eq_air=1.5, comp=0.5, intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.0),
+    "strong": dict(formant=1.25, pitch_mode=2, target_hz=205, max_st=10, crossover=5200, body=-4, eq_pres=2, eq_sib=-1,
+                   eq_air=2, comp=0.55, intonation=1.30, warp=0.5, light=0.35, breath=0.4, fric=1.03),
 }
 
 def main():
@@ -124,21 +124,27 @@ def main():
     x, onsets = male_speech()
     print(f"input: {len(x)/SR:.1f}s, input median F0 {median_f0(x, onsets, 0):.1f} Hz")
 
-    # 1) Transparency / alignment: formant 1.0, pitch off, flat EQ, no gate/comp
+    # 1) Transparency / alignment: formant 1.0, no pitch change, flat EQ, no gate/comp
+    #    (singing backend = RubberBand, and speech backend = PSOLA with its identity bypass)
     for ll in (0, 1):
-        noise = (0.1 * rng.standard_normal(SR * 4)).astype(np.float32)
-        y, info, el, _ = run(noise, FLAT, low_latency=ll)
-        lat = int(info["latency_samples"])
-        a, b = noise[SR:3 * SR], y[SR + lat:3 * SR + lat]
-        c = np.corrcoef(a, b)[0, 1]
-        A = np.abs(np.fft.rfft(a * np.hanning(len(a)))) ** 2
-        B = np.abs(np.fft.rfft(b * np.hanning(len(b)))) ** 2
-        f = np.fft.rfftfreq(len(a), 1 / SR)
-        bands = [(100, 1000), (1000, 4000), (4000, 6000), (6000, 12000)]
-        resp = [10 * np.log10(B[(f >= lo) & (f < hi)].sum() / A[(f >= lo) & (f < hi)].sum()) for lo, hi in bands]
-        print(f"[transparency ll={ll}] latency={info['latency_ms']}ms corr={c:.3f} band gains dB={np.round(resp, 2)} underflows={info['underflows_a']}/{info['underflows_b']}")
-        ok &= int(info["underflows_a"]) == 0 and max(abs(r) for r in resp) < 1.5
-        ok &= float(info["latency_ms"]) + 32.0 <= 150.0  # DSP + PA I/O stays within 150 ms budget
+        for label, flat in (("singing/RB", FLAT), ("speech/PSOLA", dict(FLAT, pitch_mode=1, pitch_st=0))):
+            noise = (0.1 * rng.standard_normal(SR * 4)).astype(np.float32)
+            y, info, el, _ = run(noise, flat, low_latency=ll)
+            lat = int(info["latency_samples"])
+            a, b = noise[SR:3 * SR], y[SR + lat:3 * SR + lat]
+            c = np.corrcoef(a, b)[0, 1]
+            A = np.abs(np.fft.rfft(a * np.hanning(len(a)))) ** 2
+            B = np.abs(np.fft.rfft(b * np.hanning(len(b)))) ** 2
+            f = np.fft.rfftfreq(len(a), 1 / SR)
+            bands = [(100, 1000), (1000, 4000), (4000, 6000), (6000, 12000)]
+            resp = [10 * np.log10(B[(f >= lo) & (f < hi)].sum() / A[(f >= lo) & (f < hi)].sum()) for lo, hi in bands]
+            print(f"[transparency {label} ll={ll}] backend={info['backend']} latency={info['latency_ms']}ms "
+                  f"(~{float(info['latency_ms']) + 32:.0f} ms end-to-end) corr={c:.3f} band gains dB={np.round(resp, 2)} "
+                  f"underflows={info['underflows_a']}/{info['underflows_b']}/{info['ps_underflows']}")
+            ok &= int(info["underflows_a"]) == 0 and int(info["ps_underflows"]) == 0 and max(abs(r) for r in resp) < 1.5
+            ok &= float(info["latency_ms"]) + 32.0 <= 150.0  # DSP + PA I/O stays within 150 ms budget
+            if label.startswith("speech"):
+                ok &= info["backend"] == "psola" and float(info["latency_ms"]) + 32.0 <= 125.0
 
     # 2) Presets on synthetic male speech (auto pitch learns the speaker)
     for name, sets in PRESETS.items():
@@ -146,15 +152,39 @@ def main():
         lat = int(float(info["latency_ms"]) * SR / 1000) if "latency_samples" not in info else int(info["latency_samples"])
         f0_out = median_f0(y, onsets, lat)
         rt = el / (len(x) / SR)
-        print(f"[{name}] f0_est={info['f0_est']}Hz shift={info['shift_st']}st  output median F0={f0_out:.1f}Hz "
-              f"(target {sets['target_hz']}) underflows={info['underflows_a']}/{info['underflows_b']} CPU={100*rt:.1f}% peak={20*np.log10(np.max(np.abs(y))+1e-9):.1f}dBFS")
-        ok &= int(info["underflows_a"]) == 0 and int(info["underflows_b"]) == 0
+        print(f"[{name}] backend={info['backend']} f0_est={info['f0_est']}Hz shift={info['shift_st']}st  "
+              f"output median F0={f0_out:.1f}Hz (target {sets['target_hz']}) "
+              f"underflows={info['underflows_a']}/{info['underflows_b']}/{info['ps_underflows']} "
+              f"CPU={100*rt:.1f}% peak={20*np.log10(np.max(np.abs(y))+1e-9):.1f}dBFS")
+        ok &= int(info["underflows_a"]) == 0 and int(info["underflows_b"]) == 0 and int(info["ps_underflows"]) == 0
+        ok &= info["backend"] == "psola"
+        ok &= abs(12 * np.log2(f0_out / sets["target_hz"])) < 1.0  # output pitch within 1 st of the target
         ok &= np.max(np.abs(y)) <= 10 ** (-0.5 / 20) + 1e-4
 
-    # 3) Fixed +5 st with formant 1.13 -> F0 x1.335
-    sets = dict(PRESETS["medium"], pitch_mode=1, pitch_st=5)
+    # 3) Fixed +5 st -> F0 x1.335
+    sets = dict(PRESETS["medium"], pitch_mode=1, pitch_st=5, intonation=1.0)
     y, info, el, _ = run(x, sets)
-    print(f"[fixed +5st] output median F0={median_f0(y, onsets, int(info['latency_samples'])):.1f}Hz expected ~{112*2**(5/12):.0f}")
+    f_fix = median_f0(y, onsets, int(info['latency_samples']))
+    f_in = median_f0(x, onsets, 0)
+    print(f"[fixed +5st] output median F0={f_fix:.1f}Hz expected ~{f_in*2**(5/12):.0f}")
+    ok &= abs(12 * np.log2(f_fix / (f_in * 2 ** (5 / 12)))) < 0.5
+
+    # 3b) very deep voice (78 Hz): PSOLA latency budget must hold (no output underflows)
+    xd, od = male_speech(dur=6.0, f0=78.0)
+    for ll in (0, 1):
+        y, info, _, _ = run(xd, dict(PRESETS["strong"], pitch_mode=1, pitch_st=10), low_latency=ll)
+        print(f"[deep 78 Hz voice ll={ll}] ps_underflows={info['ps_underflows']} ps_voiced={info['ps_voiced']} "
+              f"output F0={median_f0(y, od, int(info['latency_samples'])):.0f}Hz (expected ~{78*2**(10/12):.0f})")
+        ok &= int(info["ps_underflows"]) == 0
+
+    # 3c) switching speech <-> singing backends while running: no glitches left behind, latency follows
+    y, info, _, meters = run(x, dict(PRESETS["medium"], pitch_mode=1, pitch_st=6),
+                             extra=("--set-at", "2:pitch_mode=0", "--set-at", "4.5:pitch_mode=2", "--set-at", "6.5:pitch_mode=0"))
+    lats = sorted({kv.split("=")[1] for line in meters.splitlines() for kv in line.split() if kv.startswith("lat=")})
+    print(f"[backend switching] final backend={info['backend']} final_latency={info['final_latency']} "
+          f"latencies seen={lats} nan={bool(np.isnan(y).any())} underflows={info['underflows_a']}/{info['underflows_b']}")
+    ok &= info["backend"] == "rubberband" and not np.isnan(y).any() and len(lats) >= 2
+    ok &= int(info["underflows_a"]) == 0 and int(info["underflows_b"]) == 0
 
     # 4) Gate look-ahead: word onsets must not be clipped
     sets = dict(FLAT, gate=-50)

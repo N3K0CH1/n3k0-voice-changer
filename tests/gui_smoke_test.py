@@ -51,6 +51,7 @@ def _():
 def _():
     check(win.state == "live", f"engine live (state={win.state}, detail={win.status_detail.text()})")
     check(len(meters) > 20, f"telemetry flowing ({len(meters)} meter lines)")
+    check(meters[-1].get("bk") == 1.0, f"speech mode runs the PSOLA backend (bk={meters[-1].get('bk')})")
     check(all(k in meters[-1] for k in ("f0", "formant", "timbre", "gthr", "lvl", "ct", "h1")),
           "telemetry has adaptation and character keys")
     check(all(k in win.rows for k in C.CHARACTER_KEYS), "character tab sliders exist")
@@ -80,6 +81,8 @@ def _():
 @at(5000)
 def _():
     check(abs(meters[-1].get("formant", 0) - 1.2) < 0.02, f"manual timbre applied in engine ({meters[-1].get('formant')})")
+    check(meters[-1].get("bk") == 0.0, f"singing mode switched to the RubberBand backend (bk={meters[-1].get('bk')})")
+    check("ms" in win.lat_lbl.text(), f"latency label follows backend: {win.lat_lbl.text()}")
     win.adapt.toggle.setChecked(True)
     win.autogate.toggle.setChecked(True)
     win.mode.set_value(C.PITCH_AUTO)
@@ -92,6 +95,7 @@ def _():
 def _():
     check(win.state == "live", "live again after low-latency restart")
     check("ms" in win.lat_lbl.text(), f"latency label: {win.lat_lbl.text()}")
+    check(meters[-1].get("bk") == 1.0, f"back on PSOLA in auto mode (bk={meters[-1].get('bk')})")
     win.stop()
     check(win.state == "stopped", "stopped")
 

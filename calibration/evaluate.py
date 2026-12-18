@@ -34,7 +34,7 @@ sys.path.insert(0, str(CACHE / "vgc"))
 
 
 def load_any(path: Path, sr: int = SR) -> np.ndarray:
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"],
+    raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"],
                          capture_output=True, check=True).stdout
     return np.frombuffer(raw, np.float32).copy()
 
@@ -70,7 +70,7 @@ def run_engine(x: np.ndarray, sets: dict) -> np.ndarray:
     with tempfile.TemporaryDirectory() as td:
         fi, fo = os.path.join(td, "i.f32"), os.path.join(td, "o.f32")
         x.astype(np.float32).tofile(fi)
-        cmd = [str(ENGINE), "--offline", fi, fo]
+        cmd = [str(ENGINE), "--offline", fi, fo] + (["--low-latency", "1"] if os.environ.get("LOWLAT") else [])
         for k, v in sets.items():
             cmd += ["--set", f"{k}={v}"]
         r = subprocess.run(cmd, capture_output=True, text=True)

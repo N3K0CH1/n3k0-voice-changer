@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.2.0 (2026-12-18)
+
+A new speech engine that removes most of the "processed" sound. It is still pure DSP with no neural models, and it has lower latency.
+
+### Voice engine
+- **New real-time PSOLA speech engine** for *Auto* and *Fixed* pitch modes. It is a causal, grain-by-grain version of Praat's "Change gender".
+  - Pitch: normalised cross-correlation candidates every 5 ms on a 12 kHz copy, then a **fixed-lag Viterbi** path with Boersma's octave-jump and voicing costs (25 ms decision delay; 10 ms in low-latency mode). Compared with Praat's pitch track it agrees within 3.5 % on 96 % of voiced frames.
+  - Pitch marks: pitch-synchronous, kept at the same point in each glottal cycle by cross-correlation. Unvoiced parts use a jittered 4 ms grid.
+  - Synthesis: Hann grains with half-length max(T/F, T/ρ), cubic interpolation and fractional positions, re-spaced at the new period. Each grain is read F× faster to shift the formants. Intonation (*Livelier melody*) is now applied per pitch period.
+  - Measured with UTMOS on the reference speech set plus 12 male LibriSpeech voices: naturalness at the same settings rose **from 1.96 to 3.42 on male voices**, close to offline Praat (3.47), and **from 2.89 to 3.28 on reference speech**.
+- **RubberBand R3 now runs only in singing mode** (*Off · singing*). Switching modes fades out, swaps engines, re-aligns the dry and gate delay lines, then fades back in.
+- **Lower latency:** speech ≈119 ms end-to-end (≈104 ms in low-latency mode), down from ≈145 ms. CPU use fell from ~10 % to ~1.5 % of one core.
+- **Fixed: the output leveller always ran into its +12 dB limit.** It integrated the raw error instead of steering toward the needed gain, so quiet mics were boosted into the limiter. It now converges at up to 2 dB/s.
+- **Retuned presets:** Light 1.13×, Medium 1.19× and Strong 1.25× timbre. 1.19× equals the female/male formant ratio measured on LibriSpeech. The adaptive timbre is capped at 1.25×, because larger shifts sound like a child rather than a woman. The extra fricative lift now defaults to 1.00×, since PSOLA already moves s/sh sounds together with the formants.
+- The engine reports latency and the active engine in its telemetry (`lat=`, `bk=`). Offline mode adds `--set-at SECONDS:key=value` and `--dump-f0 FILE` for tests.
+
+### App
+- The latency readout follows the active engine live.
+- Updated low-latency description, tooltips (the *Natural highs* crossover applies to singing mode only) and About text.
+- Settings migrate automatically: unmodified 1.0/1.1 presets move to the 1.2 values, while customised settings, devices and the voice profile are kept.
+
+### Tests
+- New checks for speech-engine transparency, the latency budget, output pitch accuracy (within 1 st of the target), deep-voice underflows, and engine switching mid-stream. The GUI test now checks which engine is active.
+
 ## 1.1.0 (2026-12-18)
 
 Major DSP feminization upgrade — pure non-neural real-time DSP calibrated across multi-speaker benchmarks while staying under 150 ms end-to-end latency.

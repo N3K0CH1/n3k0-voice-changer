@@ -3,15 +3,18 @@
  *
  * Signal flow (mono, 48 kHz, 512-sample blocks):
  *
- *   mic -> input gain -> 80 Hz 4th-order HPF -+-> pitch tracker (YIN @ 12 kHz)  -> auto pitch + rise-biased intonation
+ *   mic -> input gain -> 80 Hz 4th-order HPF -+-> pitch tracker (YIN @ 12 kHz)  -> speaker's average pitch, auto shift
  *                                             +-> timbre tracker (LPC @ 16 kHz) -> auto formant ratio (speaker-adaptive)
  *                                             +-> noise-floor tracker           -> auto gate threshold
- *                                             +-> RubberBand A (pitch p, formants F)  -> low band  (< crossover)
- *                                             +-> RubberBand B (pitch p, formants 1)  -> high band (> crossover)
+ *                                             +-> SPEECH (auto / fixed pitch): PSOLA engine - NCCF + fixed-lag Viterbi
+ *                                             |     pitch, pitch-synchronous grains re-spaced to the new period and
+ *                                             |     read F x faster (formants), rise-biased intonation per period
+ *                                             +-> SINGING (pitch off): RubberBand A (formants F) < crossover <
+ *                                             |     RubberBand B (formants kept), LR4 band split
  *                                             +-> delayed dry (identity bypass, wet/dry, A/B bypass)
- *   bands -> LR4 sum -> Source-Filter STFT (non-uniform Fant warp, adaptive H1 weight,
- *            pulse-synchronous breathiness, fricative lift) -> tone EQ -> soft optical compressor
- *         -> leveller -> look-ahead expander/gate -> wet/dry + bypass -> -0.5 dBFS soft limiter
+ *   speech/singing path -> Source-Filter STFT (non-uniform Fant warp, adaptive H1 weight, pulse-synchronous
+ *            breathiness, fricative lift) -> tone EQ -> soft optical compressor -> leveller
+ *         -> look-ahead expander/gate -> wet/dry + bypass -> -0.5 dBFS soft limiter
  *         -> virtual sink (+ optional monitor)
  *
  * Control protocol on stdin (one command per line):
@@ -19,11 +22,13 @@
  *   quit
  * Telemetry on stdout (key=value pairs):
  *   METER in= out= peak= gate= f0= f0est= st= pready= pprog= formant= timbre= tprog= gthr= noise= lvl= ct= h1=
+ *         lat= (end-to-end estimate, ms) bk= (0 RubberBand, 1 PSOLA)
  * Status on stderr:
  *   READY latency_ms=<ms> mode=<standard|short>     WARN <msg>     ERROR <msg>
  *
  * Offline test mode (mono float32 raw files @ 48 kHz):
- *   voicechanger_engine --offline in.f32 out.f32 [--set key=value ...]
+ *   voicechanger_engine --offline in.f32 out.f32 [--set key=value ...] [--set-at SECONDS:key=value ...]
+ *                       [--dump-f0 track.txt]
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -218,7 +223,7 @@ typedef struct {
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static Params g_p = {
-    .formant = 1.24,
+    .formant = 1.19,
     .pitch_mode = PITCH_AUTO,
     .pitch_st = 6.0,
     .target_hz = 185.0,
@@ -243,7 +248,7 @@ static Params g_p = {
     .warp = 0.50,
     .light = 0.30,
     .breath = 0.30,
-    .fric = 1.10,
+    .fric = 1.00,
 };
 static int g_dirty = 1;
 static int g_relearn = 0;
@@ -1099,8 +1104,415 @@ static void sf_process(SFStage *s, const double *in, double *out, const SFCtl *c
 }
 
 /* ------------------------------------------------------------------ */
+/* PSOLA speech engine: causal "change gender" (Praat-style)           */
+/*                                                                     */
+/* Phase vocoders smear the phase relations inside each glottal pulse, */
+/* which is the main source of the "processed" sound on speech. Here   */
+/* the voice is cut into two-period grains centred on its glottal      */
+/* pulses and re-spaced at the new pitch period (TD-PSOLA). The        */
+/* formant shift is done inside every grain by reading it F times      */
+/* faster (the per-grain equivalent of Praat's resample + PSOLA).      */
+/*                                                                     */
+/*  pitch:  normalised cross-correlation candidates every 5 ms on a    */
+/*          12 kHz copy + Viterbi path (Boersma 1993 costs) decided    */
+/*          with a fixed lag (5 frames, 2 in low-latency mode)         */
+/*  marks:  pitch-synchronous, kept at the same position in the cycle  */
+/*          by cross-correlation with the previous grain; unvoiced:    */
+/*          jittered 4 ms grid                                         */
+/*  grains: Hann, half-length max(Tin/F, Tout), cubic interpolation,   */
+/*          fractional synthesis positions, constant-overlap gain      */
+/* ------------------------------------------------------------------ */
+#define PS_RING 65536
+#define PS_MASK (PS_RING - 1)
+#define PS_DRING 8192
+#define PS_DMASK (PS_DRING - 1)
+#define PS_DEC 4
+#define PS_HOP 60     /* 5 ms at 12 kHz */
+#define PS_HOP48 (PS_HOP * PS_DEC)
+#define PS_W 160      /* correlation window: one period of the lowest pitch */
+#define PS_MINLAG 24  /* 500 Hz */
+#define PS_MAXLAG 160 /* 75 Hz */
+#define PS_NC 8       /* candidates per frame; index 0 = unvoiced */
+#define PS_HIST 64
+#define PS_FRING 512
+#define PS_MARKS 4096
+#define PS_UV_T 192.0 /* unvoiced grain spacing (4 ms) */
+#define PS_AA_DELAY 12
+#define PS_COFF ((PS_W + 90) / 2) /* frame time: centre of window + a typical lag (measured vs Praat) */
+#define PS_TMAX (SAMPLE_RATE / 75.0)
+/* path costs as in Praat's pitch analysis (Boersma 1993) */
+#define PS_VTHR 0.55 /* Praat uses 0.45 with 3-period windows; 0.55 tuned for 1-period windows */
+#define PS_SIL 0.03
+#define PS_OCT 0.01
+#define PS_OJC 0.35
+#define PS_VUC 0.14
+#define PS_TSC 2.0 /* time-step correction: 0.01 s / 0.005 s */
+
+typedef struct {
+    double pos;
+    float T, f0;
+    uint8_t voiced;
+} PsMark;
+
+static FILE *g_f0dump; /* offline diagnostics: committed pitch track */
+
+typedef struct {
+    float x[PS_RING];
+    int64_t n_in;
+    Biquad aa1, aa2;
+    int ph;
+    float d[PS_DRING];
+    int64_t n_d;
+    int64_t n_fr;
+    double delta[PS_NC];
+    struct {
+        int nc;
+        float f[PS_NC];
+        int8_t bp[PS_NC];
+    } hist[PS_HIST];
+    int lag;
+    float f0c[PS_FRING];
+    int64_t n_com;
+    double gpeak;
+    PsMark m[PS_MARKS];
+    int64_t m_n, mj;
+    int prev_voiced, started;
+    double next_t;
+    uint32_t rng;
+    double ts, last_L, first_pos;
+    float y[PS_RING];
+    int64_t n_emit;
+    int lat;
+    unsigned underflows;
+    double contour_sm;
+    float last_f0;
+    long voiced_frames, frames;
+} Psola;
+
+typedef struct {
+    double formant;    /* uniform formant ratio */
+    double st;         /* base pitch shift in semitones */
+    double intonation; /* contour expansion factor (1 = off) */
+    double est_log2;   /* speaker's average pitch (log2 Hz) */
+    double iw;         /* intonation weight 0..1 */
+    int inton_on;
+} PsCtl;
+
+static inline double ps_center(int64_t k) {
+    return (double)PS_DEC * (double)(k * PS_HOP + PS_COFF) + PS_DEC - 1 + PS_AA_DELAY;
+}
+
+static void ps_init(Psola *s, int low_latency) {
+    memset(s, 0, sizeof(*s));
+    bq_lowpass_sr(&s->aa1, 2200.0, 0.5412, SAMPLE_RATE);
+    bq_lowpass_sr(&s->aa2, 2200.0, 1.3066, SAMPLE_RATE);
+    s->lag = low_latency ? 2 : 5;
+    s->gpeak = 1e-4;
+    s->rng = 0x2545F491u;
+    /* worst case (75 Hz voice): frame look-ahead + decision lag + last mark + grain reach */
+    double frame_la = PS_DEC * (PS_W + PS_MAXLAG + 2 - PS_COFF) + PS_DEC - 1 + PS_AA_DELAY;
+    s->lat = (int)(frame_la + PS_HOP48 + s->lag * PS_HOP48 + 1.7 * PS_TMAX + 96.0);
+}
+
+static inline float ps_x(const Psola *s, int64_t i) { return i < 0 ? 0.0f : s->x[i & PS_MASK]; }
+
+static inline double ps_interp(const Psola *s, double t) {
+    int64_t i = (int64_t)floor(t);
+    double f = t - (double)i;
+    double xm1 = ps_x(s, i - 1), x0 = ps_x(s, i), x1 = ps_x(s, i + 1), x2 = ps_x(s, i + 2);
+    double c1 = 0.5 * (x1 - xm1);
+    double c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+    double c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+    return ((c3 * f + c2) * f + c1) * f + x0;
+}
+
+static void ps_push(Psola *s, const float *in, int n) {
+    for (int i = 0; i < n; i++) {
+        s->x[s->n_in & PS_MASK] = in[i];
+        s->n_in++;
+        double y = bq_run(&s->aa2, bq_run(&s->aa1, in[i]));
+        if (++s->ph >= PS_DEC) {
+            s->ph = 0;
+            s->d[s->n_d & PS_DMASK] = (float)y;
+            s->n_d++;
+        }
+    }
+}
+
+/* one analysis frame: candidates + Viterbi step + fixed-lag decision */
+static void ps_frame(Psola *s) {
+    const int64_t k = s->n_fr;
+    const int N = PS_W + PS_MAXLAG + 2;
+    double xs[PS_W + PS_MAXLAG + 2];
+    double lpk = 0.0;
+    for (int j = 0; j < N; j++) {
+        xs[j] = s->d[(k * PS_HOP + j) & PS_DMASK];
+        if (fabs(xs[j]) > lpk) lpk = fabs(xs[j]);
+    }
+    s->gpeak = fmax(fmax(lpk, s->gpeak * 0.99913), 1e-5); /* ~4 s half-life peak hold */
+
+    float cf[PS_NC];
+    double cs[PS_NC];
+    int nc = 1;
+    cf[0] = 0.0f;
+    cs[0] = PS_VTHR + fmax(0.0, 2.0 - (lpk / s->gpeak) / (PS_SIL / (1.0 + PS_VTHR)));
+
+    double e0 = 0.0;
+    for (int j = 0; j < PS_W; j++) e0 += xs[j] * xs[j];
+    if (e0 > 1e-12) {
+        double r[PS_MAXLAG + 2];
+        double et = 0.0;
+        const int t0 = PS_MINLAG - 1;
+        for (int j = 0; j < PS_W; j++) et += xs[j + t0] * xs[j + t0];
+        for (int tau = t0; tau <= PS_MAXLAG + 1; tau++) {
+            if (tau > t0) et += xs[tau - 1 + PS_W] * xs[tau - 1 + PS_W] - xs[tau - 1] * xs[tau - 1];
+            double acc = 0.0;
+            for (int j = 0; j < PS_W; j++) acc += xs[j] * xs[j + tau];
+            r[tau] = acc / sqrt(e0 * fmax(et, 1e-20));
+        }
+        for (int tau = PS_MINLAG; tau <= PS_MAXLAG; tau++) {
+            if (!(r[tau] > 0.2 && r[tau] >= r[tau - 1] && r[tau] > r[tau + 1])) continue;
+            double a = r[tau - 1], b = r[tau], c = r[tau + 1], den = a - 2.0 * b + c;
+            double sh = fabs(den) > 1e-12 ? clampd(0.5 * (a - c) / den, -0.5, 0.5) : 0.0;
+            double rf = fmin(b - 0.25 * (a - c) * sh, 1.0);
+            double f = (double)SAMPLE_RATE / PS_DEC / (tau + sh);
+            double str = rf + PS_OCT * log2(f / 75.0);
+            /* keep the strongest PS_NC-1 voiced candidates */
+            int pos = nc;
+            if (nc == PS_NC) {
+                int worst = 1;
+                for (int q = 2; q < nc; q++)
+                    if (cs[q] < cs[worst]) worst = q;
+                if (str <= cs[worst]) continue;
+                pos = worst;
+            } else {
+                nc++;
+            }
+            cf[pos] = (float)f;
+            cs[pos] = str;
+        }
+    }
+
+    /* Viterbi step (maximise strengths minus transition costs) */
+    double nd[PS_NC];
+    int8_t bp[PS_NC];
+    const int hp = (int)((k - 1) % PS_HIST);
+    for (int j = 0; j < nc; j++) {
+        double best = -1e300;
+        int bi = 0;
+        if (k == 0) {
+            best = 0.0;
+        } else {
+            const int pnc = s->hist[hp].nc;
+            for (int i = 0; i < pnc; i++) {
+                float fi = s->hist[hp].f[i];
+                double tr;
+                if (fi > 0.0f && cf[j] > 0.0f) tr = PS_OJC * fabs(log2((double)fi / cf[j]));
+                else if (fi > 0.0f || cf[j] > 0.0f) tr = PS_VUC;
+                else tr = 0.0;
+                double v = s->delta[i] - PS_TSC * tr;
+                if (v > best) {
+                    best = v;
+                    bi = i;
+                }
+            }
+        }
+        nd[j] = best + cs[j];
+        bp[j] = (int8_t)bi;
+    }
+    double mx = nd[0];
+    int am = 0;
+    for (int j = 1; j < nc; j++)
+        if (nd[j] > mx) {
+            mx = nd[j];
+            am = j;
+        }
+    for (int j = 0; j < nc; j++) s->delta[j] = nd[j] - mx;
+    const int h = (int)(k % PS_HIST);
+    s->hist[h].nc = nc;
+    for (int j = 0; j < nc; j++) {
+        s->hist[h].f[j] = cf[j];
+        s->hist[h].bp[j] = bp[j];
+    }
+    s->n_fr++;
+    if (k >= s->lag) {
+        int j = am;
+        for (int64_t q = k; q > k - s->lag; q--) j = s->hist[q % PS_HIST].bp[j];
+        float f = s->hist[(k - s->lag) % PS_HIST].f[j];
+        s->f0c[(k - s->lag) % PS_FRING] = f;
+        s->n_com = k - s->lag + 1;
+        s->last_f0 = f;
+        s->frames++;
+        if (f > 0.0f) s->voiced_frames++;
+        if (g_f0dump) fprintf(g_f0dump, "%.5f %.2f\n", ps_center(k - s->lag) / SAMPLE_RATE, f);
+    }
+}
+
+static float ps_f0_at(const Psola *s, double t) {
+    if (s->n_com <= 0) return 0.0f;
+    int64_t k = (int64_t)floor((t - ps_center(0)) / PS_HOP48 + 0.5);
+    if (k > s->n_com - 1) k = s->n_com - 1;
+    if (k < s->n_com - PS_FRING + 1) k = s->n_com - PS_FRING + 1;
+    if (k < 0) k = 0;
+    return s->f0c[k % PS_FRING];
+}
+
+static void ps_add_mark(Psola *s, double pos, double T, float f0, int voiced) {
+    PsMark *mk = &s->m[s->m_n % PS_MARKS];
+    mk->pos = pos;
+    mk->T = (float)T;
+    mk->f0 = f0;
+    mk->voiced = (uint8_t)voiced;
+    if (!s->started) {
+        s->started = 1;
+        s->ts = pos;
+        s->mj = s->m_n;
+        s->first_pos = pos;
+    }
+    s->m_n++;
+}
+
+static void ps_marks(Psola *s) {
+    if (s->n_com <= 0) return;
+    const double known = ps_center(s->n_com - 1) + PS_HOP48 / 2;
+    if (s->m_n == 0 && !s->prev_voiced && s->next_t == 0.0) s->next_t = ps_center(0);
+    for (int guard = 0; guard < 4096; guard++) {
+        if (s->prev_voiced) {
+            const PsMark *lm = &s->m[(s->m_n - 1) % PS_MARKS];
+            double tp = lm->pos + lm->T;
+            if (tp > known) break;
+            float f = ps_f0_at(s, tp);
+            if (f <= 0.0f) {
+                s->prev_voiced = 0;
+                s->next_t = tp;
+                continue;
+            }
+            double T = SAMPLE_RATE / (double)f;
+            int L = (int)T, R = (int)(0.2 * T) + 1;
+            int64_t pr = (int64_t)llround(lm->pos), c0 = (int64_t)llround(lm->pos + T);
+            if (c0 + R + L + 2 >= s->n_in) break;
+            /* same position in the glottal cycle as the previous mark */
+            double rn = 0.0;
+            for (int j = -L; j < L; j++) rn += (double)ps_x(s, pr + j) * ps_x(s, pr + j);
+            double best = -2.0;
+            int64_t bc = c0;
+            for (int pass = 0; pass < 2; pass++) {
+                int64_t lo = pass ? bc - 1 : c0 - R, hi = pass ? bc + 1 : c0 + R, step = pass ? 1 : 2;
+                for (int64_t c = lo; c <= hi; c += step) {
+                    double acc = 0.0, cn = 0.0;
+                    for (int j = -L; j < L; j++) {
+                        double v = ps_x(s, c + j);
+                        acc += v * ps_x(s, pr + j);
+                        cn += v * v;
+                    }
+                    double cc = acc / sqrt(rn * cn + 1e-20);
+                    if (cc > best) {
+                        best = cc;
+                        bc = c;
+                    }
+                }
+            }
+            double pos = fmax((double)bc, lm->pos + 0.6 * T);
+            ps_add_mark(s, pos, T, f, 1);
+        } else {
+            double t = s->next_t;
+            if (t > known) break;
+            float f = ps_f0_at(s, t);
+            if (f > 0.0f) {
+                double T = SAMPLE_RATE / (double)f;
+                int64_t a = (int64_t)llround(t), b = a + (int64_t)T;
+                if (b + 2 >= s->n_in) break;
+                int64_t bi = a;
+                double bv = -1.0;
+                for (int64_t i = a; i < b; i++) {
+                    double v = fabs(ps_x(s, i));
+                    if (v > bv) {
+                        bv = v;
+                        bi = i;
+                    }
+                }
+                ps_add_mark(s, (double)bi, T, f, 1);
+                s->prev_voiced = 1;
+            } else {
+                ps_add_mark(s, t, PS_UV_T, 0.0f, 0);
+                s->rng ^= s->rng << 13;
+                s->rng ^= s->rng >> 17;
+                s->rng ^= s->rng << 5;
+                s->next_t = t + PS_UV_T * (0.75 + 0.5 * ((s->rng >> 8) * (1.0 / 16777216.0)));
+            }
+        }
+    }
+}
+
+static void ps_synth(Psola *s, const PsCtl *c) {
+    if (!s->started) return;
+    const double F = clampd(c->formant, 0.5, 2.0);
+    for (int guard = 0; guard < 4096; guard++) {
+        if (s->mj < s->m_n - PS_MARKS + 1) s->mj = s->m_n - PS_MARKS + 1;
+        while (s->mj + 1 < s->m_n &&
+               fabs(s->m[(s->mj + 1) % PS_MARKS].pos - s->ts) <= fabs(s->m[s->mj % PS_MARKS].pos - s->ts))
+            s->mj++;
+        const PsMark *mk = &s->m[s->mj % PS_MARKS];
+        /* nearest mark must be certain: either a later mark exists or ts is well inside this one */
+        if (s->mj + 1 >= s->m_n && s->ts > mk->pos + 0.3 * mk->T) break;
+        double rho = 1.0;
+        if (mk->voiced) {
+            double cst = 0.0;
+            if (c->inton_on && mk->f0 > 0.0f) {
+                double dev = clampd(12.0 * (log2((double)mk->f0) - c->est_log2), -8.0, 8.0);
+                double kk = c->intonation - 1.0;
+                cst = clampd(c->iw * (dev > 0.0 ? kk * dev : 0.3 * kk * dev), -4.0, 4.0);
+            }
+            s->contour_sm += 0.35 * (cst - s->contour_sm);
+            rho = pow(2.0, (c->st + s->contour_sm) / 12.0);
+        } else {
+            s->contour_sm *= 0.9;
+        }
+        const double Tin = mk->T, Tout = Tin / rho;
+        const double L = fmax(Tin / F, Tout);
+        if (mk->pos + F * L + 4.0 >= (double)s->n_in) break;
+        /* unity grain gain: overlapping grains of real speech add up roughly in power, which keeps
+         * the level within ~0.5 dB of the input (measured; matches Praat's PSOLA) */
+        const double g = 1.0;
+        int64_t k0 = (int64_t)ceil(s->ts - L), k1 = (int64_t)floor(s->ts + L);
+        if (k0 < s->n_emit) k0 = s->n_emit;
+        for (int64_t kk = k0; kk <= k1; kk++) {
+            double u = (double)kk - s->ts;
+            double w = 0.5 + 0.5 * cos(M_PI * u / L);
+            s->y[kk & PS_MASK] += (float)(g * w * ps_interp(s, mk->pos + F * u));
+        }
+        s->last_L = L;
+        s->ts += Tout;
+    }
+}
+
+/* run analysis + synthesis for everything that became available */
+static void ps_run(Psola *s, const PsCtl *c) {
+    while (s->n_d >= s->n_fr * PS_HOP + PS_W + PS_MAXLAG + 2) ps_frame(s);
+    ps_marks(s);
+    ps_synth(s, c);
+}
+
+/* emit n samples delayed by s->lat */
+static void ps_pull(Psola *s, float *out, int n) {
+    int64_t k = s->n_in - n - s->lat;
+    for (int i = 0; i < n; i++, k++) {
+        if (k < 0) {
+            out[i] = 0.0f;
+            continue;
+        }
+        out[i] = s->y[k & PS_MASK];
+        s->y[k & PS_MASK] = 0.0f;
+        if (s->started && (double)k > s->ts - s->last_L && (double)k > s->first_pos + 4096.0) s->underflows++;
+        s->n_emit = k + 1;
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Engine                                                              */
 /* ------------------------------------------------------------------ */
+enum { BK_RB = 0, BK_PSOLA = 1 };
+
 typedef struct {
     RubberBandState rbA, rbB;
     unsigned delayA, delayB, discA, discB;
@@ -1144,6 +1556,13 @@ typedef struct {
 
     double m_in_sq, m_out_sq, m_peak;
     int m_blocks;
+
+    /* speech backend (PSOLA) + backend switching */
+    Psola ps;
+    int backend;
+    unsigned lat_active, lat_rb;
+    int sw_phase, sw_hold;
+    double sw_gain;
 } Engine;
 
 static float rb_buf[8192];
@@ -1198,7 +1617,9 @@ static double formant_target(const Engine *e, const Params *p) {
      * and adds only a little extra for very deep voices */
     mult = clampd(mult, 0.80, 1.15);
     double f = p->formant * mult;
-    if (p->formant >= 1.0) f = clampd(f, 1.0, fmax(1.35, p->formant)); /* never make a voice more masculine */
+    /* never make a voice more masculine, and never push the resonances far beyond natural female/male
+     * ratios (~1.15-1.20): over-shifted formants read as a child / "small person" */
+    if (p->formant >= 1.0) f = clampd(f, 1.0, fmax(1.25, p->formant));
     return f;
 }
 
@@ -1229,6 +1650,79 @@ static void engine_apply_rb(Engine *e) {
     rubberband_set_formant_scale(e->rbB, 1.0 / ps); /* keep high-band envelope (sibilants) natural */
     e->applied_st = total;
     e->applied_formant = e->formant_cur;
+}
+
+/* Prime both stretchers with silence and align their outputs (CUSHION samples of jitter
+ * headroom). Returns the dry-path delay that matches the RubberBand path. */
+static unsigned rb_prime(Engine *e) {
+    static float zeros[BLOCK_SIZE];
+    const float *zp[1] = {zeros};
+    memset(&e->fa, 0, sizeof(e->fa));
+    memset(&e->fb, 0, sizeof(e->fb));
+    e->discA = e->discB = 0;
+    unsigned pad = rubberband_get_preferred_start_pad(e->rbA);
+    unsigned padB = rubberband_get_preferred_start_pad(e->rbB);
+    if (padB > pad) pad = padB;
+    for (unsigned left = pad; left > 0;) {
+        unsigned n = left > BLOCK_SIZE ? BLOCK_SIZE : left;
+        rubberband_process(e->rbA, zp, n, 0);
+        rubberband_process(e->rbB, zp, n, 0);
+        left -= n;
+    }
+    /* pre-roll silence until both stretchers emit a full block per block */
+    unsigned P = 0, OA = 0, OB = 0;
+    int steady = 0;
+    for (int k = 0; k < 64 && steady < 3; k++) {
+        rubberband_process(e->rbA, zp, BLOCK_SIZE, 0);
+        rubberband_process(e->rbB, zp, BLOCK_SIZE, 0);
+        P += BLOCK_SIZE;
+        unsigned a = rb_drain_count(e->rbA, e->delayA, &e->discA);
+        unsigned b = rb_drain_count(e->rbB, e->delayB, &e->discB);
+        OA += a;
+        OB += b;
+        steady = (a == BLOCK_SIZE && b == BLOCK_SIZE) ? steady + 1 : 0;
+    }
+    /* common read index s0 = min(OA, OB) - CUSHION; both streams pop s0, s0+1, ... in lockstep */
+    unsigned omin = OA < OB ? OA : OB;
+    for (unsigned i = 0; i < CUSHION + (OA - omin); i++) fifo_push(&e->fa, 0.0f);
+    for (unsigned i = 0; i < CUSHION + (OB - omin); i++) fifo_push(&e->fb, 0.0f);
+    return P - omin + CUSHION;
+}
+
+static unsigned rb_restart(Engine *e) {
+    rubberband_reset(e->rbA);
+    rubberband_reset(e->rbB);
+    engine_apply_rb(e);
+    return rb_prime(e);
+}
+
+/* change a FIFO's delay in place (used while the output is muted for a backend switch) */
+static void fifo_set_delay(Fifo *f, unsigned target) {
+    f->owed = 0;
+    while (f->count > target) {
+        f->head = (f->head + 1) & FIFO_MASK;
+        f->count--;
+    }
+    while (f->count < target) {
+        f->head = (f->head - 1) & FIFO_MASK;
+        f->d[f->head] = 0.0f;
+        f->count++;
+    }
+}
+
+static void flags_set_delay(FlagFifo *f, unsigned target, int *win_sum) {
+    while (f->count > target) {
+        f->head = (f->head + 1) & FIFO_MASK;
+        f->count--;
+    }
+    while (f->count < target) {
+        f->head = (f->head - 1) & FIFO_MASK;
+        f->d[f->head] = 0;
+        f->count++;
+    }
+    int s = 0;
+    for (unsigned i = 0; i <= GATE_LOOKAHEAD && i < f->count; i++) s += f->d[(f->head + i) & FIFO_MASK];
+    *win_sum = s;
 }
 
 static int engine_init(Engine *e, int low_latency, double f0_init, double timbre_init) {
@@ -1263,43 +1757,17 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
 
     e->delayA = rubberband_get_start_delay(e->rbA);
     e->delayB = rubberband_get_start_delay(e->rbB);
-    unsigned pad = rubberband_get_preferred_start_pad(e->rbA);
-    unsigned padB = rubberband_get_preferred_start_pad(e->rbB);
-    if (padB != pad) pad = pad > padB ? pad : padB;
-
-    static float zeros[BLOCK_SIZE];
-    const float *zp[1] = {zeros};
-    for (unsigned left = pad; left > 0;) {
-        unsigned n = left > BLOCK_SIZE ? BLOCK_SIZE : left;
-        rubberband_process(e->rbA, zp, n, 0);
-        rubberband_process(e->rbB, zp, n, 0);
-        left -= n;
-    }
-    /* pre-roll silence until both stretchers emit a full block per block */
-    unsigned P = 0, OA = 0, OB = 0;
-    int steady = 0;
-    for (int k = 0; k < 64 && steady < 3; k++) {
-        rubberband_process(e->rbA, zp, BLOCK_SIZE, 0);
-        rubberband_process(e->rbB, zp, BLOCK_SIZE, 0);
-        P += BLOCK_SIZE;
-        unsigned a = rb_drain_count(e->rbA, e->delayA, &e->discA);
-        unsigned b = rb_drain_count(e->rbB, e->delayB, &e->discB);
-        OA += a;
-        OB += b;
-        steady = (a == BLOCK_SIZE && b == BLOCK_SIZE) ? steady + 1 : 0;
-    }
-    /* Common read index s0 = min(OA, OB) - CUSHION. Each stream is pre-filled so that
-     * all three pop sample index s0, s0+1, ... in lockstep. */
-    unsigned omin = OA < OB ? OA : OB;
-    for (unsigned i = 0; i < CUSHION + (OA - omin); i++) fifo_push(&e->fa, 0.0f);
-    for (unsigned i = 0; i < CUSHION + (OB - omin); i++) fifo_push(&e->fb, 0.0f);
-    unsigned dry_fill = P - omin + CUSHION;
-    for (unsigned i = 0; i < dry_fill; i++) {
+    e->lat_rb = rb_prime(e);
+    ps_init(&e->ps, low_latency);
+    e->backend = (p.pitch_mode == PITCH_OFF) ? BK_RB : BK_PSOLA;
+    e->lat_active = (e->backend == BK_RB) ? e->lat_rb : (unsigned)e->ps.lat;
+    for (unsigned i = 0; i < e->lat_active; i++) {
         fifo_push(&e->dry, 0.0f);
         e->flags.d[(e->flags.head + e->flags.count) & FIFO_MASK] = 0;
         e->flags.count++;
     }
-    e->latency = dry_fill + SF_LAT; /* + source-filter stage */
+    e->latency = e->lat_active + SF_LAT; /* + source-filter stage */
+    e->sw_gain = 1.0;
     fft_init();
     sf_init(&e->sf);
 
@@ -1313,6 +1781,7 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     e->byp = p.bypass ? 1.0 : 0.0;
     e->hf_blend = (fabs(e->cur_st) < 0.01) ? 0.0 : 1.0;
     e->lo_blend = (fabs(e->cur_st) < 0.01 && fabs(e->formant_cur - 1.0) < 0.003) ? 0.0 : 1.0;
+    e->applied_st = e->cur_st;
     return 0;
 }
 
@@ -1344,6 +1813,28 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->pt.speaker_changed = 0;
     }
 
+    /* ---- backend: PSOLA for speech, RubberBand for singing (pitch off). A switch fades the
+     * output out, swaps the path and re-aligns the dry/gate delay, then fades back in. ---- */
+    const int want = (p.pitch_mode == PITCH_OFF) ? BK_RB : BK_PSOLA;
+    if (e->sw_phase == 0 && want != e->backend) {
+        e->sw_phase = 1;
+    } else if (e->sw_phase == 1 && e->sw_gain <= 1e-9) {
+        if (want != e->backend) {
+            e->backend = want;
+            if (want == BK_RB) { /* singing: no pitch shift; prime at the final pitch scale */
+                e->cur_st = 0.0;
+                e->contour_st = 0.0;
+            }
+            unsigned lat = (want == BK_RB) ? rb_restart(e) : (unsigned)e->ps.lat;
+            fifo_set_delay(&e->dry, lat);
+            flags_set_delay(&e->flags, lat, &e->win_sum);
+            e->lat_active = lat;
+            e->latency = lat + SF_LAT;
+        }
+        e->sw_phase = 2;
+        e->sw_hold = SF_LAT + 256;
+    }
+
     /* ---- timbre (formant) target, slew-limited ---- */
     double ftgt = formant_target(e, &p);
     const double fstep = 0.08 * BLOCK_SIZE / SAMPLE_RATE; /* 0.08 ratio / s */
@@ -1370,23 +1861,30 @@ static void engine_process(Engine *e, const float *in, float *out) {
     double ctgt = 0.0;
     /* weight: only voices that are being shifted noticeably get the livelier melody */
     const double iw = clampd(e->cur_st / 3.0, 0.0, 1.0);
-    if (p.pitch_mode != PITCH_OFF && e->pt.ready && e->pt.f0_med > 0.0 && fabs(p.intonation - 1.0) > 1e-3 &&
-        iw > 0.0) {
-        double dev = clampd(12.0 * (log2(e->pt.f0_med) - e->pt.est_log2), -8.0, 8.0);
-        /* rise-biased: rises are expanded fully, dips only slightly (expanding the low parts of
-         * the melody pulls it back toward the male range; feminine intonation is "more upward") */
-        double k = p.intonation - 1.0;
-        ctgt = clampd(iw * (dev > 0.0 ? k * dev : 0.3 * k * dev), -4.0, 4.0);
-        e->contour_st += 0.25 * (ctgt - e->contour_st);
+    if (e->backend == BK_PSOLA) {
+        /* PSOLA applies the contour per pitch period (see ps_synth) */
+        e->contour_st = e->ps.contour_sm;
+        e->applied_st = e->cur_st;
+        e->applied_formant = e->formant_cur;
     } else {
-        e->contour_st *= 0.85;
-        if (fabs(e->contour_st) < 1e-4) e->contour_st = 0.0;
+        if (p.pitch_mode != PITCH_OFF && e->pt.ready && e->pt.f0_med > 0.0 && fabs(p.intonation - 1.0) > 1e-3 &&
+            iw > 0.0) {
+            double dev = clampd(12.0 * (log2(e->pt.f0_med) - e->pt.est_log2), -8.0, 8.0);
+            /* rise-biased: rises are expanded fully, dips only slightly (expanding the low parts of
+             * the melody pulls it back toward the male range; feminine intonation is "more upward") */
+            double k = p.intonation - 1.0;
+            ctgt = clampd(iw * (dev > 0.0 ? k * dev : 0.3 * k * dev), -4.0, 4.0);
+            e->contour_st += 0.25 * (ctgt - e->contour_st);
+        } else {
+            e->contour_st *= 0.85;
+            if (fabs(e->contour_st) < 1e-4) e->contour_st = 0.0;
+        }
+        double total_st = e->cur_st + e->contour_st;
+        if (fabs(total_st - e->applied_st) > 0.02 || fabs(e->formant_cur - e->applied_formant) > 0.0015 ||
+            (total_st != e->applied_st && e->contour_st == 0.0 && e->cur_st == tgt) ||
+            (e->formant_cur != e->applied_formant && e->formant_cur == ftgt))
+            engine_apply_rb(e);
     }
-    double total_st = e->cur_st + e->contour_st;
-    if (fabs(total_st - e->applied_st) > 0.02 || fabs(e->formant_cur - e->applied_formant) > 0.0015 ||
-        (total_st != e->applied_st && e->contour_st == 0.0 && e->cur_st == tgt) ||
-        (e->formant_cur != e->applied_formant && e->formant_cur == ftgt))
-        engine_apply_rb(e);
 
     /* ---- gate threshold: manual or following the measured noise floor ---- */
     if (p.auto_gate && e->nf_n >= 94) e->gate_thr_db = clampd(e->noise_db + 12.0, -72.0, -32.0);
@@ -1449,14 +1947,30 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->noise_db = sorted[e->nf_n / 10];
     }
 
-    const float *ip[1] = {mono};
-    rubberband_process(e->rbA, ip, BLOCK_SIZE, 0);
-    rubberband_process(e->rbB, ip, BLOCK_SIZE, 0);
-    rb_drain(e->rbA, e->delayA, &e->discA, &e->fa, 1);
-    rb_drain(e->rbB, e->delayB, &e->discB, &e->fb, 1);
-    /* keep latency from creeping if a stretcher ever over-produces */
-    while (e->fa.count > CUSHION + 2048) fifo_pop(&e->fa);
-    while (e->fb.count > CUSHION + 2048) fifo_pop(&e->fb);
+    /* speech path (always analysed: it also feeds the pitch display and is ready for a switch) */
+    static float psout[BLOCK_SIZE];
+    ps_push(&e->ps, mono, BLOCK_SIZE);
+    PsCtl pc = {
+        .formant = e->formant_cur,
+        .st = (p.pitch_mode == PITCH_OFF) ? 0.0 : e->cur_st,
+        .intonation = p.intonation,
+        .est_log2 = e->pt.est_log2,
+        .iw = iw,
+        .inton_on = p.pitch_mode != PITCH_OFF && e->pt.ready && fabs(p.intonation - 1.0) > 1e-3 && iw > 0.0,
+    };
+    ps_run(&e->ps, &pc);
+    ps_pull(&e->ps, psout, BLOCK_SIZE);
+
+    if (e->backend == BK_RB) {
+        const float *ip[1] = {mono};
+        rubberband_process(e->rbA, ip, BLOCK_SIZE, 0);
+        rubberband_process(e->rbB, ip, BLOCK_SIZE, 0);
+        rb_drain(e->rbA, e->delayA, &e->discA, &e->fa, 1);
+        rb_drain(e->rbB, e->delayB, &e->discB, &e->fb, 1);
+        /* keep latency from creeping if a stretcher ever over-produces */
+        while (e->fa.count > CUSHION + 2048) fifo_pop(&e->fa);
+        while (e->fb.count > CUSHION + 2048) fifo_pop(&e->fb);
+    }
 
     /* ---- output stage ---- */
     const double tgt_mk = pow(10.0, p.makeup_db / 20.0);
@@ -1480,8 +1994,11 @@ static void engine_process(Engine *e, const float *in, float *out) {
     /* pass 1: band split + look-ahead gate (aligned with the dry signal) */
     static double vbs[BLOCK_SIZE], vsf[BLOCK_SIZE], dryb[BLOCK_SIZE], gateb[BLOCK_SIZE];
     for (int i = 0; i < BLOCK_SIZE; i++) {
-        double a = fifo_pop(&e->fa);
-        double b = fifo_pop(&e->fb);
+        double a = 0.0, b = 0.0;
+        if (e->backend == BK_RB) {
+            a = fifo_pop(&e->fa);
+            b = fifo_pop(&e->fb);
+        }
         double dry = fifo_pop(&e->dry);
 
         /* look-ahead window over detector flags [k, k + GATE_LOOKAHEAD] */
@@ -1500,11 +2017,16 @@ static void engine_process(Engine *e, const float *in, float *out) {
         /* band split: formant-shifted lows + natural highs (pitch-matched when shifting) */
         e->hf_blend += 0.003 * (hf_tgt - e->hf_blend);
         e->lo_blend += 0.003 * (lo_tgt - e->lo_blend);
-        double hi_src = e->hf_blend * b + (1.0 - e->hf_blend) * dry;
-        double lo_src = e->lo_blend * a + (1.0 - e->lo_blend) * dry;
-        double lo = bq_run(&e->xlpA2, bq_run(&e->xlpA1, lo_src));
-        double hi = bq_run(&e->xhpB2, bq_run(&e->xhpB1, hi_src));
-        vbs[i] = lo + hi;
+        if (e->backend == BK_PSOLA) {
+            /* PSOLA: full band (formants and fricatives move together, like Praat's change gender) */
+            vbs[i] = e->lo_blend * psout[i] + (1.0 - e->lo_blend) * dry;
+        } else {
+            double hi_src = e->hf_blend * b + (1.0 - e->hf_blend) * dry;
+            double lo_src = e->lo_blend * a + (1.0 - e->lo_blend) * dry;
+            double lo = bq_run(&e->xlpA2, bq_run(&e->xlpA1, lo_src));
+            double hi = bq_run(&e->xhpB2, bq_run(&e->xhpB1, hi_src));
+            vbs[i] = lo + hi;
+        }
 
         /* delay dry and gate by the source-filter stage latency */
         dryb[i] = e->dl_dry[e->dl_pos];
@@ -1567,6 +2089,21 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->byp += 0.002 * ((p.bypass ? 1.0 : 0.0) - e->byp);
         y = (1.0 - e->byp) * y + e->byp * dry;
 
+        /* backend switch: fade out, hold silence while the new path settles, fade in */
+        if (e->sw_phase == 1) {
+            e->sw_gain = fmax(0.0, e->sw_gain - 1.0 / BLOCK_SIZE);
+        } else if (e->sw_phase == 2) {
+            e->sw_gain = 0.0;
+            if (--e->sw_hold <= 0) e->sw_phase = 3;
+        } else if (e->sw_phase == 3) {
+            e->sw_gain += 1.0 / BLOCK_SIZE;
+            if (e->sw_gain >= 1.0) {
+                e->sw_gain = 1.0;
+                e->sw_phase = 0;
+            }
+        }
+        y *= e->sw_gain;
+
         /* soft limiter (tanh knee above -1.9 dBFS, hard ceiling -0.5 dBFS) */
         double ay = fabs(y), knee = ceil_lin * 0.85;
         if (ay > knee) {
@@ -1582,7 +2119,9 @@ static void engine_process(Engine *e, const float *in, float *out) {
     if (p.auto_level && e->lvl_n >= BLOCK_SIZE / 2 && e->pt.f0_now > 0.0) {
         double lvl = 10.0 * log10(e->lvl_acc / e->lvl_n + 1e-12);
         e->lvl_db = lvl;
-        double err = -20.0 - lvl;
+        /* lvl is measured before the leveller gain, so steer the gain toward the gain that would put
+         * this block at -20 dBFS (the old version integrated the raw error and always ran into a limit) */
+        double err = (-20.0 - lvl) - e->lvl_gain_db;
         e->lvl_gain_db += clampd(0.08 * err, -0.021, 0.021);
         e->lvl_gain_db = clampd(e->lvl_gain_db, -6.0, 12.0);
     }
@@ -1598,12 +2137,13 @@ static void engine_meter(Engine *e, FILE *fp) {
     double timbre_prog = e->tt.ready ? clampd(e->tt.frames / 250.0, 0.0, 1.0) : 0.0;
     fprintf(fp,
             "METER in=%.1f out=%.1f peak=%.1f gate=%.2f f0=%.1f f0est=%.1f st=%.2f pready=%d pprog=%.2f "
-            "formant=%.3f timbre=%.0f tprog=%.2f gthr=%.1f noise=%.1f lvl=%.1f ct=%.2f h1=%.1f\n",
+            "formant=%.3f timbre=%.0f tprog=%.2f gthr=%.1f noise=%.1f lvl=%.1f ct=%.2f h1=%.1f lat=%.0f bk=%d\n",
             10.0 * log10(e->m_in_sq / n + 1e-12), 10.0 * log10(e->m_out_sq / n + 1e-12),
-            20.0 * log10(e->m_peak + 1e-9), e->gate_gain, e->pt.f0_now,
+            20.0 * log10(e->m_peak + 1e-9), e->gate_gain, (double)e->ps.last_f0,
             e->pt.ready ? pow(2.0, e->pt.est_log2) : 0.0, e->cur_st, e->pt.ready, pitch_prog, e->formant_cur,
             e->tt.ready ? pow(2.0, e->tt.est_log2) : 0.0, timbre_prog, e->gate_thr_db, e->noise_db,
-            e->lvl_gain_db, e->contour_st, e->sf.h1_boost_db);
+            e->lvl_gain_db, e->contour_st, e->sf.h1_boost_db,
+            1000.0 * (e->latency + 3 * BLOCK_SIZE) / SAMPLE_RATE, e->backend);
     fflush(fp);
     e->m_in_sq = e->m_out_sq = e->m_peak = 0.0;
     e->m_blocks = 0;
@@ -1612,6 +2152,13 @@ static void engine_meter(Engine *e, FILE *fp) {
 /* ------------------------------------------------------------------ */
 /* Offline mode (testing)                                              */
 /* ------------------------------------------------------------------ */
+static struct {
+    double t;
+    const char *kv;
+    int done;
+} g_at[32];
+static int g_n_at;
+
 static int run_offline(const char *inp, const char *outp, int low_latency, double f0_init, double timbre_init) {
     FILE *fi = fopen(inp, "rb"), *fo = fopen(outp, "wb");
     if (!fi || !fo) {
@@ -1627,17 +2174,24 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
     long blocks = 0;
     while ((n = fread(in, sizeof(float), BLOCK_SIZE, fi)) > 0) {
         for (size_t i = n; i < BLOCK_SIZE; i++) in[i] = 0.0f;
+        for (int k = 0; k < g_n_at; k++) /* scheduled parameter changes (tests) */
+            if (!g_at[k].done && (double)blocks * BLOCK_SIZE / SAMPLE_RATE >= g_at[k].t) {
+                apply_kv(g_at[k].kv);
+                g_at[k].done = 1;
+            }
         engine_process(&e, in, out);
         fwrite(out, sizeof(float), BLOCK_SIZE, fo);
         if (++blocks % 47 == 0) engine_meter(&e, stdout);
     }
     fprintf(stderr,
             "DONE underflows_a=%u underflows_b=%u underflows_dry=%u f0_est=%.1f shift_st=%.2f timbre=%.0f "
-            "formant=%.3f noise=%.1f gthr=%.1f lvl=%.1f sf_voiced=%.3f sf_fric=%.3f h12=%.1f h1boost=%.1f\n",
+            "formant=%.3f noise=%.1f gthr=%.1f lvl=%.1f sf_voiced=%.3f sf_fric=%.3f h12=%.1f h1boost=%.1f "
+            "ps_underflows=%u ps_voiced=%.3f backend=%s ps_lat=%d final_latency=%u\n",
             e.fa.underflows, e.fb.underflows, e.dry.underflows, e.pt.ready ? pow(2.0, e.pt.est_log2) : 0.0,
             e.cur_st, e.tt.ready ? pow(2.0, e.tt.est_log2) : 0.0, e.formant_cur, e.noise_db, e.gate_thr_db,
             e.lvl_gain_db, (double)e.sf.voiced_frames / (e.sf.frames + 1), (double)e.sf.fric_frames / (e.sf.frames + 1),
-            e.sf.h12_ema, e.sf.h1_boost_db);
+            e.sf.h12_ema, e.sf.h1_boost_db, e.ps.underflows, (double)e.ps.voiced_frames / (e.ps.frames + 1),
+            e.backend == BK_PSOLA ? "psola" : "rubberband", e.ps.lat, e.latency);
     fclose(fi);
     fclose(fo);
     engine_free(&e);
@@ -1664,6 +2218,15 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--offline") && i + 2 < argc) {
             off_in = argv[++i];
             off_out = argv[++i];
+        } else if (!strcmp(argv[i], "--dump-f0") && i + 1 < argc) {
+            g_f0dump = fopen(argv[++i], "w");
+        } else if (!strcmp(argv[i], "--set-at") && i + 1 < argc && g_n_at < 32) { /* SECONDS:key=value */
+            const char *a = argv[++i], *c = strchr(a, ':');
+            if (c) {
+                g_at[g_n_at].t = atof(a);
+                g_at[g_n_at].kv = c + 1;
+                g_n_at++;
+            }
         }
     }
     if (off_in) return run_offline(off_in, off_out, low_latency, f0_init, timbre_init);

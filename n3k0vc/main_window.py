@@ -342,8 +342,8 @@ class MainWindow(QMainWindow):
         self.mon_toggle.toggle.toggled.connect(self._on_monitor)
         lay.addWidget(self.mon_toggle)
         lay.addWidget(self._param_row("mon_gain"))
-        self.lowlat = ToggleRow("Low latency mode", "About 115 ms instead of 145 ms, slightly grainier sound.",
-                                False)
+        self.lowlat = ToggleRow("Low latency mode", "About 105 ms instead of 120 ms (speech), with slightly less "
+                                "robust pitch tracking.", False)
         self.lowlat.toggle.toggled.connect(lambda _v: self._devices_changed())
         lay.addWidget(self.lowlat)
         self.defmic = ToggleRow("Make it the system default mic while live",
@@ -450,7 +450,8 @@ class MainWindow(QMainWindow):
         self.close_tray = ToggleRow("Keep running in the tray when the window is closed", "", False)
         self.close_tray.toggle.toggled.connect(lambda _v: self._schedule_save())
         lay.addWidget(self.close_tray)
-        lay.addWidget(label(f"{C.APP_NAME} {C.VERSION} · RubberBand R3 + source-filter DSP · PipeWire virtual microphone · "
+        lay.addWidget(label(f"{C.APP_NAME} {C.VERSION} · pitch-synchronous PSOLA speech engine · RubberBand R3 for singing · "
+                            "PipeWire virtual microphone · "
                             "Shortcuts: Space start/stop · B bypass · 1/2/3 presets · M monitor", "Faint", wrap=True))
         lay.addStretch(1)
         return self._scroll(w)
@@ -587,7 +588,8 @@ class MainWindow(QMainWindow):
         elif mode == C.PITCH_FIXED:
             hint = f"Pitch is always raised by {self.rows['pitch_st'].value():+.1f} semitones."
         else:
-            hint = "Pitch and key stay untouched – only the timbre changes. Ideal for singing along to music."
+            hint = ("Pitch and key stay untouched – only the timbre changes (RubberBand engine, ideal for singing "
+                    "along to music).")
         self.mode_hint.setText(hint)
 
     def _on_adapt(self, on: bool) -> None:
@@ -792,6 +794,11 @@ class MainWindow(QMainWindow):
         self.in_db.setText(f"{in_db:.0f} dB" if in_db > -89 else "–")
         self.out_db.setText(f"{out_db:.0f} dB" if out_db > -89 else "–")
         self.power.set_level((out_db + 50) / 40)
+        lat = g("lat", 0.0)
+        if lat > 0:
+            txt = f"≈ {lat:.0f} ms latency"
+            if self.lat_lbl.text() != txt:
+                self.lat_lbl.setText(txt)
         f0, st = g("f0", 0.0), g("st", 0.0)
         if self.bypass_btn.isChecked():
             st = 0.0
@@ -920,7 +927,7 @@ class MainWindow(QMainWindow):
     def _start_demo(self) -> None:
         self.state = "stopped"
         self._set_state("live")
-        self.lat_lbl.setText("≈ 145 ms latency")
+        self.lat_lbl.setText("≈ 119 ms latency")
         self.demo_t0 = time.monotonic()
         self.demo_timer = QTimer(self, interval=43)
         self.demo_timer.timeout.connect(self._demo_tick)
@@ -946,8 +953,8 @@ class MainWindow(QMainWindow):
         self._on_meter(None, {
             "in": -24 + random.uniform(-3, 3) if voiced else -63, "out": -19 + random.uniform(-3, 2) if voiced else -95,
             "peak": -7 + random.uniform(-2, 1) if voiced else -90, "gate": 1.0 if voiced else 0.0, "f0": f0,
-            "f0est": 112.4, "st": 8.0, "pready": 1, "pprog": 1, "formant": 1.24, "timbre": 1142, "tprog": 1,
-            "gthr": -51, "noise": -63, "lvl": 4.5, "ct": 0.4, "h1": 1.4})
+            "f0est": 112.4, "st": 8.0, "pready": 1, "pprog": 1, "formant": 1.19, "timbre": 1142, "tprog": 1,
+            "gthr": -51, "noise": -63, "lvl": 4.5, "ct": 0.4, "h1": 1.4, "lat": 119, "bk": 1})
 
     # ================================================================== shutdown
     def closeEvent(self, e: QCloseEvent) -> None:

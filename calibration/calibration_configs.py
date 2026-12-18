@@ -50,3 +50,36 @@ release = {
     "Medium": preset("medium", formant=1.24, target_hz=185, max_st=8, intonation=1.25, warp=0.50, light=0.30, breath=0.30, fric=1.10),
     "Strong": preset("strong", formant=1.30, target_hz=205, max_st=10, intonation=1.30, warp=0.50, light=0.35, breath=0.40, fric=1.12),
 }
+
+# ---- "processed sound" ablation (Dec 18) ----
+_FLAT = dict(formant=1.0, pitch_mode=0, pitch_st=0, body=0, eq_pres=0, eq_sib=0, eq_air=0, comp=0, auto_formant=0,
+             intonation=1.0, warp=0.0, light=0.0, breath=0.0, fric=1.0, crossover=5000)
+_TONE_MED = dict(body=-3, eq_pres=1.5, eq_sib=-0.5, eq_air=1.5, comp=0.5)
+_CH_MED = dict(intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.10)
+ablate = {
+    "A0 identity (bypass)": dict(_FLAT),
+    "A1 RB path, F1.005": dict(_FLAT, formant=1.005),
+    "A2 formant 1.10": dict(_FLAT, formant=1.10),
+    "A3 formant 1.17": dict(_FLAT, formant=1.17),
+    "A4 formant 1.25": dict(_FLAT, formant=1.25),
+    "A5 pitch +4 st": dict(_FLAT, pitch_mode=1, pitch_st=4),
+    "A6 pitch +8 st": dict(_FLAT, pitch_mode=1, pitch_st=8),
+    "A7 SF cues only": dict(_FLAT, formant=1.005, **{k: v for k, v in _CH_MED.items() if k != "intonation"}),
+    "A8 tone EQ+comp only": dict(_FLAT, **_TONE_MED),
+    "A9 Medium no SF/tone": dict(_FLAT, formant=1.24, pitch_mode=2, target_hz=185, max_st=8, auto_formant=1),
+    "A10 Medium full": dict(_FLAT, formant=1.24, pitch_mode=2, target_hz=185, max_st=8, auto_formant=1, **_TONE_MED, **_CH_MED),
+    "A11 F1.17+8st (P&B)": dict(_FLAT, formant=1.17, pitch_mode=1, pitch_st=8),
+}
+
+# ---- v1.2 presets (PSOLA speech engine) ----
+release12 = {
+    "Light": dict(formant=1.13, pitch_mode=2, target_hz=165, max_st=6, crossover=5000, body=-2, eq_pres=1, eq_sib=0,
+                  eq_air=1, comp=0.4, intonation=1.15, warp=0.5, light=0.25, breath=0.25, fric=1.0),
+    "Medium": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
+                   eq_sib=-0.5, eq_air=1.5, comp=0.5, intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.0),
+    "Strong": dict(formant=1.25, pitch_mode=2, target_hz=205, max_st=10, crossover=5200, body=-4, eq_pres=2,
+                   eq_sib=-1, eq_air=2, comp=0.55, intonation=1.30, warp=0.5, light=0.35, breath=0.4, fric=1.03),
+    "Medium (no character cues)": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3,
+                                       eq_pres=1.5, eq_sib=-0.5, eq_air=1.5, comp=0.5, intonation=1.0, warp=0.0,
+                                       light=0.0, breath=0.0, fric=1.0),
+}

@@ -8,9 +8,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 from offline_test import ENGINE, SR, MALE_VOWELS, glottal, resonate, rng, run  # noqa: E402
 
-MEDIUM = dict(formant=1.24, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
+MEDIUM = dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
               eq_sib=-0.5, eq_air=1.5, comp=0.5, auto_formant=1, auto_gate=1, auto_level=1,
-              intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.10)
+              intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.0)
 
 
 def speech(f0, fscale, dur=12.0, seed=3):
@@ -56,7 +56,7 @@ ok &= float(iff["shift_st"]) < 0.5                  # and essentially no pitch s
 
 stem = ""
 if os.path.exists(stem):
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", stem, "-ac", "1", "-ar", "48000", "-f", "f32le", "-"],
+    raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", stem, "-ac", "1", "-ar", "48000", "-f", "f32le", "-"],
                          capture_output=True, check=True).stdout
     x = np.frombuffer(raw, np.float32)[:SR * 40]
     y, info, _, _ = run(x, MEDIUM)

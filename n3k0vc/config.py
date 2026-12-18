@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 PKG_DIR = Path(__file__).resolve().parent
 ROOT_DIR = PKG_DIR.parent
@@ -33,23 +33,23 @@ PRESETS: dict[str, dict] = {
     "Light": {
         "desc": "Soft and androgynous",
         "intensity": 1,
-        "formant": 1.18, "target_hz": 165.0, "pitch_st": 4.0, "max_st": 6.0,
+        "formant": 1.13, "target_hz": 165.0, "pitch_st": 4.0, "max_st": 6.0,
         "crossover": 5000.0, "body": -2.0, "eq_pres": 1.0, "eq_sib": 0.0, "eq_air": 1.0, "comp": 0.40,
-        "intonation": 1.15, "warp": 0.50, "light": 0.25, "breath": 0.25, "fric": 1.06,
+        "intonation": 1.15, "warp": 0.50, "light": 0.25, "breath": 0.25, "fric": 1.00,
     },
     "Medium": {
         "desc": "Natural feminine voice",
         "intensity": 2,
-        "formant": 1.24, "target_hz": 185.0, "pitch_st": 6.0, "max_st": 8.0,
+        "formant": 1.19, "target_hz": 185.0, "pitch_st": 6.0, "max_st": 8.0,
         "crossover": 5000.0, "body": -3.0, "eq_pres": 1.5, "eq_sib": -0.5, "eq_air": 1.5, "comp": 0.50,
-        "intonation": 1.25, "warp": 0.50, "light": 0.30, "breath": 0.30, "fric": 1.10,
+        "intonation": 1.25, "warp": 0.50, "light": 0.30, "breath": 0.30, "fric": 1.00,
     },
     "Strong": {
         "desc": "Clearly female and bright",
         "intensity": 3,
-        "formant": 1.30, "target_hz": 205.0, "pitch_st": 8.0, "max_st": 10.0,
+        "formant": 1.25, "target_hz": 205.0, "pitch_st": 8.0, "max_st": 10.0,
         "crossover": 5200.0, "body": -4.0, "eq_pres": 2.0, "eq_sib": -1.0, "eq_air": 2.0, "comp": 0.55,
-        "intonation": 1.30, "warp": 0.50, "light": 0.35, "breath": 0.40, "fric": 1.12,
+        "intonation": 1.30, "warp": 0.50, "light": 0.35, "breath": 0.40, "fric": 1.03,
     },
 }
 PRESET_KEYS = ["formant", "target_hz", "pitch_st", "max_st", "crossover", "body", "eq_pres", "eq_sib", "eq_air",
@@ -71,7 +71,8 @@ PARAMS: dict[str, tuple] = {
     "eq_sib": ("Sibilance", -8.0, 3.0, 0.5, "{:+.1f} dB", "7 kHz: lower it if 's' sounds get harsh.", 0.0),
     "eq_air": ("Air", -6.0, 6.0, 0.5, "{:+.1f} dB", "9.5 kHz shelf: breathy sparkle.", 0.0),
     "crossover": ("Natural highs above", 3000.0, 8000.0, 100.0, "{:.0f} Hz",
-                  "Breath and 's' sounds above this frequency keep their natural character.", None),
+                  "Singing mode only: breath and 's' sounds above this frequency keep their natural character.\n"
+                  "(Speech modes use the pitch-synchronous engine, which moves all resonances together.)", None),
     "comp": ("Smoothing", 0.0, 1.0, 0.05, "{:.0%}", "Gentle compressor that evens out syllables.", None),
     "gate": ("Noise gate", -80.0, -25.0, 1.0, "{:.0f} dB",
              "Mutes background noise between words (look-ahead, word starts are kept).", None),
@@ -91,14 +92,14 @@ PARAMS: dict[str, tuple] = {
     "breath": ("Breathiness", 0.0, 1.0, 0.05, "{:.0%}",
                "Adds soft aspiration noise above ~2 kHz, pulsing with your pitch like real breathy phonation.", None),
     "fric": ("Brighter s-sounds", 1.0, 1.2, 0.01, "{:.2f}×",
-             "Moves the spectrum of s/sh/f sounds up – female fricatives sit higher.", 1.0),
+             "Extra lift for s/sh/f sounds on top of the timbre shift – female fricatives sit higher.", 1.0),
 }
 TONE_KEYS = ["body", "eq_pres", "eq_sib", "eq_air", "crossover", "comp"]
 CHARACTER_KEYS = ["intonation", "warp", "light", "breath", "fric"]
 DYNAMIC_KEYS = ["max_st", "gate", "input_gain", "makeup", "wet"]
 
 DEFAULTS: dict = {
-    "config_version": 2,
+    "config_version": 3,
     "preset": "Medium",
     "pitch_mode": PITCH_AUTO,
     "auto_formant": True,
@@ -126,7 +127,7 @@ DEFAULTS: dict = {
 
 def load() -> dict:
     cfg = dict(DEFAULTS)
-    old_ver = 2
+    old_ver = 3
     if CONFIG_PATH.exists():
         try:
             data = json.loads(CONFIG_PATH.read_text())
@@ -140,14 +141,15 @@ def load() -> dict:
             print(f"config: ignoring unreadable {CONFIG_PATH}: {exc}", file=sys.stderr)
     if cfg.get("preset") not in PRESETS:
         cfg["preset"] = "Medium"
-    if old_ver < 2:
-        # Migrate v1.0 preset defaults to the calibrated v1.1 presets while keeping devices & voice profile
-        v10_formants = {"Light": 1.08, "Medium": 1.13, "Strong": 1.17}
+    if old_ver < 3:
+        # Untouched presets from v1.0 / v1.1 move to the v1.2 values (re-tuned for the PSOLA engine);
+        # devices, voice profile and customised presets are kept.
+        old_formants = {"Light": (1.08, 1.18), "Medium": (1.13, 1.24), "Strong": (1.17, 1.30)}
         p = cfg["preset"]
-        if abs(float(cfg["formant"]) - v10_formants[p]) < 1e-4:
+        if any(abs(float(cfg["formant"]) - f) < 1e-4 for f in old_formants[p]):
             for k in PRESET_KEYS:
                 cfg[k] = PRESETS[p][k]
-        cfg["config_version"] = 2
+        cfg["config_version"] = 3
     for k, (_t, lo, hi, *_rest) in PARAMS.items():
         cfg[k] = float(min(hi, max(lo, float(cfg[k]))))
     if cfg["pitch_mode"] not in (PITCH_OFF, PITCH_FIXED, PITCH_AUTO):
