@@ -52,8 +52,6 @@ extern "C" void aec_render(AecState *s, const float *mono, int n) {
         off += s->frame;
     }
     if (off > 0) s->ref_buf.erase(s->ref_buf.begin(), s->ref_buf.begin() + off);
-    /* keep latency bounded if loopback drifts ahead */
-    if ((int)s->ref_buf.size() > s->frame * 4) s->ref_buf.clear();
 }
 
 extern "C" void aec_process(AecState *s, float *mono, int n) {

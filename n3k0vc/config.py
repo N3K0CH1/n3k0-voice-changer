@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -202,14 +202,24 @@ def load() -> dict:
                     if k == "h12_est":
                         if v is None:
                             cfg[k] = None
-                        elif not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v)):
-                            cfg[k] = float(max(-25.0, min(35.0, float(v))))
+                        elif not isinstance(v, bool) and isinstance(v, (int, float)):
+                            try:
+                                fv = float(v)
+                                if math.isfinite(fv):
+                                    cfg[k] = float(max(-25.0, min(35.0, fv)))
+                            except OverflowError:
+                                pass
                     elif isinstance(dv, bool):
                         if isinstance(v, bool):
                             cfg[k] = v
                     elif isinstance(dv, float):
-                        if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v)):
-                            cfg[k] = float(v)
+                        if not isinstance(v, bool) and isinstance(v, (int, float)):
+                            try:
+                                fv = float(v)
+                                if math.isfinite(fv):
+                                    cfg[k] = fv
+                            except OverflowError:
+                                pass
                     elif type(v) is type(dv):
                         cfg[k] = v
         except Exception as exc:  # corrupt file -> defaults
@@ -262,10 +272,14 @@ def load() -> dict:
 
 
 def save(cfg: dict) -> None:
+    tmp = CONFIG_PATH.with_suffix(".tmp")
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = CONFIG_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
         tmp.replace(CONFIG_PATH)
     except Exception as exc:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
         print(f"config save failed: {exc}", file=sys.stderr)

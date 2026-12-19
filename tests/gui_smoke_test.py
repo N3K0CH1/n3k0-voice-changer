@@ -57,7 +57,7 @@ def _():
     check(len(meters) > 20, f"telemetry flowing ({len(meters)} meter lines)")
     last = meters[-1] if meters else {}
     check(last.get("bk") == 1.0, f"speech mode runs the PSOLA backend (bk={last.get('bk')})")
-    check(all(k in last for k in ("f0", "formant", "timbre", "gthr", "lvl", "ct", "h1", "vbins", "sw", "h12", "conf", "rep")),
+    check(all(k in last for k in ("f0", "formant", "timbre", "gthr", "lvl", "ct", "h1", "vbins", "sw", "h12", "conf", "rep", "np")),
           "telemetry has adaptation and character keys")
     check(all(k in win.rows for k in C.CHARACTER_KEYS), "character tab sliders exist")
     win.apply_preset("Strong")
@@ -136,6 +136,7 @@ app.exec()
 win.shutdown()
 print("\n".join(log))
 left = subprocess.run(["pgrep", "-fa", "voicechanger_engine|N3K0_VoiceChanger"], capture_output=True, text=True)
-leftover = [l for l in left.stdout.splitlines() if "pgrep" not in l]
+my_pid = str(os.getpid())
+leftover = [l for l in left.stdout.splitlines() if "pgrep" not in l and not l.startswith(my_pid + " ")]
 print("leftover processes:", leftover or "none")
 sys.exit(1 if failures or leftover else 0)

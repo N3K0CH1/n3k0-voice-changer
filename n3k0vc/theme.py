@@ -154,12 +154,13 @@ QTabBar::tab:selected {{ background: {SURFACE_HI}; color: {TEXT}; }}
 QTabBar::tab:hover:!selected {{ color: {TEXT}; }}
 
 QScrollArea {{ background: transparent; border: none; }}
+QScrollArea > QWidget {{ background: transparent; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: rgba(255,255,255,0.14); border-radius: 4px; min-height: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
-QMenu {{ background: #1f2233; border: 1px solid {CARD_BORDER}; padding: 6px; border-radius: 10px; }}
+QMenu {{ background: {SURFACE_HI}; border: 1px solid {CARD_BORDER}; padding: 6px; border-radius: 10px; }}
 QMenu::item {{ padding: 6px 18px; border-radius: 6px; }}
 QMenu::item:selected {{ background: {VIOLET}; }}
 """

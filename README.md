@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v1.7.0-8b5cf6?style=for-the-badge"></a>
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v1.7.1-8b5cf6?style=for-the-badge"></a>
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
   <img alt="engine" src="https://img.shields.io/badge/Pure%20DSP%20%7C%20Hybrid-PSOLA%20%2B%20FlashSR-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
@@ -43,7 +43,7 @@
 | 🎚️ **Three strength presets** | **Light**, **Medium**, and **Strong** (`1` `2` `3`), calibrated on real multi-speaker speech (Mini LibriSpeech). |
 | 🎙️ **Natural-sounding PSOLA engine** | Pitch-synchronous **TD-PSOLA** with 8-tap Blackman-sinc resampling, minimum-phase source-filter EQ, soft COLA compensation, and cycle-locked breath — low latency (**≈119 ms** end-to-end). |
 | ✨ **Optional Neural Polish (FlashSR)** | Toggle on **Hybrid DSP + FlashSR** (bundled `487 KB` Apache-2.0 model + ONNX Runtime `v1.32.0`, zero extra downloads) to restore crisp `7.5–24 kHz` studio air (+48 ms, ~3.5× real time on CPU). |
-| 🧠 **Adapts to every speaker** | Learns your average **pitch** (YIN) and **vocal-tract size** (LPC F1–F3) while you speak, then scales the shift automatically. Deep voices get more, already-matching voices pass through untouched (**0 st / ~1.00×**). |
+| 🧠 **Adapts to every speaker** | Learns your average **pitch** (shared Viterbi histogram) and **vocal-tract size** (Aberth-Ehrlich LPC F3/F4 VTL) while you speak, then scales the shift automatically. Deep voices get more, already-matching voices pass through untouched (**0 st / ~1.00×**). |
 | 🔒 **Deterministic Fixed mode** | Turning off *Adapt to my voice* and using *Fixed shift* freezes learned pitch, timbre, vocal weight, and automatic speaker resets so the sound stays strictly constant. |
 | 🌬️ **Full vocal character cues** | Non-uniform (Peterson & Barney) formant warping, directional `H1–H2` vocal weight (lighter for feminine, heavier for masculine), pulse-synchronous breathiness, directional `/s/`–`/sh/` shifting, and pitch-contour shaping. |
 | 🎵 **Singing mode** | *Off · singing* preserves your pitch/key and shifts only timbre using a band-split **RubberBand R3** engine (seamless live crossfade). |
@@ -57,15 +57,15 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.7.0-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
-| **Windows (portable)** | [`n3k0-voice-changer-1.7.0-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.7.1-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
+| **Windows (portable)** | [`n3k0-voice-changer-1.7.1-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
 | **Linux (latest tarball)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — always points to the newest release. |
 
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed virtual audio driver) and reboot once if prompted.
    - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
-2. Run **`n3k0-voice-changer-1.7.0-windows-x64-setup.exe`** (no admin rights required).
+2. Run **`n3k0-voice-changer-1.7.1-windows-x64-setup.exe`** (no admin rights required).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
 3. Open **N3K0 Voice Changer**, choose your microphone in **Devices**, and press the power button (or `Space`).
 4. In Discord, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** as your microphone.
@@ -116,8 +116,8 @@ brew install rubberband      # or your distro's rubberband (>= 3.0) dev package
 flowchart LR
     MIC["🎤 Mic"] --> AEC["WebRTC AEC<br/>(optional)"]
     AEC --> HPF["80 Hz 4th-order HPF"]
-    HPF --> PT["Pitch tracker<br/>(YIN, learned avg)"]
-    HPF --> TT["Timbre tracker<br/>(LPC F1–F3)"]
+    HPF --> PT["Pitch tracker<br/>(Viterbi histogram)"]
+    HPF --> TT["Timbre tracker<br/>(LPC F3/F4 VTL)"]
     HPF --> NF["Noise-floor<br/>tracker"]
     HPF --> PS["PSOLA speech engine<br/>NCCF + Viterbi pitch<br/>pitch-synchronous grains"]
     HPF --> RB["RubberBand R3<br/>(singing mode)"]
@@ -139,7 +139,7 @@ Phase vocoders smear phase relationships inside each glottal pulse, which create
 
 ## 📊 Benchmarks & presets
 
-All objective scores use **UTMOS** (naturalness predictor, 1–5) and **ECAPA-TDNN** gender classification (`JaesungHuh/voice-gender-classifier`) on **Mini LibriSpeech `dev-clean-2`** (12 male + 14 female speakers) plus the reference speech set. *(Neural models are used for offline benchmarking only — the runtime app is 100% pure DSP.)*
+All objective scores use **UTMOS** (naturalness predictor, 1–5) and **ECAPA-TDNN** gender classification (`JaesungHuh/voice-gender-classifier`) on **Mini LibriSpeech `dev-clean-2`** (12 male + 14 female speakers) plus the reference speech set. *(Those evaluators are used for offline benchmarking only — the runtime defaults to pure DSP, with optional bundled FlashSR `7.5–24 kHz` air polish.)*
 
 ### Feminine mode (`v1.1` → `v1.2+` PSOLA upgrade)
 
@@ -261,13 +261,15 @@ Offline CLI mode (mono `float32` raw PCM @ 48 kHz):
 
 ```
 voicechanger_engine.c      real-time DSP engine (PSOLA, RubberBand R3, STFT source-filter, PulseAudio / WASAPI)
+neural_polish.h            optional streaming FlashSR neural HF polish (dynamic ONNX Runtime C API loader)
 aec_win.h / aec_win.cpp    Windows WebRTC AEC3 wrapper (webrtc-audio-processing-1)
-third_party/miniaudio.h    vendored WASAPI audio backend (v0.11.26)
+third_party/               vendored miniaudio.h (v0.11.26) & minimal ONNX Runtime v1.32.0 C API headers
 app.py                     GUI entry point (single-instance QLockFile, theme boot, CLI flags)
 n3k0vc/                    Qt 6 UI package (dual theme, custom widgets, audio/engine helpers, config)
-assets/                    SVG + multi-size ICO icons and UI assets
+assets/                    SVG + multi-size ICO icons, UI assets, and bundled models/flashsr.onnx
 installer/n3k0vc.iss       Inno Setup script for Windows x64 installer
 n3k0vc.spec                PyInstaller spec for Windows x64 bundle
+requirements*.txt          runtime and dev Python dependencies
 .github/workflows/         CI builds for Windows (.exe + .zip) and stable Linux tarball
 calibration/               offline acoustic analysis & LibriSpeech benchmark harness
 tests/                     offline DSP, adaptation, and live GUI smoke tests

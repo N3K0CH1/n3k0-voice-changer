@@ -6,13 +6,14 @@ APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 ICONS="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 mkdir -p "$APPS" "$ICONS"
 cp "$DIR/assets/icon.svg" "$ICONS/n3k0-voice-changer.svg"
+EXEC_DIR="$(printf '%s' "$DIR" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g')"
 cat > "$APPS/n3k0-voice-changer.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=N3K0 Voice Changer
 GenericName=Voice Changer
 Comment=Real-time voice feminization with a PipeWire virtual microphone
-Exec="$DIR/launch.sh"
+Exec="$EXEC_DIR/launch.sh"
 Icon=n3k0-voice-changer
 Terminal=false
 Categories=AudioVideo;Audio;

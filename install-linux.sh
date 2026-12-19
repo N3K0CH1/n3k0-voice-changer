@@ -13,7 +13,7 @@ ASSET="n3k0-voice-changer-linux.tar.gz"
 INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/n3k0-voice-changer"
 URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
 
-for tool in tar pw-loopback pactl gcc; do
+for tool in tar pw-loopback pactl gcc python3; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "Missing required tool: $tool" >&2
     exit 1
@@ -24,17 +24,30 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 echo "Downloading latest ${ASSET}..."
+DOWNLOADED=0
 if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  gh release download --repo "$REPO" --pattern "$ASSET" --dir "$TMP"
-elif command -v curl >/dev/null 2>&1; then
-  curl -fL "$URL" -o "$TMP/$ASSET"
-else
-  echo "Missing required tool: curl (or logged-in gh CLI)" >&2
-  exit 1
+  if gh release download --repo "$REPO" --pattern "$ASSET" --dir "$TMP"; then
+    DOWNLOADED=1
+  else
+    echo "gh download failed; trying curl fallback..." >&2
+  fi
+fi
+if [[ "$DOWNLOADED" == "0" ]]; then
+  if command -v curl >/dev/null 2>&1; then
+    curl -fL "$URL" -o "$TMP/$ASSET"
+  else
+    echo "Missing required tool: curl (or logged-in gh CLI)" >&2
+    exit 1
+  fi
 fi
 
-mkdir -p "$INSTALL_DIR"
-tar -xzf "$TMP/$ASSET" --strip-components=1 -C "$INSTALL_DIR"
+# Validate tarball before touching existing install
+tar -tzf "$TMP/$ASSET" >/dev/null
+mkdir -p "$TMP/extract" "$INSTALL_DIR"
+tar -xzf "$TMP/$ASSET" --strip-components=1 -C "$TMP/extract"
+# Remove old bundled ONNX Runtime libs so stale versioned .so files do not linger
+rm -rf "$INSTALL_DIR/ort"
+cp -a "$TMP/extract/." "$INSTALL_DIR/"
 
 echo "Installing desktop entry..."
 "$INSTALL_DIR/install.sh"

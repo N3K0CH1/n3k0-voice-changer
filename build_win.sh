@@ -3,16 +3,20 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-read -r -a RB_CFLAGS_ARR <<< "$(pkg-config --cflags rubberband)"
-read -r -a RB_LIBS_ARR <<< "$(pkg-config --libs rubberband)"
+rb_cflags="$(pkg-config --cflags rubberband)"
+rb_libs="$(pkg-config --libs rubberband)"
+read -r -a RB_CFLAGS_ARR <<< "$rb_cflags"
+read -r -a RB_LIBS_ARR <<< "$rb_libs"
 
 USE_AEC=0
 AEC_OBJS=()
 AEC_LIBS_ARR=()
 if pkg-config --print-errors --exists webrtc-audio-processing-1; then
   echo "Building with WebRTC echo cancellation (webrtc-audio-processing-1)"
-  read -r -a AEC_CFLAGS_ARR <<< "$(pkg-config --cflags webrtc-audio-processing-1)"
-  read -r -a AEC_LIBS_ARR <<< "$(pkg-config --libs webrtc-audio-processing-1)"
+  aec_cflags="$(pkg-config --cflags webrtc-audio-processing-1)"
+  aec_libs="$(pkg-config --libs webrtc-audio-processing-1)"
+  read -r -a AEC_CFLAGS_ARR <<< "$aec_cflags"
+  read -r -a AEC_LIBS_ARR <<< "$aec_libs"
   g++ -O2 -std=c++17 -Wall -Wextra -c aec_win.cpp "${AEC_CFLAGS_ARR[@]}" -o aec_win.o
   AEC_OBJS=(aec_win.o)
   USE_AEC=1

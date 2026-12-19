@@ -24,6 +24,7 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #endif
+#include <pthread.h>
 
 #include "third_party/ort/onnxruntime_c_api.h"
 
@@ -65,6 +66,12 @@ typedef struct {
     OrtMemoryInfo *mem;
     int available;
     int init_tried;
+    int loading;
+    int loader_started;
+    pthread_t loader_th;
+    pthread_mutex_t load_lock;
+    int warned_run_err;
+    int prime_left;        /* hold dry x while NP_LAT fills on live toggle ON */
 
     /* 48 -> 16 kHz linear-phase FIR decimation ring */
     float aa_hist[NP_FIR_LEN];
@@ -168,12 +175,13 @@ static void np_reset_filters(NeuralPolish *np, double sr) {
 
 static void np_init_struct(NeuralPolish *np, double sr) {
     memset(np, 0, sizeof(*np));
+    pthread_mutex_init(&np->load_lock, NULL);
     np_reset_filters(np, sr);
 }
 
 static int np_load(NeuralPolish *np) {
-    if (np->init_tried) return np->available;
-    np->init_tried = 1;
+    if (__atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE))
+        return __atomic_load_n(&np->available, __ATOMIC_ACQUIRE);
 
     OrtStatus *st = NULL;
 #ifdef _WIN32
@@ -203,14 +211,17 @@ static int np_load(NeuralPolish *np) {
             fflush(stderr);
             np->warned_missing = 1;
         }
+        __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
         return 0;
     }
 
     const wchar_t *lib_cands[] = {
         L"onnxruntime.dll",
+        L"_internal\\onnxruntime.dll",
         L"ort\\onnxruntime.dll",
+        L"_internal\\ort\\onnxruntime.dll",
     };
-    for (int i = 0; i < 2 && !np->lib; i++) {
+    for (int i = 0; i < 4 && !np->lib; i++) {
         wchar_t cand[1280];
         if (dir[0]) {
             swprintf(cand, 1280, L"%ls\\%ls", dir, lib_cands[i]);
@@ -219,8 +230,10 @@ static int np_load(NeuralPolish *np) {
     }
     if (!np->lib) np->lib = (void *)LoadLibraryW(L"onnxruntime.dll");
     if (!np->lib) {
-        fprintf(stderr, "WARN Neural Polish unavailable: onnxruntime.dll not found (using pure DSP)\n");
+        fprintf(stderr, "WARN Neural Polish unavailable: failed to load onnxruntime.dll (err=%lu, using pure DSP)\n",
+                (unsigned long)GetLastError());
         fflush(stderr);
+        __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
         return 0;
     }
     fn_OrtGetApiBase get_base = (fn_OrtGetApiBase)(void *)GetProcAddress((HMODULE)np->lib, "OrtGetApiBase");
@@ -252,6 +265,7 @@ static int np_load(NeuralPolish *np) {
             fflush(stderr);
             np->warned_missing = 1;
         }
+        __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
         return 0;
     }
 
@@ -272,8 +286,11 @@ static int np_load(NeuralPolish *np) {
     if (!np->lib) np->lib = dlopen("libonnxruntime.so.1", RTLD_NOW | RTLD_LOCAL);
     if (!np->lib) np->lib = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
     if (!np->lib) {
-        fprintf(stderr, "WARN Neural Polish unavailable: libonnxruntime.so not found (using pure DSP)\n");
+        const char *de = dlerror();
+        fprintf(stderr, "WARN Neural Polish unavailable: failed to load libonnxruntime.so (%s, using pure DSP)\n",
+                de ? de : "not found");
         fflush(stderr);
+        __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
         return 0;
     }
     fn_OrtGetApiBase get_base = (fn_OrtGetApiBase)dlsym(np->lib, "OrtGetApiBase");
@@ -311,9 +328,12 @@ static int np_load(NeuralPolish *np) {
     st = np->api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &np->mem);
     if (st) goto fail;
 
-    np->available = 1;
+    __atomic_store_n(&np->available, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
 #ifdef _WIN32
-    fprintf(stderr, "INFO Neural Polish ready (FlashSR: %ls)\n", model_path);
+    char utf8_path[2560];
+    int un = WideCharToMultiByte(CP_UTF8, 0, model_path, -1, utf8_path, (int)sizeof(utf8_path), NULL, NULL);
+    fprintf(stderr, "INFO Neural Polish ready (FlashSR: %s)\n", un > 0 ? utf8_path : "flashsr.onnx");
 #else
     fprintf(stderr, "INFO Neural Polish ready (FlashSR: %s)\n", model_path);
 #endif
@@ -338,10 +358,44 @@ fail:
     if (np->lib) { dlclose(np->lib); np->lib = NULL; }
 #endif
     np->api = NULL;
+    __atomic_store_n(&np->available, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
     return 0;
 }
 
+static void *np_load_thread(void *arg) {
+    NeuralPolish *np = (NeuralPolish *)arg;
+    np_load(np);
+    pthread_mutex_lock(&np->load_lock);
+    np->loading = 0;
+    pthread_mutex_unlock(&np->load_lock);
+    return NULL;
+}
+
+static void np_start_load_async(NeuralPolish *np) {
+    pthread_mutex_lock(&np->load_lock);
+    if (!np->init_tried && !np->loading && !np->loader_started) {
+        np->loading = 1;
+        if (pthread_create(&np->loader_th, NULL, np_load_thread, np) == 0) {
+            np->loader_started = 1;
+        } else {
+            np->loading = 0;
+            np->init_tried = 1;
+            fprintf(stderr, "WARN Neural Polish unavailable: loader thread failed (using pure DSP)\n");
+            fflush(stderr);
+        }
+    }
+    pthread_mutex_unlock(&np->load_lock);
+}
+
 static void np_free(NeuralPolish *np) {
+    pthread_mutex_lock(&np->load_lock);
+    int joined = np->loader_started;
+    pthread_t th = np->loader_th;
+    np->loader_started = 0;
+    pthread_mutex_unlock(&np->load_lock);
+    if (joined) pthread_join(th, NULL);
+    pthread_mutex_destroy(&np->load_lock);
     if (np->api) {
         if (np->mem) np->api->ReleaseMemoryInfo(np->mem);
         if (np->sess) np->api->ReleaseSession(np->sess);
@@ -405,10 +459,18 @@ static void np_run_chunk(NeuralPolish *np) {
         st = np->api->Run(np->sess, NULL, in_names, (const OrtValue *const *)&in_t, 1, out_names, 1, &out_t);
     }
     if (st || !out_t) {
+        if (!np->warned_run_err) {
+            fprintf(stderr, "WARN Neural Polish inference failed: %s\n",
+                    (st && np->api) ? np->api->GetErrorMessage(st) : "null output tensor");
+            fflush(stderr);
+            np->warned_run_err = 1;
+        }
         if (st) np->api->ReleaseStatus(st);
         if (in_t) np->api->ReleaseValue(in_t);
         if (out_t) np->api->ReleaseValue(out_t);
         memset(np->out48, 0, sizeof(np->out48));
+        memset(np->prev_tail, 0, sizeof(np->prev_tail));
+        np->have_tail = 0;
         return;
     }
     float *y = NULL;
@@ -439,8 +501,16 @@ static void np_run_chunk(NeuralPolish *np) {
         }
         np->have_tail = 1;
     } else {
+        if (!np->warned_run_err) {
+            fprintf(stderr, "WARN Neural Polish output tensor mismatch (got %zu elems, need >= %d)\n",
+                    out_n, NP_PAD48 + NP_HOP48 + NP_XF);
+            fflush(stderr);
+            np->warned_run_err = 1;
+        }
         if (st) np->api->ReleaseStatus(st);
         memset(np->out48, 0, sizeof(np->out48));
+        memset(np->prev_tail, 0, sizeof(np->prev_tail));
+        np->have_tail = 0;
     }
     np->api->ReleaseValue(in_t);
     np->api->ReleaseValue(out_t);
@@ -449,12 +519,16 @@ static void np_run_chunk(NeuralPolish *np) {
 /* Process one mono 48 kHz block in place (size == n).
  * When enable == 0 and crossfade has settled to 0, returns immediately (0% CPU, 0 ms latency). */
 static void np_process(NeuralPolish *np, float *buf, int n, int enable) {
-    if (enable && !np->init_tried) np_load(np);
-    int active = enable && np->available;
+    if (enable && !__atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE)) {
+        np_start_load_async(np);
+    }
+    int avail = __atomic_load_n(&np->available, __ATOMIC_ACQUIRE);
+    int active = enable && avail;
     if (!active && np->mix <= 1e-6) {
-        if (np->mix != 0.0) {
+        if (np->mix != 0.0 || np->prime_left != 0) {
             /* clear delay/filter states once settled so re-enabling starts clean */
             np->mix = 0.0;
+            np->prime_left = 0;
             memset(np->aa_hist, 0, sizeof(np->aa_hist));
             np->aa_pos = 0;
             np->dec_phase = 0;
@@ -472,12 +546,20 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable) {
         }
         return;
     }
+    /* On live toggle ON from idle, prime NP_LAT samples while keeping dry x at 100% (no cutout). */
+    if (active && np->mix == 0.0 && np->prime_left == 0) {
+        np->prime_left = NP_LAT;
+    }
     double tgt = active ? 1.0 : 0.0;
     for (int i = 0; i < n; i++) {
         float x = isfinite(buf[i]) ? buf[i] : 0.0f;
-        np->mix += 0.0025 * (tgt - np->mix);
-        if (np->mix < 1e-6 && !active) np->mix = 0.0;
-        if (np->mix > 1.0 - 1e-6 && active) np->mix = 1.0;
+        if (active && np->prime_left > 0) {
+            np->prime_left--;
+        } else {
+            np->mix += 0.0025 * (tgt - np->mix);
+            if (np->mix < 1e-6 && !active) np->mix = 0.0;
+            if (np->mix > 1.0 - 1e-6 && active) np->mix = 1.0;
+        }
 
         /* Feed 48 -> 16 kHz linear-phase FIR anti-aliased stream into streaming ring */
         np->aa_hist[np->aa_pos] = x;

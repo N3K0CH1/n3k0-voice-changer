@@ -8,7 +8,10 @@ import time
 import numpy as np
 from scipy.signal import lfilter
 
-ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "voicechanger_engine")
+ENGINE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "voicechanger_engine.exe" if sys.platform == "win32" else "voicechanger_engine",
+)
 SR = 48000
 rng = np.random.default_rng(1)
 
@@ -76,7 +79,13 @@ def run(x, sets, low_latency=0, f0_init=0, extra=()):
         r = subprocess.run(cmd, capture_output=True, text=True, check=True)
         el = time.perf_counter() - t0
         y = np.fromfile(fo, dtype=np.float32)
-    info = dict(kv.split("=", 1) for line in r.stderr.split("\n") for kv in line.split()[1:] if "=" in kv)
+    info = dict(
+        kv.split("=", 1)
+        for line in r.stderr.split("\n")
+        if line.startswith(("READY ", "DONE "))
+        for kv in line.split()[1:]
+        if "=" in kv
+    )
     return y, info, el, r.stdout
 
 

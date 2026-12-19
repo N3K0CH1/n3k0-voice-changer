@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import signal
 import subprocess
@@ -140,21 +141,21 @@ def _win_raw_devices(force: bool = False) -> dict[str, list[tuple[str, str]]]:
         return {"sources": [], "sinks": []}
 
 
-def find_vbcable_sink() -> str:
+def find_vbcable_sink(force: bool = False) -> str:
     """Return the exact Windows playback device name for VB-Cable Input, or ''."""
     if not IS_WIN:
         return VIRTUAL_SINK
     hint = VBCABLE_HINT.lower()
-    for name, _desc in _win_raw_devices()["sinks"]:
+    for name, _desc in _win_raw_devices(force=force)["sinks"]:
         if hint in name.lower():
             return name
     return ""
 
 
-def list_devices(kind: str) -> list[tuple[str, str]]:
+def list_devices(kind: str, force: bool = False) -> list[tuple[str, str]]:
     """(name, description) of real sources ('sources') or sinks ('sinks')."""
     if IS_WIN:
-        raw = _win_raw_devices().get(kind, [])
+        raw = _win_raw_devices(force=force).get(kind, [])
         skip = "cable output" if kind == "sources" else "cable input"
         return [(n, d) for n, d in raw if skip not in n.lower()]
     items: list[tuple[str, str]] = []
@@ -333,10 +334,13 @@ class VirtualMic:
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=set_pdeathsig)
         except FileNotFoundError:
             return False
-        for _ in range(60):
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
             if sink_exists(VIRTUAL_SINK):
                 return True
             if self.proc.poll() is not None:
+                self.proc.wait(timeout=1)
+                self.proc = None
                 return False
             time.sleep(0.05)
         ok = sink_exists(VIRTUAL_SINK)
@@ -391,7 +395,9 @@ class Engine(QObject):
                 for kv in line.split()[1:]:
                     k, _, v = kv.partition("=")
                     try:
-                        vals[k] = float(v)
+                        fv = float(v)
+                        if math.isfinite(fv):
+                            vals[k] = fv
                     except ValueError:
                         pass
                 self.meter.emit(proc, vals)
@@ -405,15 +411,17 @@ class Engine(QObject):
             line = line.strip()
             if not line:
                 continue
-            if line.startswith("READY"):
+            if line == "READY" or line.startswith("READY "):
                 self.ready.emit(proc, dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv))
             elif line.startswith("WARN "):
                 self.warning.emit(proc, line[5:])
             elif line.startswith("INFO "):
                 print(f"[engine] {line}", file=sys.stderr)
+            elif line.startswith("ERROR "):
+                print(f"[engine] {line}", file=sys.stderr)
+                self.error.emit(proc, line[6:])
             else:
                 print(f"[engine] {line}", file=sys.stderr)
-                self.error.emit(proc, line[6:] if line.startswith("ERROR ") else line)
 
     def send(self, key: str, value: float) -> None:
         self.send_line(f"set {key} {value:.6f}")

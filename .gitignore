@@ -3,6 +3,13 @@ voicechanger_engine
 voicechanger_engine.tmp
 voicechanger_engine.exe
 /ort/
+dist/
+build/
+win_deps/
+*.o
+*.tar.gz
+*.zip
+*.tgz
 # python
 .venv/
 __pycache__/

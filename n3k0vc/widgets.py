@@ -102,7 +102,7 @@ class PowerButton(QAbstractButton):
         self.update()
 
     def set_level(self, lin: float) -> None:
-        self.level = max(0.0, min(1.0, lin))
+        self.level = max(0.0, min(1.0, lin)) if math.isfinite(lin) else 0.0
 
     def _tick(self) -> None:
         self.phase = (self.phase + 0.033) % 1000.0
@@ -204,7 +204,7 @@ class PresetCard(QAbstractButton):
             pen = QPen(QBrush(T.accent_gradient(r.left(), r.top(), r.right(), r.bottom())), 2)
             p.setPen(pen)
         else:
-            p.fillPath(path, QColor("#262a3d" if self.hover else "#1d2030"))
+            p.fillPath(path, QColor(T.SURFACE_HI if self.hover else T.SURFACE))
             p.setPen(QPen(T.qc("#ffffff", 0.08), 1))
         p.drawPath(path)
         # intensity dots
@@ -343,6 +343,7 @@ class Toggle(QAbstractButton):
         self.anim.start()
 
     def sync(self) -> None:
+        self.anim.stop()
         self._pos = 1.0 if self.isChecked() else 0.0
         self.update()
 
@@ -624,7 +625,7 @@ class ThinBar(QWidget):
         self.setFixedHeight(6)
 
     def set(self, v: float) -> None:
-        self.v = max(0.0, min(1.0, v))
+        self.v = max(0.0, min(1.0, v)) if math.isfinite(v) else 0.0
         self.update()
 
     def paintEvent(self, _e) -> None:
@@ -667,6 +668,10 @@ class PitchGraph(QWidget):
             self.update()
 
     def add(self, f_in: float, f_out: float) -> None:
+        if not math.isfinite(f_in):
+            f_in = 0.0
+        if not math.isfinite(f_out):
+            f_out = 0.0
         now = time.monotonic()
         self.points.append((now, f_in, f_out))
         while self.points and now - self.points[0][0] > self.SPAN + 1:
@@ -677,7 +682,7 @@ class PitchGraph(QWidget):
         self.update()
 
     def _y(self, f: float, r: QRectF) -> float:
-        f = max(self.LO, min(self.HI, f))
+        f = max(self.LO, min(self.HI, f)) if math.isfinite(f) else self.LO
         t = (math.log(f) - math.log(self.LO)) / (math.log(self.HI) - math.log(self.LO))
         return r.bottom() - t * r.height()
 

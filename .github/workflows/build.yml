@@ -1,4 +1,4 @@
-name: Build Windows Release
+name: Build Release
 
 on:
   push:
@@ -7,9 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v1.4.1)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v1.7.1)"
         required: false
         type: string
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.release_tag || 'default' }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -22,35 +26,51 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Create stable Linux tarball
+      - name: Create stable Linux tarball (with bundled FlashSR + ORT v1.32.0)
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          ORT_VER: "1.32.0"
+          ORT_SHA256: "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503"
         run: |
           set -euo pipefail
-          TAG="${{ inputs.release_tag }}"
-          if [[ -z "$TAG" ]]; then TAG="${{ github.ref_name }}"; fi
+          TAG="${INPUT_TAG:-$REF_NAME}"
           VER="${TAG#v}"
           STAGE="n3k0-voice-changer-${VER}"
           rm -rf "$STAGE" ort_dl
           mkdir -p "$STAGE" ort_dl
           git archive --format=tar HEAD | tar -x -C "$STAGE"
-          curl -fSL "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz" -o ort_dl/ort.tgz
+          curl -fSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-linux-x64-${ORT_VER}.tgz" -o ort_dl/ort.tgz
+          echo "${ORT_SHA256}  ort_dl/ort.tgz" | sha256sum -c -
           tar -xzf ort_dl/ort.tgz -C ort_dl
           mkdir -p "$STAGE/ort"
-          cp -a ort_dl/onnxruntime-linux-x64-1.32.0/lib/libonnxruntime.so* "$STAGE/ort/"
+          cp -a "ort_dl/onnxruntime-linux-x64-${ORT_VER}/lib/libonnxruntime.so"* "$STAGE/ort/"
           test -f "$STAGE/assets/models/flashsr.onnx"
           test -e "$STAGE/ort/libonnxruntime.so.1"
           tar -czf "n3k0-voice-changer-linux.tar.gz" "$STAGE"
           rm -rf "$STAGE" ort_dl
           ls -lh "n3k0-voice-changer-linux.tar.gz"
-          for i in 1 2 3 4 5 6; do
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" "n3k0-voice-changer-linux.tar.gz" --clobber
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Upload Linux tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: n3k0-voice-changer-linux
+          path: n3k0-voice-changer-linux.tar.gz
+
+      - name: Attach Linux tarball to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" "n3k0-voice-changer-linux.tar.gz" --clobber
               exit 0
             fi
             sleep 10
           done
-          echo "Release $TAG not found yet."
+          echo "Release $RELEASE_TAG not found yet; tarball is uploaded as a workflow artifact."
 
   build-windows:
     runs-on: windows-latest
@@ -79,78 +99,107 @@ jobs:
       - name: Bundle runtime DLLs
         shell: msys2 {0}
         run: |
+          set -euo pipefail
           mkdir -p win_deps
-          ldd voicechanger_engine.exe | awk '/\/ucrt64\/bin\// {print $3}' | sort -u | while read -r dll; do
+          ldd_out="$(ldd voicechanger_engine.exe)"
+          if echo "$ldd_out" | grep -q "not found"; then
+            echo "Missing runtime DLL dependency:" >&2
+            echo "$ldd_out" >&2
+            exit 1
+          fi
+          echo "$ldd_out" | awk '/\/ucrt64\/bin\// {print $3}' | sort -u | while read -r dll; do
             echo "Bundling $dll"
             cp "$dll" win_deps/
           done
           ls -la win_deps/
 
-      - name: Download ONNX Runtime (win-x64 v1.32.0) for Neural Polish
+      - name: Download ONNX Runtime (win-x64 v1.32.0) and MSVC runtime DLLs
         shell: pwsh
+        env:
+          ORT_VER: "1.32.0"
+          ORT_SHA256: "aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127"
         run: |
           $ErrorActionPreference = "Stop"
-          $ortVer = "1.32.0"
-          $url = "https://github.com/microsoft/onnxruntime/releases/download/v$ortVer/onnxruntime-win-x64-$ortVer.zip"
+          $url = "https://github.com/microsoft/onnxruntime/releases/download/v$env:ORT_VER/onnxruntime-win-x64-$env:ORT_VER.zip"
           Invoke-WebRequest -Uri $url -OutFile "ort_win.zip"
+          $got = (Get-FileHash "ort_win.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $env:ORT_SHA256) {
+            throw "ONNX Runtime SHA-256 mismatch: expected $env:ORT_SHA256 got $got"
+          }
           Expand-Archive -Path "ort_win.zip" -DestinationPath "ort_win" -Force
-          $libDir = "ort_win/onnxruntime-win-x64-$ortVer/lib"
+          $libDir = "ort_win/onnxruntime-win-x64-$env:ORT_VER/lib"
           Copy-Item "$libDir/onnxruntime.dll" win_deps/
           if (Test-Path "$libDir/onnxruntime_providers_shared.dll") {
             Copy-Item "$libDir/onnxruntime_providers_shared.dll" win_deps/
           }
+          # Bundle MSVC runtime DLLs required by official onnxruntime.dll on clean Windows installs
+          foreach ($rt in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+            $sysPath = Join-Path $env:SystemRoot "System32\$rt"
+            if (-not (Test-Path $sysPath)) {
+              throw "Required MSVC runtime DLL not found on runner: $sysPath"
+            }
+            Copy-Item $sysPath win_deps/
+          }
           Remove-Item -Recurse -Force ort_win, ort_win.zip
-          ls win_deps/onnxruntime*.dll
+          ls win_deps/onnxruntime*.dll, win_deps/vcruntime*.dll, win_deps/msvcp*.dll
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Smoke test bundled Windows engine (outside MSYS2 PATH)
+      - name: Package GUI with PyInstaller
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
+          pip install PySide6-Essentials pyinstaller
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+          pyinstaller --noconfirm n3k0vc.spec
+          if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
+          Copy-Item voicechanger_engine.exe dist/N3K0VoiceChanger/
+          Copy-Item win_deps/*.dll dist/N3K0VoiceChanger/
+          Copy-Item LICENSE, README.md dist/N3K0VoiceChanger/
+          $tagName = if ($env:INPUT_TAG -ne "") { $env:INPUT_TAG } elseif ($env:REF_TYPE -eq "tag") { $env:REF_NAME } else { "" }
+          $ver = if ($tagName -ne "") { $tagName.TrimStart("v") } else { "dev" }
+          echo "APP_VER=$ver" >> $env:GITHUB_ENV
+          echo "RELEASE_TAG=$tagName" >> $env:GITHUB_ENV
+
+      - name: Smoke test packaged Windows bundle (engine + FlashSR inside PyInstaller layout)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path smoke_dir | Out-Null
-          Copy-Item voicechanger_engine.exe smoke_dir/
-          Copy-Item win_deps/*.dll smoke_dir/
-          New-Item -ItemType Directory -Force -Path smoke_dir/assets/models | Out-Null
-          Copy-Item assets/models/* smoke_dir/assets/models/
-          $out = & ./smoke_dir/voicechanger_engine.exe --list-devices
+          $bundle = "dist/N3K0VoiceChanger"
+          $out = & "$bundle/voicechanger_engine.exe" --list-devices
           Write-Host "devices: $out"
           if ($LASTEXITCODE -ne 0) { throw "--list-devices failed with $LASTEXITCODE" }
-          python -c "import math, struct; n=48000; open('smoke_dir/in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
-          & ./smoke_dir/voicechanger_engine.exe --offline smoke_dir/in.f32 smoke_dir/out.f32
+          New-Item -ItemType Directory -Force -Path smoke_tmp | Out-Null
+          python -c "import math, struct; n=48000; open('smoke_tmp/in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
+          & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out.f32
           if ($LASTEXITCODE -ne 0) { throw "--offline failed with $LASTEXITCODE" }
-          $len = (Get-Item smoke_dir/out.f32).Length
+          $len = (Get-Item smoke_tmp/out.f32).Length
           Write-Host "offline output bytes: $len"
           if ($len -lt 192000) { throw "unexpected offline output size: $len" }
-          $npErr = & ./smoke_dir/voicechanger_engine.exe --offline smoke_dir/in.f32 smoke_dir/out_np.f32 --set neural_polish=1 2>&1 | Out-String
+          $npErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_np.f32 --set neural_polish=1 2>&1 | Out-String
           Write-Host "neural_polish stderr: $npErr"
           if ($LASTEXITCODE -ne 0) { throw "--offline neural_polish=1 failed with $LASTEXITCODE" }
           if ($npErr -notmatch "Neural Polish ready") { throw "Neural Polish failed to load: $npErr" }
-          $lenNp = (Get-Item smoke_dir/out_np.f32).Length
+          $lenNp = (Get-Item smoke_tmp/out_np.f32).Length
           if ($lenNp -lt 192000) { throw "unexpected neural_polish output size: $lenNp" }
-          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_dir/out_np.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite output'"
-          Remove-Item -Recurse -Force smoke_dir
+          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_np.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite output'"
+          Remove-Item -Recurse -Force smoke_tmp
 
-      - name: Package GUI with PyInstaller
+      - name: Create portable Windows zip
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip
-          pip install PySide6-Essentials pyinstaller
-          pyinstaller --noconfirm n3k0vc.spec
-          Copy-Item voicechanger_engine.exe dist/N3K0VoiceChanger/
-          Copy-Item win_deps/*.dll dist/N3K0VoiceChanger/
-          New-Item -ItemType Directory -Force -Path dist/N3K0VoiceChanger/assets/models | Out-Null
-          Copy-Item assets/models/* dist/N3K0VoiceChanger/assets/models/
-          Copy-Item LICENSE, README.md dist/N3K0VoiceChanger/
-          $tagName = if ("${{ inputs.release_tag }}" -ne "") { "${{ inputs.release_tag }}" } elseif ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "" }
-          $ver = if ($tagName -ne "") { $tagName.TrimStart("v") } else { "dev" }
-          $zip = "n3k0-voice-changer-$ver-windows-x64.zip"
+          $ErrorActionPreference = "Stop"
+          $zip = "n3k0-voice-changer-$env:APP_VER-windows-x64.zip"
           Compress-Archive -Path "dist/N3K0VoiceChanger/*" -DestinationPath $zip -Force
-          echo "APP_VER=$ver" >> $env:GITHUB_ENV
-          echo "RELEASE_TAG=$tagName" >> $env:GITHUB_ENV
           echo "ZIP_NAME=$zip" >> $env:GITHUB_ENV
           Get-Item $zip | Select-Object Name, Length
 
@@ -190,7 +239,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
-          for ($i = 0; $i -lt 6; $i++) {
+          for ($i = 0; $i -lt 10; $i++) {
             gh release view "$env:RELEASE_TAG" *> $null
             if ($LASTEXITCODE -eq 0) {
               gh release upload "$env:RELEASE_TAG" "$env:ZIP_NAME" "$env:SETUP_PATH" --clobber

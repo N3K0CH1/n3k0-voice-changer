@@ -3,8 +3,8 @@
  *
  * Signal flow (mono, 48 kHz, 512-sample blocks):
  *
- *   mic -> input gain -> 80 Hz 4th-order HPF -+-> pitch tracker (YIN @ 12 kHz)  -> speaker's average pitch, auto shift
- *                                             +-> timbre tracker (LPC @ 16 kHz) -> auto formant ratio (speaker-adaptive)
+ *   mic -> input gain -> 80 Hz 4th-order HPF -+-> pitch tracker (shared Viterbi histogram) -> speaker's avg pitch
+ *                                             +-> timbre tracker (LPC F3/F4 VTL @ 16 kHz)  -> auto formant ratio
  *                                             +-> noise-floor tracker           -> auto gate threshold
  *                                             +-> SPEECH (auto / fixed pitch): PSOLA engine - NCCF + fixed-lag Viterbi
  *                                             |     pitch, pitch-synchronous grains re-spaced to the new period and
@@ -332,11 +332,24 @@ static void apply_param(const char *key, double v) {
 static int apply_kv(const char *kv) {
     char key[64];
     const char *eq = strchr(kv, '=');
-    if (!eq || (size_t)(eq - kv) >= sizeof(key)) return -1;
+    if (!eq || eq == kv || (size_t)(eq - kv) >= sizeof(key)) return -1;
     memcpy(key, kv, (size_t)(eq - kv));
     key[eq - kv] = '\0';
-    apply_param(key, atof(eq + 1));
+    char *end = NULL;
+    double val = strtod(eq + 1, &end);
+    if (end == eq + 1 || *end != '\0' || !isfinite(val)) return -1;
+    apply_param(key, val);
     return 0;
+}
+
+static FILE *fopen_utf8(const char *path, const char *mode) {
+#ifdef _WIN32
+    wchar_t wpath[4096], wmode[16];
+    int wp = MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 4096);
+    int wm = MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, 16);
+    if (wp > 0 && wm > 0) return _wfopen(wpath, wmode);
+#endif
+    return fopen(path, mode);
 }
 
 /* ------------------------------------------------------------------ */
@@ -524,6 +537,10 @@ static void wav_write(const float *mono, int n) {
     if (n > BLOCK_SIZE) n = BLOCK_SIZE;
     pthread_mutex_lock(&g_wav.lock);
     if (g_wav.fp) {
+        if ((uint64_t)g_wav.data_bytes + (uint64_t)n * sizeof(int16_t) > (uint64_t)(UINT32_MAX - 36)) {
+            pthread_mutex_unlock(&g_wav.lock);
+            return;
+        }
         for (int i = 0; i < n; i++) {
             float v = mono[i];
             if (!isfinite(v)) v = 0.0f;
@@ -533,6 +550,13 @@ static void wav_write(const float *mono, int n) {
         }
         size_t wr = fwrite(pcm, sizeof(int16_t), (size_t)n, g_wav.fp);
         g_wav.data_bytes += (uint32_t)(wr * sizeof(int16_t));
+        if (wr < (size_t)n || ferror(g_wav.fp)) {
+            fprintf(stderr, "WARN recording write failed (disk full?)\n");
+            fflush(stderr);
+            fclose(g_wav.fp);
+            g_wav.fp = NULL;
+            g_wav.data_bytes = 0;
+        }
     }
     pthread_mutex_unlock(&g_wav.lock);
 }
@@ -776,14 +800,24 @@ static void *stdin_thread(void *arg) {
     HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
     char buf[4096];
     size_t len = 0;
+    DWORD ftype = (hIn != INVALID_HANDLE_VALUE && hIn != NULL) ? GetFileType(hIn) : FILE_TYPE_UNKNOWN;
     DWORD mode = 0;
-    int is_console = (hIn != INVALID_HANDLE_VALUE && hIn != NULL && GetConsoleMode(hIn, &mode));
+    int is_console = (ftype == FILE_TYPE_CHAR && GetConsoleMode(hIn, &mode));
+    int is_pipe = (ftype == FILE_TYPE_PIPE);
+    int discard = 0;
     while (g_running && hIn != INVALID_HANDLE_VALUE && hIn != NULL) {
         if (is_console) {
             DWORD wr = WaitForSingleObject(hIn, 50);
             if (wr == WAIT_TIMEOUT) continue;
             if (wr != WAIT_OBJECT_0) break;
-        } else {
+            INPUT_RECORD ir;
+            DWORD nev = 0;
+            if (!PeekConsoleInputW(hIn, &ir, 1, &nev) || nev == 0) continue;
+            if (ir.EventType != KEY_EVENT || !ir.Event.KeyEvent.bKeyDown) {
+                ReadConsoleInputW(hIn, &ir, 1, &nev); /* drain resize/focus/mouse events */
+                continue;
+            }
+        } else if (is_pipe) {
             DWORD avail = 0;
             if (!PeekNamedPipe(hIn, NULL, 0, NULL, &avail, NULL)) {
                 /* parent closed the pipe / died -> stop */
@@ -795,9 +829,14 @@ static void *stdin_thread(void *arg) {
                 Sleep(25);
                 continue;
             }
+        } else if (ftype != FILE_TYPE_DISK) {
+            /* NUL or unknown non-interactive stdin: keep running until signal */
+            Sleep(50);
+            continue;
         }
         DWORD nread = 0;
         if (!ReadFile(hIn, buf + len, (DWORD)(sizeof(buf) - 1 - len), &nread, NULL) || nread == 0) {
+            if (ftype == FILE_TYPE_DISK) break; /* EOF on redirected file; keep running until signal */
             g_running = 0;
             wake_all();
             break;
@@ -807,17 +846,22 @@ static void *stdin_thread(void *arg) {
         char *start = buf, *nl;
         while ((nl = strchr(start, '\n')) != NULL) {
             *nl = '\0';
-            handle_line(start);
+            if (!discard) handle_line(start);
+            discard = 0;
             start = nl + 1;
         }
         len = strlen(start);
         memmove(buf, start, len);
-        if (len >= sizeof(buf) - 1) len = 0;
+        if (len >= sizeof(buf) - 1) {
+            len = 0;
+            discard = 1;
+        }
     }
     return NULL;
 #else
     char buf[4096];
     size_t len = 0;
+    int discard = 0;
     struct pollfd pfd = {.fd = STDIN_FILENO, .events = POLLIN};
     while (g_running) {
         int rc = poll(&pfd, 1, 100);
@@ -837,12 +881,16 @@ static void *stdin_thread(void *arg) {
         char *start = buf, *nl;
         while ((nl = strchr(start, '\n')) != NULL) {
             *nl = '\0';
-            handle_line(start);
+            if (!discard) handle_line(start);
+            discard = 0;
             start = nl + 1;
         }
         len = strlen(start);
         memmove(buf, start, len);
-        if (len >= sizeof(buf) - 1) len = 0; /* overlong garbage line */
+        if (len >= sizeof(buf) - 1) { /* overlong garbage line: discard until next newline */
+            len = 0;
+            discard = 1;
+        }
     }
     return NULL;
 #endif
@@ -1309,13 +1357,6 @@ static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples) {
     if (e3 < e1 - 34.0) return 0;
     if (F4.f > 0.0 && lpc_env_db(a, F4.f) < e3 - 18.0) F4.f = 0.0;
 
-    t->last_f1 = F1.f;
-    t->last_b1 = F1.bw;
-    t->last_f2 = F2.f;
-    t->last_b2 = F2.bw;
-    t->last_f3 = F3.f;
-    t->last_f4 = F4.f;
-
     /* Vowel-robust VTL estimate using upper formants F3 & F4 mapped to GM(F1..F3) Hz scale
      * (measured on Mini LibriSpeech dev-clean-2: F/M=1.174, Cohen's d=3.00 vs 2.32 for raw GM123). */
     const double gm_offset = 0.3022926947; /* log2((0.5 * 1.5 * 2.5)^(1/3)) */
@@ -1325,7 +1366,6 @@ static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples) {
     } else {
         g = log2(F3.f / 2.5) + gm_offset;
     }
-    t->last_gm = pow(2.0, g);
 
     /* Fast probe always tracks recent clean vowel VTL (used by joint speaker-change detector) */
     if (t->probe_n < 1.0) {
@@ -1349,6 +1389,13 @@ static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples) {
         t->bin_est[bin] += ba * (g - t->bin_est[bin]);
         if (t->bin_n[bin] < 120.0) t->bin_n[bin] += 1.0;
     }
+    t->last_f1 = F1.f;
+    t->last_b1 = F1.bw;
+    t->last_f2 = F2.f;
+    t->last_b2 = F2.bw;
+    t->last_f3 = F3.f;
+    t->last_f4 = F4.f;
+    t->last_gm = pow(2.0, g);
     if (t->frames < 100000) t->frames++;
     tt_recompute(t);
     return 1;
@@ -2580,7 +2627,10 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     e->lo_blend = (fabs(e->cur_st) < 0.01 && fabs(e->formant_cur - 1.0) < 0.003) ? 0.0 : 1.0;
     e->applied_st = e->cur_st;
     np_init_struct(&e->np, SAMPLE_RATE);
-    if (p.neural_polish) np_load(&e->np);
+    if (p.neural_polish && np_load(&e->np)) {
+        e->np.mix = 1.0;
+        e->np.prime_left = 0;
+    }
     return 0;
 }
 
@@ -2887,9 +2937,13 @@ static void engine_process(Engine *e, const float *in, float *out) {
         rubberband_process(e->rbB, ip, BLOCK_SIZE, 0);
         rb_drain(e->rbA, e->delayA, &e->discA, &e->fa, 1);
         rb_drain(e->rbB, e->delayB, &e->discB, &e->fb, 1);
-        /* keep latency from creeping if a stretcher ever over-produces */
-        while (e->fa.count > CUSHION + 2048) fifo_pop(&e->fa);
-        while (e->fb.count > CUSHION + 2048) fifo_pop(&e->fb);
+        /* keep low/high RubberBand FIFOs in lockstep if both ever over-produce */
+        unsigned min_c = e->fa.count < e->fb.count ? e->fa.count : e->fb.count;
+        while (min_c > CUSHION + 2048) {
+            fifo_pop(&e->fa);
+            fifo_pop(&e->fb);
+            min_c--;
+        }
     }
 
     /* ---- output stage ---- */
@@ -3119,7 +3173,7 @@ static int g_n_at;
 
 static int run_offline(const char *inp, const char *outp, int low_latency, double f0_init, double timbre_init,
                        double h12_init, double conf_init) {
-    FILE *fi = fopen(inp, "rb"), *fo = fopen(outp, "wb");
+    FILE *fi = fopen_utf8(inp, "rb"), *fo = fopen_utf8(outp, "wb");
     if (!fi || !fo) {
         fprintf(stderr, "ERROR cannot open offline files\n");
         if (fi) fclose(fi);
@@ -3132,8 +3186,9 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
         fclose(fo);
         return 1;
     }
-    fprintf(stderr, "READY latency_ms=%.1f latency_samples=%u mode=%s\n", 1000.0 * e.latency / SAMPLE_RATE,
-            e.latency, low_latency ? "short" : "standard");
+    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * NP_LAT / SAMPLE_RATE) : 0.0;
+    fprintf(stderr, "READY latency_ms=%.1f latency_samples=%u mode=%s\n",
+            1000.0 * e.latency / SAMPLE_RATE + np_ready_ms, e.latency, low_latency ? "short" : "standard");
     float in[BLOCK_SIZE], out[BLOCK_SIZE];
     size_t n;
     long blocks = 0;
@@ -3195,7 +3250,7 @@ int main(int argc, char **argv) {
             off_in = argv[++i];
             off_out = argv[++i];
         } else if (!strcmp(argv[i], "--dump-f0") && i + 1 < argc) {
-            g_f0dump = fopen(argv[++i], "w");
+            g_f0dump = fopen_utf8(argv[++i], "w");
         } else if (!strcmp(argv[i], "--set-at") && i + 1 < argc) { /* SECONDS:key=value */
             const char *a = argv[++i], *c = strchr(a, ':');
             if (c && g_n_at < 32) {
@@ -3363,10 +3418,11 @@ int main(int argc, char **argv) {
     }
 
     pthread_t th_in;
-    pthread_create(&th_in, NULL, stdin_thread, NULL);
+    int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
 
     e.extra_lat_ms = has_loop ? 10.0 : 0.0;
-    double lat_ms = 1000.0 * (e.latency + 3 * BLOCK_SIZE) / SAMPLE_RATE + e.extra_lat_ms;
+    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * NP_LAT / SAMPLE_RATE) : 0.0;
+    double lat_ms = 1000.0 * (e.latency + 3 * BLOCK_SIZE) / SAMPLE_RATE + e.extra_lat_ms + np_ready_ms;
     fprintf(stderr, "READY latency_ms=%.0f mode=%s aec=%d\n", lat_ms, low_latency ? "short" : "standard", has_loop);
     fflush(stderr);
 
@@ -3414,7 +3470,7 @@ int main(int argc, char **argv) {
 
     g_running = 0;
     wake_all();
-    pthread_join(th_in, NULL);
+    if (th_in_ok) pthread_join(th_in, NULL);
     wav_stop();
     if (has_loop) ma_device_uninit(&dev_loop);
 #ifdef N3K0_HAVE_AEC
@@ -3469,11 +3525,12 @@ int main(int argc, char **argv) {
     }
 
     pthread_t th_in, th_mon;
-    pthread_create(&th_in, NULL, stdin_thread, NULL);
-    pthread_create(&th_mon, NULL, monitor_thread, NULL);
+    int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
+    int th_mon_ok = (pthread_create(&th_mon, NULL, monitor_thread, NULL) == 0);
 
     /* end-to-end estimate: DSP + capture fragment + playback target */
-    double lat_ms = 1000.0 * (e.latency + BLOCK_SIZE + 2 * BLOCK_SIZE) / SAMPLE_RATE;
+    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * NP_LAT / SAMPLE_RATE) : 0.0;
+    double lat_ms = 1000.0 * (e.latency + BLOCK_SIZE + 2 * BLOCK_SIZE) / SAMPLE_RATE + np_ready_ms;
     fprintf(stderr, "READY latency_ms=%.0f mode=%s\n", lat_ms, low_latency ? "short" : "standard");
     fflush(stderr);
 
@@ -3481,15 +3538,19 @@ int main(int argc, char **argv) {
     int rc = 0;
     while (g_running) {
         if (p_pa_simple_read(pa_in, in, sizeof(in), &err) < 0) {
-            fprintf(stderr, "ERROR microphone read failed: %s\n", pa_err(err));
-            rc = 5;
+            if (g_running) {
+                fprintf(stderr, "ERROR microphone read failed: %s\n", pa_err(err));
+                rc = 5;
+            }
             break;
         }
         engine_process(&e, in, out);
         for (int i = 0; i < BLOCK_SIZE; i++) st[2 * i] = st[2 * i + 1] = out[i];
         if (p_pa_simple_write(pa_out, st, sizeof(st), &err) < 0) {
-            fprintf(stderr, "ERROR virtual output write failed: %s\n", pa_err(err));
-            rc = 6;
+            if (g_running) {
+                fprintf(stderr, "ERROR virtual output write failed: %s\n", pa_err(err));
+                rc = 6;
+            }
             break;
         }
         int mon_on;
@@ -3502,8 +3563,8 @@ int main(int argc, char **argv) {
 
     g_running = 0;
     wake_all();
-    pthread_join(th_mon, NULL);
-    pthread_join(th_in, NULL);
+    if (th_mon_ok) pthread_join(th_mon, NULL);
+    if (th_in_ok) pthread_join(th_in, NULL);
     engine_free(&e);
     p_pa_simple_free(pa_in);
     p_pa_simple_free(pa_out);

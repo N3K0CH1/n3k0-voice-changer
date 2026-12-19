@@ -80,6 +80,8 @@ class MainWindow(QMainWindow):
         self._calib_end_t = 0.0
         self._calib_vbins = 0
         self._np_state = 0
+        self._np_unavailable = False
+        self._np_warn_ts = 0.0
         self.manual_relearn_t = 0.0
         self.last_info_t = 0.0
         self.errors: list[str] = []
@@ -93,14 +95,14 @@ class MainWindow(QMainWindow):
         self.save_timer.timeout.connect(self.save_config)
         self.rec_timer = QTimer(self, interval=1000)
         self.rec_timer.timeout.connect(self._rec_tick)
-        self.win_play_timer = QTimer(self, singleShot=True, interval=180)
-        self.win_play_timer.timeout.connect(self.play_sample)
+        self.win_play_timer = QTimer(self, singleShot=True, interval=300)
+        self.win_play_timer.timeout.connect(lambda: self.play_sample(auto_play=True))
         self.autostart_timer = QTimer(self, singleShot=True, interval=400)
         self.autostart_timer.timeout.connect(self.start)
 
         self.engine.ready.connect(self._on_ready)
         self.engine.meter.connect(self._on_meter)
-        self.engine.warning.connect(lambda p, m: p is self.engine.proc and self.toast.show_message(m, T.AMBER))
+        self.engine.warning.connect(self._on_warning)
         self.engine.error.connect(self._on_error)
         self.engine.exited.connect(self._on_exit)
 
@@ -127,7 +129,7 @@ class MainWindow(QMainWindow):
                     pass
                 self.prev_default_source = None
                 self.cfg["prev_default_source"] = ""
-                C.save(self.cfg)
+                self._save_prev_default_source("")
             if not self.vmic.ensure():
                 msg = ("VB-Cable not found. Install it from vb-audio.com/Cable and restart the app."
                        if C.IS_WIN else "Could not create the virtual microphone (pw-loopback).")
@@ -180,12 +182,12 @@ class MainWindow(QMainWindow):
 
         # ---------------------------------------------------------- left column
         left = QVBoxLayout()
-        left.setSpacing(16)
+        left.setContentsMargins(0, 0, 6, 0)
+        left.setSpacing(14)
         left_w = QWidget()
         left_w.setLayout(left)
-        left_w.setFixedWidth(460)
         left_scroll = self._scroll(left_w)
-        left_scroll.setFixedWidth(476)
+        left_scroll.setFixedWidth(486)
         cols.addWidget(left_scroll)
 
         hero = Card()
@@ -207,8 +209,7 @@ class MainWindow(QMainWindow):
         mic_row = QHBoxLayout()
         mic_row.setSpacing(6)
         mic_row.addWidget(label("Apps use", "Faint"))
-        mic_row.addWidget(label(f"🎤 {C.VIRTUAL_MIC_DESC}", "MicName"))
-        mic_row.addStretch(1)
+        mic_row.addWidget(label(f"🎤 {C.VIRTUAL_MIC_DESC}", "MicName", wrap=True), 1)
         sc.addLayout(mic_row)
         sc.addStretch(1)
         hl.addLayout(sc, 1)
@@ -366,6 +367,7 @@ class MainWindow(QMainWindow):
         sa = QScrollArea()
         sa.setWidgetResizable(True)
         sa.setFrameShape(QScrollArea.Shape.NoFrame)
+        sa.viewport().setAutoFillBackground(False)
         sa.setWidget(inner)
         sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         return sa
@@ -385,7 +387,7 @@ class MainWindow(QMainWindow):
         refresh = QPushButton("⟳")
         refresh.setToolTip("Rescan audio devices")
         refresh.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        refresh.clicked.connect(self._refresh_devices)
+        refresh.clicked.connect(lambda: self._refresh_devices(force=True))
         g.addWidget(refresh, 0, 2)
         g.addWidget(label("Hear myself on", "Muted"), 1, 0)
         self.mon_combo = QComboBox()
@@ -666,6 +668,12 @@ class MainWindow(QMainWindow):
             self.rows["intonation"].name.setText("Pitch variation" if masc else "Livelier melody")
         if "warp" in self.rows:
             self.rows["warp"].name.setText("Male resonance shape" if masc else "Female resonance shape")
+            self.rows["warp"].name.setToolTip(
+                "Shifts each resonance by its own male/female ratio (Fant, Peterson & Barney) instead of\n"
+                "one ratio for everything."
+                if masc else
+                "Shifts each resonance by its own female/male ratio (Fant, Peterson & Barney) instead of\n"
+                "one ratio for everything – front-vowel F2 moves most, back-vowel F2 least.")
         for w in self.findChildren(QWidget):
             w.update()
         self.update()
@@ -780,7 +788,7 @@ class MainWindow(QMainWindow):
 
     def _on_neural(self, on: bool) -> None:
         self._send_flag("neural_polish", on)
-        if on and self._np_state == -1:
+        if on and self._np_unavailable:
             self.toast.show_message("Neural Polish unavailable – using pure DSP", T.AMBER, 3000)
         else:
             self.toast.show_message(
@@ -845,13 +853,13 @@ class MainWindow(QMainWindow):
         self._schedule_save()
 
     # ================================================================== devices
-    def _refresh_devices(self) -> None:
+    def _refresh_devices(self, force: bool = False) -> None:
         if self.demo:
             self.sources = [("demo_mic", "USB Studio Microphone")]
             self.sinks = [("demo_out", "Studio Headphones")]
         else:
-            self.sources = audio.list_devices("sources")
-            self.sinks = audio.list_devices("sinks")
+            self.sources = audio.list_devices("sources", force=force)
+            self.sinks = audio.list_devices("sinks", force=force)
         self._fill(self.in_combo, self.sources, self.cfg["input_device"] or audio.default_device("sources"))
         self._fill(self.mon_combo, self.sinks, self.cfg["monitor_device"] or audio.default_device("sinks"))
         if not self.sources:
@@ -874,11 +882,30 @@ class MainWindow(QMainWindow):
         return items[i][0] if 0 <= i < len(items) else ""
 
     def _devices_changed(self) -> None:
-        self.cfg["input_device"] = self._sel(self.in_combo, self.sources)
-        self.cfg["monitor_device"] = self._sel(self.mon_combo, self.sinks)
+        self.cfg["input_device"] = self._sel(self.in_combo, self.sources) or self.cfg["input_device"]
+        self.cfg["monitor_device"] = self._sel(self.mon_combo, self.sinks) or self.cfg["monitor_device"]
         self._schedule_save()
         if self.state in ("starting", "live"):
             self.restart()
+
+    def _save_prev_default_source(self, val: str) -> None:
+        if self.demo:
+            return
+        if self._no_persist:
+            disk = C.load()
+            disk["prev_default_source"] = val
+            C.save(disk)
+        else:
+            self.cfg["prev_default_source"] = val
+            C.save(self.cfg)
+
+    def _on_warning(self, proc, msg: str) -> None:
+        if proc is not self.engine.proc:
+            return
+        if "Neural Polish unavailable" in msg:
+            self._np_unavailable = True
+            self._np_warn_ts = time.monotonic()
+        self.toast.show_message(msg, T.AMBER, 4000)
 
     def _on_default_mic(self, on: bool) -> None:
         if self.state == "live":
@@ -893,19 +920,20 @@ class MainWindow(QMainWindow):
             if enable and current and current != C.VIRTUAL_MIC:
                 self.prev_default_source = current
                 self.cfg["prev_default_source"] = current
-                C.save(self.cfg)
+                self._save_prev_default_source(current)
                 try:
                     audio.set_default_source(C.VIRTUAL_MIC)
                 except Exception:
                     self.prev_default_source = None
                     self.cfg["prev_default_source"] = ""
-                    C.save(self.cfg)
+                    self._save_prev_default_source("")
                     raise
-            elif not enable and current == C.VIRTUAL_MIC and self.prev_default_source:
-                audio.set_default_source(self.prev_default_source)
+            elif not enable and self.prev_default_source:
+                if current == C.VIRTUAL_MIC:
+                    audio.set_default_source(self.prev_default_source)
                 self.prev_default_source = None
                 self.cfg["prev_default_source"] = ""
-                C.save(self.cfg)
+                self._save_prev_default_source("")
         except Exception as exc:
             self.toast.show_message(f"Could not change the default mic: {exc}", T.AMBER)
 
@@ -1057,6 +1085,7 @@ class MainWindow(QMainWindow):
             self._awaiting_relearn_epoch = None
             self._calib_end_t = 0.0
             self._np_state = 0
+            self._np_unavailable = False
             self.in_meter.reset()
             self.out_meter.reset()
             self.in_db.setText("–")
@@ -1085,7 +1114,7 @@ class MainWindow(QMainWindow):
         self.out_db.setText(f"{out_db:.0f} dB" if out_db > -89 else "–")
         self.power.set_level((out_db + 50) / 40)
         lat = g("lat", 0.0)
-        if lat > 0:
+        if math.isfinite(lat) and lat > 0:
             if not C.IS_WIN and self.echo.active:
                 lat += 10.0
             txt = f"≈ {lat:.0f} ms latency"
@@ -1093,12 +1122,25 @@ class MainWindow(QMainWindow):
                 self.lat_lbl.setText(txt)
         np_raw = g("np", 0.0)
         np_st = int(np_raw) if math.isfinite(np_raw) else 0
-        if np_st == -1 and self._np_state != -1 and self.neural_toggle.toggle.isChecked():
-            self.toast.show_message("Neural Polish unavailable – using pure DSP", T.AMBER, 3500)
+        if np_st == -1:
+            self._np_unavailable = True
+            if self._np_state != -1 and self.neural_toggle.toggle.isChecked():
+                if time.monotonic() - self._np_warn_ts > 2.0:
+                    self.toast.show_message("Neural Polish unavailable – using pure DSP", T.AMBER, 3500)
+        elif np_st == 1:
+            self._np_unavailable = False
         self._np_state = np_st
         f0, st = g("f0", 0.0), g("st", 0.0)
         st_out = 0.0 if self.bypass_btn.isChecked() else st + g("ct", 0.0)
-        self.graph.add(f0, f0 * 2 ** (st_out / 12) if f0 > 0 else 0.0)
+        f_out = 0.0
+        if math.isfinite(f0) and f0 > 0 and math.isfinite(st_out):
+            try:
+                cand_out = f0 * 2 ** max(-36.0, min(36.0, st_out / 12.0))
+                if math.isfinite(cand_out):
+                    f_out = cand_out
+            except OverflowError:
+                f_out = 0.0
+        self.graph.add(f0 if math.isfinite(f0) else 0.0, f_out)
         voiced = g("gate", 0) > 0.5
         self.gate_lbl.setText(
             ("●  voice detected" if voiced else "○  silence – gate closed")
@@ -1174,7 +1216,8 @@ class MainWindow(QMainWindow):
         vbins = 0
         if m:
             f0e, pprog, tim, tprog = m.get("f0est", 0), m.get("pprog", 0), m.get("timbre", 0), m.get("tprog", 0)
-            vbins = int(m.get("vbins", 0))
+            vb_raw = m.get("vbins", 0)
+            vbins = int(vb_raw) if math.isfinite(vb_raw) else 0
         else:
             f0e, pprog = float(self.cfg["f0_est"]), 1.0 if self.cfg["f0_est"] else 0.0
             tim = float(self.cfg["timbre_est"])
@@ -1193,7 +1236,10 @@ class MainWindow(QMainWindow):
             st, fr = m.get("st", 0), m.get("formant", 1)
             self.a_val.setText(f"{st:+.1f} st")
             self.applied_lbl.setText(f"pitch shift  ·  timbre {fr:.2f}×")
-        elif not live:
+        elif live:
+            self.a_val.setText("–")
+            self.applied_lbl.setText("relearning…")
+        else:
             self.a_val.setText("–")
             self.applied_lbl.setText("remembered between sessions")
 
@@ -1213,6 +1259,10 @@ class MainWindow(QMainWindow):
                     self.rec_proc.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     self.rec_proc.kill()
+                    try:
+                        self.rec_proc.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        pass
             self.rec_proc = None
         if hasattr(self, "rec_btn"):
             self.rec_btn.setText(f"⏺  Record {C.RECORD_SECONDS} s")
@@ -1222,6 +1272,7 @@ class MainWindow(QMainWindow):
             self.rec_lbl.setText(f"Recordings are saved in {C.RECORD_DIR}")
 
     def record_sample(self) -> None:
+        self.win_play_timer.stop()
         if self.rec_proc or self.rec_win_active:
             return
         if self.demo:
@@ -1286,10 +1337,13 @@ class MainWindow(QMainWindow):
         if C.IS_WIN:
             self.win_play_timer.start()
         else:
-            self.play_sample()
+            self.play_sample(auto_play=True)
 
-    def play_sample(self) -> None:
+    def play_sample(self, auto_play: bool = False) -> None:
         if not self.last_recording or not self.last_recording.exists():
+            if auto_play:
+                self.toast.show_message("Recording failed – no audio was saved", T.RED, 3500)
+                return
             files = sorted(C.RECORD_DIR.glob("sample-*.wav")) if C.RECORD_DIR.exists() else []
             if not files:
                 self.toast.show_message("Nothing recorded yet", T.AMBER)

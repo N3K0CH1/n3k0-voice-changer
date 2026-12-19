@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.7.1 (2026-12-19)
+
+Fixes bugs and edge cases uncovered by a full three-domain whole-codebase audit (C/C++ engine, Python app/UI, and scripts/CI/packaging) for both Linux and Windows.
+
+### C/C++ engine & Neural Polish (`voicechanger_engine.c`, `neural_polish.h`, `aec_win.cpp`)
+- **Non-blocking async FlashSR loading:** toggling *Neural Polish (FlashSR)* ON live now loads ONNX Runtime and `flashsr.onnx` on a background thread with release/acquire atomics instead of stalling the audio thread.
+- **Cutout-free live toggle ON:** added an `NP_LAT` priming countdown when enabling Neural Polish from idle so dry audio stays at 100% until delay/output buffers fill (zero ~42.5 ms silence cutout). Startup with `neural_polish=1` stays immediately aligned and now includes `+48 ms` in `READY latency_ms=`.
+- **Windows Unicode & pipe/console fixes:** added `fopen_utf8()` for `--offline` and `--dump-f0`; fixed Windows `stdin_thread` exiting immediately on redirected files/`NUL` and hanging on non-key console events; added `L"_internal\\onnxruntime.dll"` search paths, UTF-8 stderr logging, and `GetLastError()`/`dlerror()` diagnostics; logged ORT inference/shape errors once and reset `prev_tail` on failure.
+- **Signal, I/O & DSP robustness:** guarded Linux `pa_simple_read`/`write` errors on normal signal shutdown, added `wav_write()` short-write/`ferror`/4 GiB overflow checks, added `strtod()` validation in `apply_kv()`, discarded overlong stdin lines until `\n`, checked `pthread_create()` before `pthread_join()`, moved `last_f1..f4`/`last_b1..b2` updates after outlier rejection in `tt_analyze()`, kept `fa`/`fb` RubberBand FIFO trimming in lockstep, and removed the dead `ref_buf` bound check in `aec_win.cpp`.
+
+### Python app & UI (`app.py`, `n3k0vc/`)
+- **Windows UI & device fixes:** wrapped the hero card virtual-mic label so `CABLE Output (VB-Audio Virtual Cable)` never clips; exposed `force=True` on `list_devices()`/`find_vbcable_sink()` so the `⟳` rescan button bypasses the 1.5 s cache; stopped `win_play_timer` before starting a new recording and prevented failed auto-playbacks from falling back to unrelated prior recordings; prevented `_devices_changed()` from wiping saved device IDs when combos are empty.
+- **Signal safety, `NaN`/`Inf` & error handling:** replaced async-signal-unsafe `QTimer.singleShot()` inside signal handlers with a polled flag; filtered non-finite floats in `Engine._read_out()`, `PowerButton`, `ThinBar`, `PitchGraph`, and `_on_meter()` (`vbins`, `lat`, `f_out`); required `ERROR ` prefix before treating stderr lines as fatal errors (and exact `READY` boundary).
+- **Mode, profile & theme polish:** prevented `--mode` CLI overrides from leaking into `config.json` via direct `prev_default_source` saves; cleared stale `prev_default_source` when stopping after manual mic changes; tracked `_np_unavailable` cleanly so `WARN Neural Polish` toasts aren't clobbered; reset `a_val`/`applied_lbl` during relearn; updated `warp` tooltip on Feminine ↔ Masculine switch; stopped active `Toggle` animation in `sync()`; fixed `left_scroll` margins/sizing and `QScrollArea` transparent viewport; replaced hardcoded Feminine purple surfaces in `PresetCard`/`QMenu` with theme tokens; reaped `pw-record` after `kill()`; caught `OverflowError` per-field and cleaned up `config.tmp` on save failure; capped `VirtualMic.ensure()` polling deadline and reaped early-exit procs.
+
+### Scripts, CI, packaging, tests & docs
+- **Clean-Windows MSVC runtime bundling (`.github/workflows/build.yml`):** bundled `vcruntime140.dll`, `vcruntime140_1.dll`, and `msvcp140.dll` next to `onnxruntime.dll` so Neural Polish works on clean Windows 10/11 PCs without requiring a separate VC++ Redistributable.
+- **CI hardening:** pinned and verified official Microsoft SHA-256 digests for both ONNX Runtime `v1.32.0` archives, added `concurrency:` and `upload-artifact` fallback for Linux, moved workflow expressions to `env:`, checked `ldd` for `not found`, removed duplicate `assets/models/` copy in Windows `.zip`/`.exe`, and smoke-tested the actual PyInstaller `dist/N3K0VoiceChanger/` bundle.
+- **Build & installer scripts:** updated `launch.sh` to rebuild when `neural_polish.h` or `third_party/ort/*.h` change; added `pkg-config`/`/usr` RubberBand fallback in `build.sh`; fixed `read -r -a` swallowing `pkg-config` errors in `build_win.sh`; hardened `install-linux.sh` (`python3` check, tarball validation, clean `ort/` replacement, `curl` fallback on `gh` errors); escaped `$DIR` in `install.sh`; added `[InstallDelete]` for `_internal` & old `assets\models` in `installer/n3k0vc.iss`; added `.gitattributes` `export-ignore` for Windows/CI-only files in Linux tarballs.
+- **Tests & docs:** expanded `tests/offline_test.py` (`.exe` support, strict `READY`/`DONE` parsing) and `tests/gui_smoke_test.py` (`np` telemetry check, PID filter); updated `.gitignore` and refreshed stale `README.md` descriptions (`Viterbi`, `F3/F4 VTL`, layout tree).
+
 ## 1.7.0 (2026-12-19)
 
 Pure-DSP naturalness polish **plus** optional toggleable **Hybrid DSP + Neural Polish (FlashSR)** — with the model (`487 KB`, Apache-2.0) and ONNX Runtime `v1.32.0` **bundled directly inside both Linux and Windows releases** (zero extra user downloads).

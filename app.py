@@ -87,12 +87,24 @@ def main() -> int:
     win = MainWindow(demo=args.demo, force_mode=start_mode if args.mode else None)
     win.show()
 
-    # Ctrl+C / SIGTERM -> clean shutdown (restores default mic, removes the virtual device)
-    signal.signal(signal.SIGINT, lambda *_: QTimer.singleShot(0, win.quit_app))
-    signal.signal(signal.SIGTERM, lambda *_: QTimer.singleShot(0, win.quit_app))
+    # Ctrl+C / SIGTERM -> clean shutdown via flag checked in Qt timer (async-signal-safe)
+    quit_requested = False
+
+    def _on_sig(_signum, _frame) -> None:
+        nonlocal quit_requested
+        quit_requested = True
+
+    signal.signal(signal.SIGINT, _on_sig)
+    signal.signal(signal.SIGTERM, _on_sig)
     pulse = QTimer()
     pulse.start(200)
-    pulse.timeout.connect(lambda: None)  # let Python handle signals while Qt's loop runs
+
+    def _poll_sig() -> None:
+        if quit_requested:
+            pulse.stop()
+            win.quit_app()
+
+    pulse.timeout.connect(_poll_sig)
 
     if args.screenshot:
         def shoot() -> None:

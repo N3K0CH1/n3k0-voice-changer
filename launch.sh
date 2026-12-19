@@ -12,7 +12,18 @@ for tool in pw-loopback pactl; do
   fi
 done
 
-if [[ ! -x ./voicechanger_engine || ./voicechanger_engine.c -nt ./voicechanger_engine ]]; then
+need_build=0
+if [[ ! -x ./voicechanger_engine ]]; then
+  need_build=1
+else
+  for src in ./voicechanger_engine.c ./neural_polish.h ./third_party/ort/*.h; do
+    if [[ -e "$src" && "$src" -nt ./voicechanger_engine ]]; then
+      need_build=1
+      break
+    fi
+  done
+fi
+if [[ "$need_build" == "1" ]]; then
   if ! command -v gcc >/dev/null 2>&1; then
     echo "Missing required tool: gcc (needed to build voicechanger_engine)" >&2
     exit 1

@@ -1,0 +1,9 @@
+# Exclude Windows/CI-only files from Linux release tarballs created by `git archive`.
+.github/        export-ignore
+.gitattributes  export-ignore
+.gitignore      export-ignore
+aec_win.cpp     export-ignore
+aec_win.h       export-ignore
+build_win.sh    export-ignore
+installer/      export-ignore
+n3k0vc.spec     export-ignore
