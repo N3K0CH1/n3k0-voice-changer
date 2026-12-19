@@ -26,8 +26,11 @@ trap 'rm -rf "$TMP"' EXIT
 echo "Downloading latest ${ASSET}..."
 if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
   gh release download --repo "$REPO" --pattern "$ASSET" --dir "$TMP"
-else
+elif command -v curl >/dev/null 2>&1; then
   curl -fL "$URL" -o "$TMP/$ASSET"
+else
+  echo "Missing required tool: curl (or logged-in gh CLI)" >&2
+  exit 1
 fi
 
 mkdir -p "$INSTALL_DIR"

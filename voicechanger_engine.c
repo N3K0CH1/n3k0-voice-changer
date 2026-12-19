@@ -2212,6 +2212,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
     if (p.voice_mode != e->last_voice_mode) {
         e->last_voice_mode = p.voice_mode;
         e->sf.h12_ema = (p.voice_mode == MODE_MASC) ? 6.0 : 10.0;
+        e->formant_cur = formant_target(e, &p);
         e->fast_slew = SAMPLE_RATE / BLOCK_SIZE;
         engine_update_filters(e, &p);
     }

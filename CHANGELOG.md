@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.1 (2026-12-19)
+
+Fixes subtle dual-mode switching bugs found in the post-1.5.0 full-codebase audit.
+
+### Voice engine
+- **Instant formant snap on Feminine ↔ Masculine switch (`voicechanger_engine.c`):** switching `voice_mode` while **Adapt to my voice** is enabled now snaps `formant_cur` directly to the new target (instead of slewing `1.19 → 0.81` over ~4.75 seconds at `0.08/s`).
+
+### App & scripts
+- **Remember per-mode slider settings (`main_window.py`, `config.py`):** switching between Feminine and Masculine modes now saves and restores each mode's custom `preset`, `pitch_mode`, `auto_formant`, and slider values in `config.json` (`mode_profiles`), instead of wiping custom tweaks on switch. Guards against `bool` values during restore.
+- **Clean parameter order on mode switch (`main_window.py`):** send the new mode's preset values before `voice_mode` so the engine never briefly processes a block with mismatched settings.
+- **Minor theme & script hygiene (`main_window.py`, `install-linux.sh`, `tests/gui_smoke_test.py`):** use `T.INPUT_HI` for initial input-meter color, explicitly check for `curl` in `install-linux.sh` when `gh` is unavailable, pass POSIX forward-slash icon path in `gui_smoke_test.py`, and test live Feminine → Masculine → Feminine switching and profile preservation.
+
 ## 1.5.0 (2026-12-19)
 
 Adds **Masculine mode** (pure DSP, zero extra latency) with a **live matching blue/cyan theme**, calibrated on 14 female Mini LibriSpeech `dev-clean-2` speakers.

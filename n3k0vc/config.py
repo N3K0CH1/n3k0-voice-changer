@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -152,6 +152,7 @@ DEFAULTS: dict = {
     "config_version": 3,
     "voice_mode": MODE_FEM,
     "preset": "Medium",
+    "mode_profiles": {},
     "pitch_mode": PITCH_AUTO,
     "auto_formant": True,
     "auto_gate": True,
@@ -228,6 +229,8 @@ def load() -> dict:
         cfg["pitch_mode"] = PITCH_AUTO
     if cfg["voice_mode"] not in (MODE_FEM, MODE_MASC):
         cfg["voice_mode"] = MODE_FEM
+    if not isinstance(cfg.get("mode_profiles"), dict):
+        cfg["mode_profiles"] = {}
     return cfg
 
 

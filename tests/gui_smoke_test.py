@@ -16,7 +16,7 @@ from n3k0vc import theme  # noqa: E402
 
 app = QApplication(sys.argv)
 theme.FONT_FAMILY = theme.pick_font_family()
-app.setStyleSheet(theme.stylesheet(str(C.ASSETS / "chevron.svg")))
+app.setStyleSheet(theme.stylesheet((C.ASSETS / "chevron.svg").as_posix()))
 from n3k0vc.main_window import MainWindow  # noqa: E402
 
 win = MainWindow()
@@ -96,11 +96,28 @@ def _():
     check(win.state == "live", "live again after low-latency restart")
     check("ms" in win.lat_lbl.text(), f"latency label: {win.lat_lbl.text()}")
     check(meters[-1].get("bk") == 1.0, f"back on PSOLA in auto mode (bk={meters[-1].get('bk')})")
+    # verify live Feminine -> Masculine -> Feminine switch + instant snap + saved per-mode profile
+    win.rows["formant"].set_value(1.07, emit=True)
+    win.voice_mode_seg.set_value(C.MODE_MASC, animate=False)
+    win._on_voice_mode(C.MODE_MASC)
+    check(theme.ACTIVE_MODE == 1, "masculine theme activated")
+    check(abs(win.rows["formant"].value() - 0.81) < 0.01, f"masculine preset loaded ({win.rows['formant'].value()})")
+
+
+@at(8500)
+def _():
+    check(abs(meters[-1].get("formant", 0) - 0.81) < 0.02,
+          f"engine snapped to masculine formant immediately ({meters[-1].get('formant')})")
+    win.voice_mode_seg.set_value(C.MODE_FEM, animate=False)
+    win._on_voice_mode(C.MODE_FEM)
+    check(theme.ACTIVE_MODE == 0, "feminine theme restored")
+    check(abs(win.rows["formant"].value() - 1.07) < 0.01,
+          f"custom feminine profile preserved ({win.rows['formant'].value()})")
     win.stop()
     check(win.state == "stopped", "stopped")
 
 
-@at(8600)
+@at(9100)
 def _():
     win.quit_app()
 

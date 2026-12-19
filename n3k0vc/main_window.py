@@ -243,7 +243,7 @@ class MainWindow(QMainWindow):
         lg.setHorizontalSpacing(10)
         lg.setVerticalSpacing(8)
         lg.addWidget(label("Mic", "Muted"), 0, 0)
-        self.in_meter = LevelMeter(T.CYAN, "#60a5fa")
+        self.in_meter = LevelMeter(T.CYAN, T.INPUT_HI)
         lg.addWidget(self.in_meter, 0, 1)
         self.in_db = label("–", "Faint")
         self.in_db.setMinimumWidth(52)
@@ -557,11 +557,47 @@ class MainWindow(QMainWindow):
     def _cur_presets(self) -> dict[str, dict]:
         return C.presets_for(self.voice_mode_seg.value())
 
+    def _snapshot_mode_profile(self) -> dict:
+        return {
+            "preset": self.cfg["preset"],
+            "pitch_mode": self.mode.value(),
+            "auto_formant": self.adapt.toggle.isChecked(),
+            **{k: round(self.rows[k].value(), 4) for k in C.PRESET_KEYS},
+        }
+
     def _on_voice_mode(self, mode: int) -> None:
+        old_mode = int(self.cfg.get("voice_mode", C.MODE_FEM))
+        if mode != old_mode:
+            profiles = self.cfg.setdefault("mode_profiles", {})
+            profiles[str(old_mode)] = self._snapshot_mode_profile()
         self.cfg["voice_mode"] = int(mode)
+        saved = self.cfg.get("mode_profiles", {}).get(str(mode))
+        if isinstance(saved, dict) and saved.get("preset") in C.presets_for(mode):
+            pm = saved.get("pitch_mode", self.mode.value())
+            if pm in (C.PITCH_OFF, C.PITCH_FIXED, C.PITCH_AUTO):
+                self.mode.set_value(int(pm), animate=False)
+                self.engine.send("pitch_mode", float(pm))
+            if isinstance(saved.get("auto_formant"), bool):
+                af = saved["auto_formant"]
+                self.adapt.toggle.blockSignals(True)
+                self.adapt.toggle.setChecked(af)
+                self.adapt.toggle.sync()
+                self.adapt.toggle.blockSignals(False)
+                self.engine.send("auto_formant", 1.0 if af else 0.0)
+            self.cfg["preset"] = saved["preset"]
+            for k in C.PRESET_KEYS:
+                if k in saved and isinstance(saved[k], (int, float)) and not isinstance(saved[k], bool):
+                    _t, lo, hi, *_r = C.PARAMS[k]
+                    val = float(min(hi, max(lo, float(saved[k]))))
+                    self.rows[k].set_value(val)
+                    self.engine.send(k, val)
+        else:
+            self.apply_preset(self.cfg["preset"], silent=True)
+        # Send voice_mode after preset values so the engine switches cleanly without a 1-block mismatch.
         self.engine.send("voice_mode", float(mode))
         self._apply_voice_mode_ui(mode)
-        self.apply_preset(self.cfg["preset"], silent=True)
+        self._update_presets()
+        self._update_mode_ui()
         if self.demo:
             self._reset_demo_history()
         label_name = "Masculine" if mode == C.MODE_MASC else "Feminine"
