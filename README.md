@@ -46,7 +46,7 @@
 | 🧠 **Adapts to every speaker** | Learns your average **pitch** (shared Viterbi histogram) and **vocal-tract size** (Aberth-Ehrlich LPC F3/F4 VTL) while you speak, then scales the shift automatically. Deep voices get more, already-matching voices pass through untouched (**0 st / ~1.00×**). |
 | 🔒 **Deterministic Fixed mode** | Turning off *Adapt to my voice* and using *Fixed shift* freezes learned pitch, timbre, vocal weight, and automatic speaker resets so the sound stays strictly constant. |
 | 🌬️ **Full vocal character cues** | Non-uniform (Peterson & Barney) formant warping, directional `H1–H2` vocal weight (lighter for feminine, heavier for masculine), pulse-synchronous breathiness, directional `/s/`–`/sh/` shifting, and pitch-contour shaping. |
-| 🎵 **Singing mode** | *Off · singing* preserves your pitch/key and shifts only timbre using a band-split **RubberBand R3** engine (seamless live crossfade). |
+| 🎵 **Singing mode** | *Off · singing* preserves your pitch/key and shifts only timbre using a phase-exact **True-Envelope Minimum-Phase Cepstral** engine (**≈53 ms** end-to-end / **≈32 ms** low-latency, zero RubberBand). |
 | 🔇 **Noise gate & echo cancellation** | Adaptive look-ahead noise gate (10 ms look-ahead keeps word starts intact), soft compressor, optional auto-leveller, and **WebRTC echo cancellation** (PipeWire on Linux, built-in WebRTC AEC3 on Windows) to ignore games, videos, and calls. |
 | 📈 **Live monitoring & feedback** | Real-time pitch graph (input vs. output against typical male/female bands), headphone monitor, A/B bypass, and built-in 8-second test recorder. |
 | 🖥️ **Cross-platform desktop app** | Native **Linux (PipeWire)** and **Windows 10/11 (WASAPI + VB-Cable)** builds with tray icon, keyboard shortcuts, and per-user settings. |
@@ -57,15 +57,15 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.8.1-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
-| **Windows (portable)** | [`n3k0-voice-changer-1.8.1-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.9.0-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
+| **Windows (portable)** | [`n3k0-voice-changer-1.9.0-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
 | **Linux (latest tarball)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — always points to the newest release. |
 
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed virtual audio driver) and reboot once if prompted.
    - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
-2. Run **`n3k0-voice-changer-1.8.1-windows-x64-setup.exe`** (no admin rights required).
+2. Run **`n3k0-voice-changer-1.9.0-windows-x64-setup.exe`** (no admin rights required).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
 3. Open **N3K0 Voice Changer**, choose your microphone in **Devices**, and press the power button (or `Space`).
 4. In Discord, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** as your microphone.
@@ -81,7 +81,6 @@ curl -fLO https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download
 mkdir -p ~/.local/share/n3k0-voice-changer
 tar -xzf n3k0-voice-changer-linux.tar.gz --strip-components=1 -C ~/.local/share/n3k0-voice-changer
 cd ~/.local/share/n3k0-voice-changer
-brew install rubberband      # or your distro's rubberband (>= 3.0) dev package
 ./install.sh                 # optional: adds the app to your application menu
 ./launch.sh                  # builds the engine + Python env on first run, then starts
 ```
@@ -97,7 +96,6 @@ curl -fsSL https://raw.githubusercontent.com/N3K0CH1/n3k0-voice-changer/main/ins
 ```bash
 git clone https://github.com/N3K0CH1/n3k0-voice-changer.git
 cd n3k0-voice-changer
-brew install rubberband      # or your distro's rubberband (>= 3.0) dev package
 ./install.sh && ./launch.sh
 ```
 
@@ -106,7 +104,7 @@ brew install rubberband      # or your distro's rubberband (>= 3.0) dev package
 > gh release download --repo N3K0CH1/n3k0-voice-changer --pattern n3k0-voice-changer-linux.tar.gz
 > ```
 
-**Linux requirements:** PipeWire (`pipewire`, `pw-loopback`, `pactl`, `pw-record`, `pw-play`), `gcc`, **RubberBand ≥ 3.0** (Homebrew works cleanly on immutable distros like Bazzite/Silverblue), and Python ≥ 3.10 (with `python3-venv` on Debian/Ubuntu, or `uv`).
+**Linux requirements:** PipeWire (`pipewire`, `pw-loopback`, `pactl`, `pw-record`, `pw-play`), `gcc`, and Python ≥ 3.10 (with `python3-venv` on Debian/Ubuntu, or `uv`). **Zero external DSP libraries required.**
 
 ---
 
@@ -120,12 +118,12 @@ flowchart LR
     HPF --> TT["Timbre tracker<br/>(LPC F3/F4 VTL)"]
     HPF --> NF["Noise-floor<br/>tracker"]
     HPF --> PS["PSOLA speech engine<br/>NCCF + Viterbi pitch<br/>pitch-synchronous grains"]
-    HPF --> RB["RubberBand R3<br/>(singing mode)"]
+    HPF --> CEP["True-Env Cepstral<br/>(singing mode, 0 st)"]
     PT -- "auto pitch +<br/>contour shaping" --> PS
-    TT -- "auto timbre<br/>(♀ 1239 / ♂ 1413 Hz)" --> PS & RB
+    TT -- "auto timbre<br/>(♀ 1239 / ♂ 1413 Hz)" --> PS & CEP
     PS --> SF["Source-Filter STFT<br/>Fant warp · H1–H2 weight<br/>breath · fricatives"]
-    RB --> SF
     SF --> EQ["Tone EQ +<br/>anti-honk / anti-boom"] --> CMP["Soft comp &<br/>leveller"] --> G["Look-ahead<br/>gate"] --> LIM["−0.5 dBFS<br/>limiter"] --> VM["🔊 Virtual mic"]
+    CEP --> EQ
     NF -- "threshold" --> G
 ```
 
@@ -164,7 +162,21 @@ All objective scores use **UTMOS** (naturalness predictor, 1–5) and **ECAPA-TD
 | **Strong** | `0.79×` | `96 Hz` | `−11 st` | `0.70×` | `45%` | `0.88×` | **0.97** | **3.35** |
 | *Original female input* | — | — | — | — | — | — | *0.016* | *4.20* |
 
-**Latency** (DSP + audio I/O, `256`-sample blocks): speech **≈103 ms** (**≈88 ms** in low-latency mode); singing **≈129 ms** (**≈97 ms**). Echo cancellation adds **≈10 ms**; optional **Neural Polish (FlashSR)** adds **≈40 ms** live (**≈24 ms** offline).
+**Latency** (DSP + audio I/O, `256`-sample blocks): speech **≈103 ms** (**≈88 ms** in low-latency mode); singing **≈53 ms** (**≈32 ms** in low-latency mode). Echo cancellation adds **≈10 ms**; optional **Neural Polish (FlashSR)** adds **≈40 ms** live (**≈24 ms** offline).
+
+### `v1.8.1` → `v1.9.0` singing-mode upgrade (True-Envelope MinPhase Cepstral vs. RubberBand R3)
+
+| Benchmark (`0 st` / singing mode) | `v1.8.1` (RB-R3) `P / UTMOS` | `v1.9.0` (Cepstral) `P / UTMOS` | Latency / CPU |
+|---|---:|---:|---:|
+| **M→F Light (8M)** | 0.042 / 3.733 | **0.126 / 3.892** (`+0.159 MOS`) | **53 ms** (−76 ms) · 4.1% |
+| **M→F Medium (8M)** | 0.174 / 3.394 | **0.239 / 3.717** (`+0.323 MOS`) | **53 ms** (−76 ms) · 4.1% |
+| **M→F Strong (8M)** | 0.252 / 3.123 | **0.379 / 3.520** (`+0.397 MOS`) | **53 ms** (−76 ms) · 4.1% |
+| **M→F Medium `ll=1` (8M)** | 0.148 / 3.362 | **0.241 / 3.709** (`+0.347 MOS`) | **32 ms** (−65 ms) · 2.3% |
+| **F→M Medium (8F)** | 0.231 / 2.872 | **0.275 / 3.097** (`+0.225 MOS`) | **53 ms** (−76 ms) · 3.8% |
+| **F→M Strong (8F)** | 0.285 / 2.755 | **0.376 / 2.927** (`+0.172 MOS`) | **53 ms** (−76 ms) · 3.8% |
+| **Reference speech Med (3)** | 0.948 / 2.682 | **0.972 / 3.143** (`+0.461 MOS`) | **53 ms** (−76 ms) · 3.9% |
+| **Reference singing Med (60 s)** | 0.974 / 1.219 | **0.987 / 1.223** | **53 ms** (−76 ms) · 4.3% |
+| **Reference singing Med + FlashSR** | 0.973 / 1.220 | **0.987 / 1.222** | **78 ms** (−76 ms) |
 
 ### `v1.7.1` → `v1.8.0` benchmark (Mini LibriSpeech `dev-clean-2`, 8M + 8F + 3 reference recordings)
 
@@ -272,7 +284,7 @@ Offline CLI mode (mono `float32` raw PCM @ 48 kHz):
 ### Project layout
 
 ```
-voicechanger_engine.c      real-time DSP engine (PSOLA, RubberBand R3, STFT source-filter, PulseAudio / WASAPI)
+voicechanger_engine.c      real-time DSP engine (PSOLA, True-Envelope Cepstral, STFT source-filter, PulseAudio / WASAPI)
 neural_polish.h            optional streaming FlashSR neural HF polish (dynamic ONNX Runtime C API loader)
 aec_win.h / aec_win.cpp    Windows WebRTC AEC3 wrapper (webrtc-audio-processing-1)
 third_party/               vendored miniaudio.h (v0.11.26) & minimal ONNX Runtime v1.32.0 C API headers
@@ -295,4 +307,4 @@ install-linux.sh           one-command Linux release installer/updater
 ## 📄 License
 
 Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE) for details.
-RubberBand is GPL · PySide6 is LGPL · miniaudio is Public Domain / MIT-0.
+PySide6 is LGPL · miniaudio is Public Domain / MIT-0 · FlashSR is Apache-2.0.

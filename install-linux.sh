@@ -63,7 +63,7 @@ if "$INSTALL_DIR/build.sh"; then
   echo "Done! Launch 'N3K0 Voice Changer' from your application menu or run:"
   echo "  $INSTALL_DIR/launch.sh"
 else
-  echo "Error: build failed (make sure rubberband >= 3.0 is installed, e.g. 'brew install rubberband')." >&2
+  echo "Error: build failed (make sure gcc is installed)." >&2
   echo "Once installed, run:  $INSTALL_DIR/build.sh && $INSTALL_DIR/launch.sh" >&2
   exit 1
 fi

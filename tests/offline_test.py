@@ -132,9 +132,9 @@ def main():
     print(f"input: {len(x)/SR:.1f}s, input median F0 {median_f0(x, onsets, 0):.1f} Hz")
 
     # 1) Transparency / alignment: formant 1.0, no pitch change, flat EQ, no gate/comp
-    #    (singing backend = RubberBand, and speech backend = PSOLA with its identity bypass)
+    #    (singing backend = True-Envelope Cepstral, and speech backend = PSOLA with its identity bypass)
     for ll in (0, 1):
-        for label, flat in (("singing/RB", FLAT), ("speech/PSOLA", dict(FLAT, pitch_mode=1, pitch_st=0))):
+        for label, flat in (("singing/CEP", FLAT), ("speech/PSOLA", dict(FLAT, pitch_mode=1, pitch_st=0))):
             noise = (0.1 * rng.standard_normal(SR * 4)).astype(np.float32)
             y, info, el, _ = run(noise, flat, low_latency=ll)
             lat = int(info["latency_samples"])
@@ -152,6 +152,8 @@ def main():
                    and int(info["underflows_dry"]) == 0 and int(info["ps_underflows"]) == 0
                    and max(abs(r) for r in resp) < 1.5)
             ok &= float(info["latency_ms"]) + 16.0 <= 150.0  # DSP + PA I/O stays within 150 ms budget
+            if label.startswith("singing"):
+                ok &= info["backend"] == "cepstral" and c > 0.95 and float(info["latency_ms"]) + 16.0 <= 60.0
             if label.startswith("speech"):
                 ok &= info["backend"] == "psola" and float(info["latency_ms"]) + 16.0 <= 125.0
 
@@ -192,7 +194,7 @@ def main():
     lats = sorted({kv.split("=")[1] for line in meters.splitlines() for kv in line.split() if kv.startswith("lat=")})
     print(f"[backend switching] final backend={info['backend']} final_latency={info['final_latency']} "
           f"latencies seen={lats} nan={bool(np.isnan(y).any())} underflows={info['underflows_a']}/{info['underflows_b']}")
-    ok &= info["backend"] == "rubberband" and not np.isnan(y).any() and len(lats) >= 2
+    ok &= info["backend"] == "cepstral" and not np.isnan(y).any() and len(lats) >= 2
     ok &= int(info["underflows_a"]) == 0 and int(info["underflows_b"]) == 0
 
     # 4) Gate look-ahead: word onsets must not be clipped
@@ -208,6 +210,27 @@ def main():
     print(f"[gate] first-15ms onset level ratio median={np.median(ratios):.2f} min={np.min(ratios):.2f}; "
           f"silence level={20*np.log10(np.sqrt(np.mean(silence**2))+1e-12):.1f} dBFS (input floor -66)")
     ok &= np.median(ratios) > 0.7
+
+    # 4b) Gate look-ahead in singing (cepstral) mode + high-F0 soprano stability
+    y_cg, info_cg, _, _ = run(x, dict(FLAT, pitch_mode=0, formant=1.19, gate=-50))
+    lat_cg = int(info_cg["latency_samples"])
+    ratios_cg = [
+        np.sqrt(np.mean(y_cg[o + lat_cg:o + lat_cg + int(0.015 * SR)] ** 2))
+        / (np.sqrt(np.mean(x[o:o + int(0.015 * SR)] ** 2)) + 1e-12)
+        for o in onsets[1:]
+    ]
+    xsop, _ = male_speech(dur=2.5, f0=520.0)
+    y_sop, info_sop, _, _ = run(xsop, dict(FLAT, pitch_mode=0, formant=1.19, warp=0.5, light=0.3, breath=0.3))
+    sop_lat = int(info_sop["latency_samples"])
+    # Compare AC energy (>= 100 Hz) since synthetic unipolar glottal pulses carry large DC stripped by the 80 Hz HPF
+    def ac_rms(sig):
+        S = np.abs(np.fft.rfft(sig)) ** 2
+        ff = np.fft.rfftfreq(len(sig), 1 / SR)
+        return float(np.sqrt(S[ff >= 100.0].sum()))
+    sop_db = 20 * np.log10((ac_rms(y_sop[SR // 2 + sop_lat:2 * SR + sop_lat]) + 1e-9)
+                           / (ac_rms(xsop[SR // 2:2 * SR]) + 1e-9))
+    print(f"[cepstral gate + 520Hz] onset ratio median={np.median(ratios_cg):.2f} soprano_AC_dRMS={sop_db:+.1f}dB")
+    ok &= np.median(ratios_cg) > 0.7 and not np.isnan(y_sop).any() and abs(sop_db) < 6.0
 
     # 5) 60 Hz mains hum rejection: female voice + strong 60 Hz hum must not lock onto 60 Hz
     t_all = np.arange(len(x)) / SR

@@ -86,7 +86,6 @@ jobs:
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-rubberband
             mingw-w64-ucrt-x86_64-abseil-cpp
             mingw-w64-ucrt-x86_64-webrtc-audio-processing-1
 

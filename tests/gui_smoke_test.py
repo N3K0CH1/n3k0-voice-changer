@@ -87,7 +87,7 @@ def _():
 def _():
     last = meters[-1] if meters else {}
     check(abs(last.get("formant", 0) - 1.2) < 0.02, f"manual timbre applied in engine ({last.get('formant')})")
-    check(last.get("bk") == 0.0, f"singing mode switched to the RubberBand backend (bk={last.get('bk')})")
+    check(last.get("bk") == 0.0, f"singing mode switched to the Cepstral backend (bk={last.get('bk')})")
     check("ms" in win.lat_lbl.text(), f"latency label follows backend: {win.lat_lbl.text()}")
     win.adapt.toggle.setChecked(True)
     win.autogate.toggle.setChecked(True)

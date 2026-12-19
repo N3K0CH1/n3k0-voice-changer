@@ -3,11 +3,6 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-rb_cflags="$(pkg-config --cflags rubberband)"
-rb_libs="$(pkg-config --libs rubberband)"
-read -r -a RB_CFLAGS_ARR <<< "$rb_cflags"
-read -r -a RB_LIBS_ARR <<< "$rb_libs"
-
 USE_AEC=0
 AEC_OBJS=()
 AEC_LIBS_ARR=()
@@ -35,19 +30,17 @@ fi
 gcc -O2 -Wall -Wextra \
   "${WIN_FLAGS[@]}" \
   -Ithird_party \
-  "${RB_CFLAGS_ARR[@]}" \
   -c voicechanger_engine.c -o voicechanger_engine.o
 
 trap 'rm -f voicechanger_engine.o aec_win.o voicechanger_engine.exe.tmp' EXIT
 
 if [[ "$USE_AEC" == "1" ]]; then
   g++ -O2 voicechanger_engine.o "${AEC_OBJS[@]}" \
-    "${RB_LIBS_ARR[@]}" "${AEC_LIBS_ARR[@]}" \
+    "${AEC_LIBS_ARR[@]}" \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe.tmp
 else
   g++ -O2 voicechanger_engine.o \
-    "${RB_LIBS_ARR[@]}" \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe.tmp
 fi

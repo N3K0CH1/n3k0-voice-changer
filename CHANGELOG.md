@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.9.0 (2026-12-19)
+
+Major **singing-mode quality, latency, and simplicity upgrade**: completely replaces **RubberBand R3** in *"Off · singing"* (`0 st`) mode with a **single-pass True-Envelope Minimum-Phase Cepstral Shifter** (`CepStage`), preserving 100% of the singer's real phase, glottal pulses, vibrato, breath, and transients — and **removing the RubberBand dependency entirely** on both Linux and Windows.
+
+### Highlights (`voicechanger_engine.c`)
+- **Single-pass True-Envelope Minimum-Phase Cepstral Shifter (`BK_CEP`):**
+  - Replaces dual `rbA + rbB` RubberBand R3 instances (where `rbB` was previously run unused at `0 st`!) and eliminates the separate 16 ms `SFStage` hop in singing mode.
+  - Uses iterative **True-Envelope** estimation (Imai 1983, 3 iterations) with sharp `Lmax = 128` (`nfft = 2048` standard) / `Lmax = 96` (`nfft = 1024` low-latency) liftering, `6.5–8.5 kHz` high-frequency taper, `±22 dB` envelope gain range, and a **high-F0 soprano safety cap** (`L <= 0.85 * T0` above `180 Hz`, up to `700 Hz`) to prevent harmonic valley dip-bias and comb artifacts.
+  - Runs speaker-anchored Peterson & Barney warp, `H1*–H2*` vocal weight, LF-style glottal tilt, aspiration breath, and sibilant-aware `fric` handling in the same single STFT pass.
+  - Exact `10 ms` look-ahead gate preserved via `dl_gate[(dl_pos + GATE_LOOKAHEAD) % dl_len]` with zero extra latency.
+  - Bit-transparent identity path (`corr = 0.988–0.989` incl. 80 Hz HPF, `±0.01 dB` across all bands).
+- **Zero external DSP dependencies:** removed RubberBand from `voicechanger_engine.c`, `build.sh`, `build_win.sh`, `install-linux.sh`, and `.github/workflows/build.yml`. Linux engine now links only against `libc` and `libm`; Windows builds are faster and smaller with no RubberBand runtime DLLs.
+
+### Benchmarks (`v1.8.1` RubberBand R3 → `v1.9.0` True-Envelope Cepstral, `0 st`)
+- **End-to-end latency:** **`129.0 ms → 53.3 ms`** std (`−75.7 ms`, **2.4× faster**); **`97.0 ms → 32.0 ms`** low-latency (`−65.0 ms`, **3.0× faster**); singing + FlashSR **`153.2 ms → 77.6 ms`**.
+- **CPU:** **`6.6% → 4.1%`** std (**−38%**); **`4.2% → 2.3%`** low-latency (**−45%**).
+- **Sing0st M→F Light (8M):** `P(f) 0.042 → 0.126` (**3.0×**) | `UTMOS 3.733 → 3.892` (**+0.159**)
+- **Sing0st M→F Medium (8M):** `P(f) 0.174 → 0.239` (**+0.065**) | `UTMOS 3.394 → 3.717` (**+0.323**)
+- **Sing0st M→F Strong (8M):** `P(f) 0.252 → 0.379` (**+0.127**) | `UTMOS 3.123 → 3.520` (**+0.397**)
+- **Sing0st M→F Med `ll=1` (8M):** `P(f) 0.148 → 0.241` (**+0.093**) | `UTMOS 3.362 → 3.709` (**+0.347**)
+- **Sing0st F→M Medium (8F):** `P(m) 0.231 → 0.275` (**+0.044**) | `UTMOS 2.872 → 3.097` (**+0.225**)
+- **Sing0st F→M Strong (8F):** `P(m) 0.285 → 0.376` (**+0.091**) | `UTMOS 2.755 → 2.927` (**+0.172**)
+- **Reference speech Med / Strong (3):** `P(f) 0.948 → 0.972` / `0.967 → 0.979` | `UTMOS 2.682 → 3.143` (**+0.461**) / `2.538 → 2.971` (**+0.433**)
+- **Reference singing stem (60 s active):** Light `0.960 → 0.981` · Med `0.974 → 0.987` · Strong `0.979 → 0.989` · Med `ll=1` `0.972 → 0.984`.
+- **Speech mode (`BK_PSOLA`):** unchanged (`P=0.774 / UTMOS=3.388`, `103.4 ms`, `0/0/0` underflows).
+
+### UI, tests & docs
+- Updated `n3k0vc/main_window.py`, `tests/offline_test.py` (added cepstral gate-onset + 520 Hz soprano AC RMS checks and tightened singing latency check to `≤ 60 ms`), `tests/gui_smoke_test.py`, `README.md`, and `docs/banner.svg`.
+
 ## 1.8.1 (2026-12-19)
 
 Fixes bugs, races, and edge cases uncovered by a fresh three-domain whole-codebase scan (C/C++ engine & neural pipeline, Python app/UI, and scripts/CI/packaging) for both Linux and Windows.

@@ -517,7 +517,7 @@ class MainWindow(QMainWindow):
         self.close_tray.toggle.toggled.connect(lambda _v: self._schedule_save())
         lay.addWidget(self.close_tray)
         vmic_note = "WASAPI + VB-Cable virtual microphone" if C.IS_WIN else "PipeWire virtual microphone"
-        lay.addWidget(label(f"{C.APP_NAME} {C.VERSION} · pitch-synchronous PSOLA speech engine · RubberBand R3 for singing · "
+        lay.addWidget(label(f"{C.APP_NAME} {C.VERSION} · pitch-synchronous PSOLA speech engine · True-Envelope Cepstral for singing · "
                             f"{vmic_note} · "
                             "Shortcuts: Space start/stop · B bypass · 1/2/3 presets · M monitor", "Faint", wrap=True))
         lay.addStretch(1)
@@ -779,8 +779,8 @@ class MainWindow(QMainWindow):
             verb = "lowered" if val < 0 else "raised"
             hint = f"Pitch is always {verb} by {abs(val):.1f} semitones."
         else:
-            hint = ("Pitch and key stay untouched – only the timbre changes (RubberBand engine, ideal for singing "
-                    "along to music).")
+            hint = ("Pitch and key stay untouched – only the timbre changes (phase-exact True-Envelope Cepstral engine, "
+                    "ideal for singing along to music).")
         self.mode_hint.setText(hint)
 
     def _on_adapt(self, on: bool) -> None:
