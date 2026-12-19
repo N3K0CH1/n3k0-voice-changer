@@ -45,19 +45,45 @@ for label, f0, fs in [("male 105 Hz", 105, 1.0), ("deep male 90 Hz", 90, 0.92), 
           f"f0_est={info['f0_est']}  shift={info['shift_st']} st  formant={info['formant']}  "
           f"noise={info['noise']} dB gate_thr={info['gthr']} dB level={info['lvl']} dB")
 
-# ratio check: female/male timbre estimate should be ~1.17
+# ratio check: female/male timbre estimate (synthetic 3-formant vowels lack F4, so allow +-0.08)
 ym, im, _, _ = run(speech(105, 1.0), MEDIUM)
 yf, iff, _, _ = run(speech(205, 1.17), MEDIUM)
 ratio = float(iff["timbre"]) / float(im["timbre"])
 print(f"female/male timbre ratio measured {ratio:.3f} (true 1.170)")
-ok &= abs(ratio - 1.17) < 0.06
+ok &= abs(ratio - 1.17) < 0.08
 ok &= float(iff["formant"]) < float(im["formant"])  # female speaker gets less timbre shift
 ok &= float(iff["shift_st"]) < 0.5                  # and essentially no pitch shift
 
 # high-pitch regression check: F0 (~255 Hz) must not be mistaken for F1 and collapse timbre
 yh, ih, _, _ = run(speech(255, 1.17), MEDIUM)
 print(f"[high female 255 Hz] timbre est={ih['timbre']} Hz f0_est={ih['f0_est']} Hz formant={ih['formant']}")
-ok &= float(ih["timbre"]) > 1300.0 and float(ih["formant"]) < 1.10
+ok &= float(ih["timbre"]) > 1350.0 and float(ih["formant"]) < 1.10
+
+# sustained single-vowel stress test: holding /u/ must not bias the balanced vowel-cluster estimate
+base_sp = speech(105, 1.0, dur=6.0, seed=7)
+r_u = np.random.default_rng(11)
+tt_u = np.arange(int(SR * 4.0)) / SR
+u_wav = resonate(glottal(105.0 * (1 + 0.04 * np.sin(2 * np.pi * 2 * tt_u))), MALE_VOWELS[2])
+u_wav = (u_wav / (np.max(np.abs(u_wav)) + 1e-9) * 0.3 + 10 ** (-62 / 20) * r_u.standard_normal(len(tt_u))).astype(np.float32)
+_, ib, _, _ = run(base_sp, MEDIUM)
+_, iu, _, _ = run(np.concatenate([base_sp, u_wav]), MEDIUM)
+drift_pct = 100.0 * abs(float(iu["timbre"]) - float(ib["timbre"])) / float(ib["timbre"])
+print(f"[sustained /u/ stress] base={ib['timbre']} Hz -> after 4s /u/={iu['timbre']} Hz (drift {drift_pct:.2f}%, sw={iu['sw']})")
+ok &= drift_pct < 4.0 and int(float(iu["sw"])) == 0
+
+# falsetto / laugh burst immunity: 1.0 s +1 octave pitch spike with SAME vocal tract must NOT reset profile
+sp1 = speech(105, 1.0, dur=5.0, seed=5)
+fal = speech(220, 1.0, dur=1.2, seed=9)
+sp2 = speech(105, 1.0, dur=4.0, seed=13)
+_, ifal, _, _ = run(np.concatenate([sp1, fal, sp2]), MEDIUM)
+print(f"[falsetto burst] f0_est={ifal['f0_est']} Hz timbre={ifal['timbre']} Hz sw={ifal['sw']}")
+ok &= int(float(ifal["sw"])) == 0 and float(ifal["f0_est"]) < 130.0
+
+# male <-> female speaker swap (~1 octave apart): MUST break old octave-folding lockup and switch cleanly
+sw_in = np.concatenate([speech(105, 1.0, dur=6.0, seed=21), speech(210, 1.17, dur=6.0, seed=22)])
+_, isw, _, _ = run(sw_in, MEDIUM)
+print(f"[speaker swap M->F 1 oct] f0_est={isw['f0_est']} Hz timbre={isw['timbre']} Hz formant={isw['formant']} sw={isw['sw']}")
+ok &= int(float(isw["sw"])) >= 1 and float(isw["f0_est"]) > 180.0 and float(isw["formant"]) < 1.10
 
 # masculine mode check: female speaker gets lowered pitch + formants; already-male speaker passes near 1.0x / 0 st
 MASC_MEDIUM = dict(voice_mode=1, formant=0.81, pitch_mode=2, target_hz=110, max_st=9, crossover=4400,

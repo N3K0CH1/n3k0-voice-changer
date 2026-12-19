@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -149,7 +149,7 @@ CHARACTER_KEYS = ["intonation", "warp", "light", "breath", "fric"]
 DYNAMIC_KEYS = ["max_st", "gate", "input_gain", "makeup", "wet"]
 
 DEFAULTS: dict = {
-    "config_version": 3,
+    "config_version": 4,
     "voice_mode": MODE_FEM,
     "preset": "Medium",
     "mode_profiles": {},
@@ -170,6 +170,8 @@ DEFAULTS: dict = {
     "close_to_tray": False,
     "f0_est": 0.0,
     "timbre_est": 0.0,
+    "h12_est": 0.0,
+    "profile_conf": 0.0,
     "gate": -55.0,
     "input_gain": 0.0,
     "makeup": 0.0,
@@ -223,6 +225,12 @@ def load() -> dict:
             for k in PRESET_KEYS:
                 cfg[k] = PRESETS[p][k]
         cfg["config_version"] = 3
+    if old_ver < 4:
+        # v1.6.0 moved timbre estimation from raw GM(F1..F3) to calibrated F3/F4 VTL; re-learn timbre cleanly (~1 s).
+        cfg["timbre_est"] = 0.0
+        cfg["h12_est"] = 0.0
+        cfg["profile_conf"] = 0.0
+        cfg["config_version"] = 4
     for k, (_t, lo, hi, *_rest) in PARAMS.items():
         cfg[k] = float(min(hi, max(lo, float(cfg[k]))))
     if cfg["pitch_mode"] not in (PITCH_OFF, PITCH_FIXED, PITCH_AUTO):

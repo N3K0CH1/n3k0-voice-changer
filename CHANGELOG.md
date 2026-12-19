@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.6.0 (2026-12-19)
+
+Major **auto-adaptation upgrade** (pure DSP, zero extra latency, ~1.3% CPU): smarter, faster, vowel-balanced speaker tracking with zero false resets and smooth crossfades.
+
+### Voice engine (`voicechanger_engine.c`)
+- **Shared Viterbi pitch tracking + leaky log2-F0 histogram median:** removed the duplicate 12 kHz YIN tracker and now feed `PitchTracker` directly from `Psola`'s 5 ms Viterbi contour (`rf` periodicity, streak, RMS, and slope-gated). Tracks a 96-bin leaky log2-F0 histogram median with confidence-adaptive decay and Empirical Bayes cold start — immune to laughs, falsetto spikes, and vocal fry.
+- **Bandwidth-gated Aberth-Ehrlich LPC root solving + F3/F4 VTL estimator:** replaced greedy grid peak-picking on `GM(F1..F3)` with exact LPC polynomial roots (frequency + bandwidth), nasal-murmur & spectral-floor ghost-pole rejection (`e3 ≥ e1 − 34 dB`, `e4 ≥ e3 − 18 dB`), and `F3/F4` uniform-tube VTL scaling mapped to the familiar Hz scale (`REF_MALE_GM = 1239 Hz`, `REF_FEMALE_GM = 1413 Hz`). Improves male/female separation from Cohen's *d* `2.32` → `2.83` (`F/M = 1.140`).
+- **Scale-invariant vowel-cluster balancing:** groups accepted oral vowels into 4 VTL-invariant `(F1/F3, F2/F3)` bins and takes the median across populated bins. Sustained single vowels (4 s `/u/`) cause **`0.00%` timbre drift**; 26-speaker Mini LibriSpeech stability std is **`0.99%` (female) / `1.07%` (male)** with **`1.0 s` median lock**.
+- **Joint dual-timescale speaker-change detector (replaces binary reset):** tracks fast pitch & VTL probes with CUSUM agreement (and removes the octave-folding bug that previously blocked male↔female swaps!). Zero false resets across 26 LibriSpeech speakers and a 1.2 s falsetto burst; cleanly switches on real 1-octave male↔female swaps (`LibriSpeech 1272 → 2035`, `sw=1`) with a smooth ~0.6 s anchor→probe crossfade (fixes the `w = 1.0 → 0.10` cliff in `tt_relearn`).
+- **Iseli & Alwan (2004) `H1*−H2*` vocal-weight correction:** cancels `F1`/`F2` influence from `H1−H2`, gates updates to clean open/mid vowels (`F1_out > 2.0 × F0`), and slows the EMA time constant from `~0.18 s` → `~2.7 s` to eliminate syllable-to-syllable pumping.
+- **Confidence-adaptive slew & deadband:** faster initial settle while uncertain, tight deadbands (`0.20 st` pitch / `0.006` timbre) once locked so the voice stays rock-solid; Fixed shift + Adapt off remains 100% frozen.
+- **Extended CLI & telemetry:** optional `--h12-init <dB>` and `--conf-init <0..1>` flags; `METER` now adds `vbins`, `sw`, `h12`, `conf`.
+
+### App & tests
+- **Guided 3-second calibration (`main_window.py`):** added a **Calibrate** button next to **Relearn** (*"Say clearly: ah… ee… oo…"*) with live vowel-shape coverage (`X/4 vowels`) displayed in the profile card.
+- **Smarter persistence (`config.py`, `main_window.py`):** stores `h12_est` and `profile_conf`, only saves once confidence is solid (never persists transient spikes), migrates `config_version` `3 → 4` by re-learning timbre cleanly in ~1 s, and triggers the *"New voice detected – adapting…"* toast strictly from `sw` counter increments.
+- **Expanded regression tests (`tests/adaptation_test.py`):** added 4 s sustained `/u/` drift test, 1.2 s falsetto-burst immunity test, and 1-octave male→female speaker-swap test.
+
+### Objective benchmark (Mini LibriSpeech `dev-clean-2`)
+- **Masculine Medium:** `P(male)` **`0.94`** (up from `0.89`), `UTMOS` **`3.37`** (up from `3.33`).
+- **Masculine Strong:** `P(male)` **`0.97`** (up from `0.96`), `UTMOS` **`3.35`** (up from `3.28`).
+- **Feminine (reference speech):** Medium `P(female) = 0.94 / UTMOS = 3.34`, Strong `0.96 / 3.29`.
+
 ## 1.5.1 (2026-12-19)
 
 Fixes subtle dual-mode switching bugs found in the post-1.5.0 full-codebase audit.

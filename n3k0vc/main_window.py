@@ -39,11 +39,11 @@ def pitch_word(hz: float) -> str:
 def timbre_word(gm: float) -> str:
     if gm <= 0:
         return ""
-    if gm < 1090:
+    if gm < 1180:
         return "large, deep resonance"
-    if gm < 1245:
+    if gm < 1295:
         return "average male resonance"
-    if gm < 1335:
+    if gm < 1370:
         return "androgynous resonance"
     return "feminine resonance"
 
@@ -73,6 +73,9 @@ class MainWindow(QMainWindow):
         self.last_recording = None
         self.rec_left = 0
         self.last_pready = 0.0
+        self.last_sw_count = 0
+        self._calib_end_t = 0.0
+        self._calib_vbins = 0
         self.manual_relearn_t = 0.0
         self.last_info_t = 0.0
         self.errors: list[str] = []
@@ -282,6 +285,12 @@ class MainWindow(QMainWindow):
         right.addWidget(graph, 4)
 
         prof = Card("Your voice profile", "learned automatically while you talk")
+        self.calib_btn = QPushButton("Calibrate")
+        self.calib_btn.setObjectName("Link")
+        self.calib_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.calib_btn.setToolTip("Guided 3-second vowel calibration ('ah, ee, oo') for fast, unbiased lock")
+        self.calib_btn.clicked.connect(self.start_calibration)
+        prof.header.addWidget(self.calib_btn)
         self.relearn_btn = QPushButton("Relearn")
         self.relearn_btn.setObjectName("Link")
         self.relearn_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -756,11 +765,31 @@ class MainWindow(QMainWindow):
     def relearn(self) -> None:
         self.cfg["f0_est"] = 0.0
         self.cfg["timbre_est"] = 0.0
+        self.cfg["h12_est"] = 0.0
+        self.cfg["profile_conf"] = 0.0
         self.last_pready = 0.0
+        self._calib_end_t = 0.0
         self.manual_relearn_t = time.monotonic()
         self.engine.send("relearn", 1.0)
         self._update_profile({})
         self.toast.show_message("Voice profile cleared – just keep talking", T.TEXT)
+        self._schedule_save()
+
+    def start_calibration(self) -> None:
+        if self.state != "live":
+            self.toast.show_message("Press Start first, then click Calibrate", T.AMBER)
+            return
+        self.cfg["f0_est"] = 0.0
+        self.cfg["timbre_est"] = 0.0
+        self.cfg["h12_est"] = 0.0
+        self.cfg["profile_conf"] = 0.0
+        self.last_pready = 0.0
+        self._calib_vbins = 0
+        self._calib_end_t = time.monotonic() + 4.0
+        self.manual_relearn_t = time.monotonic()
+        self.engine.send("relearn", 1.0)
+        self._update_profile({})
+        self.toast.show_message("Say clearly: “ah… ee… oo…” (3 s)", T.PINK_HI, 4500)
         self._schedule_save()
 
     # ================================================================== devices
@@ -876,7 +905,11 @@ class MainWindow(QMainWindow):
                 else:
                     self.toast.show_message("Echo cancellation unavailable – using raw microphone", T.AMBER, 5000)
         args = ["--in", in_dev, "--out", out_dev, "--low-latency", "1" if self.lowlat.toggle.isChecked() else "0",
-                "--f0-init", f"{float(self.cfg['f0_est']):.2f}", "--timbre-init", f"{float(self.cfg['timbre_est']):.1f}"]
+                "--f0-init", f"{float(self.cfg['f0_est']):.2f}", "--timbre-init", f"{float(self.cfg['timbre_est']):.1f}",
+                "--conf-init", f"{float(self.cfg.get('profile_conf', 0.0)):.2f}"]
+        h12_init = float(self.cfg.get("h12_est", 0.0))
+        if h12_init != 0.0:
+            args += ["--h12-init", f"{h12_init:.1f}"]
         if echo_arg:
             args += ["--echo-cancel", echo_arg[0]]
         mon = self._sel(self.mon_combo, self.sinks)
@@ -956,6 +989,8 @@ class MainWindow(QMainWindow):
             self.tray.setToolTip(f"{C.APP_NAME} – {t}")
         if not live:
             self.last_pready = 0.0
+            self.last_sw_count = 0
+            self._calib_end_t = 0.0
             self.in_meter.reset()
             self.out_meter.reset()
             self.in_db.setText("–")
@@ -1000,9 +1035,22 @@ class MainWindow(QMainWindow):
         self.gate_lbl.setStyleSheet(f"color: {'#86efac' if voiced else T.MUTED};")
 
         pready = g("pready", 0.0)
-        if self.last_pready > 0.5 and pready < 0.5 and time.monotonic() - self.manual_relearn_t > 3:
+        sw_count = int(g("sw", 0.0))
+        vbins = int(g("vbins", 0.0))
+        conf = float(g("conf", 0.0))
+        if sw_count > self.last_sw_count and time.monotonic() - self.manual_relearn_t > 3:
             self.toast.show_message("New voice detected – adapting…", T.PINK_HI)
+        self.last_sw_count = sw_count
         self.last_pready = pready
+        if self._calib_end_t > 0.0:
+            self._calib_vbins = max(self._calib_vbins, vbins)
+            if (pready > 0.5 and self._calib_vbins >= 3) or time.monotonic() >= self._calib_end_t:
+                self._calib_end_t = 0.0
+                if pready > 0.5 and self._calib_vbins >= 1:
+                    self.toast.show_message(
+                        f"Voice calibrated ({self._calib_vbins}/4 vowel shapes)", "#86efac", 3000)
+                else:
+                    self.toast.show_message("Calibration timed out – try speaking louder", T.AMBER, 3500)
 
         now = time.monotonic()
         if now - self.last_info_t > 0.25:
@@ -1014,27 +1062,43 @@ class MainWindow(QMainWindow):
             else:
                 self.level_hint.setText("")
             self._update_profile(m)
+            # Only persist profile values once confidence is genuinely solid (avoids saving transient spikes)
             changed = False
-            if pready > 0.5 and abs(g("f0est", 0) - float(self.cfg["f0_est"])) > 1.0:
+            pprog = float(g("pprog", 0.0))
+            tprog = float(g("tprog", 0.0))
+            if pready > 0.5 and (conf >= 0.50 or pprog >= 0.99) and abs(g("f0est", 0) - float(self.cfg["f0_est"])) > 1.5:
                 self.cfg["f0_est"] = round(g("f0est", 0), 1)
                 changed = True
-            if g("tprog", 0) >= 0.6 and abs(g("timbre", 0) - float(self.cfg["timbre_est"])) > 3.0:
+            if tprog >= 0.65 and abs(g("timbre", 0) - float(self.cfg["timbre_est"])) > 4.0:
                 self.cfg["timbre_est"] = round(g("timbre", 0), 0)
+                changed = True
+            if tprog >= 0.65 and abs(g("h12", 0.0) - float(self.cfg.get("h12_est", 0.0))) > 0.5:
+                self.cfg["h12_est"] = round(g("h12", 0.0), 1)
+                changed = True
+            if conf >= 0.65 and abs(conf - float(self.cfg.get("profile_conf", 0.0))) > 0.05:
+                self.cfg["profile_conf"] = round(conf, 2)
                 changed = True
             if changed:
                 self._schedule_save()
 
     def _update_profile(self, m: dict) -> None:
         live = self.state == "live"
+        vbins = 0
         if m:
             f0e, pprog, tim, tprog = m.get("f0est", 0), m.get("pprog", 0), m.get("timbre", 0), m.get("tprog", 0)
+            vbins = int(m.get("vbins", 0))
         else:
             f0e, pprog = float(self.cfg["f0_est"]), 1.0 if self.cfg["f0_est"] else 0.0
-            tim, tprog = float(self.cfg["timbre_est"]), 0.6 if self.cfg["timbre_est"] else 0.0
+            tim = float(self.cfg["timbre_est"])
+            tprog = float(self.cfg.get("profile_conf", 0.0)) or (0.6 if tim > 0 else 0.0)
         self.p_val.setText(f"{f0e:.0f} Hz" if f0e > 0 else "–")
         self.t_val.setText(f"{tim:.0f} Hz" if tim > 0 else "–")
         self.p_word.setText(pitch_word(f0e) if f0e > 0 else (f"learning… {pprog:.0%}" if live else "not learned yet"))
-        self.t_word.setText(timbre_word(tim) if tim > 0 else ("learning…" if live else "not learned yet"))
+        if tim > 0:
+            tw = timbre_word(tim)
+            self.t_word.setText(f"{tw} · {vbins}/4 vowels" if (live and vbins > 0) else tw)
+        else:
+            self.t_word.setText(f"learning… {vbins}/4 vowels" if live else "not learned yet")
         self.p_bar.set(pprog)
         self.t_bar.set(tprog)
         if m and live:
@@ -1203,9 +1267,9 @@ class MainWindow(QMainWindow):
             "in": -24 + random.uniform(-3, 3) if voiced else -63, "out": -19 + random.uniform(-3, 2) if voiced else -95,
             "peak": -7 + random.uniform(-2, 1) if voiced else -90, "gate": 1.0 if voiced else 0.0, "f0": f0,
             "f0est": 206.3 if masc else 112.4, "st": -9.0 if masc else 8.0, "pready": 1, "pprog": 1,
-            "formant": 0.82 if masc else 1.19, "timbre": 1385 if masc else 1142, "tprog": 1,
+            "formant": 0.82 if masc else 1.19, "timbre": 1413 if masc else 1239, "tprog": 1,
             "gthr": -51, "noise": -63, "lvl": 3.2 if masc else 4.5, "ct": -0.3 if masc else 0.4,
-            "h1": -1.2 if masc else 1.4, "lat": 119, "bk": 1})
+            "h1": -1.2 if masc else 1.4, "lat": 119, "bk": 1, "vbins": 4, "sw": 0, "h12": 6.0, "conf": 1.0})
 
     # ================================================================== shutdown
     def closeEvent(self, e: QCloseEvent) -> None:

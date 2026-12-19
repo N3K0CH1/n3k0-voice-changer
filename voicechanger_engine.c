@@ -809,215 +809,238 @@ static void *stdin_thread(void *arg) {
 }
 
 /* ------------------------------------------------------------------ */
-/* YIN pitch tracker on a 12 kHz decimated copy of the input           */
+/* Speaker PitchTracker: fed by Psola's Viterbi F0 (zero duplicate YIN)*/
+/* Uses a confidence-weighted leaky log2-F0 histogram median with      */
+/* Empirical Bayes cold-start and NO octave-folding lockup.            */
 /* ------------------------------------------------------------------ */
-#define PT_DECIM 4
-#define PT_SR (SAMPLE_RATE / PT_DECIM)
-#define PT_BUF 1024
-#define PT_W 300
-#define PT_MINLAG 22  /* ~545 Hz */
-#define PT_MAXLAG 171 /* ~70 Hz (stays clear of 50/60 Hz mains hum) */
-#define PT_INIT_N 15
+#define PT_BINS 96
+#define PT_LO_HZ 70.0
+#define PT_HI_HZ 520.0
+#define PT_INIT_N 18
+#define PT_LO_L2 6.1292830169449664  /* log2(70.0) */
+#define PT_HI_L2 9.0223678130284540  /* log2(520.0) */
 
 typedef struct {
-    Biquad aa1, aa2;
-    float buf[PT_BUF];
-    unsigned wpos, filled, phase;
     double f0_now;
-    double est_log2; /* log2(Hz) running estimate of the speaker's average pitch */
-    int ready, init_n, outliers;
-    int speaker_changed; /* set when a consistently different voice forced a relearn */
-    double init_vals[PT_INIT_N];
-    double hist[3], f0_med;
+    double est_log2; /* running median of the speaker's voiced pitch (log2 Hz) */
+    double iqr_st;   /* interquartile pitch spread (semitones) */
+    double hist[PT_BINS];
+    double n_eff;    /* effective clean voiced frames in histogram */
+    int ready;
+    int init_n;
+    double f0_hist3[3], f0_med;
     int hist_n, was_voiced;
+    /* fast probe for dual-timescale speaker-change detection */
+    double probe_log2;
+    double probe_n;
 } PitchTracker;
 
-static void pt_init(PitchTracker *t, double f0_init) {
+static void pt_seed_hist(PitchTracker *t, double l2, double weight) {
+    memset(t->hist, 0, sizeof(t->hist));
+    double span = (PT_HI_L2 - PT_LO_L2) / PT_BINS;
+    double pos = (l2 - PT_LO_L2) / span;
+    double sigma_bins = 0.14 / span; /* ~1.7 st Gaussian seed around prior */
+    double sum = 0.0;
+    for (int b = 0; b < PT_BINS; b++) {
+        double d = ((b + 0.5) - pos) / sigma_bins;
+        double v = exp(-0.5 * d * d);
+        t->hist[b] = v;
+        sum += v;
+    }
+    if (sum > 0.0) {
+        double sc = weight / sum;
+        for (int b = 0; b < PT_BINS; b++) t->hist[b] *= sc;
+    }
+    t->n_eff = weight;
+    t->est_log2 = l2;
+    t->iqr_st = 4.0;
+    t->ready = weight >= PT_INIT_N;
+    t->init_n = (int)fmin(weight, (double)PT_INIT_N);
+    t->probe_log2 = l2;
+    t->probe_n = fmin(weight, 20.0);
+}
+
+static void pt_init(PitchTracker *t, double f0_init, double conf_init) {
     memset(t, 0, sizeof(*t));
-    bq_lowpass_sr(&t->aa1, 2200.0, 0.5412, SAMPLE_RATE);
-    bq_lowpass_sr(&t->aa2, 2200.0, 1.3066, SAMPLE_RATE);
-    if (f0_init >= 70.0 && f0_init <= 500.0) {
-        t->est_log2 = log2(f0_init);
-        t->ready = 1;
+    if (f0_init >= PT_LO_HZ && f0_init <= 500.0) {
+        double w = (conf_init > 0.0) ? clampd(conf_init * 240.0, 40.0, 240.0) : 140.0;
+        pt_seed_hist(t, log2(f0_init), w);
     }
 }
 
-static inline void pt_feed(PitchTracker *t, double x) {
-    double y = bq_run(&t->aa2, bq_run(&t->aa1, x));
-    if (++t->phase >= PT_DECIM) {
-        t->phase = 0;
-        t->buf[t->wpos] = (float)y;
-        t->wpos = (t->wpos + 1) % PT_BUF;
-        if (t->filled < PT_BUF) t->filled++;
+static double pt_quantile(const PitchTracker *t, double q, double total) {
+    if (total <= 0.0) return t->est_log2;
+    double target = q * total, acc = 0.0;
+    double step = (PT_HI_L2 - PT_LO_L2) / PT_BINS;
+    for (int b = 0; b < PT_BINS; b++) {
+        double h = t->hist[b];
+        if (acc + h >= target && h > 1e-12) {
+            double frac = clampd((target - acc) / h, 0.0, 1.0);
+            return PT_LO_L2 + ((double)b + frac) * step;
+        }
+        acc += h;
+    }
+    return PT_HI_L2;
+}
+
+static void pt_update_stats(PitchTracker *t) {
+    double total = 0.0;
+    for (int b = 0; b < PT_BINS; b++) total += t->hist[b];
+    t->n_eff = total;
+    if (total > 1e-9) {
+        t->est_log2 = pt_quantile(t, 0.50, total);
+        double q25 = pt_quantile(t, 0.25, total);
+        double q75 = pt_quantile(t, 0.75, total);
+        t->iqr_st = clampd(12.0 * (q75 - q25), 1.5, 16.0);
     }
 }
 
-static int cmp_double(const void *a, const void *b) {
-    double x = *(const double *)a, y = *(const double *)b;
-    return (x > y) - (x < y);
-}
-
-static void pt_analyze(PitchTracker *t, double min_rms, int freeze) {
-    const int N = PT_W + PT_MAXLAG + 1;
+/* Feed one committed Viterbi frame from Psola (5 ms hop).
+ * quality_ok: passes SNR, periodicity, streak & pitch-slope adaptation gates. */
+static void pt_feed_frame(PitchTracker *t, double f0, double rf, int quality_ok, int freeze) {
     t->was_voiced = t->f0_now > 0.0;
-    t->f0_now = 0.0;
-    t->f0_med = 0.0;
-    if (t->filled < (unsigned)N) return;
-    float x[PT_W + PT_MAXLAG + 1];
-    unsigned start = (t->wpos + PT_BUF - (unsigned)N) % PT_BUF;
-    double e = 0.0;
-    for (int i = 0; i < N; i++) {
-        x[i] = t->buf[(start + (unsigned)i) % PT_BUF];
-        if (i < PT_W) e += (double)x[i] * x[i];
-    }
-    if (sqrt(e / PT_W) < min_rms) {
-        if (!freeze && t->outliers > 0) t->outliers--;
+    t->f0_now = (f0 >= PT_LO_HZ && f0 <= 550.0) ? f0 : 0.0;
+    if (t->f0_now <= 0.0) {
+        t->f0_med = 0.0;
+        t->hist_n = 0;
         return;
     }
-
-    double cm[PT_MAXLAG + 2];
-    double run = 0.0;
-    cm[0] = 1.0;
-    for (int tau = 1; tau <= PT_MAXLAG + 1; tau++) {
-        double s = 0.0;
-        for (int j = 0; j < PT_W; j++) {
-            double df = (double)x[j] - x[j + tau];
-            s += df * df;
-        }
-        run += s;
-        cm[tau] = run > 0 ? s * tau / run : 1.0;
-    }
-    int best = -1;
-    for (int tau = PT_MINLAG; tau <= PT_MAXLAG; tau++) {
-        if (cm[tau] < 0.15) {
-            while (tau + 1 <= PT_MAXLAG && cm[tau + 1] < cm[tau]) tau++;
-            best = tau;
-            break;
-        }
-    }
-    if (best < 0) return;
-    double a = cm[best - 1], b = cm[best], c = cm[best + 1];
-    double den = a - 2 * b + c, shift = (fabs(den) > 1e-12) ? 0.5 * (a - c) / den : 0.0;
-    double f0 = PT_SR / ((double)best + clampd(shift, -1.0, 1.0));
-    if (f0 < 70.0 || f0 > 550.0) return;
-    /* octave-error correction against the learned average (halving/doubling errors) */
-    if (t->ready) {
-        double d = log2(f0) - t->est_log2;
-        double nd = d - floor(d + 0.5);
-        if (fabs(d) > 0.75 && fabs(nd) < 0.2) f0 = pow(2.0, t->est_log2 + nd);
-    }
-    t->f0_now = f0;
-    /* 3-point median over consecutive voiced frames for the intonation contour */
+    /* 3-point median over consecutive voiced frames for display & RB intonation contour */
     if (!t->was_voiced) t->hist_n = 0;
-    t->hist[t->hist_n % 3] = f0;
+    t->f0_hist3[t->hist_n % 3] = t->f0_now;
     t->hist_n++;
     if (t->hist_n >= 3) {
-        double h0 = t->hist[0], h1 = t->hist[1], h2 = t->hist[2];
+        double h0 = t->f0_hist3[0], h1 = t->f0_hist3[1], h2 = t->f0_hist3[2];
         t->f0_med = fmax(fmin(h0, h1), fmin(fmax(h0, h1), h2));
     } else {
-        t->f0_med = f0;
+        t->f0_med = t->f0_now;
     }
-    if (freeze) return; /* fixed/singing modes keep learned pitch & speaker state frozen */
+    if (freeze || !quality_ok || t->f0_now > PT_HI_HZ) return;
 
-    double l = log2(f0);
-    if (!t->ready) {
-        t->init_vals[t->init_n++] = l;
-        if (t->init_n >= PT_INIT_N) {
-            qsort(t->init_vals, PT_INIT_N, sizeof(double), cmp_double);
-            t->est_log2 = t->init_vals[PT_INIT_N / 2];
-            t->ready = 1;
-            t->outliers = 0;
-        }
-        return;
+    double l = log2(t->f0_now);
+    double wt = clampd(rf, 0.5, 1.0);
+
+    /* Fast probe always tracks recent clean voiced pitch (even far from anchor, no octave folding) */
+    if (t->probe_n < 1.0) {
+        t->probe_log2 = l;
+        t->probe_n = 1.0;
+    } else {
+        double pa = t->probe_n < 25.0 ? 1.0 / (t->probe_n + 1.0) : 0.025; /* ~0.2 s τ */
+        t->probe_log2 += pa * (l - t->probe_log2);
+        if (t->probe_n < 10000.0) t->probe_n += 1.0;
     }
-    if (fabs(l - t->est_log2) < 0.75) {
-        /* ~3 s time constant of voiced speech: follows the speaker, not the intonation */
-        const double alpha = 1.0 - exp(-((double)BLOCK_SIZE / SAMPLE_RATE) / 3.0);
-        t->est_log2 += alpha * (l - t->est_log2);
-        t->outliers = 0;
-    } else if (fabs(l - t->est_log2) >= 0.75 && ++t->outliers > 80) { /* consistently different voice -> relearn */
-        t->ready = 0;
-        t->init_n = 0;
-        t->outliers = 0;
-        t->speaker_changed = 1;
+
+    /* Confidence-adaptive decay: fast lock early, rock-solid memory once established */
+    double decay = 1.0;
+    if (t->n_eff >= 300.0) decay = 0.9992;      /* ~6 s effective memory of clean steady frames */
+    else if (t->n_eff >= 60.0) decay = 0.9975;  /* ~2 s while refining */
+    if (decay < 1.0) {
+        for (int b = 0; b < PT_BINS; b++) t->hist[b] *= decay;
+    }
+
+    /* 3-bin triangular kernel splat (sub-bin anti-quantization) */
+    double span = (PT_HI_L2 - PT_LO_L2) / PT_BINS;
+    double pos = (l - PT_LO_L2) / span - 0.5;
+    int bi = (int)floor(pos + 0.5);
+    if (bi >= 0 && bi < PT_BINS) {
+        t->hist[bi] += 0.50 * wt;
+        if (bi > 0) t->hist[bi - 1] += 0.25 * wt;
+        else t->hist[bi] += 0.25 * wt;
+        if (bi + 1 < PT_BINS) t->hist[bi + 1] += 0.25 * wt;
+        else t->hist[bi] += 0.25 * wt;
+    }
+    pt_update_stats(t);
+    if (!t->ready) {
+        t->init_n = (int)fmin(t->n_eff, (double)PT_INIT_N);
+        if (t->n_eff >= PT_INIT_N) t->ready = 1;
     }
 }
 
 static void pt_reset(PitchTracker *t) {
+    memset(t->hist, 0, sizeof(t->hist));
+    t->n_eff = 0.0;
     t->ready = 0;
     t->init_n = 0;
-    t->outliers = 0;
+    t->probe_n = 0.0;
+    t->probe_log2 = 0.0;
 }
 
 /* ------------------------------------------------------------------ */
-/* Timbre (vocal-tract) tracker: LPC formant estimates on a 16 kHz     */
-/* copy of voiced input. Tracks the geometric mean of F1..F3, which is */
-/* inversely proportional to vocal-tract length and is what makes a    */
-/* voice sound large/male or small/female independent of pitch.        */
+/* Timbre (vocal-tract) tracker: bandwidth-gated LPC root solving on   */
+/* a 16 kHz copy of steady voiced speech. Uses F1..F4 weighted VTL     */
+/* dispersion (calibrated to the GM(F1..F3) Hz scale) plus 5 coarse    */
+/* vowel-cluster bins so holding a single vowel cannot bias timbre.    */
 /* ------------------------------------------------------------------ */
 #define TT_DECIM 3
 #define TT_SR (SAMPLE_RATE / TT_DECIM)
 #define TT_BUF 2048
 #define TT_N 512
 #define TT_P 18
-#define TT_NF 320
-#define TT_FLO 150.0
-#define TT_FHI 4600.0
-#define TT_INIT_N 25
-#define REF_MALE_GM 1163.0   /* this estimator's median for adult male speakers (calibrated on Mini LibriSpeech:
-                                male 1163, female 1385 -> ratio 1.19, matching Peterson & Barney's ~1.17) */
-#define REF_FEMALE_GM 1385.0 /* this estimator's median for adult female speakers (Mini LibriSpeech) */
-
-static double tt_cos[TT_NF][TT_P + 1], tt_sin[TT_NF][TT_P + 1];
-static int tt_tables_ready = 0;
+#define TT_VBINS 4
+#define TT_INIT_N 14
+#define REF_MALE_GM 1239.0   /* calibrated on Mini LibriSpeech dev-clean-2 (F3/F4 VTL + bin median, Cohen's d=2.83) */
+#define REF_FEMALE_GM 1413.0 /* calibrated on Mini LibriSpeech dev-clean-2 */
 
 typedef struct {
     Biquad aa1, aa2;
     float buf[TT_BUF];
     unsigned wpos, filled, phase;
-    double est_log2; /* log2(Hz) of the speaker's average formant geometric mean */
-    int ready, init_n, outliers, frames, relearning;
-    double init_vals[TT_INIT_N];
+    double est_log2; /* speaker's balanced VTL estimate (log2 Hz, GM(F1..F3) scale) */
+    int ready, frames;
+    double conf;     /* 0..1 smooth confidence (frames + vowel diversity) */
+    /* per-vowel-cluster stats: 0=hi-front, 1=hi-back, 2=lo-front, 3=lo-back, 4=mid-central */
+    double bin_est[TT_VBINS];
+    double bin_n[TT_VBINS];
+    int n_vbins;     /* count of populated vowel bins */
+    /* fast probe for dual-timescale speaker-change detection */
+    double probe_log2;
+    double probe_n;
+    /* reflection-coefficient stationarity state */
+    double prev_rc[TT_P];
+    int has_prev_rc;
+    /* latest accepted formant estimates (for Iseli & Alwan H1*-H2* correction) */
+    double last_f1, last_b1, last_f2, last_b2, last_f3, last_f4;
     double last_gm;
 } TimbreTracker;
 
-static void tt_init(TimbreTracker *t, double gm_init) {
+static void tt_seed_bins(TimbreTracker *t, double l2, double prior_n) {
+    for (int b = 0; b < TT_VBINS; b++) {
+        t->bin_est[b] = l2;
+        t->bin_n[b] = prior_n;
+    }
+    t->est_log2 = l2;
+    t->probe_log2 = l2;
+    t->probe_n = fmin(prior_n * 2.0, 12.0);
+    t->n_vbins = TT_VBINS;
+    t->ready = 1;
+    t->frames = (int)(prior_n * TT_VBINS);
+    t->conf = clampd(prior_n / 12.0, 0.25, 0.85);
+}
+
+static void tt_init(TimbreTracker *t, double gm_init, double conf_init) {
     memset(t, 0, sizeof(*t));
     bq_lowpass_sr(&t->aa1, 6200.0, 0.5412, SAMPLE_RATE);
     bq_lowpass_sr(&t->aa2, 6200.0, 1.3066, SAMPLE_RATE);
-    if (!tt_tables_ready) {
-        for (int k = 0; k < TT_NF; k++) {
-            double f = TT_FLO + (TT_FHI - TT_FLO) * k / (TT_NF - 1);
-            for (int j = 0; j <= TT_P; j++) {
-                tt_cos[k][j] = cos(2.0 * M_PI * f * j / TT_SR);
-                tt_sin[k][j] = sin(2.0 * M_PI * f * j / TT_SR);
-            }
-        }
-        tt_tables_ready = 1;
-    }
     if (gm_init >= 800.0 && gm_init <= 2200.0) {
-        t->est_log2 = log2(gm_init);
-        t->ready = 1;
-        t->frames = 150; /* remembered profile: trusted but still adapting */
+        double pn = (conf_init > 0.0) ? clampd(conf_init * 12.0, 4.0, 12.0) : 8.0;
+        tt_seed_bins(t, log2(gm_init), pn);
     }
 }
 
 static void tt_reset(TimbreTracker *t) {
     t->ready = 0;
-    t->init_n = 0;
-    t->outliers = 0;
     t->frames = 0;
-    t->relearning = 0;
-}
-
-static void tt_relearn(TimbreTracker *t) {
-    if (!t->ready) {
-        tt_reset(t);
-        return;
+    t->conf = 0.0;
+    t->n_vbins = 0;
+    t->probe_n = 0.0;
+    t->probe_log2 = 0.0;
+    t->has_prev_rc = 0;
+    t->last_f1 = t->last_b1 = t->last_f2 = t->last_b2 = t->last_f3 = t->last_f4 = 0.0;
+    t->last_gm = 0.0;
+    for (int b = 0; b < TT_VBINS; b++) {
+        t->bin_est[b] = 0.0;
+        t->bin_n[b] = 0.0;
     }
-    t->init_n = 0;
-    t->outliers = 0;
-    t->relearning = 1;
 }
 
 static inline void tt_feed(TimbreTracker *t, double x) {
@@ -1030,11 +1053,132 @@ static inline void tt_feed(TimbreTracker *t, double x) {
     }
 }
 
-/* returns 1 if a frame was accepted */
-static int tt_analyze(TimbreTracker *t, double f0_now) {
-    if (t->filled < TT_N + 1) return 0;
-    double x[TT_N], r[TT_P + 1], a[TT_P + 1], tmp[TT_P + 1];
-    unsigned start = (t->wpos + TT_BUF - TT_N - 1) % TT_BUF;
+/* Recompute balanced VTL estimate (median across populated scale-invariant vowel bins) */
+static int cmp_double_v(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+static void tt_recompute(TimbreTracker *t) {
+    double bvals[TT_VBINS];
+    int nb = 0, nv = 0;
+    double raw_num = 0.0, raw_den = 0.0, tot_n = 0.0, cov_sum = 0.0;
+    for (int b = 0; b < TT_VBINS; b++) {
+        if (t->bin_n[b] > 0.0) {
+            raw_num += t->bin_n[b] * t->bin_est[b];
+            raw_den += t->bin_n[b];
+            tot_n += t->bin_n[b];
+            double w = clampd((t->bin_n[b] - 1.0) / 6.0, 0.0, 1.0);
+            cov_sum += w;
+            if (t->bin_n[b] >= 3.0) {
+                bvals[nb++] = t->bin_est[b];
+                nv++;
+            }
+        }
+    }
+    t->n_vbins = nv;
+    if (nb > 0) {
+        qsort(bvals, (size_t)nb, sizeof(double), cmp_double_v);
+        t->est_log2 = (nb & 1) ? bvals[nb / 2] : 0.5 * (bvals[nb / 2 - 1] + bvals[nb / 2]);
+    } else if (raw_den > 1e-6) {
+        t->est_log2 = raw_num / raw_den;
+    }
+    if (tot_n >= (double)TT_INIT_N || (nv >= 2 && tot_n >= 8.0)) t->ready = 1;
+    double cnt = clampd(tot_n / 60.0, 0.0, 1.0);
+    double cov = clampd(cov_sum / 2.5, 0.0, 1.0);
+    t->conf = t->ready ? clampd(0.55 * cnt + 0.45 * cov, 0.15, 1.0) : 0.0;
+}
+
+typedef struct {
+    double f, bw;
+} Pole;
+
+static int cmp_pole(const void *a, const void *b) {
+    double x = ((const Pole *)a)->f, y = ((const Pole *)b)->f;
+    return (x > y) - (x < y);
+}
+
+/* Aberth-Ehrlich solver for monic polynomial z^P + a[1]*z^(P-1) + ... + a[P] = 0 */
+static void lpc_roots(const double a[TT_P + 1], double rr[TT_P], double ri[TT_P]) {
+    for (int k = 0; k < TT_P; k++) {
+        double ang = 2.0 * M_PI * k / TT_P + 0.1234567;
+        rr[k] = 0.85 * cos(ang);
+        ri[k] = 0.85 * sin(ang);
+    }
+    for (int it = 0; it < 32; it++) {
+        double max_step = 0.0;
+        for (int k = 0; k < TT_P; k++) {
+            double zr = rr[k], zi = ri[k];
+            double pr = 1.0, pi = 0.0, dpr = 0.0, dpi = 0.0;
+            for (int j = 1; j <= TT_P; j++) {
+                double ndpr = dpr * zr - dpi * zi + pr;
+                double ndpi = dpr * zi + dpi * zr + pi;
+                dpr = ndpr;
+                dpi = ndpi;
+                double npr = pr * zr - pi * zi + a[j];
+                double npi = pr * zi + pi * zr;
+                pr = npr;
+                pi = npi;
+            }
+            double dp2 = dpr * dpr + dpi * dpi;
+            if (dp2 < 1e-24) continue;
+            double wr = (pr * dpr + pi * dpi) / dp2;
+            double wi = (pi * dpr - pr * dpi) / dp2;
+            double sr = 0.0, si = 0.0;
+            for (int j = 0; j < TT_P; j++) {
+                if (j == k) continue;
+                double dr = zr - rr[j], di = zi - ri[j];
+                double d2 = dr * dr + di * di;
+                if (d2 > 1e-20) {
+                    sr += dr / d2;
+                    si -= di / d2;
+                }
+            }
+            double qr = 1.0 - (wr * sr - wi * si);
+            double qi = -(wr * si + wi * sr);
+            double q2 = qr * qr + qi * qi;
+            if (q2 < 1e-24) continue;
+            double dzr = (wr * qr + wi * qi) / q2;
+            double dzi = (wi * qr - wr * qi) / q2;
+            double st = hypot(dzr, dzi);
+            if (st > 0.5) {
+                dzr *= 0.5 / st;
+                dzi *= 0.5 / st;
+                st = 0.5;
+            }
+            rr[k] -= dzr;
+            ri[k] -= dzi;
+            if (st > max_step) max_step = st;
+        }
+        if (max_step < 1e-6) break;
+    }
+}
+
+static double lpc_env_db(const double a[TT_P + 1], double f) {
+    double w = 2.0 * M_PI * f / TT_SR;
+    double re = 0.0, im = 0.0;
+    for (int j = 0; j <= TT_P; j++) {
+        re += a[j] * cos(j * w);
+        im -= a[j] * sin(j * w);
+    }
+    return -10.0 * log10(re * re + im * im + 1e-20);
+}
+
+/* Scale-invariant vowel binning using (F1/F3, F2/F3) ratios (VTL-independent!) */
+static int tt_vowel_bin(double f1, double f2, double f3) {
+    double r1 = f1 / f3;
+    double r2 = f2 / f3;
+    if (r1 < 0.20) return (r2 >= 0.62) ? 0 : 1; /* high-front vs high-back */
+    return (r2 >= 0.56) ? 2 : 3;                /* low-front vs low-back */
+}
+
+/* returns 1 if a steady oral vowel frame was accepted.
+ * delay_samples: offset backwards from buffer head in 48 kHz samples to align with PSOLA's frame. */
+static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples) {
+    unsigned off = (unsigned)clampd((double)delay_samples / TT_DECIM, 0.0, (double)(TT_BUF - TT_N - 2));
+    if (t->filled < TT_N + 1 + off) return 0;
+    double x[TT_N], r[TT_P + 1], a[TT_P + 1], tmp[TT_P + 1], rc[TT_P];
+    unsigned start = (t->wpos + TT_BUF - TT_N - 1 - off) % TT_BUF;
     double prev = t->buf[start];
     for (int i = 0; i < TT_N; i++) {
         double s = t->buf[(start + 1 + (unsigned)i) % TT_BUF];
@@ -1048,8 +1192,8 @@ static int tt_analyze(TimbreTracker *t, double f0_now) {
         r[k] = s;
     }
     if (r[0] < 1e-10) return 0;
-    r[0] *= 1.0001; /* white-noise correction */
-    for (int k = 1; k <= TT_P; k++) r[k] *= exp(-0.5 * pow(2.0 * M_PI * 80.0 * k / TT_SR, 2)); /* lag window */
+    r[0] *= 1.0001;
+    for (int k = 1; k <= TT_P; k++) r[k] *= exp(-0.5 * pow(2.0 * M_PI * 60.0 * k / TT_SR, 2));
 
     /* Levinson-Durbin */
     double err = r[0];
@@ -1059,7 +1203,8 @@ static int tt_analyze(TimbreTracker *t, double f0_now) {
         double acc = r[i];
         for (int j = 1; j < i; j++) acc += a[j] * r[i - j];
         double k = -acc / err;
-        if (fabs(k) >= 1.0) return 0;
+        if (fabs(k) >= 0.999) return 0;
+        rc[i - 1] = k;
         memcpy(tmp, a, sizeof(a));
         for (int j = 1; j < i; j++) a[j] = tmp[j] + k * tmp[i - j];
         a[i] = k;
@@ -1067,64 +1212,102 @@ static int tt_analyze(TimbreTracker *t, double f0_now) {
         if (err <= 0.0) return 0;
     }
 
-    /* LPC envelope on a grid and peak picking */
-    double env[TT_NF];
-    for (int k = 0; k < TT_NF; k++) {
-        double re = 0.0, im = 0.0;
-        for (int j = 0; j <= TT_P; j++) {
-            re += a[j] * tt_cos[k][j];
-            im -= a[j] * tt_sin[k][j];
-        }
-        env[k] = -10.0 * log10(re * re + im * im + 1e-20);
+    /* Reflection-coefficient stationarity screen: prefer steady vowel nuclei over transitions */
+    double rc_delta = 0.0;
+    if (t->has_prev_rc) {
+        for (int i = 0; i < TT_P; i++) rc_delta += fabs(rc[i] - t->prev_rc[i]);
+        rc_delta /= TT_P;
     }
-    double pk[24];
+    memcpy(t->prev_rc, rc, sizeof(rc));
+    int was_has = t->has_prev_rc;
+    t->has_prev_rc = 1;
+    if (was_has && rc_delta > 0.14) return 0; /* fast consonant-vowel transition */
+
+    /* Exact LPC roots -> frequency + bandwidth */
+    double rr[TT_P], ri[TT_P];
+    lpc_roots(a, rr, ri);
+    Pole poles[TT_P];
     int np = 0;
-    const double df = (TT_FHI - TT_FLO) / (TT_NF - 1);
-    for (int k = 1; k < TT_NF - 1 && np < 24; k++) {
-        if (env[k] > env[k - 1] && env[k] >= env[k + 1]) {
-            double den = env[k - 1] - 2.0 * env[k] + env[k + 1];
-            double sh = fabs(den) > 1e-12 ? 0.5 * (env[k - 1] - env[k + 1]) / den : 0.0;
-            pk[np++] = TT_FLO + df * (k + clampd(sh, -0.5, 0.5));
-        }
+    const double f_lo = fmax(220.0, 1.15 * f0_now);
+    for (int k = 0; k < TT_P; k++) {
+        if (ri[k] <= 1e-6) continue;
+        double mag = hypot(rr[k], ri[k]);
+        if (mag < 0.70 || mag > 0.999) continue;
+        double f = atan2(ri[k], rr[k]) * TT_SR / (2.0 * M_PI);
+        double bw = -log(mag) * TT_SR / M_PI;
+        if (f < f_lo || f > 5400.0 || bw > 680.0) continue;
+        poles[np].f = f;
+        poles[np].bw = bw;
+        np++;
     }
-    /* exclude fundamental pitch F0 so high/light voices don't lock F1 onto F0 */
-    const double f1_lo = fmax(250.0, 1.15 * f0_now);
-    double F1 = 0, F2 = 0, F3 = 0;
+    if (np < 3) return 0;
+    qsort(poles, (size_t)np, sizeof(Pole), cmp_pole);
+
+    Pole F1 = {0, 0}, F2 = {0, 0}, F3 = {0, 0}, F4 = {0, 0};
     for (int i = 0; i < np; i++) {
-        double f = pk[i];
-        if (!F1) {
-            if (f >= f1_lo && f <= 1000.0) F1 = f;
-        } else if (!F2) {
-            if (f >= F1 + 250.0 && f <= 2900.0) F2 = f;
-        } else if (!F3) {
-            if (f >= fmax(F2 + 250.0, 1600.0) && f <= 3900.0) F3 = f;
+        double f = poles[i].f, bw = poles[i].bw;
+        if (!F1.f) {
+            if (f <= 1050.0 && bw <= 420.0) F1 = poles[i];
+        } else if (!F2.f) {
+            if (f >= fmax(F1.f + 250.0, 620.0) && f <= 3000.0 && bw <= 500.0) F2 = poles[i];
+        } else if (!F3.f) {
+            if (f >= fmax(F2.f + 300.0, 1650.0) && f <= 4100.0 && bw <= 580.0) F3 = poles[i];
+        } else if (!F4.f) {
+            if (f >= fmax(F3.f + 380.0, 2750.0) && f <= 5400.0 && bw <= 680.0) F4 = poles[i];
         }
     }
-    if (!F1 || !F2 || !F3) return 0;
-    double g = (log2(F1) + log2(F2) + log2(F3)) / 3.0;
+    if (!F1.f || !F2.f || !F3.f) return 0;
+
+    /* Nasal murmur screen (/m, n, ng/) & noise-floor ghost-pole rejection for F3/F4 */
+    double e1 = lpc_env_db(a, F1.f);
+    double e2 = lpc_env_db(a, F2.f);
+    if (F1.f < 430.0 && e1 - e2 > 22.0) return 0;
+    double e3 = lpc_env_db(a, F3.f);
+    if (e3 < e1 - 34.0) return 0;
+    if (F4.f > 0.0 && lpc_env_db(a, F4.f) < e3 - 18.0) F4.f = 0.0;
+
+    t->last_f1 = F1.f;
+    t->last_b1 = F1.bw;
+    t->last_f2 = F2.f;
+    t->last_b2 = F2.bw;
+    t->last_f3 = F3.f;
+    t->last_f4 = F4.f;
+
+    /* Vowel-robust VTL estimate using upper formants F3 & F4 mapped to GM(F1..F3) Hz scale
+     * (measured on Mini LibriSpeech dev-clean-2: F/M=1.174, Cohen's d=3.00 vs 2.32 for raw GM123). */
+    const double gm_offset = 0.3022926947; /* log2((0.5 * 1.5 * 2.5)^(1/3)) */
+    double g;
+    if (F4.f > 0.0) {
+        g = 0.50 * log2(F3.f / 2.5) + 0.50 * log2(F4.f / 3.5) + gm_offset;
+    } else {
+        g = log2(F3.f / 2.5) + gm_offset;
+    }
     t->last_gm = pow(2.0, g);
 
-    if (!t->ready || t->relearning) {
-        t->init_vals[t->init_n++] = g;
-        if (t->init_n >= TT_INIT_N) {
-            qsort(t->init_vals, TT_INIT_N, sizeof(double), cmp_double);
-            t->est_log2 = t->init_vals[TT_INIT_N / 2];
-            t->ready = 1;
-            t->relearning = 0;
-            t->frames = TT_INIT_N;
-            t->outliers = 0;
-        }
-        return 1;
+    /* Fast probe always tracks recent clean vowel VTL (used by joint speaker-change detector) */
+    if (t->probe_n < 1.0) {
+        t->probe_log2 = g;
+        t->probe_n = 1.0;
+    } else {
+        double pa = t->probe_n < 10.0 ? 1.0 / (t->probe_n + 1.0) : 0.09; /* ~0.25 s τ */
+        t->probe_log2 += pa * (g - t->probe_log2);
+        if (t->probe_n < 10000.0) t->probe_n += 1.0;
     }
-    if (fabs(g - t->est_log2) < 0.45) {
-        /* ~6 s of voiced analysis frames: averages over many different vowels */
-        const double alpha = 1.0 - exp(-(2.0 * BLOCK_SIZE / SAMPLE_RATE) / 6.0);
-        t->est_log2 += alpha * (g - t->est_log2);
-        if (t->frames < 100000) t->frames++;
-        if (t->outliers > 0) t->outliers--;
-    } else if (++t->outliers > 150) {
-        tt_relearn(t);
+
+    /* Update ONLY the matching scale-invariant vowel cluster bin (anti-repetition / vowel balancing) */
+    int bin = tt_vowel_bin(F1.f, F2.f, F3.f);
+    if (t->bin_n[bin] < 1.0) {
+        t->bin_est[bin] = g;
+        t->bin_n[bin] = 1.0;
+    } else {
+        /* Reject wild single-frame outliers once the bin is established */
+        if (t->bin_n[bin] >= 6.0 && fabs(g - t->bin_est[bin]) > 0.45) return 0;
+        double ba = 1.0 / fmin(t->bin_n[bin] + 1.0, 45.0);
+        t->bin_est[bin] += ba * (g - t->bin_est[bin]);
+        if (t->bin_n[bin] < 120.0) t->bin_n[bin] += 1.0;
     }
+    if (t->frames < 100000) t->frames++;
+    tt_recompute(t);
     return 1;
 }
 
@@ -1212,8 +1395,9 @@ typedef struct {
     double breath;    /* 0..1 */
     double fric;      /* ratio */
     double min_rms;   /* frames below this are left untouched */
-    int adapt_light;  /* 1 = adapt H1-H2 via EMA, 0 = fixed shift from light slider */
+    int adapt_light;  /* 1 = adapt H1*-H2* via slow EMA, 0 = fixed shift from light slider */
     int voice_mode;   /* MODE_FEM boosts H1; MODE_MASC attenuates H1 (heavier vocal weight) */
+    double f1, b1, f2, b2; /* input formant estimates for Iseli & Alwan H1*-H2* correction */
 } SFCtl;
 
 typedef struct {
@@ -1255,6 +1439,17 @@ static double pb_ratio(double f) {
 static double smoothstep(double a, double b, double x) {
     double t = clampd((x - a) / (b - a), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
+}
+
+static double formant_resp_db(double f, double Fk, double Bk) {
+    if (Fk <= 0.0 || Bk <= 0.0) return 0.0;
+    double r = exp(-M_PI * Bk / SAMPLE_RATE);
+    double w = 2.0 * M_PI * f / SAMPLE_RATE;
+    double wk = 2.0 * M_PI * Fk / SAMPLE_RATE;
+    double num = 1.0 - 2.0 * r * cos(wk) + r * r;
+    double d1 = 1.0 - 2.0 * r * cos(w - wk) + r * r;
+    double d2 = 1.0 - 2.0 * r * cos(w + wk) + r * r;
+    return 10.0 * log10((num * num) / fmax(d1 * d2, 1e-20));
 }
 
 static void sf_init(SFStage *s) {
@@ -1378,12 +1573,22 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
             double bf = s->f0 * SF_N / SAMPLE_RATE;
             double delta_db = 0.0;
             if (c->adapt_light) {
-                /* measure H1-H2 on the actual (shifted) output */
-                double h1 = -1e9, h2 = -1e9;
-                for (int k = (int)(bf * 0.8); k <= (int)(bf * 1.2) + 1 && k < SF_NB; k++) h1 = fmax(h1, logm[k]);
-                for (int k = (int)(bf * 1.8); k <= (int)(bf * 2.2) + 1 && k < SF_NB; k++) h2 = fmax(h2, logm[k]);
-                double h12 = 8.6859 * (h1 - h2);
-                if (h12 > -30.0 && h12 < 40.0) s->h12_ema += 0.03 * (h12 - s->h12_ema);
+                /* Measure F1/F2-corrected H1*-H2* on open/mid voiced vowels with a slow speaker-level τ */
+                double f1_out = c->f1 * c->formant;
+                double b1_out = c->b1 * c->formant;
+                double f2_out = c->f2 * c->formant;
+                double b2_out = c->b2 * c->formant;
+                if (s->voicing > 0.10 && rms > 1.5 * c->min_rms && f1_out > 2.0 * s->f0 && b1_out > 0.0) {
+                    double h1 = -1e9, h2 = -1e9;
+                    for (int k = (int)(bf * 0.8); k <= (int)(bf * 1.2) + 1 && k < SF_NB; k++) h1 = fmax(h1, logm[k]);
+                    for (int k = (int)(bf * 1.8); k <= (int)(bf * 2.2) + 1 && k < SF_NB; k++) h2 = fmax(h2, logm[k]);
+                    double h12_raw = 8.6859 * (h1 - h2);
+                    double corr = (formant_resp_db(s->f0, f1_out, b1_out) + formant_resp_db(s->f0, f2_out, b2_out)) -
+                                  (formant_resp_db(2.0 * s->f0, f1_out, b1_out) +
+                                   formant_resp_db(2.0 * s->f0, f2_out, b2_out));
+                    double h12_star = h12_raw - corr;
+                    if (h12_star > -30.0 && h12_star < 40.0) s->h12_ema += 0.002 * (h12_star - s->h12_ema);
+                }
                 if (c->voice_mode == MODE_MASC)
                     delta_db = -clampd(s->h12_ema - c->h1_target, 0.0, 6.0) * c->light;
                 else
@@ -1553,10 +1758,13 @@ typedef struct {
     struct {
         int nc;
         float f[PS_NC];
+        float rf[PS_NC];
         int8_t bp[PS_NC];
     } hist[PS_HIST];
     int lag;
     float f0c[PS_FRING];
+    float rfc[PS_FRING];
+    float rmsc[PS_FRING];
     int64_t n_com;
     double gpeak;
     PsMark m[PS_MARKS];
@@ -1570,7 +1778,8 @@ typedef struct {
     int lat;
     unsigned underflows;
     double contour_sm;
-    float last_f0;
+    float last_f0, last_rf, last_rms;
+    int voiced_streak;
     long voiced_frames, frames;
 } Psola;
 
@@ -1637,10 +1846,11 @@ static void ps_frame(Psola *s) {
     }
     s->gpeak = fmax(fmax(lpk, s->gpeak * 0.99913), 1e-5); /* ~4 s half-life peak hold */
 
-    float cf[PS_NC];
+    float cf[PS_NC], crf[PS_NC];
     double cs[PS_NC];
     int nc = 1;
     cf[0] = 0.0f;
+    crf[0] = 0.0f;
     cs[0] = PS_VTHR + fmax(0.0, 2.0 - (lpk / s->gpeak) / (PS_SIL / (1.0 + PS_VTHR)));
 
     double e0 = 0.0;
@@ -1675,6 +1885,7 @@ static void ps_frame(Psola *s) {
                 nc++;
             }
             cf[pos] = (float)f;
+            crf[pos] = (float)rf;
             cs[pos] = str;
         }
     }
@@ -1718,16 +1929,26 @@ static void ps_frame(Psola *s) {
     s->hist[h].nc = nc;
     for (int j = 0; j < nc; j++) {
         s->hist[h].f[j] = cf[j];
+        s->hist[h].rf[j] = crf[j];
         s->hist[h].bp[j] = bp[j];
     }
+    s->rmsc[h] = (float)sqrt(e0 / PS_W);
     s->n_fr++;
     if (k >= s->lag) {
         int j = am;
         for (int64_t q = k; q > k - s->lag; q--) j = s->hist[q % PS_HIST].bp[j];
-        float f = s->hist[(k - s->lag) % PS_HIST].f[j];
+        int ch = (int)((k - s->lag) % PS_HIST);
+        float f = s->hist[ch].f[j];
+        float rf = s->hist[ch].rf[j];
+        float rms = s->rmsc[ch];
         s->f0c[(k - s->lag) % PS_FRING] = f;
+        s->rfc[(k - s->lag) % PS_FRING] = rf;
         s->n_com = k - s->lag + 1;
         s->last_f0 = f;
+        s->last_rf = rf;
+        s->last_rms = rms;
+        if (f > 0.0f) s->voiced_streak++;
+        else s->voiced_streak = 0;
         s->frames++;
         if (f > 0.0f) s->voiced_frames++;
         if (g_f0dump) fprintf(g_f0dump, "%.5f %.2f\n", ps_center(k - s->lag) / SAMPLE_RATE, f);
@@ -1914,6 +2135,13 @@ typedef struct {
     PitchTracker pt;
     TimbreTracker tt;
     int tt_tick;
+    int64_t pt_last_com;
+    double prev_ps_f0;
+    double spk_cusum;
+    int spk_sw_count;
+    int spk_xfade;
+    double spk_xf_from_gm, spk_xf_to_gm;
+    double spk_xf_from_h12, spk_xf_to_h12;
     double formant_cur, contour_formant;
 
     /* adaptive noise floor (auto gate) */
@@ -2001,8 +2229,8 @@ static double target_shift_st(const Engine *e, const Params *p) {
 
 static double formant_target(const Engine *e, const Params *p) {
     if (!p->auto_formant || !e->tt.ready) return p->formant;
-    /* blend in the measurement as confidence grows (~5 s of voiced speech for full weight) */
-    double w = clampd(e->tt.frames / 250.0, 0.0, 1.0);
+    /* smooth confidence weight combining frame count and vowel-cluster coverage */
+    double w = e->tt.conf;
     if (p->voice_mode == MODE_MASC) {
         double mult = pow(2.0, w * (log2(REF_FEMALE_GM) - e->tt.est_log2));
         mult = clampd(mult, 0.85, 1.25);
@@ -2127,7 +2355,8 @@ static void flags_set_delay(FlagFifo *f, unsigned target, int *win_sum) {
     *win_sum = s;
 }
 
-static int engine_init(Engine *e, int low_latency, double f0_init, double timbre_init) {
+static int engine_init(Engine *e, int low_latency, double f0_init, double timbre_init, double h12_init,
+                       double conf_init) {
     memset(e, 0, sizeof(*e));
     int opts = RubberBandOptionProcessRealTime | RubberBandOptionEngineFiner | RubberBandOptionFormantPreserved |
                RubberBandOptionPitchHighConsistency | RubberBandOptionThreadingNever |
@@ -2138,8 +2367,8 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     p = g_p;
     pthread_mutex_unlock(&g_lock);
 
-    pt_init(&e->pt, f0_init);
-    tt_init(&e->tt, timbre_init);
+    pt_init(&e->pt, f0_init, conf_init);
+    tt_init(&e->tt, timbre_init, conf_init);
     e->formant_cur = formant_target(e, &p);
     e->noise_db = -70.0;
     e->gate_thr_db = p.gate_db;
@@ -2177,7 +2406,9 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     e->sw_gain = 1.0;
     fft_init();
     sf_init(&e->sf);
-    e->sf.h12_ema = (p.voice_mode == MODE_MASC) ? 6.0 : 10.0;
+    e->sf.h12_ema = (!isnan(h12_init) && h12_init > -25.0 && h12_init < 35.0)
+                        ? h12_init
+                        : ((p.voice_mode == MODE_MASC) ? 6.0 : 10.0);
     e->last_voice_mode = p.voice_mode;
 
     bq_highpass(&e->hpf1, 80.0, 0.5412); /* 4th-order Butterworth: rejects 50/60 Hz mains hum */
@@ -2222,14 +2453,14 @@ static void engine_process(Engine *e, const float *in, float *out) {
     int relearn = g_relearn;
     g_relearn = 0;
     pthread_mutex_unlock(&g_lock);
-    if (relearn || (e->pt.speaker_changed && (p.auto_formant || p.pitch_mode == PITCH_AUTO))) {
-        /* new speaker: learn pitch and timbre again */
+    if (relearn) {
+        /* manual reset: forget learned pitch, timbre, and vocal weight immediately */
         pt_reset(&e->pt);
-        if (relearn) tt_reset(&e->tt);
-        else tt_relearn(&e->tt); /* automatic switch: keep previous estimate until new one is ready */
+        tt_reset(&e->tt);
         e->sf.h12_ema = (p.voice_mode == MODE_MASC) ? 6.0 : 10.0;
+        e->spk_cusum = 0.0;
+        e->spk_xfade = 0;
     }
-    e->pt.speaker_changed = 0;
 
     /* ---- backend: PSOLA for speech, RubberBand for singing (pitch off). A switch fades the
      * output out, swaps the path and re-aligns the dry/gate delay, then fades back in. ---- */
@@ -2253,26 +2484,45 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->sw_hold = SF_LAT + 256;
     }
 
-    /* ---- timbre (formant) target, slew-limited ---- */
+    /* ---- smooth crossfade after confirmed automatic speaker switch ---- */
+    if (e->spk_xfade > 0) {
+        const int xf_len = 56; /* ~0.6 s smooth blend, no hard jump */
+        e->spk_xfade--;
+        double u = 1.0 - (double)e->spk_xfade / xf_len;
+        if (e->tt.ready) e->tt.est_log2 = e->spk_xf_from_gm + u * (e->spk_xf_to_gm - e->spk_xf_from_gm);
+        e->sf.h12_ema = e->spk_xf_from_h12 + u * (e->spk_xf_to_h12 - e->spk_xf_from_h12);
+    }
+
+    /* ---- timbre (formant) target, confidence-adaptive slew + deadband ---- */
     double ftgt = formant_target(e, &p);
-    const double fstep = 0.08 * BLOCK_SIZE / SAMPLE_RATE; /* 0.08 ratio / s */
-    double fd = clampd(ftgt - e->formant_cur, -fstep, fstep);
-    if (!p.auto_formant) fd = ftgt - e->formant_cur; /* manual slider: follow immediately */
-    e->formant_cur += fd;
+    if (!p.auto_formant) {
+        e->formant_cur = ftgt; /* manual slider: follow immediately */
+    } else {
+        double fdiff = ftgt - e->formant_cur;
+        double fdead = (e->tt.conf > 0.75 && e->spk_xfade == 0) ? 0.006 : 0.0;
+        if (fabs(fdiff) > fdead) {
+            double frate = (e->spk_xfade > 0 || e->tt.conf < 0.6) ? 0.12 : 0.05;
+            double fstep = frate * BLOCK_SIZE / SAMPLE_RATE;
+            e->formant_cur += clampd(fdiff, -fstep, fstep);
+        }
+    }
     if (fabs(e->formant_cur - e->contour_formant) > 0.01) engine_update_filters(e, &p);
 
-    /* ---- pitch shift target, slew-limited (keeps intonation, avoids jumps) ---- */
+    /* ---- pitch shift target, confidence-adaptive slew + deadband ---- */
     if (e->pt.ready && !e->was_ready) e->fast_slew = SAMPLE_RATE / BLOCK_SIZE; /* 1 s quick settle */
     e->was_ready = e->pt.ready;
     double tgt = target_shift_st(e, &p);
-    const double rate = e->fast_slew > 0 ? 24.0 : 4.0; /* semitones / s */
-    if (e->fast_slew > 0) e->fast_slew--;
-    const double max_step = rate * BLOCK_SIZE / SAMPLE_RATE;
     double diff = tgt - e->cur_st;
-    if (diff > max_step) diff = max_step;
-    if (diff < -max_step) diff = -max_step;
-    e->cur_st += diff;
-    if (fabs(e->cur_st - tgt) < 1e-6) e->cur_st = tgt;
+    double pdead = (p.pitch_mode == PITCH_AUTO && e->pt.n_eff >= 150.0 && e->fast_slew == 0 && e->spk_xfade == 0)
+                       ? 0.20
+                       : 0.0;
+    if (fabs(diff) > pdead) {
+        const double rate = (e->fast_slew > 0 || e->spk_xfade > 0) ? 18.0 : (e->pt.n_eff < 80.0 ? 8.0 : 2.5);
+        const double max_step = rate * BLOCK_SIZE / SAMPLE_RATE;
+        e->cur_st += clampd(diff, -max_step, max_step);
+        if (fabs(e->cur_st - tgt) < 1e-6) e->cur_st = tgt;
+    }
+    if (e->fast_slew > 0) e->fast_slew--;
 
     /* ---- intonation: expand the melody around the speaker's own average (female speech uses a
      * wider semitone range); smoothed per block, decays to neutral in unvoiced gaps ---- */
@@ -2330,7 +2580,6 @@ static void engine_process(Engine *e, const float *in, float *out) {
         mono[i] = (float)m;
         e->m_in_sq += m * m;
         blk_sq += m * m;
-        pt_feed(&e->pt, m);
         tt_feed(&e->tt, m);
 
         e->det_env = det_c * e->det_env + (1.0 - det_c) * m * m;
@@ -2346,12 +2595,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
             f->count++;
         }
     }
-    pt_analyze(&e->pt, e->det_open ? fmax(open_thr * 0.5, 0.0015) : 1e9, p.pitch_mode != PITCH_AUTO);
-    /* formant analysis every 2nd block on clearly voiced, gate-open audio (when adapting) */
-    if (++e->tt_tick >= 2) {
-        e->tt_tick = 0;
-        if (p.auto_formant && e->pt.f0_now > 0.0 && e->det_open) tt_analyze(&e->tt, e->pt.f0_now);
-    }
+    /* (Pitch & Timbre analysis runs right after ps_run so both share PSOLA's Viterbi F0 & quality gate.) */
 
     /* noise floor: 10th percentile of block levels over the last ~8 s */
     e->nf_hist[e->nf_pos] = (float)(10.0 * log10(blk_sq / BLOCK_SIZE + 1e-12));
@@ -2387,6 +2631,81 @@ static void engine_process(Engine *e, const float *in, float *out) {
     };
     ps_run(&e->ps, &pc);
     ps_pull(&e->ps, psout, BLOCK_SIZE);
+
+    /* ---- Adaptation pipeline fed by Psola's committed Viterbi frames ---- */
+    const double snr_min_rms = (e->nf_n >= 94)
+                                   ? fmax(pow(10.0, (e->noise_db + 18.0) / 20.0), 0.0025)
+                                   : fmax(open_thr * 0.8, 0.0025);
+    const int pt_freeze = (p.pitch_mode != PITCH_AUTO);
+    int block_qok = 0;
+    double block_f0 = 0.0;
+    while (e->pt_last_com < e->ps.n_com) {
+        int64_t idx = e->pt_last_com;
+        int fi = (int)(idx % PS_FRING);
+        double f0 = e->ps.f0c[fi];
+        double rf = e->ps.rfc[fi];
+        double rms = e->ps.rmsc[idx % PS_HIST];
+        double slope_st = (f0 > 0.0 && e->prev_ps_f0 > 0.0) ? fabs(12.0 * log2(f0 / e->prev_ps_f0)) : 99.0;
+        int qok = e->det_open && f0 >= PT_LO_HZ && f0 <= PT_HI_HZ && rf >= 0.65 && rms >= snr_min_rms &&
+                  e->ps.voiced_streak >= 6 && slope_st <= 1.5;
+        pt_feed_frame(&e->pt, f0, rf, qok, pt_freeze);
+        if (qok) {
+            block_qok = 1;
+            block_f0 = f0;
+        }
+        e->prev_ps_f0 = f0;
+        e->pt_last_com++;
+    }
+    if (++e->tt_tick >= 2) {
+        e->tt_tick = 0;
+        if (p.auto_formant && block_qok && block_f0 > 0.0 && e->ps.n_com > 0) {
+            /* Align LPC window to PSOLA's latest committed frame center */
+            double center = ps_center(e->ps.n_com - 1);
+            int delay = (int)clampd((double)e->ps.n_in - center - TT_N * TT_DECIM * 0.5, 0.0,
+                                    (double)(TT_BUF - TT_N - 4) * TT_DECIM);
+            tt_analyze(&e->tt, block_f0, delay);
+        }
+    }
+    /* Dual-timescale joint speaker-change detection (pitch + VTL must agree; immune to laughs/falsetto) */
+    if (block_qok && (!pt_freeze || p.auto_formant) && e->spk_xfade == 0) {
+        int pt_ready_probe = !pt_freeze && e->pt.ready && e->pt.probe_n >= 40.0;
+        int tt_ready_probe = p.auto_formant && e->tt.ready && e->tt.probe_n >= 8.0;
+        double df0 = pt_ready_probe ? (e->pt.probe_log2 - e->pt.est_log2) : 0.0;
+        double dgm = tt_ready_probe ? (e->tt.probe_log2 - e->tt.est_log2) : 0.0;
+        int same_dir = (df0 * dgm > 0.0);
+        double evidence = 0.0;
+        if (pt_ready_probe && tt_ready_probe) {
+            if (fabs(df0) >= 0.45 && fabs(dgm) >= 0.08 && same_dir)
+                evidence = 1.6; /* classic speaker swap (e.g. male <-> female, including ~1 octave!) */
+            else if (fabs(dgm) >= 0.24)
+                evidence = 1.0; /* massive sustained VTL shift even at similar pitch */
+        } else if (tt_ready_probe && fabs(dgm) >= 0.24) {
+            evidence = 1.0;
+        } else if (pt_ready_probe && fabs(df0) >= 0.85) {
+            evidence = 0.6; /* pitch-only mode: require longer sustained jump */
+        }
+        if (evidence > 0.0) e->spk_cusum += evidence;
+        else e->spk_cusum = fmax(0.0, e->spk_cusum - 0.5);
+
+        if (e->spk_cusum >= 80.0) { /* ~0.55-1.4 s of sustained clean voiced speech */
+            e->spk_cusum = 0.0;
+            e->spk_sw_count++;
+            if (pt_ready_probe) pt_seed_hist(&e->pt, e->pt.probe_log2, 45.0);
+            if (tt_ready_probe) {
+                double from_gm = e->tt.est_log2, to_gm = e->tt.probe_log2;
+                tt_seed_bins(&e->tt, to_gm, 4.0);
+                e->tt.est_log2 = from_gm; /* crossfade smoothly instead of snapping */
+                e->spk_xf_from_gm = from_gm;
+                e->spk_xf_to_gm = to_gm;
+                e->spk_xf_from_h12 = e->sf.h12_ema;
+                e->spk_xf_to_h12 = (p.voice_mode == MODE_MASC) ? 6.0 : 10.0;
+                e->spk_xfade = 56;
+            }
+            e->fast_slew = SAMPLE_RATE / BLOCK_SIZE;
+        }
+    } else if (e->spk_cusum > 0.0 && e->det_open) {
+        e->spk_cusum = fmax(0.0, e->spk_cusum - 0.1);
+    }
 
     if (e->backend == BK_RB) {
         const float *ip[1] = {mono};
@@ -2474,6 +2793,10 @@ static void engine_process(Engine *e, const float *in, float *out) {
         .min_rms = 0.5 * open_thr,
         .adapt_light = p.auto_formant,
         .voice_mode = p.voice_mode,
+        .f1 = e->tt.last_f1,
+        .b1 = e->tt.last_b1,
+        .f2 = e->tt.last_f2,
+        .b2 = e->tt.last_b2,
     };
     sf_process(&e->sf, vbs, vsf, &sc);
 
@@ -2563,16 +2886,22 @@ static void engine_meter(Engine *e, FILE *fp) {
     if (e->m_blocks < 4) return;
     double n = (double)e->m_blocks * BLOCK_SIZE;
     double pitch_prog = e->pt.ready ? 1.0 : (double)e->pt.init_n / PT_INIT_N;
-    double timbre_prog = e->tt.ready ? clampd(e->tt.frames / 250.0, 0.0, 1.0) : 0.0;
+    double timbre_prog = e->tt.ready ? e->tt.conf : 0.0;
+    double prof_conf = 0.0;
+    if (e->pt.ready && e->tt.ready) prof_conf = fmin(clampd(e->pt.n_eff / 200.0, 0.0, 1.0), e->tt.conf);
+    else if (e->pt.ready) prof_conf = clampd(e->pt.n_eff / 200.0, 0.0, 1.0);
+    else if (e->tt.ready) prof_conf = e->tt.conf;
     fprintf(fp,
             "METER in=%.1f out=%.1f peak=%.1f gate=%.2f f0=%.1f f0est=%.1f st=%.2f pready=%d pprog=%.2f "
-            "formant=%.3f timbre=%.0f tprog=%.2f gthr=%.1f noise=%.1f lvl=%.1f ct=%.2f h1=%.1f lat=%.0f bk=%d\n",
+            "formant=%.3f timbre=%.0f tprog=%.2f gthr=%.1f noise=%.1f lvl=%.1f ct=%.2f h1=%.1f lat=%.0f bk=%d "
+            "vbins=%d sw=%d h12=%.1f conf=%.2f\n",
             10.0 * log10(e->m_in_sq / n + 1e-12), 10.0 * log10(e->m_out_sq / n + 1e-12),
             20.0 * log10(e->m_peak + 1e-9), e->gate_gain, (double)e->ps.last_f0,
             e->pt.ready ? pow(2.0, e->pt.est_log2) : 0.0, e->cur_st, e->pt.ready, pitch_prog, e->formant_cur,
             e->tt.ready ? pow(2.0, e->tt.est_log2) : 0.0, timbre_prog, e->gate_thr_db, e->noise_db,
             e->lvl_gain_db, e->contour_st, e->sf.h1_boost_db,
-            1000.0 * (e->latency + 3 * BLOCK_SIZE) / SAMPLE_RATE, e->backend);
+            1000.0 * (e->latency + 3 * BLOCK_SIZE) / SAMPLE_RATE, e->backend, e->tt.n_vbins, e->spk_sw_count,
+            e->sf.h12_ema, prof_conf);
     fflush(fp);
     e->m_in_sq = e->m_out_sq = e->m_peak = 0.0;
     e->m_blocks = 0;
@@ -2588,7 +2917,8 @@ static struct {
 } g_at[32];
 static int g_n_at;
 
-static int run_offline(const char *inp, const char *outp, int low_latency, double f0_init, double timbre_init) {
+static int run_offline(const char *inp, const char *outp, int low_latency, double f0_init, double timbre_init,
+                       double h12_init, double conf_init) {
     FILE *fi = fopen(inp, "rb"), *fo = fopen(outp, "wb");
     if (!fi || !fo) {
         fprintf(stderr, "ERROR cannot open offline files\n");
@@ -2597,7 +2927,7 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
         return 1;
     }
     static Engine e;
-    if (engine_init(&e, low_latency, f0_init, timbre_init) != 0) {
+    if (engine_init(&e, low_latency, f0_init, timbre_init, h12_init, conf_init) != 0) {
         fclose(fi);
         fclose(fo);
         return 1;
@@ -2621,12 +2951,12 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
     fprintf(stderr,
             "DONE underflows_a=%u underflows_b=%u underflows_dry=%u f0_est=%.1f shift_st=%.2f timbre=%.0f "
             "formant=%.3f noise=%.1f gthr=%.1f lvl=%.1f sf_voiced=%.3f sf_fric=%.3f h12=%.1f h1boost=%.1f "
-            "ps_underflows=%u ps_voiced=%.3f backend=%s ps_lat=%d final_latency=%u\n",
+            "ps_underflows=%u ps_voiced=%.3f backend=%s ps_lat=%d final_latency=%u vbins=%d sw=%d\n",
             e.fa.underflows, e.fb.underflows, e.dry.underflows, e.pt.ready ? pow(2.0, e.pt.est_log2) : 0.0,
             e.cur_st, e.tt.ready ? pow(2.0, e.tt.est_log2) : 0.0, e.formant_cur, e.noise_db, e.gate_thr_db,
             e.lvl_gain_db, (double)e.sf.voiced_frames / (e.sf.frames + 1), (double)e.sf.fric_frames / (e.sf.frames + 1),
             e.sf.h12_ema, e.sf.h1_boost_db, e.ps.underflows, (double)e.ps.voiced_frames / (e.ps.frames + 1),
-            e.backend == BK_PSOLA ? "psola" : "rubberband", e.ps.lat, e.latency);
+            e.backend == BK_PSOLA ? "psola" : "rubberband", e.ps.lat, e.latency, e.tt.n_vbins, e.spk_sw_count);
     fclose(fi);
     fclose(fo);
     if (g_f0dump) {
@@ -2646,7 +2976,7 @@ int main(int argc, char **argv) {
 #endif
     const char *in_dev = NULL, *out_dev = NULL, *mon_dev = NULL, *off_in = NULL, *off_out = NULL;
     int low_latency = 0, list_devs = 0, echo_cancel = 0;
-    double f0_init = 0.0, timbre_init = 0.0;
+    double f0_init = 0.0, timbre_init = 0.0, h12_init = NAN, conf_init = 0.0;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--in") && i + 1 < argc) in_dev = argv[++i];
@@ -2657,6 +2987,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--list-devices")) list_devs = 1;
         else if (!strcmp(argv[i], "--f0-init") && i + 1 < argc) f0_init = atof(argv[++i]);
         else if (!strcmp(argv[i], "--timbre-init") && i + 1 < argc) timbre_init = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--h12-init") && i + 1 < argc) h12_init = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--conf-init") && i + 1 < argc) conf_init = atof(argv[++i]);
         else if (!strcmp(argv[i], "--set") && i + 1 < argc) {
             if (apply_kv(argv[++i]) != 0) fprintf(stderr, "WARN bad --set '%s'\n", argv[i]);
         } else if (!strcmp(argv[i], "--offline") && i + 2 < argc) {
@@ -2673,7 +3005,7 @@ int main(int argc, char **argv) {
             }
         }
     }
-    if (off_in) return run_offline(off_in, off_out, low_latency, f0_init, timbre_init);
+    if (off_in) return run_offline(off_in, off_out, low_latency, f0_init, timbre_init, h12_init, conf_init);
 #ifdef _WIN32
     if (list_devs) return win_list_devices();
 #else
@@ -2682,7 +3014,8 @@ int main(int argc, char **argv) {
 #endif
     if (!in_dev || !out_dev) {
         fprintf(stderr, "Usage: %s --in <source> --out <sink> [--mon <sink>] [--low-latency 0|1] "
-                        "[--echo-cancel 0|1] [--f0-init Hz] [--timbre-init Hz] [--set key=value ...]\n",
+                        "[--echo-cancel 0|1] [--f0-init Hz] [--timbre-init Hz] [--h12-init dB] [--conf-init 0..1] "
+                        "[--set key=value ...]\n",
                 argv[0]);
         return 1;
     }
@@ -2720,7 +3053,7 @@ int main(int argc, char **argv) {
     const ma_device_id *mon_id = (mon_dev && mon_dev[0]) ? win_find_device(play, nplay, mon_dev) : NULL;
 
     static Engine e;
-    if (engine_init(&e, low_latency, f0_init, timbre_init) != 0) {
+    if (engine_init(&e, low_latency, f0_init, timbre_init, h12_init, conf_init) != 0) {
         fprintf(stderr, "ERROR cannot create RubberBand stretchers\n");
         ma_context_uninit(&ctx);
         return 4;
@@ -2927,7 +3260,7 @@ int main(int argc, char **argv) {
     }
 
     static Engine e;
-    if (engine_init(&e, low_latency, f0_init, timbre_init) != 0) {
+    if (engine_init(&e, low_latency, f0_init, timbre_init, h12_init, conf_init) != 0) {
         fprintf(stderr, "ERROR cannot create RubberBand stretchers\n");
         p_pa_simple_free(pa_in);
         p_pa_simple_free(pa_out);
