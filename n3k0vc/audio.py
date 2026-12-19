@@ -113,7 +113,9 @@ def _popen_kwargs(is_engine: bool = False) -> dict:
 
 def pactl(*args: str) -> str:
     env = dict(os.environ, LC_ALL="C")
-    return subprocess.check_output(["pactl", *args], env=env, text=True, timeout=5)
+    return subprocess.check_output(
+        ["pactl", *args], env=env, text=True, encoding="utf-8", errors="replace", timeout=5
+    )
 
 
 _WIN_DEV_CACHE: tuple[float, dict[str, list[tuple[str, str]]]] = (0.0, {"sources": [], "sinks": []})
@@ -389,39 +391,51 @@ class Engine(QObject):
 
     def _read_out(self, proc: subprocess.Popen, t_err: threading.Thread) -> None:
         assert proc.stdout is not None
-        for line in proc.stdout:
-            if line.startswith("METER "):
-                vals = {}
-                for kv in line.split()[1:]:
-                    k, _, v = kv.partition("=")
-                    try:
-                        fv = float(v)
-                        if math.isfinite(fv):
-                            vals[k] = fv
-                    except ValueError:
-                        pass
-                self.meter.emit(proc, vals)
+        try:
+            for line in proc.stdout:
+                if line.startswith("METER "):
+                    vals = {}
+                    for kv in line.split()[1:]:
+                        k, _, v = kv.partition("=")
+                        try:
+                            fv = float(v)
+                            if math.isfinite(fv):
+                                vals[k] = fv
+                        except ValueError:
+                            pass
+                    self.meter.emit(proc, vals)
+        finally:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
         rc = proc.wait()
         t_err.join(timeout=1.0)  # deliver error text before the exit notification
         self.exited.emit(proc, rc)
 
     def _read_err(self, proc: subprocess.Popen) -> None:
         assert proc.stderr is not None
-        for line in proc.stderr:
-            line = line.strip()
-            if not line:
-                continue
-            if line == "READY" or line.startswith("READY "):
-                self.ready.emit(proc, dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv))
-            elif line.startswith("WARN "):
-                self.warning.emit(proc, line[5:])
-            elif line.startswith("INFO "):
-                print(f"[engine] {line}", file=sys.stderr)
-            elif line.startswith("ERROR "):
-                print(f"[engine] {line}", file=sys.stderr)
-                self.error.emit(proc, line[6:])
-            else:
-                print(f"[engine] {line}", file=sys.stderr)
+        try:
+            for line in proc.stderr:
+                line = line.strip()
+                if not line:
+                    continue
+                if line == "READY" or line.startswith("READY "):
+                    self.ready.emit(proc, dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv))
+                elif line.startswith("WARN "):
+                    self.warning.emit(proc, line[5:])
+                elif line.startswith("INFO "):
+                    print(f"[engine] {line}", file=sys.stderr)
+                elif line.startswith("ERROR "):
+                    print(f"[engine] {line}", file=sys.stderr)
+                    self.error.emit(proc, line[6:])
+                else:
+                    print(f"[engine] {line}", file=sys.stderr)
+        finally:
+            try:
+                proc.stderr.close()
+            except OSError:
+                pass
 
     def send(self, key: str, value: float) -> None:
         self.send_line(f"set {key} {value:.6f}")
@@ -456,8 +470,8 @@ class Engine(QObject):
                 proc.terminate()
                 proc.wait(timeout=1)
             except Exception:
-                proc.kill()
                 try:
+                    proc.kill()
                     proc.wait(timeout=1)
                 except Exception:
                     pass

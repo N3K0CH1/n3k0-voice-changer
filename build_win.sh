@@ -2,6 +2,7 @@
 # Builds voicechanger_engine.exe under MSYS2 UCRT64 (Windows x64).
 set -euo pipefail
 cd "$(dirname "$0")"
+trap 'rm -f voicechanger_engine.o aec_win.o voicechanger_engine.exe.tmp' EXIT
 
 USE_AEC=0
 AEC_OBJS=()
@@ -32,15 +33,13 @@ gcc -O2 -Wall -Wextra \
   -Ithird_party \
   -c voicechanger_engine.c -o voicechanger_engine.o
 
-trap 'rm -f voicechanger_engine.o aec_win.o voicechanger_engine.exe.tmp' EXIT
-
 if [[ "$USE_AEC" == "1" ]]; then
   g++ -O2 voicechanger_engine.o "${AEC_OBJS[@]}" \
     "${AEC_LIBS_ARR[@]}" \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe.tmp
 else
-  g++ -O2 voicechanger_engine.o \
+  gcc -O2 voicechanger_engine.o \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe.tmp
 fi

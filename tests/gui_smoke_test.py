@@ -135,8 +135,10 @@ for ms, fn in steps:
 app.exec()
 win.shutdown()
 print("\n".join(log))
-left = subprocess.run(["pgrep", "-fa", "voicechanger_engine|N3K0_VoiceChanger"], capture_output=True, text=True)
-my_pid = str(os.getpid())
-leftover = [l for l in left.stdout.splitlines() if "pgrep" not in l and not l.startswith(my_pid + " ")]
+leftover = []
+if shutil.which("pgrep"):
+    left = subprocess.run(["pgrep", "-fa", "voicechanger_engine|N3K0_VoiceChanger"], capture_output=True, text=True)
+    my_pid = str(os.getpid())
+    leftover = [l for l in left.stdout.splitlines() if "pgrep" not in l and not l.startswith(my_pid + " ")]
 print("leftover processes:", leftover or "none")
 sys.exit(1 if failures or leftover else 0)

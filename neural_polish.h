@@ -148,9 +148,11 @@ static void np_bq_hp(double sr, double fc, double q, double *b0, double *b1, dou
 static inline double np_bq_step(double x, double b0, double b1, double b2, double a1, double a2, double *z1,
                                 double *z2) {
     double y = b0 * x + *z1;
-    *z1 = b1 * x - a1 * y + *z2;
-    *z2 = b2 * x - a2 * y;
-    return y;
+    double nz1 = b1 * x - a1 * y + *z2;
+    double nz2 = b2 * x - a2 * y;
+    *z1 = fabs(nz1) < 1e-20 ? 0.0 : nz1;
+    *z2 = fabs(nz2) < 1e-20 ? 0.0 : nz2;
+    return fabs(y) < 1e-20 ? 0.0 : y;
 }
 
 static void np_set_xover(NeuralPolish *np, double fc_hz) {
@@ -585,7 +587,7 @@ static void *np_load_thread(void *arg) {
 
 static void np_start_load_async(NeuralPolish *np) {
     pthread_mutex_lock(&np->load_lock);
-    if (!np->init_tried && !np->loading && !np->loader_started) {
+    if (!__atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE) && !np->loading && !np->loader_started) {
         np->loading = 1;
         if (pthread_create(&np->loader_th, NULL, np_load_thread, np) == 0) {
             np->loader_started = 1;
@@ -644,7 +646,12 @@ static void np_free(NeuralPolish *np) {
 static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voice_mode) {
     int tried = __atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE);
     if (enable && !tried) {
-        np_start_load_async(np);
+        if (!np->use_pipe) {
+            np_load(np); /* deterministic synchronous load in offline mode */
+            tried = __atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE);
+        } else {
+            np_start_load_async(np);
+        }
     }
     int avail = tried && __atomic_load_n(&np->available, __ATOMIC_ACQUIRE);
     int active = enable && avail;

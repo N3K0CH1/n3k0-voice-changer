@@ -1,5 +1,6 @@
 """Speaker-adaptation checks: timbre / pitch estimates for synthetic male vs female voices and a real stem."""
 import os
+import shutil
 import subprocess
 import sys
 
@@ -97,7 +98,7 @@ ok &= float(imf["shift_st"]) < -6.0 and float(imf["formant"]) < 0.86
 ok &= float(imm["shift_st"]) > -0.5 and float(imm["formant"]) > float(imf["formant"]) + 0.08
 
 stem = ""
-if os.path.exists(stem):
+if os.path.exists(stem) and shutil.which("ffmpeg"):
     raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", stem, "-ac", "1", "-ar", "48000", "-f", "f32le", "-"],
                          capture_output=True, check=True).stdout
     x = np.frombuffer(raw, np.float32)[:SR * 40]

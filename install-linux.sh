@@ -19,7 +19,7 @@ for tool in tar pw-loopback pactl gcc python3; do
     exit 1
   fi
 done
-if ! command -v uv >/dev/null 2>&1 && ! python3 -c "import venv" >/dev/null 2>&1; then
+if ! command -v uv >/dev/null 2>&1 && ! python3 -c "import ensurepip, venv" >/dev/null 2>&1; then
   echo "Missing Python venv support (install python3-venv or uv)." >&2
   exit 1
 fi

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v1.8.1-8b5cf6?style=for-the-badge"></a>
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v1.9.1-8b5cf6?style=for-the-badge"></a>
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
   <img alt="engine" src="https://img.shields.io/badge/Pure%20DSP%20%7C%20Hybrid-PSOLA%20%2B%20FlashSR-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
@@ -57,15 +57,15 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.9.0-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
-| **Windows (portable)** | [`n3k0-voice-changer-1.9.0-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.9.1-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
+| **Windows (portable)** | [`n3k0-voice-changer-1.9.1-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
 | **Linux (latest tarball)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — always points to the newest release. |
 
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed virtual audio driver) and reboot once if prompted.
    - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
-2. Run **`n3k0-voice-changer-1.9.0-windows-x64-setup.exe`** (no admin rights required).
+2. Run **`n3k0-voice-changer-1.9.1-windows-x64-setup.exe`** (no admin rights required).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
 3. Open **N3K0 Voice Changer**, choose your microphone in **Devices**, and press the power button (or `Space`).
 4. In Discord, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** as your microphone.
@@ -144,7 +144,7 @@ All objective scores use **UTMOS** (naturalness predictor, 1–5) and **ECAPA-TD
 | Medium preset | UTMOS (male voices) | UTMOS (developer) | P(female) (male voices) | End-to-end latency |
 |---|---|---|---|---|
 | v1.1 (RubberBand) | 2.04 | 2.65 | 0.90 | ≈145 ms |
-| **v1.2+ (PSOLA)** | **3.46** | **3.20** | **0.84** | **≈119 ms** |
+| **v1.2–v1.7 (PSOLA)** | **3.46** | **3.20** | **0.84** | **≈119 ms** *(≈103 ms in v1.8+)* |
 | Original input | 4.20 | 3.52 | 0.01 | — |
 
 | Preset | Timbre (avg. male) | Target pitch | Max shift | Melody | Warp | Light weight | Breath | S-shift |
@@ -176,7 +176,7 @@ All objective scores use **UTMOS** (naturalness predictor, 1–5) and **ECAPA-TD
 | **F→M Strong (8F)** | 0.285 / 2.755 | **0.376 / 2.927** (`+0.172 MOS`) | **53 ms** (−76 ms) · 3.8% |
 | **Reference speech Med (3)** | 0.948 / 2.682 | **0.972 / 3.143** (`+0.461 MOS`) | **53 ms** (−76 ms) · 3.9% |
 | **Reference singing Med (60 s)** | 0.974 / 1.219 | **0.987 / 1.223** | **53 ms** (−76 ms) · 4.3% |
-| **Reference singing Med + FlashSR** | 0.973 / 1.220 | **0.987 / 1.222** | **78 ms** (−76 ms) |
+| **Reference singing Med + FlashSR** | 0.973 / 1.220 | **0.987 / 1.222** | **78 ms offline / ≈94 ms live** (−76 ms) |
 
 ### `v1.7.1` → `v1.8.0` benchmark (Mini LibriSpeech `dev-clean-2`, 8M + 8F + 3 reference recordings)
 

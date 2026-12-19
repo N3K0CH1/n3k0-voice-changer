@@ -44,7 +44,11 @@ if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -c "import PySide6" >/d
       echo "Missing required tool: python3 (or uv)" >&2
       exit 1
     fi
-    python3 -m venv "$VENV"
+    if [[ ! -x "$VENV/bin/pip" ]]; then
+      python3 -m venv --clear "$VENV"
+    else
+      python3 -m venv "$VENV"
+    fi
     "$VENV/bin/pip" install --quiet --upgrade pip
     "$VENV/bin/pip" install --quiet -r requirements.txt
   fi

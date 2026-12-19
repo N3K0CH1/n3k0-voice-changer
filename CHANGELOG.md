@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.9.1 (2026-12-20)
+
+Bug-fix and cleanup release following a full three-domain scan of `v1.9.0` (C/C++ engine & neural pipeline, Python app/UI, and scripts/CI/packaging/docs) across Linux and Windows.
+
+### C/C++ engine & Neural Polish (`voicechanger_engine.c`, `neural_polish.h`, `aec_win.cpp`)
+- **Widened cepstral pitch range to `75–700 Hz` with subharmonic disambiguation (HIGH):** `cep_frame()` (and `sf_frame()`) previously stopped at `96–450 Hz`, causing high singing notes (`>450 Hz`) to either octave-drop to `2*T0` or drop out of voicing (disabling H1*–H2*/tilt/breath and risking fricative misclassification). Both now cover `75–700 Hz` and halve `2*T0` peaks when `cep[qb/2] >= 0.70 * cep[qb]`.
+- **Fixed soprano lifter cap subharmonic lock:** `cep_frame()`'s `180–700 Hz` cap now halves `2*T0` peaks instead of trusting raw `argmax`, preventing high-note harmonics from leaking into the True-Envelope.
+- **Fixed `auto_level` gating in `BK_CEP`:** singing mode now gates output levelling on `e->cep.voiced` instead of `e->ps.last_f0` (which was capped at `500 Hz` and time-skewed relative to `cep.lat`).
+- **Fixed quiet fricative warping in `cep_frame()`:** soft `/s/` onsets and tails (`0.0005 < rms <= min_rms`) are now classified over `active` instead of `v_active`, matching the formant-shift guard.
+- **Backend-switch & hygiene fixes:** added `sf_reset()` (preserving `h12_ema`) on `BK_CEP → BK_PSOLA`; skipped unnecessary silence hold when toggling back during `sw_phase == 1`; removed dead `e->hf_blend`; added denormal flushing in `bq_run()` and `np_bq_step()`; logged `WARN` for missing Windows `--mon` devices; UTF-8-encoded non-ASCII characters in Windows interactive console `stdin_thread` (with UTF-8-safe backspace); warned on invalid `--set-at` arguments; used deterministic synchronous `np_load()` in offline mode when `!np->use_pipe`; fixed non-atomic `np->init_tried` read in `np_start_load_async()`; pre-reserved `ref_buf`/`cap_in` in `aec_win.cpp`.
+
+### Python app & UI (`n3k0vc/`)
+- **Removed dead `crossover` slider:** *"Natural highs above"* no longer had any effect after `v1.9.0` removed RubberBand's LR4 band split, and moving it falsely marked presets `"edited"`. Removed from `PRESET_KEYS`, `TONE_KEYS`, `PARAMS`, `PRESETS`, `MASC_PRESETS`, and `DEFAULTS` (legacy `old_ver < 3` config migration still reads it directly from raw JSON).
+- **Fixed test-recording & playback lifecycle:** added `_stop_playback()` and called it from `record_sample()`, `stop()`, and `shutdown()`; cancelled Linux recordings now unlink partial WAV files and restore `last_recording`; `play_sample()` returns `bool` so `rec_lbl` only says `"– playing back"` when playback actually starts.
+- **Device, tray, mode & resilience fixes:** prevented unplugged saved devices from being permanently overwritten on `save_config()` and fell back to the system default device; cleaned up `echo` and `prev_default_source` on missing-binary `start()` failure; disabled `max_st` outside `PITCH_AUTO`; synced late-initialized tray icons with live state; emitted accurate `bk=0` in demo singing mode; wrapped `proc.kill()` in `Engine.stop()`; closed `proc.stdout`/`proc.stderr` in reader-thread `finally:` blocks; added `encoding="utf-8", errors="replace"` to `pactl()`.
+
+### Scripts, CI, tests & docs
+- `install-linux.sh`: checked `import ensurepip, venv` so Debian/Ubuntu installs without `python3-venv` fail fast with a clear message.
+- `launch.sh`: rebuilt partial `.venv` missing `pip` via `python3 -m venv --clear`.
+- `build.sh` / `build_win.sh`: moved `trap` cleanup before compile steps and linked `USE_AEC=0` Windows builds with `gcc`.
+- `.github/workflows/build.yml`: added Windows CI smoke test for `pitch_mode=0` (`backend=cepstral`) plus finiteness checks on `out.f32`; updated `workflow_dispatch` example tag to `v1.9.1`.
+- `tests/`: checked `np.isfinite`, `underflows_dry`, and `ps_underflows` on backend switch (`offline_test.py`); guarded optional `ffmpeg`/`pgrep` calls (`adaptation_test.py`, `gui_smoke_test.py`).
+- `README.md`: updated release badge (`v1.8.1 → v1.9.1`), clarified `v1.2–v1.7` vs `v1.8+` PSOLA latency, and labeled Singing + FlashSR latency as `78 ms offline / ≈94 ms live`.
+
 ## 1.9.0 (2026-12-19)
 
 Major **singing-mode quality, latency, and simplicity upgrade**: completely replaces **RubberBand R3** in *"Off · singing"* (`0 st`) mode with a **single-pass True-Envelope Minimum-Phase Cepstral Shifter** (`CepStage`), preserving 100% of the singer's real phase, glottal pulses, vibrato, breath, and transients — and **removing the RubberBand dependency entirely** on both Linux and Windows.

@@ -194,8 +194,9 @@ def main():
     lats = sorted({kv.split("=")[1] for line in meters.splitlines() for kv in line.split() if kv.startswith("lat=")})
     print(f"[backend switching] final backend={info['backend']} final_latency={info['final_latency']} "
           f"latencies seen={lats} nan={bool(np.isnan(y).any())} underflows={info['underflows_a']}/{info['underflows_b']}")
-    ok &= info["backend"] == "cepstral" and not np.isnan(y).any() and len(lats) >= 2
-    ok &= int(info["underflows_a"]) == 0 and int(info["underflows_b"]) == 0
+    ok &= info["backend"] == "cepstral" and np.isfinite(y).all() and len(lats) >= 2
+    ok &= (int(info["underflows_a"]) == 0 and int(info["underflows_b"]) == 0
+           and int(info["underflows_dry"]) == 0 and int(info["ps_underflows"]) == 0)
 
     # 4) Gate look-ahead: word onsets must not be clipped
     sets = dict(FLAT, gate=-50)

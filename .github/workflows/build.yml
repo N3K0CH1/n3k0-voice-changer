@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v1.8.1)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v1.9.1)"
         required: false
         type: string
 
@@ -184,6 +184,14 @@ jobs:
           $len = (Get-Item smoke_tmp/out.f32).Length
           Write-Host "offline output bytes: $len"
           if ($len -lt 192000) { throw "unexpected offline output size: $len" }
+          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite PSOLA output'"
+          $cepErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_cep.f32 --set pitch_mode=0 --set formant=1.19 2>&1 | Out-String
+          Write-Host "cepstral stderr: $cepErr"
+          if ($LASTEXITCODE -ne 0) { throw "--offline pitch_mode=0 failed with $LASTEXITCODE" }
+          if ($cepErr -notmatch "backend=cepstral") { throw "Cepstral backend not active: $cepErr" }
+          $lenCep = (Get-Item smoke_tmp/out_cep.f32).Length
+          if ($lenCep -lt 192000) { throw "unexpected cepstral output size: $lenCep" }
+          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_cep.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite cepstral output'"
           $npErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_np.f32 --set neural_polish=1 2>&1 | Out-String
           Write-Host "neural_polish stderr: $npErr"
           if ($LASTEXITCODE -ne 0) { throw "--offline neural_polish=1 failed with $LASTEXITCODE" }

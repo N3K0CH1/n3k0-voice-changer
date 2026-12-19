@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -52,21 +52,21 @@ PRESETS: dict[str, dict] = {
         "desc": "Soft and androgynous",
         "intensity": 1,
         "formant": 1.13, "target_hz": 165.0, "pitch_st": 4.0, "max_st": 6.0,
-        "crossover": 5000.0, "body": -2.0, "eq_pres": 1.0, "eq_sib": 0.0, "eq_air": 1.0, "comp": 0.40,
+        "body": -2.0, "eq_pres": 1.0, "eq_sib": 0.0, "eq_air": 1.0, "comp": 0.40,
         "intonation": 1.15, "warp": 0.50, "light": 0.25, "breath": 0.25, "fric": 1.00,
     },
     "Medium": {
         "desc": "Natural feminine voice",
         "intensity": 2,
         "formant": 1.19, "target_hz": 185.0, "pitch_st": 6.0, "max_st": 8.0,
-        "crossover": 5000.0, "body": -3.0, "eq_pres": 1.5, "eq_sib": -0.5, "eq_air": 1.5, "comp": 0.50,
+        "body": -3.0, "eq_pres": 1.5, "eq_sib": -0.5, "eq_air": 1.5, "comp": 0.50,
         "intonation": 1.25, "warp": 0.50, "light": 0.30, "breath": 0.30, "fric": 1.00,
     },
     "Strong": {
         "desc": "Clearly female and bright",
         "intensity": 3,
         "formant": 1.25, "target_hz": 205.0, "pitch_st": 8.0, "max_st": 10.0,
-        "crossover": 5200.0, "body": -4.0, "eq_pres": 2.0, "eq_sib": -1.0, "eq_air": 2.0, "comp": 0.55,
+        "body": -4.0, "eq_pres": 2.0, "eq_sib": -1.0, "eq_air": 2.0, "comp": 0.55,
         "intonation": 1.30, "warp": 0.50, "light": 0.35, "breath": 0.40, "fric": 1.03,
     },
 }
@@ -79,21 +79,21 @@ MASC_PRESETS: dict[str, dict] = {
         "desc": "Warm and androgynous",
         "intensity": 1,
         "formant": 0.88, "target_hz": 130.0, "pitch_st": -4.0, "max_st": 7.0,
-        "crossover": 4400.0, "body": 2.0, "eq_pres": 0.5, "eq_sib": -1.0, "eq_air": -1.0, "comp": 0.50,
+        "body": 2.0, "eq_pres": 0.5, "eq_sib": -1.0, "eq_air": -1.0, "comp": 0.50,
         "intonation": 0.88, "warp": 0.50, "light": 0.25, "breath": 0.00, "fric": 0.95,
     },
     "Medium": {
         "desc": "Natural masculine voice",
         "intensity": 2,
         "formant": 0.81, "target_hz": 110.0, "pitch_st": -7.0, "max_st": 9.0,
-        "crossover": 4400.0, "body": 3.0, "eq_pres": 0.5, "eq_sib": -1.5, "eq_air": -2.0, "comp": 0.50,
+        "body": 3.0, "eq_pres": 0.5, "eq_sib": -1.5, "eq_air": -2.0, "comp": 0.50,
         "intonation": 0.78, "warp": 0.50, "light": 0.35, "breath": 0.00, "fric": 0.91,
     },
     "Strong": {
         "desc": "Deep and clearly male",
         "intensity": 3,
         "formant": 0.79, "target_hz": 96.0, "pitch_st": -9.0, "max_st": 11.0,
-        "crossover": 4400.0, "body": 3.5, "eq_pres": 0.0, "eq_sib": -2.0, "eq_air": -2.5, "comp": 0.50,
+        "body": 3.5, "eq_pres": 0.0, "eq_sib": -2.0, "eq_air": -2.5, "comp": 0.50,
         "intonation": 0.70, "warp": 0.50, "light": 0.45, "breath": 0.00, "fric": 0.88,
     },
 }
@@ -103,7 +103,7 @@ def presets_for(voice_mode: int) -> dict[str, dict]:
     return MASC_PRESETS if int(voice_mode) == MODE_MASC else PRESETS
 
 
-PRESET_KEYS = ["formant", "target_hz", "pitch_st", "max_st", "crossover", "body", "eq_pres", "eq_sib", "eq_air",
+PRESET_KEYS = ["formant", "target_hz", "pitch_st", "max_st", "body", "eq_pres", "eq_sib", "eq_air",
                "comp", "intonation", "warp", "light", "breath", "fric"]
 
 # key: (title, min, max, step, format, tooltip, origin)
@@ -121,9 +121,6 @@ PARAMS: dict[str, tuple] = {
     "eq_pres": ("Presence", -6.0, 6.0, 0.5, "{:+.1f} dB", "3 kHz: clarity and forwardness.", 0.0),
     "eq_sib": ("Sibilance", -8.0, 3.0, 0.5, "{:+.1f} dB", "7 kHz: lower it if 's' sounds get harsh.", 0.0),
     "eq_air": ("Air", -6.0, 6.0, 0.5, "{:+.1f} dB", "9.5 kHz shelf: breathy sparkle.", 0.0),
-    "crossover": ("Natural highs above", 3000.0, 8000.0, 100.0, "{:.0f} Hz",
-                  "Singing mode only: breath and 's' sounds above this frequency keep their natural character.\n"
-                  "(Speech modes use the pitch-synchronous engine, which moves all resonances together.)", None),
     "comp": ("Smoothing", 0.0, 1.0, 0.05, "{:.0%}", "Gentle compressor that evens out syllables.", None),
     "gate": ("Noise gate", -80.0, -25.0, 1.0, "{:.0f} dB",
              "Mutes background noise between words (look-ahead, word starts are kept).", None),
@@ -145,7 +142,7 @@ PARAMS: dict[str, tuple] = {
     "fric": ("Brighter s-sounds", 0.80, 1.20, 0.01, "{:.2f}×",
              "Extra shift for s/sh/f sounds on top of the timbre shift (>1 brighter, <1 deeper).", 1.0),
 }
-TONE_KEYS = ["body", "eq_pres", "eq_sib", "eq_air", "crossover", "comp"]
+TONE_KEYS = ["body", "eq_pres", "eq_sib", "eq_air", "comp"]
 CHARACTER_KEYS = ["intonation", "warp", "light", "breath", "fric"]
 DYNAMIC_KEYS = ["max_st", "gate", "input_gain", "makeup", "wet"]
 
@@ -187,10 +184,12 @@ def load() -> dict:
     cfg = dict(DEFAULTS)
     cfg["mode_profiles"] = {}
     old_ver = 4
+    raw_data: dict = {}
     if CONFIG_PATH.exists():
         try:
             data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
+                raw_data = data
                 try:
                     old_ver = int(data.get("config_version", 1))
                 except (TypeError, ValueError):
@@ -246,7 +245,7 @@ def load() -> dict:
         sig_keys = ("formant", "target_hz", "pitch_st", "max_st", "crossover",
                     "body", "eq_pres", "eq_sib", "eq_air", "comp")
         p = cfg["preset"]
-        cur_sig = tuple(float(cfg[k]) for k in sig_keys)
+        cur_sig = tuple(float(raw_data.get("crossover", 5000.0)) if k == "crossover" else float(cfg[k]) for k in sig_keys)
         if any(all(abs(a - b) < 1e-4 for a, b in zip(cur_sig, s)) for s in old_sigs[p]):
             for k in PRESET_KEYS:
                 cfg[k] = PRESETS[p][k]

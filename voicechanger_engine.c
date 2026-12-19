@@ -176,9 +176,11 @@ static void bq_highshelf(Biquad *b, double fc, double q, double db) {
 }
 static inline double bq_run(Biquad *b, double x) {
     double y = b->b0 * x + b->z1;
-    b->z1 = b->b1 * x - b->a1 * y + b->z2;
-    b->z2 = b->b2 * x - b->a2 * y;
-    return y;
+    double z1 = b->b1 * x - b->a1 * y + b->z2;
+    double z2 = b->b2 * x - b->a2 * y;
+    b->z1 = fabs(z1) < 1e-20 ? 0.0 : z1;
+    b->z2 = fabs(z2) < 1e-20 ? 0.0 : z2;
+    return fabs(y) < 1e-20 ? 0.0 : y;
 }
 
 /* ------------------------------------------------------------------ */
@@ -821,10 +823,21 @@ static void *stdin_thread(void *arg) {
                 len = 0;
                 discard = 0;
             } else if (wc == L'\b' && len > 0) {
-                len--;
-            } else if (wc >= 0x20 && wc < 0x80) {
-                if (len < sizeof(buf) - 1) buf[len++] = (char)wc;
-                else discard = 1;
+                /* pop one UTF-8 character cleanly */
+                do {
+                    len--;
+                } while (len > 0 && (buf[len] & 0xC0) == 0x80);
+            } else if (wc >= 0x20) {
+                char u8[4];
+                int nu = WideCharToMultiByte(CP_UTF8, 0, &wc, 1, u8, sizeof(u8), NULL, NULL);
+                if (nu > 0) {
+                    if (len + (size_t)nu < sizeof(buf)) {
+                        memcpy(buf + len, u8, (size_t)nu);
+                        len += (size_t)nu;
+                    } else {
+                        discard = 1;
+                    }
+                }
             }
             continue;
         } else if (is_pipe) {
@@ -1569,6 +1582,20 @@ static void sf_init(SFStage *s) {
     for (int k = 0; k < SF_NB; k++) s->rtab[k] = s->ftab[k] = k;
 }
 
+static void sf_reset(SFStage *s) {
+    memset(s->hist, 0, sizeof(s->hist));
+    memset(s->newbuf, 0, sizeof(s->newbuf));
+    memset(s->ola, 0, sizeof(s->ola));
+    memset(s->nola, 0, sizeof(s->nola));
+    memset(s->gs, 0, sizeof(s->gs));
+    s->fill = 0;
+    s->prev_rms = 0.0;
+    s->prev_voiced = 0;
+    s->phase = 0.0;
+    s->mod_f0 = 0.0;
+    s->h1_boost_db = 0.0;
+}
+
 static void sf_tables(SFStage *s, const SFCtl *c) {
     double vtl = clampd(c->vtl_scale > 0.0 ? c->vtl_scale : 1.0, 0.82, 1.22);
     if (fabs(c->formant - s->tab_formant) < 1e-4 && fabs(c->warp - s->tab_warp) < 1e-4 &&
@@ -1642,10 +1669,12 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
     for (int n = 0; n < SF_N; n++) cep[n] = C[n].re;
 
     /* cepstral pitch + voicing (output-aligned, so H1 and breath modulation match exactly) */
-    const int qlo = SAMPLE_RATE / 450, qhi = SAMPLE_RATE / 96;
+    const int qlo = SAMPLE_RATE / 700, qhi = SAMPLE_RATE / 75;
     int qb = qlo;
     for (int q = qlo + 1; q <= qhi; q++)
         if (cep[q] > cep[qb]) qb = q;
+    /* prefer true fundamental over 2*T0 / 3*T0 subharmonic peak */
+    while (qb / 2 >= qlo && cep[qb / 2] >= 0.70 * cep[qb]) qb /= 2;
     double vpk = cep[qb];
     double qf = qb;
     if (qb > qlo && qb < qhi) {
@@ -2082,10 +2111,12 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
     for (int n = 0; n < N; n++) cep[n] = C[n].re;
 
     /* cepstral pitch + voicing (for H1*-H2*, breath, and fricative detection) */
-    const int qlo = SAMPLE_RATE / 450, qhi = SAMPLE_RATE / 96;
+    const int qlo = SAMPLE_RATE / 700, qhi = SAMPLE_RATE / 75;
     int qb = qlo;
     for (int q = qlo + 1; q <= qhi; q++)
         if (cep[q] > cep[qb]) qb = q;
+    /* prefer true fundamental over 2*T0 subharmonic peak on high singing notes */
+    while (qb / 2 >= qlo && cep[qb / 2] >= 0.70 * cep[qb]) qb /= 2;
     double vpk = cep[qb];
     double qf = qb;
     if (qb > qlo && qb < qhi) {
@@ -2097,7 +2128,8 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
     s->voiced = v_active && vpk > SF_VTHR;
     s->voicing = vpk;
     s->f0 = s->voiced ? SAMPLE_RATE / qf : 0.0;
-    s->fricative = v_active && !s->voiced && (e_hf / e_tot) > 0.45;
+    /* classify fricatives over `active` (matching formant-shift guard) so quiet /s/ tails are not warped */
+    s->fricative = active && !(active && vpk > SF_VTHR) && (e_hf / e_tot) > 0.45;
     s->frames++;
     if (s->voiced) s->voiced_frames++;
     if (s->fricative) s->fric_frames++;
@@ -2109,6 +2141,7 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
         int hb = hlo;
         for (int q = hlo + 1; q <= hhi; q++)
             if (cep[q] > cep[hb]) hb = q;
+        while (hb / 2 >= hlo && cep[hb / 2] >= 0.70 * cep[hb]) hb /= 2;
         if (cep[hb] > 0.09) {
             int cap = (int)(0.85 * hb);
             if (cap < 44) cap = 44;
@@ -2858,7 +2891,7 @@ typedef struct {
     double gate_gain;
 
     double comp_env;
-    double sm_in, sm_makeup, sm_wet, byp, hf_blend, lo_blend;
+    double sm_in, sm_makeup, sm_wet, byp, lo_blend;
     double cur_st, applied_st, applied_formant;
     int was_ready, fast_slew, last_voice_mode;
     double contour_st; /* per-block intonation expansion term */
@@ -3011,7 +3044,6 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     e->sm_makeup = pow(10.0, p.makeup_db / 20.0);
     e->sm_wet = p.wet;
     e->byp = p.bypass ? 1.0 : 0.0;
-    e->hf_blend = (fabs(e->cur_st) < 0.01) ? 0.0 : 1.0;
     e->lo_blend = (fabs(e->cur_st) < 0.01 && fabs(e->formant_cur - 1.0) < 0.003) ? 0.0 : 1.0;
     e->applied_st = e->cur_st;
     np_init_struct(&e->np, SAMPLE_RATE, (!g_offline || g_np_force_pipe));
@@ -3077,7 +3109,10 @@ static void engine_process(Engine *e, const float *in, float *out) {
                 e->cep.h12_ema = e->sf.h12_ema;
                 cep_reset(&e->cep);
             } else {
-                if (prev_bk == BK_CEP) e->sf.h12_ema = e->cep.h12_ema;
+                if (prev_bk == BK_CEP) {
+                    e->sf.h12_ema = e->cep.h12_ema;
+                    sf_reset(&e->sf);
+                }
                 e->fast_slew = SAMPLE_RATE / BLOCK_SIZE; /* snap briskly back to target pitch after singing */
             }
             unsigned lat = (want == BK_CEP) ? 0 : (unsigned)e->ps.lat;
@@ -3089,9 +3124,11 @@ static void engine_process(Engine *e, const float *in, float *out) {
             flags_set_delay(&e->flags, lat, &e->win_sum);
             e->lat_active = lat;
             e->latency = lat + (unsigned)e->dl_len;
+            e->sw_phase = 2;
+            e->sw_hold = e->dl_len + 256;
+        } else {
+            e->sw_phase = 3; /* toggled back during fade-out: skip unnecessary silence hold */
         }
-        e->sw_phase = 2;
-        e->sw_hold = e->dl_len + 256;
     }
 
     /* ---- smooth crossfade after confirmed automatic speaker switch ---- */
@@ -3512,7 +3549,8 @@ static void engine_process(Engine *e, const float *in, float *out) {
         if (fabs(y) > e->m_peak) e->m_peak = fabs(y);
     }
     /* leveller: steer voiced output RMS toward -20 dBFS, max 2 dB/s, range -6..+12 dB */
-    if (p.auto_level && e->lvl_n >= BLOCK_SIZE / 2 && e->ps.last_f0 > 0.0f) {
+    int lvl_voiced = (e->backend == BK_CEP) ? e->cep.voiced : (e->ps.last_f0 > 0.0f);
+    if (p.auto_level && e->lvl_n >= BLOCK_SIZE / 2 && lvl_voiced) {
         double lvl = 10.0 * log10(e->lvl_acc / e->lvl_n + 1e-12);
         e->lvl_db = lvl;
         /* lvl is measured before the leveller gain, so steer the gain toward the gain that would put
@@ -3602,7 +3640,8 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
         for (size_t i = n; i < BLOCK_SIZE; i++) in[i] = 0.0f;
         for (int k = 0; k < g_n_at; k++) /* scheduled parameter changes (tests) */
             if (!g_at[k].done && (double)blocks * BLOCK_SIZE / SAMPLE_RATE >= g_at[k].t) {
-                apply_kv(g_at[k].kv);
+                if (apply_kv(g_at[k].kv) != 0)
+                    fprintf(stderr, "WARN ignored invalid --set-at '%s'\n", g_at[k].kv);
                 g_at[k].done = 1;
             }
         engine_process(&e, in, out);
@@ -3725,6 +3764,10 @@ int main(int argc, char **argv) {
         return 3;
     }
     const ma_device_id *mon_id = (mon_dev && mon_dev[0]) ? win_find_device(play, nplay, mon_dev) : NULL;
+    if (mon_dev && mon_dev[0] && !mon_id) {
+        fprintf(stderr, "WARN monitor device not found: %s\n", mon_dev);
+        fflush(stderr);
+    }
 
     static Engine e;
     if (engine_init(&e, low_latency, f0_init, timbre_init, h12_init, conf_init) != 0) {
