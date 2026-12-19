@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import signal
 import sys
+import time
 
 from PySide6.QtCore import QLockFile, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
@@ -27,7 +28,10 @@ def acquire_lock() -> QLockFile | None:
     # QLockFile treats an empty file as locked forever, so clean it up if unheld.
     if C.LOCK_PATH.exists():
         try:
-            if C.LOCK_PATH.stat().st_size == 0:
+            st = C.LOCK_PATH.stat()
+            # Only clean up an old (>5 s) 0-byte lock file left by pre-1.4 fcntl.flock,
+            # avoiding a TOCTOU race with a concurrent QLockFile creating its lock file.
+            if st.st_size == 0 and (time.time() - st.st_mtime) > 5.0:
                 if not C.IS_WIN:
                     import fcntl
                     with open(C.LOCK_PATH, "r+") as fh:
@@ -35,7 +39,8 @@ def acquire_lock() -> QLockFile | None:
                             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         except OSError:
                             return None
-                C.LOCK_PATH.unlink()
+                if C.LOCK_PATH.exists() and C.LOCK_PATH.stat().st_size == 0:
+                    C.LOCK_PATH.unlink()
         except OSError:
             pass
     lf = QLockFile(str(C.LOCK_PATH))

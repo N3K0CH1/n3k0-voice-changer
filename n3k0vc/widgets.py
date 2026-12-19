@@ -267,6 +267,7 @@ class Segmented(QWidget):
             self.anim.setEndValue(float(i))
             self.anim.start()
         else:
+            self.anim.stop()
             self.pill = float(i)
         changed = i != self.index
         self.index = i
@@ -280,6 +281,8 @@ class Segmented(QWidget):
         return max(0, min(len(self.options) - 1, int(x / seg_w)))
 
     def mousePressEvent(self, e: QMouseEvent) -> None:
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
         self._select(self._seg_at(e.position().x()), True, True)
 
     def mouseMoveEvent(self, e: QMouseEvent) -> None:
@@ -410,6 +413,8 @@ class Slider(QWidget):
         return self._v
 
     def setValue(self, v: float, emit: bool = False) -> None:
+        if not math.isfinite(v):
+            return
         v = max(self.lo, min(self.hi, round(v / self.step) * self.step))
         v = round(v, 6)
         if abs(v - self._v) < 1e-9:
@@ -558,6 +563,12 @@ class LevelMeter(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set(self, rms_db: float, peak_db: float, marker_db: float | None = None) -> None:
+        if not math.isfinite(rms_db):
+            rms_db = -90.0
+        if not math.isfinite(peak_db):
+            peak_db = -90.0
+        if marker_db is not None and not math.isfinite(marker_db):
+            marker_db = None
         self.level = rms_db if rms_db > self.level else max(rms_db, self.level - 2.0)
         now = time.monotonic()
         if peak_db >= self.peak or now - self.peak_t > 1.2:

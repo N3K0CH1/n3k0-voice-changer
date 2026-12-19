@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.6.1 (2026-12-19)
+
+Fixes bugs and edge cases uncovered by a full Linux + Windows audit of the engine, GUI, audio routing, scripts, and tests.
+
+### C/C++ engine & builds (`voicechanger_engine.c`, `build.sh`, `build_win.sh`)
+- **NaN/Inf input & output guards:** sanitized `in[i]` and `out[i]` with `isfinite()` so a single bad sample can no longer poison biquad/envelope/PSOLA state.
+- **Worst-case `Psola` grain reach:** clamped `L` to keep `F * L` within the look-ahead budget at extreme settings (e.g., `75 Hz`, `−12 st`, `1.5×`), preventing dropouts/underflows.
+- **Windows `stdin_thread` shutdown hang:** replaced blocking `fgets()` on Windows with `PeekNamedPipe` / `WaitForSingleObject` + `ReadFile`, ensuring clean exit, `wav_stop()`, and `ma_device_uninit()` on `SIGINT`/`SIGTERM`.
+- **Crossfade & adaptation fixes:** paused `tt_analyze` during `spk_xfade` (stopping `est_log2`/`METER timbre=` oscillation), cancelled `spk_xfade`/`spk_cusum` on `voice_mode` switch or when `auto_formant=0`, cleared stale `last_f1..last_f4` in `tt_seed_bins`, tracked `pt_voiced_streak` per committed frame, aligned `tt_analyze` to the accepted `block_idx` frame, fixed `PT_HI_HZ` boundary clamping, prevented `H1`/`H2` search-bin overlap at 96–110 Hz, matched `Psola.rmsc` size to `PS_HIST`, defaulted `conf_init` to `NAN` so explicit `--conf-init 0.0` maps to minimum weight, triggered `fast_slew` when switching `BK_RB → BK_PSOLA`, consumed `--set-at` arguments even when full, and echoed `relearn_epoch` (`rep=%d`) + Windows AEC `extra_lat_ms` in `METER`.
+- **Build scripts:** added safe bash array quoting for `pkg-config` flags in `build_win.sh` and guarded `-march=x86-64-v2` to `x86_64` in `build.sh`.
+
+### Python app, scripts & tests (`app.py`, `n3k0vc/`, `launch.sh`, `tests/`)
+- **Reset/calibration race & guards:** tracked `rep` reset epoch (`_awaiting_relearn_epoch`) so stale queued `METER` lines can no longer immediately complete `Calibrate` or overwrite cleared profiles; guarded `Calibrate` in demo mode and when `auto_formant` / `PITCH_AUTO` is disabled; removed `or pprog >= 0.99` tautology from `f0_est` persistence.
+- **Non-destructive `--mode` & safer startup/shutdown:** prevented `--mode` CLI overrides from overwriting `config.json`; cleaned up `echo`/`defmic` and set error state on `start()` failures during `restart()`; skipped `restart()` in demo mode; prevented `_apply_default_mic(True)` from overwriting `prev_default_source` with `""`; managed Windows playback timer (`win_play_timer`) and `autostart_timer` in `_cancel_recording()`/`shutdown()`; polled `pw-record` early exit and guarded `RECORD_DIR.mkdir()` against `OSError`.
+- **Config & widget hardening:** rejected `bool` and non-finite `NaN`/`inf` floats in `config.load()`, stopped aliasing `DEFAULTS["mode_profiles"]`, switched `h12_est` sentinel from `0.0` to `None` (preserving genuine `0.0 dB` measurements), fixed empty `XDG_CONFIG_HOME`/`APPDATA`, fixed `mode_profiles` restore for missing keys / `bool` `pitch_mode` / `_cur_presets()`, fixed `_update_profile({})` bar when `timbre_est == 0`, guarded `pitch_word`/`timbre_word`/`Slider.setValue`/`LevelMeter.set` against `NaN`/`inf`, stopped `Segmented` animation on instant select and restricted clicks to left button, and prevented `self.cfg` mutation in demo mode.
+- **Linux/Windows reliability:** preloaded `libc.prctl` once at import (avoiding `ctypes.CDLL` inside `preexec_fn` after `fork()`), omitted redundant `preexec_fn` for `voicechanger_engine`, added a 1.5 s cache to `_win_raw_devices()`, reaped killed subprocesses with `wait()`, added a 5 s mtime guard to `acquire_lock()` 0-byte cleanup, relaxed `gcc` requirement in `launch.sh` when binary is up to date + `uv venv --clear`, and hardened `tests/gui_smoke_test.py` / `tests/offline_test.py` / `tests/adaptation_test.py`.
+
 ## 1.6.0 (2026-12-19)
 
 Major **auto-adaptation upgrade** (pure DSP, zero extra latency, ~1.3% CPU): smarter, faster, vowel-balanced speaker tracking with zero false resets and smooth crossfades.

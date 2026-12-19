@@ -76,7 +76,7 @@ def run(x, sets, low_latency=0, f0_init=0, extra=()):
         r = subprocess.run(cmd, capture_output=True, text=True, check=True)
         el = time.perf_counter() - t0
         y = np.fromfile(fo, dtype=np.float32)
-    info = dict(kv.split("=") for line in r.stderr.split("\n") for kv in line.split()[1:] if "=" in kv)
+    info = dict(kv.split("=", 1) for line in r.stderr.split("\n") for kv in line.split()[1:] if "=" in kv)
     return y, info, el, r.stdout
 
 

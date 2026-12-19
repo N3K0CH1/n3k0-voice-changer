@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -22,9 +23,9 @@ PKG_DIR = Path(__file__).resolve().parent
 ENGINE_BIN = ROOT_DIR / ("voicechanger_engine.exe" if IS_WIN else "voicechanger_engine")
 
 if IS_WIN:
-    CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "n3k0-voice-changer"
+    CONFIG_DIR = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "n3k0-voice-changer"
 else:
-    CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "n3k0-voice-changer"
+    CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "n3k0-voice-changer"
 
 CONFIG_PATH = CONFIG_DIR / "config.json"
 LOCK_PATH = CONFIG_DIR / "instance.lock"
@@ -170,7 +171,7 @@ DEFAULTS: dict = {
     "close_to_tray": False,
     "f0_est": 0.0,
     "timbre_est": 0.0,
-    "h12_est": 0.0,
+    "h12_est": None,
     "profile_conf": 0.0,
     "gate": -55.0,
     "input_gain": 0.0,
@@ -183,7 +184,8 @@ DEFAULTS: dict = {
 
 def load() -> dict:
     cfg = dict(DEFAULTS)
-    old_ver = 3
+    cfg["mode_profiles"] = {}
+    old_ver = 4
     if CONFIG_PATH.exists():
         try:
             data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -193,8 +195,21 @@ def load() -> dict:
                 except (TypeError, ValueError):
                     old_ver = 1
                 for k, v in data.items():
-                    if k in DEFAULTS and (type(v) is type(DEFAULTS[k]) or
-                                          (isinstance(DEFAULTS[k], float) and isinstance(v, (int, float)))):
+                    if k not in DEFAULTS:
+                        continue
+                    dv = DEFAULTS[k]
+                    if k == "h12_est":
+                        if v is None:
+                            cfg[k] = None
+                        elif not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v)):
+                            cfg[k] = float(max(-25.0, min(35.0, float(v))))
+                    elif isinstance(dv, bool):
+                        if isinstance(v, bool):
+                            cfg[k] = v
+                    elif isinstance(dv, float):
+                        if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v)):
+                            cfg[k] = float(v)
+                    elif type(v) is type(dv):
                         cfg[k] = v
         except Exception as exc:  # corrupt file -> defaults
             print(f"config: ignoring unreadable {CONFIG_PATH}: {exc}", file=sys.stderr)
@@ -228,9 +243,12 @@ def load() -> dict:
     if old_ver < 4:
         # v1.6.0 moved timbre estimation from raw GM(F1..F3) to calibrated F3/F4 VTL; re-learn timbre cleanly (~1 s).
         cfg["timbre_est"] = 0.0
-        cfg["h12_est"] = 0.0
+        cfg["h12_est"] = None
         cfg["profile_conf"] = 0.0
         cfg["config_version"] = 4
+    cfg["f0_est"] = float(max(0.0, min(550.0, float(cfg["f0_est"]))))
+    cfg["timbre_est"] = float(max(0.0, min(2500.0, float(cfg["timbre_est"]))))
+    cfg["profile_conf"] = float(max(0.0, min(1.0, float(cfg["profile_conf"]))))
     for k, (_t, lo, hi, *_rest) in PARAMS.items():
         cfg[k] = float(min(hi, max(lo, float(cfg[k]))))
     if cfg["pitch_mode"] not in (PITCH_OFF, PITCH_FIXED, PITCH_AUTO):

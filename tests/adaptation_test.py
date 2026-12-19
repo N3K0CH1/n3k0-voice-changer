@@ -6,7 +6,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
-from offline_test import ENGINE, SR, MALE_VOWELS, glottal, resonate, rng, run  # noqa: E402
+from offline_test import ENGINE, SR, MALE_VOWELS, glottal, resonate, run  # noqa: E402
 
 MEDIUM = dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
               eq_sib=-0.5, eq_air=1.5, comp=0.5, auto_formant=1, auto_gate=1, auto_level=1,

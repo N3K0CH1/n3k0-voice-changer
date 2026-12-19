@@ -1,10 +1,14 @@
 """Live GUI smoke test: real engine + virtual mic; cycles presets, modes and toggles, then quits."""
+import atexit
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 
-os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="n3k0cfg-")
+_TMP_CFG = tempfile.mkdtemp(prefix="n3k0cfg-")
+atexit.register(shutil.rmtree, _TMP_CFG, True)
+os.environ["XDG_CONFIG_HOME"] = _TMP_CFG
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
@@ -51,8 +55,9 @@ def _():
 def _():
     check(win.state == "live", f"engine live (state={win.state}, detail={win.status_detail.text()})")
     check(len(meters) > 20, f"telemetry flowing ({len(meters)} meter lines)")
-    check(meters[-1].get("bk") == 1.0, f"speech mode runs the PSOLA backend (bk={meters[-1].get('bk')})")
-    check(all(k in meters[-1] for k in ("f0", "formant", "timbre", "gthr", "lvl", "ct", "h1")),
+    last = meters[-1] if meters else {}
+    check(last.get("bk") == 1.0, f"speech mode runs the PSOLA backend (bk={last.get('bk')})")
+    check(all(k in last for k in ("f0", "formant", "timbre", "gthr", "lvl", "ct", "h1", "vbins", "sw", "h12", "conf", "rep")),
           "telemetry has adaptation and character keys")
     check(all(k in win.rows for k in C.CHARACTER_KEYS), "character tab sliders exist")
     win.apply_preset("Strong")
@@ -80,8 +85,9 @@ def _():
 
 @at(5000)
 def _():
-    check(abs(meters[-1].get("formant", 0) - 1.2) < 0.02, f"manual timbre applied in engine ({meters[-1].get('formant')})")
-    check(meters[-1].get("bk") == 0.0, f"singing mode switched to the RubberBand backend (bk={meters[-1].get('bk')})")
+    last = meters[-1] if meters else {}
+    check(abs(last.get("formant", 0) - 1.2) < 0.02, f"manual timbre applied in engine ({last.get('formant')})")
+    check(last.get("bk") == 0.0, f"singing mode switched to the RubberBand backend (bk={last.get('bk')})")
     check("ms" in win.lat_lbl.text(), f"latency label follows backend: {win.lat_lbl.text()}")
     win.adapt.toggle.setChecked(True)
     win.autogate.toggle.setChecked(True)
@@ -95,7 +101,8 @@ def _():
 def _():
     check(win.state == "live", "live again after low-latency restart")
     check("ms" in win.lat_lbl.text(), f"latency label: {win.lat_lbl.text()}")
-    check(meters[-1].get("bk") == 1.0, f"back on PSOLA in auto mode (bk={meters[-1].get('bk')})")
+    last = meters[-1] if meters else {}
+    check(last.get("bk") == 1.0, f"back on PSOLA in auto mode (bk={last.get('bk')})")
     # verify live Feminine -> Masculine -> Feminine switch + instant snap + saved per-mode profile
     win.rows["formant"].set_value(1.07, emit=True)
     win.voice_mode_seg.set_value(C.MODE_MASC, animate=False)
@@ -106,8 +113,9 @@ def _():
 
 @at(8500)
 def _():
-    check(abs(meters[-1].get("formant", 0) - 0.81) < 0.02,
-          f"engine snapped to masculine formant immediately ({meters[-1].get('formant')})")
+    last = meters[-1] if meters else {}
+    check(abs(last.get("formant", 0) - 0.81) < 0.02,
+          f"engine snapped to masculine formant immediately ({last.get('formant')})")
     win.voice_mode_seg.set_value(C.MODE_FEM, animate=False)
     win._on_voice_mode(C.MODE_FEM)
     check(theme.ACTIVE_MODE == 0, "feminine theme restored")

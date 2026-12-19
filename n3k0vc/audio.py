@@ -86,21 +86,28 @@ def _attach_win_job(proc: subprocess.Popen) -> None:
         pass
 
 
+_LIBC_PRCTL = None
+if not IS_WIN:
+    try:
+        _LIBC_PRCTL = ctypes.CDLL("libc.so.6", use_errno=True).prctl
+    except Exception:
+        _LIBC_PRCTL = None
+
+
 def set_pdeathsig() -> None:
     """Child processes die together with the GUI (no orphaned virtual devices)."""
-    if IS_WIN:
-        return
-    try:
-        libc = ctypes.CDLL("libc.so.6", use_errno=True)
-        libc.prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
-    except Exception:
-        pass
+    if _LIBC_PRCTL is not None:
+        try:
+            _LIBC_PRCTL(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+        except Exception:
+            pass
 
 
-def _popen_kwargs() -> dict:
+def _popen_kwargs(is_engine: bool = False) -> dict:
     if IS_WIN:
         return {"creationflags": CREATE_NO_WINDOW}
-    return {"preexec_fn": set_pdeathsig}
+    # voicechanger_engine calls prctl(PR_SET_PDEATHSIG, SIGTERM) itself in main()
+    return {} if is_engine else {"preexec_fn": set_pdeathsig}
 
 
 def pactl(*args: str) -> str:
@@ -108,7 +115,14 @@ def pactl(*args: str) -> str:
     return subprocess.check_output(["pactl", *args], env=env, text=True, timeout=5)
 
 
-def _win_raw_devices() -> dict[str, list[tuple[str, str]]]:
+_WIN_DEV_CACHE: tuple[float, dict[str, list[tuple[str, str]]]] = (0.0, {"sources": [], "sinks": []})
+
+
+def _win_raw_devices(force: bool = False) -> dict[str, list[tuple[str, str]]]:
+    global _WIN_DEV_CACHE
+    now = time.monotonic()
+    if not force and now - _WIN_DEV_CACHE[0] < 1.5 and (_WIN_DEV_CACHE[1]["sources"] or _WIN_DEV_CACHE[1]["sinks"]):
+        return _WIN_DEV_CACHE[1]
     if not ENGINE_BIN.exists():
         return {"sources": [], "sinks": []}
     try:
@@ -116,10 +130,12 @@ def _win_raw_devices() -> dict[str, list[tuple[str, str]]]:
             [str(ENGINE_BIN), "--list-devices"], text=True, encoding="utf-8", errors="replace", timeout=6,
             stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
         data = json.loads(out)
-        return {
+        res = {
             "sources": [(a, b) for a, b in data.get("sources", []) if a],
             "sinks": [(a, b) for a, b in data.get("sinks", []) if a],
         }
+        _WIN_DEV_CACHE = (now, res)
+        return res
     except Exception:
         return {"sources": [], "sinks": []}
 
@@ -268,6 +284,7 @@ context.modules = [
             if source_exists(ECHO_MIC):
                 return True
             if self.proc.poll() is not None:
+                self.proc.wait()
                 self.close()
                 return False
             time.sleep(0.05)
@@ -284,6 +301,7 @@ context.modules = [
                 self.proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait(timeout=1)
         self.proc = None
         self.mic = ""
 
@@ -333,6 +351,7 @@ class VirtualMic:
                 self.proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait(timeout=1)
         self.proc = None
 
 
@@ -357,7 +376,7 @@ class Engine(QObject):
     def start(self, args: list[str]) -> None:
         self.proc = subprocess.Popen(
             [str(ENGINE_BIN), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace", bufsize=1, **_popen_kwargs())
+            text=True, encoding="utf-8", errors="replace", bufsize=1, **_popen_kwargs(is_engine=True))
         _attach_win_job(self.proc)
         proc = self.proc
         t_err = threading.Thread(target=self._read_err, args=(proc,), daemon=True)
@@ -423,3 +442,7 @@ class Engine(QObject):
                 proc.wait(timeout=1)
             except Exception:
                 proc.kill()
+                try:
+                    proc.wait(timeout=1)
+                except Exception:
+                    pass

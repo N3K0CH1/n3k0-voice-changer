@@ -23,7 +23,7 @@ from .widgets import (Backdrop, Card, LevelMeter, Logo, ParamRow, PitchGraph, Po
 
 
 def pitch_word(hz: float) -> str:
-    if hz <= 0:
+    if not math.isfinite(hz) or hz <= 0:
         return ""
     if hz < 100:
         return "very deep"
@@ -37,7 +37,7 @@ def pitch_word(hz: float) -> str:
 
 
 def timbre_word(gm: float) -> str:
-    if gm <= 0:
+    if not math.isfinite(gm) or gm <= 0:
         return ""
     if gm < 1180:
         return "large, deep resonance"
@@ -52,6 +52,7 @@ class MainWindow(QMainWindow):
     def __init__(self, demo: bool = False, force_mode: int | None = None) -> None:
         super().__init__()
         self.demo = demo
+        self._no_persist = demo or (force_mode is not None)
         self.cfg = C.load()
         if force_mode is not None:
             self.cfg["voice_mode"] = int(force_mode)
@@ -74,6 +75,8 @@ class MainWindow(QMainWindow):
         self.rec_left = 0
         self.last_pready = 0.0
         self.last_sw_count = 0
+        self._last_rep = 0
+        self._awaiting_relearn_epoch: int | None = None
         self._calib_end_t = 0.0
         self._calib_vbins = 0
         self.manual_relearn_t = 0.0
@@ -89,6 +92,10 @@ class MainWindow(QMainWindow):
         self.save_timer.timeout.connect(self.save_config)
         self.rec_timer = QTimer(self, interval=1000)
         self.rec_timer.timeout.connect(self._rec_tick)
+        self.win_play_timer = QTimer(self, singleShot=True, interval=180)
+        self.win_play_timer.timeout.connect(self.play_sample)
+        self.autostart_timer = QTimer(self, singleShot=True, interval=400)
+        self.autostart_timer.timeout.connect(self.start)
 
         self.engine.ready.connect(self._on_ready)
         self.engine.meter.connect(self._on_meter)
@@ -125,7 +132,7 @@ class MainWindow(QMainWindow):
                        if C.IS_WIN else "Could not create the virtual microphone (pw-loopback).")
                 self.toast.show_message(msg, T.RED, 7000)
             if self.cfg["autostart"]:
-                QTimer.singleShot(400, self.start)
+                self.autostart_timer.start()
 
     # ================================================================== UI construction
     def _build(self) -> None:
@@ -581,9 +588,10 @@ class MainWindow(QMainWindow):
             profiles[str(old_mode)] = self._snapshot_mode_profile()
         self.cfg["voice_mode"] = int(mode)
         saved = self.cfg.get("mode_profiles", {}).get(str(mode))
-        if isinstance(saved, dict) and saved.get("preset") in C.presets_for(mode):
+        mode_presets = C.presets_for(mode)
+        if isinstance(saved, dict) and saved.get("preset") in mode_presets:
             pm = saved.get("pitch_mode", self.mode.value())
-            if pm in (C.PITCH_OFF, C.PITCH_FIXED, C.PITCH_AUTO):
+            if isinstance(pm, int) and not isinstance(pm, bool) and pm in (C.PITCH_OFF, C.PITCH_FIXED, C.PITCH_AUTO):
                 self.mode.set_value(int(pm), animate=False)
                 self.engine.send("pitch_mode", float(pm))
             if isinstance(saved.get("auto_formant"), bool):
@@ -594,14 +602,22 @@ class MainWindow(QMainWindow):
                 self.adapt.toggle.blockSignals(False)
                 self.engine.send("auto_formant", 1.0 if af else 0.0)
             self.cfg["preset"] = saved["preset"]
+            fallback = mode_presets[saved["preset"]]
             for k in C.PRESET_KEYS:
-                if k in saved and isinstance(saved[k], (int, float)) and not isinstance(saved[k], bool):
-                    _t, lo, hi, *_r = C.PARAMS[k]
-                    val = float(min(hi, max(lo, float(saved[k]))))
-                    self.rows[k].set_value(val)
-                    self.engine.send(k, val)
+                raw_v = saved.get(k, fallback[k])
+                if not isinstance(raw_v, (int, float)) or isinstance(raw_v, bool) or not math.isfinite(float(raw_v)):
+                    raw_v = fallback[k]
+                _t, lo, hi, *_r = C.PARAMS[k]
+                val = float(min(hi, max(lo, float(raw_v))))
+                self.rows[k].set_value(val)
+                self.engine.send(k, val)
         else:
-            self.apply_preset(self.cfg["preset"], silent=True)
+            self.cfg["preset"] = self.cfg["preset"] if self.cfg["preset"] in mode_presets else "Medium"
+            preset = mode_presets[self.cfg["preset"]]
+            for k in C.PRESET_KEYS:
+                val = float(preset[k])
+                self.rows[k].set_value(val)
+                self.engine.send(k, val)
         # Send voice_mode after preset values so the engine switches cleanly without a 1-block mismatch.
         self.engine.send("voice_mode", float(mode))
         self._apply_voice_mode_ui(mode)
@@ -610,7 +626,7 @@ class MainWindow(QMainWindow):
         if self.demo:
             self._reset_demo_history()
         label_name = "Masculine" if mode == C.MODE_MASC else "Feminine"
-        self.toast.show_message(f"{label_name} mode · {self._cur_presets()[self.cfg['preset']]['desc']}", T.TEXT, 1800)
+        self.toast.show_message(f"{label_name} mode · {mode_presets[self.cfg['preset']]['desc']}", T.TEXT, 1800)
         self._schedule_save()
 
     def _apply_voice_mode_ui(self, mode: int) -> None:
@@ -660,7 +676,7 @@ class MainWindow(QMainWindow):
             monitor_device=self._sel(self.mon_combo, self.sinks) or c["monitor_device"],
             geometry=bytes(self.saveGeometry().toBase64()).decode(),
         )
-        if not self.demo:
+        if not self._no_persist:
             C.save(c)
 
     def engine_params(self) -> dict[str, float]:
@@ -765,10 +781,11 @@ class MainWindow(QMainWindow):
     def relearn(self) -> None:
         self.cfg["f0_est"] = 0.0
         self.cfg["timbre_est"] = 0.0
-        self.cfg["h12_est"] = 0.0
+        self.cfg["h12_est"] = None
         self.cfg["profile_conf"] = 0.0
         self.last_pready = 0.0
         self._calib_end_t = 0.0
+        self._awaiting_relearn_epoch = (self._last_rep + 1) if (self.state == "live" and not self.demo) else None
         self.manual_relearn_t = time.monotonic()
         self.engine.send("relearn", 1.0)
         self._update_profile({})
@@ -776,16 +793,23 @@ class MainWindow(QMainWindow):
         self._schedule_save()
 
     def start_calibration(self) -> None:
+        if self.demo:
+            self.toast.show_message("Calibration is disabled in demo mode", T.AMBER)
+            return
         if self.state != "live":
             self.toast.show_message("Press Start first, then click Calibrate", T.AMBER)
             return
+        if not self.adapt.toggle.isChecked() or self.mode.value() != C.PITCH_AUTO:
+            self.toast.show_message("Turn on Adapt to my voice and Auto pitch mode to calibrate", T.AMBER, 3500)
+            return
         self.cfg["f0_est"] = 0.0
         self.cfg["timbre_est"] = 0.0
-        self.cfg["h12_est"] = 0.0
+        self.cfg["h12_est"] = None
         self.cfg["profile_conf"] = 0.0
         self.last_pready = 0.0
         self._calib_vbins = 0
-        self._calib_end_t = time.monotonic() + 4.0
+        self._awaiting_relearn_epoch = self._last_rep + 1
+        self._calib_end_t = time.monotonic() + 4.5
         self.manual_relearn_t = time.monotonic()
         self.engine.send("relearn", 1.0)
         self._update_profile({})
@@ -838,7 +862,7 @@ class MainWindow(QMainWindow):
             return
         try:
             current = audio.default_device("sources")
-            if enable and current != C.VIRTUAL_MIC:
+            if enable and current and current != C.VIRTUAL_MIC:
                 self.prev_default_source = current
                 self.cfg["prev_default_source"] = current
                 C.save(self.cfg)
@@ -875,12 +899,16 @@ class MainWindow(QMainWindow):
         if not C.ENGINE_BIN.exists():
             hint = "Re-extract the release archive." if C.IS_WIN else "Run ./build.sh"
             QMessageBox.critical(self, C.APP_NAME, f"The audio engine is missing:\n{C.ENGINE_BIN}\n\n{hint}")
+            self._set_state("error", "Audio engine binary missing")
             return
         mic = self._sel(self.in_combo, self.sources)
         if not mic:
             self._refresh_devices()
             mic = self._sel(self.in_combo, self.sources)
         if not mic:
+            self.echo.close()
+            if self.defmic.toggle.isChecked():
+                self._apply_default_mic(False)
             self._set_state("error", "No microphone selected")
             return
         if C.IS_WIN:
@@ -894,6 +922,9 @@ class MainWindow(QMainWindow):
             if not self.echo_toggle.toggle.isChecked():
                 self.echo.close()
             if not self.vmic.ensure():
+                self.echo.close()
+                if self.defmic.toggle.isChecked():
+                    self._apply_default_mic(False)
                 self._set_state("error", "Could not create the virtual microphone – is PipeWire running?")
                 return
             out_dev = C.VIRTUAL_SINK
@@ -907,9 +938,9 @@ class MainWindow(QMainWindow):
         args = ["--in", in_dev, "--out", out_dev, "--low-latency", "1" if self.lowlat.toggle.isChecked() else "0",
                 "--f0-init", f"{float(self.cfg['f0_est']):.2f}", "--timbre-init", f"{float(self.cfg['timbre_est']):.1f}",
                 "--conf-init", f"{float(self.cfg.get('profile_conf', 0.0)):.2f}"]
-        h12_init = float(self.cfg.get("h12_est", 0.0))
-        if h12_init != 0.0:
-            args += ["--h12-init", f"{h12_init:.1f}"]
+        h12_init = self.cfg.get("h12_est")
+        if h12_init is not None and not isinstance(h12_init, bool) and math.isfinite(float(h12_init)):
+            args += ["--h12-init", f"{float(h12_init):.1f}"]
         if echo_arg:
             args += ["--echo-cancel", echo_arg[0]]
         mon = self._sel(self.mon_combo, self.sinks)
@@ -923,6 +954,8 @@ class MainWindow(QMainWindow):
             self.engine.start(args)
         except OSError as exc:
             self.echo.close()
+            if self.defmic.toggle.isChecked():
+                self._apply_default_mic(False)
             self._set_state("error", f"Could not start the audio engine: {exc}")
 
     def stop(self) -> None:
@@ -934,6 +967,8 @@ class MainWindow(QMainWindow):
         self._set_state("stopped")
 
     def restart(self) -> None:
+        if self.demo:
+            return
         self._cancel_recording()
         self.engine.stop()
         self.state = "stopped"
@@ -990,6 +1025,8 @@ class MainWindow(QMainWindow):
         if not live:
             self.last_pready = 0.0
             self.last_sw_count = 0
+            self._last_rep = 0
+            self._awaiting_relearn_epoch = None
             self._calib_end_t = 0.0
             self.in_meter.reset()
             self.out_meter.reset()
@@ -1035,14 +1072,25 @@ class MainWindow(QMainWindow):
         self.gate_lbl.setStyleSheet(f"color: {'#86efac' if voiced else T.MUTED};")
 
         pready = g("pready", 0.0)
-        sw_count = int(g("sw", 0.0))
-        vbins = int(g("vbins", 0.0))
+        sw_raw = g("sw", 0.0)
+        vb_raw = g("vbins", 0.0)
+        rep_raw = g("rep", 0.0)
+        sw_count = int(sw_raw) if math.isfinite(sw_raw) else self.last_sw_count
+        vbins = int(vb_raw) if math.isfinite(vb_raw) else 0
+        rep = int(rep_raw) if math.isfinite(rep_raw) else self._last_rep
+        self._last_rep = rep
+        if self._awaiting_relearn_epoch is not None:
+            if rep >= self._awaiting_relearn_epoch:
+                self._awaiting_relearn_epoch = None
+        awaiting_reset = self._awaiting_relearn_epoch is not None
         conf = float(g("conf", 0.0))
+        if not math.isfinite(conf):
+            conf = 0.0
         if sw_count > self.last_sw_count and time.monotonic() - self.manual_relearn_t > 3:
             self.toast.show_message("New voice detected – adapting…", T.PINK_HI)
         self.last_sw_count = sw_count
         self.last_pready = pready
-        if self._calib_end_t > 0.0:
+        if self._calib_end_t > 0.0 and not awaiting_reset:
             self._calib_vbins = max(self._calib_vbins, vbins)
             if (pready > 0.5 and self._calib_vbins >= 3) or time.monotonic() >= self._calib_end_t:
                 self._calib_end_t = 0.0
@@ -1061,25 +1109,31 @@ class MainWindow(QMainWindow):
                 self.level_hint.setText("Mic level is very low – raise Mic gain or move closer.")
             else:
                 self.level_hint.setText("")
-            self._update_profile(m)
+            self._update_profile({} if awaiting_reset else m)
             # Only persist profile values once confidence is genuinely solid (avoids saving transient spikes)
-            changed = False
-            pprog = float(g("pprog", 0.0))
-            tprog = float(g("tprog", 0.0))
-            if pready > 0.5 and (conf >= 0.50 or pprog >= 0.99) and abs(g("f0est", 0) - float(self.cfg["f0_est"])) > 1.5:
-                self.cfg["f0_est"] = round(g("f0est", 0), 1)
-                changed = True
-            if tprog >= 0.65 and abs(g("timbre", 0) - float(self.cfg["timbre_est"])) > 4.0:
-                self.cfg["timbre_est"] = round(g("timbre", 0), 0)
-                changed = True
-            if tprog >= 0.65 and abs(g("h12", 0.0) - float(self.cfg.get("h12_est", 0.0))) > 0.5:
-                self.cfg["h12_est"] = round(g("h12", 0.0), 1)
-                changed = True
-            if conf >= 0.65 and abs(conf - float(self.cfg.get("profile_conf", 0.0))) > 0.05:
-                self.cfg["profile_conf"] = round(conf, 2)
-                changed = True
-            if changed:
-                self._schedule_save()
+            if not self.demo and not awaiting_reset:
+                changed = False
+                tprog = float(g("tprog", 0.0))
+                if not math.isfinite(tprog):
+                    tprog = 0.0
+                f0e = float(g("f0est", 0.0))
+                tim = float(g("timbre", 0.0))
+                h12 = float(g("h12", 0.0))
+                if pready > 0.5 and conf >= 0.50 and math.isfinite(f0e) and abs(f0e - float(self.cfg["f0_est"])) > 1.5:
+                    self.cfg["f0_est"] = round(f0e, 1)
+                    changed = True
+                if tprog >= 0.65 and math.isfinite(tim) and abs(tim - float(self.cfg["timbre_est"])) > 4.0:
+                    self.cfg["timbre_est"] = round(tim, 0)
+                    changed = True
+                prev_h12 = self.cfg.get("h12_est")
+                if tprog >= 0.65 and math.isfinite(h12) and (prev_h12 is None or abs(h12 - float(prev_h12)) > 0.5):
+                    self.cfg["h12_est"] = round(h12, 1)
+                    changed = True
+                if conf >= 0.65 and abs(conf - float(self.cfg.get("profile_conf", 0.0))) > 0.05:
+                    self.cfg["profile_conf"] = round(conf, 2)
+                    changed = True
+                if changed:
+                    self._schedule_save()
 
     def _update_profile(self, m: dict) -> None:
         live = self.state == "live"
@@ -1090,7 +1144,7 @@ class MainWindow(QMainWindow):
         else:
             f0e, pprog = float(self.cfg["f0_est"]), 1.0 if self.cfg["f0_est"] else 0.0
             tim = float(self.cfg["timbre_est"])
-            tprog = float(self.cfg.get("profile_conf", 0.0)) or (0.6 if tim > 0 else 0.0)
+            tprog = (float(self.cfg.get("profile_conf", 0.0)) or 0.6) if tim > 0 else 0.0
         self.p_val.setText(f"{f0e:.0f} Hz" if f0e > 0 else "–")
         self.t_val.setText(f"{tim:.0f} Hz" if tim > 0 else "–")
         self.p_word.setText(pitch_word(f0e) if f0e > 0 else (f"learning… {pprog:.0%}" if live else "not learned yet"))
@@ -1111,6 +1165,7 @@ class MainWindow(QMainWindow):
 
     # ================================================================== test recording
     def _cancel_recording(self) -> None:
+        self.win_play_timer.stop()
         if not self.rec_proc and not self.rec_win_active and not self.rec_timer.isActive():
             return
         self.rec_timer.stop()
@@ -1141,7 +1196,11 @@ class MainWindow(QMainWindow):
         if self.state != "live":
             self.toast.show_message("Start the voice changer first", T.AMBER)
             return
-        C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self.toast.show_message(f"Could not create recording folder: {exc}", T.RED)
+            return
         path = C.RECORD_DIR / f"sample-{datetime.now():%Y%m%d-%H%M%S}.wav"
         if C.IS_WIN:
             self.engine.send_line(f"record {path}")
@@ -1165,6 +1224,10 @@ class MainWindow(QMainWindow):
         if not self.rec_proc and not self.rec_win_active:
             self.rec_timer.stop()
             return
+        if self.rec_proc and self.rec_proc.poll() is not None:
+            self._cancel_recording()
+            self.toast.show_message("Recording stopped unexpectedly", T.RED)
+            return
         if self.rec_left > 0:
             self.rec_btn.setText(f"⏺  Recording… {self.rec_left}")
             self.rec_lbl.setText("Talk now!")
@@ -1180,13 +1243,14 @@ class MainWindow(QMainWindow):
                 self.rec_proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 self.rec_proc.kill()
+                self.rec_proc.wait(timeout=1)
             self.rec_proc = None
         self.rec_btn.setText(f"⏺  Record {C.RECORD_SECONDS} s")
         self.rec_btn.setObjectName("Primary")
         self.rec_btn.setStyle(self.rec_btn.style())
         self.rec_lbl.setText(f"Saved {self.last_recording.name} – playing back")
         if C.IS_WIN:
-            QTimer.singleShot(150, self.play_sample)
+            self.win_play_timer.start()
         else:
             self.play_sample()
 
@@ -1206,6 +1270,11 @@ class MainWindow(QMainWindow):
             return
         if self.play_proc and self.play_proc.poll() is None:
             self.play_proc.terminate()
+            try:
+                self.play_proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.play_proc.kill()
+                self.play_proc.wait(timeout=1)
         args = ["pw-play"]
         mon = self._sel(self.mon_combo, self.sinks)
         if mon:
@@ -1217,7 +1286,11 @@ class MainWindow(QMainWindow):
             self.toast.show_message("pw-play is not installed", T.RED)
 
     def open_folder(self) -> None:
-        C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self.toast.show_message(f"Could not create recording folder: {exc}", T.RED)
+            return
         if C.IS_WIN:
             try:
                 os.startfile(str(C.RECORD_DIR))
@@ -1290,11 +1363,18 @@ class MainWindow(QMainWindow):
         if getattr(self, "_shut", False):
             return
         self._shut = True
+        self.autostart_timer.stop()
+        self.win_play_timer.stop()
         self.save_timer.stop()
         self.save_config()
         self._cancel_recording()
         if self.play_proc and self.play_proc.poll() is None:
             self.play_proc.terminate()
+            try:
+                self.play_proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.play_proc.kill()
+                self.play_proc.wait(timeout=1)
         if C.IS_WIN:
             try:
                 import winsound

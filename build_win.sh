@@ -3,17 +3,17 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-RB_CFLAGS="$(pkg-config --cflags rubberband)"
-RB_LIBS="$(pkg-config --libs rubberband)"
+read -r -a RB_CFLAGS_ARR <<< "$(pkg-config --cflags rubberband)"
+read -r -a RB_LIBS_ARR <<< "$(pkg-config --libs rubberband)"
 
 USE_AEC=0
 AEC_OBJS=()
-AEC_LIBS=""
+AEC_LIBS_ARR=()
 if pkg-config --print-errors --exists webrtc-audio-processing-1; then
   echo "Building with WebRTC echo cancellation (webrtc-audio-processing-1)"
-  AEC_CFLAGS="$(pkg-config --cflags webrtc-audio-processing-1)"
-  AEC_LIBS="$(pkg-config --libs webrtc-audio-processing-1)"
-  g++ -O2 -std=c++17 -Wall -Wextra -c aec_win.cpp $AEC_CFLAGS -o aec_win.o
+  read -r -a AEC_CFLAGS_ARR <<< "$(pkg-config --cflags webrtc-audio-processing-1)"
+  read -r -a AEC_LIBS_ARR <<< "$(pkg-config --libs webrtc-audio-processing-1)"
+  g++ -O2 -std=c++17 -Wall -Wextra -c aec_win.cpp "${AEC_CFLAGS_ARR[@]}" -o aec_win.o
   AEC_OBJS=(aec_win.o)
   USE_AEC=1
 else
@@ -31,17 +31,17 @@ fi
 gcc -O2 -Wall -Wextra \
   "${WIN_FLAGS[@]}" \
   -Ithird_party \
-  $RB_CFLAGS \
+  "${RB_CFLAGS_ARR[@]}" \
   -c voicechanger_engine.c -o voicechanger_engine.o
 
 if [[ "$USE_AEC" == "1" ]]; then
   g++ -O2 voicechanger_engine.o "${AEC_OBJS[@]}" \
-    $RB_LIBS $AEC_LIBS \
+    "${RB_LIBS_ARR[@]}" "${AEC_LIBS_ARR[@]}" \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe
 else
   gcc -O2 voicechanger_engine.o \
-    $RB_LIBS \
+    "${RB_LIBS_ARR[@]}" \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe
 fi
