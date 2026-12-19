@@ -23,9 +23,27 @@ from n3k0vc import theme
 
 def acquire_lock() -> QLockFile | None:
     C.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    # Pre-1.4 versions used fcntl.flock and left a 0-byte instance.lock behind;
+    # QLockFile treats an empty file as locked forever, so clean it up if unheld.
+    if C.LOCK_PATH.exists():
+        try:
+            if C.LOCK_PATH.stat().st_size == 0:
+                if not C.IS_WIN:
+                    import fcntl
+                    with open(C.LOCK_PATH, "r+") as fh:
+                        try:
+                            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except OSError:
+                            return None
+                C.LOCK_PATH.unlink()
+        except OSError:
+            pass
     lf = QLockFile(str(C.LOCK_PATH))
     lf.setStaleLockTime(0)
     if not lf.tryLock(100):
+        # Also recover if a previous v1.4+ process crashed (dead PID).
+        if lf.removeStaleLockFile() and lf.tryLock(100):
+            return lf
         return None
     return lf
 

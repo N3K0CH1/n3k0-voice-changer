@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -97,14 +97,14 @@ PARAMS: dict[str, tuple] = {
     "wet": ("Effect mix", 0.0, 1.0, 0.05, "{:.0%}", "100% = fully processed voice.", None),
     "mon_gain": ("Monitor volume", -30.0, 6.0, 0.5, "{:+.1f} dB", "Volume of 'Hear myself'.", 0.0),
     "intonation": ("Livelier melody", 1.0, 1.6, 0.05, "{:.2f}×",
-                   "Widens your speech melody around your own average pitch. Female speech uses a wider\n"
-                   "semitone range; a flat melody reads as male. Only active while your pitch is shifted.", 1.0),
+                   "Auto · speech mode only. Widens your speech melody around your own average pitch.\n"
+                   "Female speech uses a wider semitone range; fixed shift keeps pitch strictly constant.", 1.0),
     "warp": ("Female resonance shape", 0.0, 1.5, 0.05, "{:.0%}",
              "Shifts each resonance by its own female/male ratio (Fant, Peterson & Barney) instead of\n"
              "one ratio for everything – front-vowel F2 moves most, back-vowel F2 least.", None),
     "light": ("Lighter voice weight", 0.0, 1.0, 0.05, "{:.0%}",
               "Strengthens the fundamental relative to the 2nd harmonic (H1–H2) up to a typical female\n"
-              "value. Adapts to your voice: no boost if yours is already light.", None),
+              "value. Adapts to your voice when 'Adapt to my voice' is on; fixed boost when off.", None),
     "breath": ("Breathiness", 0.0, 1.0, 0.05, "{:.0%}",
                "Adds soft aspiration noise above ~2 kHz, pulsing with your pitch like real breathy phonation.", None),
     "fric": ("Brighter s-sounds", 1.0, 1.2, 0.01, "{:.2f}×",

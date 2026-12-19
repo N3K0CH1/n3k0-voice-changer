@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.2 (2026-12-19)
+
+Makes **Fixed shift** and **Adapt to my voice = off** strictly deterministic (no drifting trackers or hidden automatic resets), and fixes upgrading from pre-1.4 lock files on Linux.
+
+### Voice engine
+- **No more drifting voice weight when Adapt is off (`voicechanger_engine.c`):** when `auto_formant` is off, `h12_ema` is no longer updated and **Lighter voice weight** applies a fixed, constant `6.0 × light` dB boost on voiced frames instead of wandering as you talk.
+- **Strictly constant pitch in Fixed shift (`voicechanger_engine.c`, `main_window.py`):** **Livelier melody** (`intonation`) now runs only in **Auto · speech** mode (and its slider is disabled in Fixed shift / Singing modes), so Fixed shift truly holds your exact configured semitone shift.
+- **Frozen trackers & speaker-reset guard (`voicechanger_engine.c`):** `pt_analyze()` freezes `est_log2`, `outliers`, `ready`, and `speaker_changed` outside **Auto · speech** mode (still computing live `f0_now` for the graph and LPC `F1` guard); `tt_analyze()` is skipped when `auto_formant` is off; automatic speaker-change resets never fire when both **Adapt to my voice** and **Auto · speech** are off (the manual **Relearn** button still works).
+
+### App
+- **Fixed stale 0-byte `instance.lock` on Linux upgrades (`app.py`):** safely removes unheld 0-byte lock files left behind by pre-1.4 `fcntl.flock` versions (still respects an active `flock` if a pre-1.4 copy is running) and recovers from dead PIDs via `QLockFile.removeStaleLockFile()`.
+- Updated tooltips for **Livelier melody** and **Lighter voice weight** (`config.py`).
+
 ## 1.4.1 (2026-12-18)
 
 Bug-fix release from a full-codebase audit covering both Windows and Linux.

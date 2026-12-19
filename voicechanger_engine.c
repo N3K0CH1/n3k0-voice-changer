@@ -830,7 +830,7 @@ static int cmp_double(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static void pt_analyze(PitchTracker *t, double min_rms) {
+static void pt_analyze(PitchTracker *t, double min_rms, int freeze) {
     const int N = PT_W + PT_MAXLAG + 1;
     t->was_voiced = t->f0_now > 0.0;
     t->f0_now = 0.0;
@@ -844,7 +844,7 @@ static void pt_analyze(PitchTracker *t, double min_rms) {
         if (i < PT_W) e += (double)x[i] * x[i];
     }
     if (sqrt(e / PT_W) < min_rms) {
-        if (t->outliers > 0) t->outliers--;
+        if (!freeze && t->outliers > 0) t->outliers--;
         return;
     }
 
@@ -890,6 +890,7 @@ static void pt_analyze(PitchTracker *t, double min_rms) {
     } else {
         t->f0_med = f0;
     }
+    if (freeze) return; /* fixed/singing modes keep learned pitch & speaker state frozen */
 
     double l = log2(f0);
     if (!t->ready) {
@@ -1183,6 +1184,7 @@ typedef struct {
     double breath;    /* 0..1 */
     double fric;      /* ratio */
     double min_rms;   /* frames below this are left untouched */
+    int adapt_light;  /* 1 = adapt H1-H2 via EMA, 0 = fixed boost from light slider */
 } SFCtl;
 
 typedef struct {
@@ -1337,14 +1339,20 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
         if (fabs(c->formant - 1.0) > 1e-3 && c->warp > 0.0)
             for (int k = 1; k < SF_NB; k++) G[k] += interp_bin(env, s->rtab[k]) - env[k];
         if (c->light > 0.0) {
-            /* measure H1-H2 on the actual (shifted) output and boost H1 toward the target */
             double bf = s->f0 * SF_N / SAMPLE_RATE;
-            double h1 = -1e9, h2 = -1e9;
-            for (int k = (int)(bf * 0.8); k <= (int)(bf * 1.2) + 1 && k < SF_NB; k++) h1 = fmax(h1, logm[k]);
-            for (int k = (int)(bf * 1.8); k <= (int)(bf * 2.2) + 1 && k < SF_NB; k++) h2 = fmax(h2, logm[k]);
-            double h12 = 8.6859 * (h1 - h2);
-            if (h12 > -30.0 && h12 < 40.0) s->h12_ema += 0.03 * (h12 - s->h12_ema);
-            double boost = clampd(c->h1_target - s->h12_ema, 0.0, 6.0) * c->light;
+            double boost;
+            if (c->adapt_light) {
+                /* measure H1-H2 on the actual (shifted) output and boost H1 toward the target */
+                double h1 = -1e9, h2 = -1e9;
+                for (int k = (int)(bf * 0.8); k <= (int)(bf * 1.2) + 1 && k < SF_NB; k++) h1 = fmax(h1, logm[k]);
+                for (int k = (int)(bf * 1.8); k <= (int)(bf * 2.2) + 1 && k < SF_NB; k++) h2 = fmax(h2, logm[k]);
+                double h12 = 8.6859 * (h1 - h2);
+                if (h12 > -30.0 && h12 < 40.0) s->h12_ema += 0.03 * (h12 - s->h12_ema);
+                boost = clampd(c->h1_target - s->h12_ema, 0.0, 6.0) * c->light;
+            } else {
+                /* fixed, non-drifting boost when "Adapt to my voice" is turned off */
+                boost = 6.0 * c->light;
+            }
             s->h1_boost_db = boost;
             if (boost > 0.05)
                 for (int k = 1; k < SF_NB; k++) {
@@ -2149,13 +2157,14 @@ static void engine_process(Engine *e, const float *in, float *out) {
     int relearn = g_relearn;
     g_relearn = 0;
     pthread_mutex_unlock(&g_lock);
-    if (relearn || e->pt.speaker_changed) { /* new speaker: learn pitch and timbre again */
+    if (relearn || (e->pt.speaker_changed && (p.auto_formant || p.pitch_mode == PITCH_AUTO))) {
+        /* new speaker: learn pitch and timbre again */
         pt_reset(&e->pt);
         if (relearn) tt_reset(&e->tt);
         else tt_relearn(&e->tt); /* automatic switch: keep previous estimate until new one is ready */
         e->sf.h12_ema = 10.0;
-        e->pt.speaker_changed = 0;
     }
+    e->pt.speaker_changed = 0;
 
     /* ---- backend: PSOLA for speech, RubberBand for singing (pitch off). A switch fades the
      * output out, swaps the path and re-aligns the dry/gate delay, then fades back in. ---- */
@@ -2211,7 +2220,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->applied_st = e->cur_st;
         e->applied_formant = e->formant_cur;
     } else {
-        if (p.pitch_mode != PITCH_OFF && e->pt.ready && e->pt.f0_med > 0.0 && fabs(p.intonation - 1.0) > 1e-3 &&
+        if (p.pitch_mode == PITCH_AUTO && e->pt.ready && e->pt.f0_med > 0.0 && fabs(p.intonation - 1.0) > 1e-3 &&
             iw > 0.0) {
             double dev = clampd(12.0 * (log2(e->pt.f0_med) - e->pt.est_log2), -8.0, 8.0);
             /* rise-biased: rises are expanded fully, dips only slightly (expanding the low parts of
@@ -2264,11 +2273,11 @@ static void engine_process(Engine *e, const float *in, float *out) {
             f->count++;
         }
     }
-    pt_analyze(&e->pt, e->det_open ? fmax(open_thr * 0.5, 0.0015) : 1e9);
-    /* formant analysis every 2nd block on clearly voiced, gate-open audio */
+    pt_analyze(&e->pt, e->det_open ? fmax(open_thr * 0.5, 0.0015) : 1e9, p.pitch_mode != PITCH_AUTO);
+    /* formant analysis every 2nd block on clearly voiced, gate-open audio (when adapting) */
     if (++e->tt_tick >= 2) {
         e->tt_tick = 0;
-        if (e->pt.f0_now > 0.0 && e->det_open) tt_analyze(&e->tt, e->pt.f0_now);
+        if (p.auto_formant && e->pt.f0_now > 0.0 && e->det_open) tt_analyze(&e->tt, e->pt.f0_now);
     }
 
     /* noise floor: 10th percentile of block levels over the last ~8 s */
@@ -2300,7 +2309,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         .intonation = p.intonation,
         .est_log2 = e->pt.est_log2,
         .iw = iw,
-        .inton_on = p.pitch_mode != PITCH_OFF && e->pt.ready && fabs(p.intonation - 1.0) > 1e-3 && iw > 0.0,
+        .inton_on = p.pitch_mode == PITCH_AUTO && e->pt.ready && fabs(p.intonation - 1.0) > 1e-3 && iw > 0.0,
     };
     ps_run(&e->ps, &pc);
     ps_pull(&e->ps, psout, BLOCK_SIZE);
@@ -2389,6 +2398,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         .breath = p.breath,
         .fric = p.fric,
         .min_rms = 0.5 * open_thr,
+        .adapt_light = p.auto_formant,
     };
     sf_process(&e->sf, vbs, vsf, &sc);
 

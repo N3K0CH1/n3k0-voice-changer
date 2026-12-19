@@ -613,6 +613,8 @@ class MainWindow(QMainWindow):
         mode = self.mode.value()
         self.rows["target_hz"].setVisible(mode == C.PITCH_AUTO)
         self.rows["pitch_st"].setVisible(mode == C.PITCH_FIXED)
+        if "intonation" in self.rows:
+            self.rows["intonation"].setEnabled(mode == C.PITCH_AUTO)
         self.graph.target = self.rows["target_hz"].value() if mode == C.PITCH_AUTO else None
         if mode == C.PITCH_AUTO:
             hint = (f"Your average pitch is moved to ≈{self.rows['target_hz'].value():.0f} Hz "
