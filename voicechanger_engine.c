@@ -3960,6 +3960,15 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
+    if (!strcmp(in_dev, "N3K0_VoiceChanger_Mic") || !strcmp(in_dev, "N3K0_VoiceChanger_Sink") ||
+        !strcmp(in_dev, "N3K0_VoiceChanger_Sink.monitor")) {
+        fprintf(stderr, "ERROR refusing to capture own virtual device '%s' (would cause feedback loop)\n", in_dev);
+        return 2;
+    }
+    /* Pin PipeWire-Pulse streams so WirePlumber never reroutes Mic Capture onto the virtual mic
+     * when 'Make it the system default mic while live' switches the system default source. */
+    setenv("PULSE_PROP", "node.dont-reconnect=true", 1);
+
     if (load_pulse_simple() != 0) return 1;
 
     const pa_sample_spec ss_in = {PA_SAMPLE_FLOAT32LE, SAMPLE_RATE, 1};

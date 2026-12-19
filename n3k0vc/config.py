@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -225,6 +225,11 @@ def load() -> dict:
             print(f"config: ignoring unreadable {CONFIG_PATH}: {exc}", file=sys.stderr)
     if cfg.get("preset") not in PRESETS:
         cfg["preset"] = "Medium"
+    virtual_names = {VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC}
+    if cfg.get("input_device") in virtual_names:
+        cfg["input_device"] = ""
+    if cfg.get("prev_default_source") in virtual_names:
+        cfg["prev_default_source"] = ""
     if old_ver < 3:
         # Untouched presets from v1.0 / v1.1 move to the v1.2 values (re-tuned for the PSOLA engine);
         # devices, voice profile and customised presets are kept.

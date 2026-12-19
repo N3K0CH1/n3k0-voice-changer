@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.9.2 (2026-12-20)
+
+Hardens Linux/PipeWire virtual-mic routing against default-mic feedback loops and prevents crashing VRChat (Proton/Wine/Vivox) when closing the app.
+
+### Feedback-loop prevention (`voicechanger_engine.c`, `n3k0vc/audio.py`, `n3k0vc/main_window.py`, `n3k0vc/config.py`)
+- **Pinned PipeWire capture nodes with `node.dont-reconnect = true`:** set via `PULSE_PROP=node.dont-reconnect=true` in `voicechanger_engine.c` (verified passed through `pipewire-pulse` on PipeWire 1.6.12) and directly in `capture.props` / `sink.props` of `EchoCancel` (`libpipewire-module-echo-cancel`), so WirePlumber cannot reroute our own capture streams onto `N3K0_VoiceChanger_Mic` when `"Make it the system default mic while live"` switches the system default source or a USB mic reconnects.
+- **Hard guard against self-capture:** both `voicechanger_engine.c` and `MainWindow.start()` refuse to open `N3K0_VoiceChanger_Mic`, `N3K0_VoiceChanger_Sink`, or `N3K0_VoiceChanger_Sink.monitor` (and `CABLE Output` on Windows); `config.load()` clears any stale virtual-device names from `input_device` / `prev_default_source`.
+- **Active post-switch verification (`ensure_no_feedback()`):** immediately and 300 ms after setting the system default source to `N3K0_VoiceChanger_Mic`, checks `pactl -f json list source-outputs` and moves any self-capture stream back to the real mic if WirePlumber ever reroutes it.
+
+### VRChat / Proton safe shutdown (`n3k0vc/audio.py`, `n3k0vc/main_window.py`)
+- **Seamless stream hand-off before destroying `N3K0_VoiceChanger_Mic` (`detach_virtual_clients()`):** destroying `pw-loopback` while Wine/Proton/Unity/Vivox (VRChat) holds an active capture handle triggers a fatal device-removed crash in VRChat. `shutdown()` now restores the system default mic first (including recovery if left set from an earlier crash), stops the engine and echo-cancel client, moves all active external `source-outputs` off `N3K0_VoiceChanger_Mic` onto the real mic (and any stray `sink-inputs` off `N3K0_VoiceChanger_Sink`), waits `200 ms` for PipeWire to finish relinking, and only then tears down `pw-loopback`.
+
 ## 1.9.1 (2026-12-20)
 
 Bug-fix and cleanup release following a full three-domain scan of `v1.9.0` (C/C++ engine & neural pipeline, Python app/UI, and scripts/CI/packaging/docs) across Linux and Windows.

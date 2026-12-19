@@ -209,6 +209,90 @@ def source_exists(name: str) -> bool:
         return False
 
 
+def _pactl_list_json(kind: str) -> list[dict]:
+    try:
+        data = json.loads(pactl("-f", "json", "list", kind))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def ensure_no_feedback(real_mic: str) -> int:
+    """Move any of our own capture streams off VIRTUAL_MIC / VIRTUAL_SINK.monitor onto real_mic."""
+    if IS_WIN or not real_mic or real_mic in (VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC):
+        return 0
+    sources = _pactl_list_json("sources")
+    bad_idxs = {
+        s.get("index")
+        for s in sources
+        if s.get("name") in (VIRTUAL_MIC, f"{VIRTUAL_SINK}.monitor")
+    }
+    moved = 0
+    for so in _pactl_list_json("source-outputs"):
+        src = so.get("source")
+        if src not in bad_idxs:
+            continue
+        props = so.get("properties") or {}
+        app = props.get("application.name") or ""
+        node = props.get("node.name") or ""
+        if app == "N3K0 Voice Changer" or node == f"{ECHO_MIC}_Cap":
+            idx = so.get("index")
+            if idx is not None:
+                try:
+                    pactl("move-source-output", str(idx), real_mic)
+                    moved += 1
+                except Exception:
+                    pass
+    return moved
+
+
+def detach_virtual_clients(fallback_source: str = "") -> int:
+    """Smoothly move external apps (e.g. VRChat/Proton, Discord, OBS) off our virtual devices before teardown.
+
+    Destroying N3K0_VoiceChanger_Mic while Wine/Proton/Vivox holds it open can crash VRChat;
+    relinking active streams to a real microphone first keeps those apps running seamlessly.
+    """
+    if IS_WIN:
+        return 0
+    moved = 0
+    sources = _pactl_list_json("sources")
+    vm_idxs = {s.get("index") for s in sources if s.get("name") == VIRTUAL_MIC}
+    if vm_idxs:
+        target = fallback_source
+        if not target or target in (VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC) or not source_exists(target):
+            cur = default_device("sources")
+            if cur and cur not in (VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC):
+                target = cur
+            else:
+                reals = list_devices("sources", force=True)
+                target = reals[0][0] if reals else ""
+        if target:
+            for so in _pactl_list_json("source-outputs"):
+                if so.get("source") in vm_idxs and so.get("index") is not None:
+                    try:
+                        pactl("move-source-output", str(so["index"]), target)
+                        moved += 1
+                    except Exception:
+                        pass
+    # Also evacuate any accidental playback stream targeting our internal sink
+    sinks = _pactl_list_json("sinks")
+    vs_idxs = {s.get("index") for s in sinks if s.get("name") == VIRTUAL_SINK}
+    if vs_idxs:
+        def_sink = default_device("sinks")
+        if def_sink and def_sink != VIRTUAL_SINK:
+            for si in _pactl_list_json("sink-inputs"):
+                if si.get("sink") in vs_idxs and si.get("index") is not None:
+                    props = si.get("properties") or {}
+                    if (props.get("application.name") or "") == "N3K0 Voice Changer":
+                        continue
+                    try:
+                        pactl("move-sink-input", str(si["index"]), def_sink)
+                        moved += 1
+                    except Exception:
+                        pass
+    return moved
+
+
 class EchoCancel:
     """Owns a PipeWire WebRTC echo-cancel client on Linux; tracks in-engine AEC3 on Windows."""
 
@@ -256,9 +340,10 @@ context.modules = [
                 webrtc.high_pass_filter  = false
             }}
             capture.props = {{
-                node.name     = "{ECHO_MIC}_Cap"
-                target.object = {json.dumps(mic_name)}
-                node.passive  = true
+                node.name           = "{ECHO_MIC}_Cap"
+                target.object       = {json.dumps(mic_name)}
+                node.passive        = true
+                node.dont-reconnect = true
             }}
             source.props = {{
                 node.name        = "{ECHO_MIC}"
@@ -268,6 +353,7 @@ context.modules = [
             sink.props = {{
                 node.name           = "{ECHO_MIC}_Mon"
                 node.passive        = true
+                node.dont-reconnect = true
                 stream.capture.sink = true
             }}
         }}

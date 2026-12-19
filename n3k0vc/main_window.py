@@ -945,7 +945,8 @@ class MainWindow(QMainWindow):
             return
         try:
             current = audio.default_device("sources")
-            if enable and current and current != C.VIRTUAL_MIC:
+            virtual_names = {C.VIRTUAL_MIC, C.VIRTUAL_SINK, f"{C.VIRTUAL_SINK}.monitor", C.ECHO_MIC}
+            if enable and current and current not in virtual_names:
                 self.prev_default_source = current
                 self.cfg["prev_default_source"] = current
                 self._save_prev_default_source(current)
@@ -956,14 +957,22 @@ class MainWindow(QMainWindow):
                     self.cfg["prev_default_source"] = ""
                     self._save_prev_default_source("")
                     raise
+                real_mic = self._sel(self.in_combo, self.sources) or current
+                audio.ensure_no_feedback(real_mic)
+                QTimer.singleShot(300, lambda m=real_mic: self._guard_no_feedback(m))
             elif not enable and self.prev_default_source:
-                if current == C.VIRTUAL_MIC:
+                if current == C.VIRTUAL_MIC and self.prev_default_source not in virtual_names:
                     audio.set_default_source(self.prev_default_source)
                 self.prev_default_source = None
                 self.cfg["prev_default_source"] = ""
                 self._save_prev_default_source("")
         except Exception as exc:
             self.toast.show_message(f"Could not change the default mic: {exc}", T.AMBER)
+
+    def _guard_no_feedback(self, real_mic: str) -> None:
+        if self.demo or C.IS_WIN or self.state not in ("starting", "live"):
+            return
+        audio.ensure_no_feedback(real_mic)
 
     def _on_tray_toggle(self, on: bool) -> None:
         if on and not self.tray:
@@ -1001,6 +1010,14 @@ class MainWindow(QMainWindow):
             if self.prev_default_source:
                 self._apply_default_mic(False)
             self._set_state("error", "No microphone selected")
+            return
+        if mic in (C.VIRTUAL_MIC, C.VIRTUAL_SINK, f"{C.VIRTUAL_SINK}.monitor") or (
+            C.IS_WIN and "cable output" in mic.lower()
+        ):
+            self.echo.close()
+            if self.prev_default_source:
+                self._apply_default_mic(False)
+            self._set_state("error", "Cannot capture our own virtual microphone (would cause feedback)")
             return
         if C.IS_WIN:
             out_dev = audio.find_vbcable_sink()
@@ -1532,10 +1549,22 @@ class MainWindow(QMainWindow):
         self.save_config()
         self._cancel_recording()
         self._stop_playback()
-        self.engine.stop()
-        self.echo.close()
+        fallback_mic = self.prev_default_source or self._sel(self.in_combo, self.sources)
         if self.prev_default_source:
             self._apply_default_mic(False)
+        elif not C.IS_WIN and not self.demo:
+            # Recover gracefully if a previous crash left VIRTUAL_MIC as system default
+            try:
+                if audio.default_device("sources") == C.VIRTUAL_MIC and fallback_mic:
+                    audio.set_default_source(fallback_mic)
+            except Exception:
+                pass
+        self.engine.stop()
+        self.echo.close()
+        if not C.IS_WIN and not self.demo:
+            moved = audio.detach_virtual_clients(fallback_mic or "")
+            if moved > 0:
+                time.sleep(0.2)  # let PipeWire finish relinking VRChat/Discord/OBS before destroying virtual mic
         self.vmic.close()
         if self.tray:
             self.tray.hide()
