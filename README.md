@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v1.8.0-8b5cf6?style=for-the-badge"></a>
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v1.8.1-8b5cf6?style=for-the-badge"></a>
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
   <img alt="engine" src="https://img.shields.io/badge/Pure%20DSP%20%7C%20Hybrid-PSOLA%20%2B%20FlashSR-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
@@ -12,7 +12,7 @@
 
 <p align="center">
   <b>Turn your microphone into a natural-sounding female or male voice, live.</b><br>
-  Works in Discord, OBS, games and browsers through a virtual microphone — pure DSP by default (~1.7% CPU), with optional bundled <b>FlashSR</b> neural air polish.
+  Works in Discord, OBS, games and browsers through a virtual microphone — pure DSP by default (~1.6% CPU), with optional bundled <b>FlashSR</b> neural air polish.
 </p>
 
 <p align="center">
@@ -57,15 +57,15 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.8.0-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
-| **Windows (portable)** | [`n3k0-voice-changer-1.8.0-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.8.1-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
+| **Windows (portable)** | [`n3k0-voice-changer-1.8.1-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
 | **Linux (latest tarball)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — always points to the newest release. |
 
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed virtual audio driver) and reboot once if prompted.
    - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
-2. Run **`n3k0-voice-changer-1.8.0-windows-x64-setup.exe`** (no admin rights required).
+2. Run **`n3k0-voice-changer-1.8.1-windows-x64-setup.exe`** (no admin rights required).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
 3. Open **N3K0 Voice Changer**, choose your microphone in **Devices**, and press the power button (or `Space`).
 4. In Discord, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** as your microphone.
@@ -106,7 +106,7 @@ brew install rubberband      # or your distro's rubberband (>= 3.0) dev package
 > gh release download --repo N3K0CH1/n3k0-voice-changer --pattern n3k0-voice-changer-linux.tar.gz
 > ```
 
-**Linux requirements:** PipeWire (`pw-loopback`, `pactl`, `pw-record`, `pw-play`), `gcc`, **RubberBand ≥ 3.0** (Homebrew works cleanly on immutable distros like Bazzite/Silverblue), and Python ≥ 3.10.
+**Linux requirements:** PipeWire (`pipewire`, `pw-loopback`, `pactl`, `pw-record`, `pw-play`), `gcc`, **RubberBand ≥ 3.0** (Homebrew works cleanly on immutable distros like Bazzite/Silverblue), and Python ≥ 3.10 (with `python3-venv` on Debian/Ubuntu, or `uv`).
 
 ---
 

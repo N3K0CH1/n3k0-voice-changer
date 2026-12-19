@@ -1,3 +1,6 @@
+# Always keep shell scripts LF even on Windows checkouts with core.autocrlf=true.
+*.sh            text eol=lf
+
 # Exclude Windows/CI-only files from Linux release tarballs created by `git archive`.
 .github/        export-ignore
 .gitattributes  export-ignore

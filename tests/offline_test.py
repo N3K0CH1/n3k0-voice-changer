@@ -26,8 +26,6 @@ def resonate(x, formants):
 
 def glottal(f0_curve):
     phase = np.cumsum(f0_curve / SR)
-    saw = (phase % 1.0)
-    pulse = np.diff(np.concatenate([[0], (saw < np.roll(saw, 1)).astype(float)]))
     src = np.zeros_like(f0_curve)
     src[np.where(np.diff(np.floor(phase), prepend=0) > 0)] = 1.0
     return lfilter([1], [1, -0.97], src)  # spectral tilt
@@ -150,7 +148,9 @@ def main():
             print(f"[transparency {label} ll={ll}] backend={info['backend']} latency={info['latency_ms']}ms "
                   f"(~{float(info['latency_ms']) + 16:.0f} ms end-to-end) corr={c:.3f} band gains dB={np.round(resp, 2)} "
                   f"underflows={info['underflows_a']}/{info['underflows_b']}/{info['ps_underflows']}")
-            ok &= int(info["underflows_a"]) == 0 and int(info["ps_underflows"]) == 0 and max(abs(r) for r in resp) < 1.5
+            ok &= (int(info["underflows_a"]) == 0 and int(info["underflows_b"]) == 0
+                   and int(info["underflows_dry"]) == 0 and int(info["ps_underflows"]) == 0
+                   and max(abs(r) for r in resp) < 1.5)
             ok &= float(info["latency_ms"]) + 16.0 <= 150.0  # DSP + PA I/O stays within 150 ms budget
             if label.startswith("speech"):
                 ok &= info["backend"] == "psola" and float(info["latency_ms"]) + 16.0 <= 125.0

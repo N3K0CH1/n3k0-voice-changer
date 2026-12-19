@@ -19,6 +19,10 @@ for tool in tar pw-loopback pactl gcc python3; do
     exit 1
   fi
 done
+if ! command -v uv >/dev/null 2>&1 && ! python3 -c "import venv" >/dev/null 2>&1; then
+  echo "Missing Python venv support (install python3-venv or uv)." >&2
+  exit 1
+fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -45,8 +49,10 @@ fi
 tar -tzf "$TMP/$ASSET" >/dev/null
 mkdir -p "$TMP/extract" "$INSTALL_DIR"
 tar -xzf "$TMP/$ASSET" --strip-components=1 -C "$TMP/extract"
-# Remove old bundled ONNX Runtime libs so stale versioned .so files do not linger
-rm -rf "$INSTALL_DIR/ort"
+# Clean managed subdirectories (preserving .venv) so removed/stale files never linger
+rm -rf "$INSTALL_DIR/n3k0vc" "$INSTALL_DIR/assets" "$INSTALL_DIR/third_party" \
+       "$INSTALL_DIR/tests" "$INSTALL_DIR/calibration" "$INSTALL_DIR/docs" \
+       "$INSTALL_DIR/ort" "$INSTALL_DIR/voicechanger_engine"
 cp -a "$TMP/extract/." "$INSTALL_DIR/"
 
 echo "Installing desktop entry..."
@@ -55,8 +61,9 @@ echo "Installing desktop entry..."
 echo "Building engine..."
 if "$INSTALL_DIR/build.sh"; then
   echo "Done! Launch 'N3K0 Voice Changer' from your application menu or run:"
+  echo "  $INSTALL_DIR/launch.sh"
 else
-  echo "Note: build failed (make sure rubberband >= 3.0 is installed, e.g. 'brew install rubberband')." >&2
-  echo "Once installed, launch with:"
+  echo "Error: build failed (make sure rubberband >= 3.0 is installed, e.g. 'brew install rubberband')." >&2
+  echo "Once installed, run:  $INSTALL_DIR/build.sh && $INSTALL_DIR/launch.sh" >&2
+  exit 1
 fi
-echo "  $INSTALL_DIR/launch.sh"

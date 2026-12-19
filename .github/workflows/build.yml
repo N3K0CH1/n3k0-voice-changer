@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v1.8.0)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v1.8.1)"
         required: false
         type: string
 
@@ -158,7 +158,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           python -m pip install --upgrade pip
           if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
-          pip install PySide6-Essentials pyinstaller
+          pip install -r requirements.txt pyinstaller
           if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
           pyinstaller --noconfirm n3k0vc.spec
           if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
@@ -219,6 +219,7 @@ jobs:
           }
           if (-not $iscc) {
             choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed with exit code $LASTEXITCODE" }
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
           & $iscc "/DAppVersion=$env:APP_VER" installer\n3k0vc.iss

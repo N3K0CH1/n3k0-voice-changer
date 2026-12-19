@@ -11,7 +11,7 @@ from datetime import datetime
 
 from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QComboBox, QGridLayout, QHBoxLayout, QMainWindow, QMenu,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QGridLayout, QHBoxLayout, QMainWindow, QMenu,
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QTabWidget,
                                QVBoxLayout, QWidget)
 
@@ -524,14 +524,17 @@ class MainWindow(QMainWindow):
         return self._scroll(w)
 
     def _shortcuts(self) -> None:
-        def guard(fn):
+        def guard(fn, skip_controls: bool = False):
             def run() -> None:
                 if any(cb.view().isVisible() for cb in (self.in_combo, self.mon_combo)):
+                    return
+                if skip_controls and isinstance(self.focusWidget(), (QAbstractButton, QComboBox)):
                     return
                 fn()
             return run
 
-        for seq, fn in (("Space", self.toggle), ("B", lambda: self.bypass_btn.toggle()),
+        QShortcut(QKeySequence("Space"), self, activated=guard(self.toggle, skip_controls=True))
+        for seq, fn in (("B", lambda: self.bypass_btn.toggle()),
                         ("M", lambda: self.mon_toggle.toggle.toggle()),
                         ("1", lambda: self.apply_preset("Light")), ("2", lambda: self.apply_preset("Medium")),
                         ("3", lambda: self.apply_preset("Strong"))):
@@ -668,7 +671,7 @@ class MainWindow(QMainWindow):
             self.rows["intonation"].name.setText("Pitch variation" if masc else "Livelier melody")
         if "warp" in self.rows:
             self.rows["warp"].name.setText("Male resonance shape" if masc else "Female resonance shape")
-            self.rows["warp"].name.setToolTip(
+            self.rows["warp"].set_tooltip(
                 "Shifts each resonance by its own male/female ratio (Fant, Peterson & Barney) instead of\n"
                 "one ratio for everything."
                 if masc else
@@ -789,6 +792,7 @@ class MainWindow(QMainWindow):
     def _on_neural(self, on: bool) -> None:
         self._send_flag("neural_polish", on)
         if on and self._np_unavailable:
+            self._np_warn_ts = time.monotonic()
             self.toast.show_message("Neural Polish unavailable – using pure DSP", T.AMBER, 3000)
         else:
             self.toast.show_message(
@@ -902,13 +906,13 @@ class MainWindow(QMainWindow):
     def _on_warning(self, proc, msg: str) -> None:
         if proc is not self.engine.proc:
             return
-        if "Neural Polish unavailable" in msg:
+        if "Neural Polish unavailable" in msg or "Neural Polish init failed" in msg:
             self._np_unavailable = True
             self._np_warn_ts = time.monotonic()
         self.toast.show_message(msg, T.AMBER, 4000)
 
     def _on_default_mic(self, on: bool) -> None:
-        if self.state == "live":
+        if self.state == "live" or (not on and self.prev_default_source):
             self._apply_default_mic(on)
         self._schedule_save()
 
@@ -938,8 +942,12 @@ class MainWindow(QMainWindow):
             self.toast.show_message(f"Could not change the default mic: {exc}", T.AMBER)
 
     def _on_tray_toggle(self, on: bool) -> None:
+        if on and not self.tray:
+            self._tray()
         if self.tray:
             self.tray.setVisible(on)
+        elif on:
+            self.toast.show_message("System tray is unavailable on this desktop", T.AMBER)
         self._schedule_save()
 
     # ================================================================== engine lifecycle
@@ -963,13 +971,14 @@ class MainWindow(QMainWindow):
             mic = self._sel(self.in_combo, self.sources)
         if not mic:
             self.echo.close()
-            if self.defmic.toggle.isChecked():
+            if self.prev_default_source:
                 self._apply_default_mic(False)
             self._set_state("error", "No microphone selected")
             return
         if C.IS_WIN:
             out_dev = audio.find_vbcable_sink()
             if not out_dev:
+                self.echo.close()
                 self._set_state("error", "VB-Cable not found – install it from vb-audio.com/Cable")
                 return
             in_dev = mic
@@ -979,7 +988,7 @@ class MainWindow(QMainWindow):
                 self.echo.close()
             if not self.vmic.ensure():
                 self.echo.close()
-                if self.defmic.toggle.isChecked():
+                if self.prev_default_source:
                     self._apply_default_mic(False)
                 self._set_state("error", "Could not create the virtual microphone – is PipeWire running?")
                 return
@@ -1010,7 +1019,7 @@ class MainWindow(QMainWindow):
             self.engine.start(args)
         except OSError as exc:
             self.echo.close()
-            if self.defmic.toggle.isChecked():
+            if self.prev_default_source:
                 self._apply_default_mic(False)
             self._set_state("error", f"Could not start the audio engine: {exc}")
 
@@ -1018,7 +1027,7 @@ class MainWindow(QMainWindow):
         self._cancel_recording()
         self.engine.stop()
         self.echo.close()
-        if self.defmic.toggle.isChecked():
+        if self.prev_default_source:
             self._apply_default_mic(False)
         self._set_state("stopped")
 
@@ -1027,6 +1036,7 @@ class MainWindow(QMainWindow):
             return
         self._cancel_recording()
         self.engine.stop()
+        self._reset_engine_state()
         self.state = "stopped"
         self.start()
 
@@ -1057,10 +1067,19 @@ class MainWindow(QMainWindow):
         self._cancel_recording()
         self.engine.proc = None
         self.echo.close()
-        if self.defmic.toggle.isChecked():
+        if self.prev_default_source:
             self._apply_default_mic(False)
         msg = self.errors[-1] if self.errors else f"The audio engine stopped unexpectedly (code {rc})."
         self._set_state("error", msg)
+
+    def _reset_engine_state(self) -> None:
+        self.last_pready = 0.0
+        self.last_sw_count = 0
+        self._last_rep = 0
+        self._awaiting_relearn_epoch = None
+        self._calib_end_t = 0.0
+        self._np_state = 0
+        self._np_unavailable = False
 
     def _set_state(self, state: str, detail: str = "") -> None:
         self.state = state
@@ -1079,13 +1098,7 @@ class MainWindow(QMainWindow):
             self.tray_start.setText("Stop" if state in ("starting", "live") else "Start")
             self.tray.setToolTip(f"{C.APP_NAME} – {t}")
         if not live:
-            self.last_pready = 0.0
-            self.last_sw_count = 0
-            self._last_rep = 0
-            self._awaiting_relearn_epoch = None
-            self._calib_end_t = 0.0
-            self._np_state = 0
-            self._np_unavailable = False
+            self._reset_engine_state()
             self.in_meter.reset()
             self.out_meter.reset()
             self.in_db.setText("–")
@@ -1340,6 +1353,9 @@ class MainWindow(QMainWindow):
             self.play_sample(auto_play=True)
 
     def play_sample(self, auto_play: bool = False) -> None:
+        if not auto_play and (self.rec_proc or self.rec_win_active):
+            self.toast.show_message("Wait for the recording to finish", T.AMBER)
+            return
         if not self.last_recording or not self.last_recording.exists():
             if auto_play:
                 self.toast.show_message("Recording failed – no audio was saved", T.RED, 3500)
@@ -1472,7 +1488,7 @@ class MainWindow(QMainWindow):
                 pass
         self.engine.stop()
         self.echo.close()
-        if self.defmic.toggle.isChecked():
+        if self.prev_default_source:
             self._apply_default_mic(False)
         self.vmic.close()
         if self.tray:

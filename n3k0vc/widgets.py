@@ -228,7 +228,9 @@ class PresetCard(QAbstractButton):
         if sel and self.modified:
             p.setPen(QColor(T.AMBER))
             p.setFont(T.font(8, QFont.Weight.Bold))
-            p.drawText(QRectF(r.left() + 52, r.top() + 10, 80, 18), Qt.AlignmentFlag.AlignLeft, "edited")
+            w = max(0.0, (r.right() - 32) - (r.left() + 52))
+            if w > 24:
+                p.drawText(QRectF(r.left() + 52, r.top() + 10, w, 18), Qt.AlignmentFlag.AlignLeft, "edited")
 
 
 # --------------------------------------------------------------------------- segmented control
@@ -450,7 +452,11 @@ class Slider(QWidget):
         self.resetRequested.emit()
 
     def wheelEvent(self, e) -> None:
-        d = 1 if e.angleDelta().y() > 0 else -1
+        dy = e.angleDelta().y()
+        if dy == 0:
+            e.ignore()
+            return
+        d = 1 if dy > 0 else -1
         self.setValue(self._v + d * self.step, emit=True)
         e.accept()
 
@@ -524,13 +530,16 @@ class ParamRow(QWidget):
         lay.addWidget(self.slider, 1)
         lay.addWidget(self.val)
         if tip:
-            full = f"{tip}\n\nDouble-click to reset · scroll to fine-tune"
-            for w in (self.name, self.slider, self.val):
-                w.setToolTip(full)
+            self.set_tooltip(tip)
         self.slider.valueChanged.connect(self._on)
         self.slider.resetRequested.connect(lambda: self.reset.emit(self.key))
         self.name.mouseDoubleClickEvent = lambda _e: self.reset.emit(self.key)  # type: ignore[assignment]
         self._refresh()
+
+    def set_tooltip(self, tip: str) -> None:
+        full = f"{tip}\n\nDouble-click to reset · scroll to fine-tune"
+        for w in (self.name, self.slider, self.val):
+            w.setToolTip(full)
 
     def _on(self, v: float) -> None:
         self._refresh()

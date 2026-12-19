@@ -38,17 +38,19 @@ gcc -O2 -Wall -Wextra \
   "${RB_CFLAGS_ARR[@]}" \
   -c voicechanger_engine.c -o voicechanger_engine.o
 
+trap 'rm -f voicechanger_engine.o aec_win.o voicechanger_engine.exe.tmp' EXIT
+
 if [[ "$USE_AEC" == "1" ]]; then
   g++ -O2 voicechanger_engine.o "${AEC_OBJS[@]}" \
     "${RB_LIBS_ARR[@]}" "${AEC_LIBS_ARR[@]}" \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
-    -o voicechanger_engine.exe
+    -o voicechanger_engine.exe.tmp
 else
-  gcc -O2 voicechanger_engine.o \
+  g++ -O2 voicechanger_engine.o \
     "${RB_LIBS_ARR[@]}" \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
-    -o voicechanger_engine.exe
+    -o voicechanger_engine.exe.tmp
 fi
+mv -f voicechanger_engine.exe.tmp voicechanger_engine.exe
 
-rm -f voicechanger_engine.o aec_win.o
 echo "Built $(pwd)/voicechanger_engine.exe (AEC=$USE_AEC)"

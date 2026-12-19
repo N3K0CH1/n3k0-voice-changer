@@ -154,7 +154,12 @@ static inline double np_bq_step(double x, double b0, double b1, double b2, doubl
 }
 
 static void np_set_xover(NeuralPolish *np, double fc_hz) {
-    if (fabs(fc_hz - np->xover_hz) < 1.0) return;
+    if (np->xover_hz > 0.0) {
+        double diff = fc_hz - np->xover_hz;
+        if (fabs(diff) < 1.0) return;
+        /* Ramp crossover smoothly across blocks so live Fem <-> Masc switches don't click */
+        if (fabs(diff) > 125.0) fc_hz = np->xover_hz + (diff > 0.0 ? 125.0 : -125.0);
+    }
     np->xover_hz = fc_hz;
     np_bq_lp(np->sr, fc_hz, 0.70710678, &np->lp1_b0, &np->lp1_b1, &np->lp1_b2, &np->lp1_a1, &np->lp1_a2);
     np_bq_lp(np->sr, fc_hz, 0.70710678, &np->lp2_b0, &np->lp2_b1, &np->lp2_b2, &np->lp2_a1, &np->lp2_a2);
@@ -218,7 +223,7 @@ static void np_init_struct(NeuralPolish *np, double sr, int use_pipe) {
     np_reset_filters(np, sr);
 }
 
-static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out) {
+static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out, int bypass_avail) {
     float seg[NP_WIN16];
     memcpy(seg, in_win, sizeof(seg));
     float cpk = 0.0f;
@@ -233,7 +238,7 @@ static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out)
     else np->gpeak = fmaxf(np->gpeak * 0.996f, 0.02f);
 
     double rms = sqrt(sq / NP_HOP16);
-    if (rms < 1e-4 || !__atomic_load_n(&np->available, __ATOMIC_ACQUIRE)) {
+    if (rms < 1e-4 || (!bypass_avail && !__atomic_load_n(&np->available, __ATOMIC_ACQUIRE))) {
         memset(dst_out, 0, sizeof(float) * NP_HOP48);
         if (np->have_tail) {
             for (int i = 0; i < NP_XF; i++) {
@@ -343,7 +348,7 @@ static void *np_worker_loop(void *arg) {
             np->worker_gen = my_gen;
         }
 
-        np_infer_into(np, local_in, local_out);
+        np_infer_into(np, local_in, local_out, 0);
 
         pthread_mutex_lock(&np->work_lock);
         if (my_gen == np->reset_gen && !np->worker_stop) {
@@ -501,15 +506,15 @@ static int np_load(NeuralPolish *np) {
     st = np->api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &np->mem);
     if (st) goto fail;
 
-    /* Warm up ORT once so arena/JIT init never misses the first 16 ms live deadline */
+    /* Warm up ORT once BEFORE publishing available=1 so neither warmup nor worker setup
+     * can race with the audio thread's np_process(). */
     {
         float warm_in[NP_WIN16];
         float warm_out[NP_HOP48];
         memset(warm_in, 0, sizeof(warm_in));
         warm_in[0] = 0.05f;
         warm_in[NP_PAD16] = 0.01f;
-        __atomic_store_n(&np->available, 1, __ATOMIC_RELEASE);
-        np_infer_into(np, warm_in, warm_out);
+        np_infer_into(np, warm_in, warm_out, 1);
         memset(np->prev_tail, 0, sizeof(np->prev_tail));
         np->have_tail = 0;
         np->gpeak = 0.05f;
@@ -534,9 +539,10 @@ static int np_load(NeuralPolish *np) {
         pthread_mutex_unlock(&np->work_lock);
     }
 
+    __atomic_store_n(&np->available, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
 #ifdef _WIN32
-    char utf8_path[2560];
+    char utf8_path[3840];
     int un = WideCharToMultiByte(CP_UTF8, 0, model_path, -1, utf8_path, (int)sizeof(utf8_path), NULL, NULL);
     fprintf(stderr, "INFO Neural Polish ready (FlashSR: %s)\n", un > 0 ? utf8_path : "flashsr.onnx");
 #else
@@ -636,10 +642,11 @@ static void np_free(NeuralPolish *np) {
 /* Process one mono 48 kHz block in place (size == n).
  * voice_mode: 0 = Fem (higher crossover keeps real sibilants), 1 = Masc (lower crossover restores more air). */
 static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voice_mode) {
-    if (enable && !__atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE)) {
+    int tried = __atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE);
+    if (enable && !tried) {
         np_start_load_async(np);
     }
-    int avail = __atomic_load_n(&np->available, __ATOMIC_ACQUIRE);
+    int avail = tried && __atomic_load_n(&np->available, __ATOMIC_ACQUIRE);
     int active = enable && avail;
     if (!active && np->mix <= 1e-6) {
         if (np->mix != 0.0 || np->prime_left != 0) {
@@ -722,7 +729,7 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
                     pthread_cond_signal(&np->work_cv);
                     pthread_mutex_unlock(&np->work_lock);
                 } else {
-                    np_infer_into(np, np->in16, np->out48);
+                    np_infer_into(np, np->in16, np->out48, 0);
                     np->out48_valid = 1;
                 }
                 memmove(np->in16, np->in16 + NP_HOP16, sizeof(float) * (NP_WIN16 - NP_HOP16));

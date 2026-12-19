@@ -530,12 +530,14 @@ static void wav_start(const char *path) {
         g_wav.data_bytes = 0;
     } else {
         fprintf(stderr, "WARN cannot open recording file: %s\n", path);
+        fflush(stderr);
     }
     pthread_mutex_unlock(&g_wav.lock);
 }
 
 static void wav_write(const float *mono, int n) {
     int16_t pcm[BLOCK_SIZE];
+    if (n <= 0) return;
     if (n > BLOCK_SIZE) n = BLOCK_SIZE;
     pthread_mutex_lock(&g_wav.lock);
     if (g_wav.fp) {
@@ -814,11 +816,21 @@ static void *stdin_thread(void *arg) {
             if (wr != WAIT_OBJECT_0) break;
             INPUT_RECORD ir;
             DWORD nev = 0;
-            if (!PeekConsoleInputW(hIn, &ir, 1, &nev) || nev == 0) continue;
-            if (ir.EventType != KEY_EVENT || !ir.Event.KeyEvent.bKeyDown) {
-                ReadConsoleInputW(hIn, &ir, 1, &nev); /* drain resize/focus/mouse events */
-                continue;
+            if (!ReadConsoleInputW(hIn, &ir, 1, &nev) || nev == 0) continue;
+            if (ir.EventType != KEY_EVENT || !ir.Event.KeyEvent.bKeyDown) continue;
+            wchar_t wc = ir.Event.KeyEvent.uChar.UnicodeChar;
+            if (wc == L'\r' || wc == L'\n') {
+                buf[len] = '\0';
+                if (!discard) handle_line(buf);
+                len = 0;
+                discard = 0;
+            } else if (wc == L'\b' && len > 0) {
+                len--;
+            } else if (wc >= 0x20 && wc < 0x80) {
+                if (len < sizeof(buf) - 1) buf[len++] = (char)wc;
+                else discard = 1;
             }
+            continue;
         } else if (is_pipe) {
             DWORD avail = 0;
             if (!PeekNamedPipe(hIn, NULL, 0, NULL, &avail, NULL)) {
@@ -2475,7 +2487,7 @@ static double formant_target(const Engine *e, const Params *p) {
         double f = p->formant * mult;
         /* never shift an already-male voice upward, and avoid hollow/giant over-shifting below ~0.79x */
         if (p->formant <= 1.0) f = clampd(f, fmin(0.79, p->formant), 1.0);
-        return f;
+        return clampd(f, 0.7, 1.5);
     }
     double mult = pow(2.0, w * (log2(REF_MALE_GM) - e->tt.est_log2));
     /* conservative range: mainly avoids over-shifting voices that are already bright/feminine,
@@ -2485,7 +2497,7 @@ static double formant_target(const Engine *e, const Params *p) {
     /* never make a voice more masculine, and never push the resonances far beyond natural female/male
      * ratios (~1.15-1.20): over-shifted formants read as a child / "small person" */
     if (p->formant >= 1.0) f = clampd(f, 1.0, fmax(1.25, p->formant));
-    return f;
+    return clampd(f, 0.7, 1.5);
 }
 
 static void engine_update_filters(Engine *e, const Params *p) {
@@ -2735,7 +2747,10 @@ static void engine_process(Engine *e, const float *in, float *out) {
 
     /* ---- smooth crossfade after confirmed automatic speaker switch ---- */
     if (!p.auto_formant) {
-        e->spk_xfade = 0;
+        if (e->spk_xfade > 0) {
+            e->spk_xfade = 0;
+            tt_recompute(&e->tt);
+        }
         e->spk_cusum = 0.0;
     } else if (e->spk_xfade > 0) {
         const int xf_len = 112; /* ~0.6 s smooth blend, no hard jump */
@@ -3233,9 +3248,12 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
         fclose(fo);
         return 1;
     }
-    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * e.np.active_lat / SAMPLE_RATE) : 0.0;
+    double np_ready_ms = (__atomic_load_n(&e.np.available, __ATOMIC_ACQUIRE) && g_p.neural_polish)
+                             ? (1000.0 * __atomic_load_n(&e.np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
+                             : 0.0;
     fprintf(stderr, "READY latency_ms=%.1f latency_samples=%u mode=%s\n",
             1000.0 * e.latency / SAMPLE_RATE + np_ready_ms, e.latency, low_latency ? "short" : "standard");
+    fflush(stderr);
     float in[BLOCK_SIZE], out[BLOCK_SIZE];
     size_t n;
     long blocks = 0;
@@ -3298,7 +3316,13 @@ int main(int argc, char **argv) {
             off_in = argv[++i];
             off_out = argv[++i];
         } else if (!strcmp(argv[i], "--dump-f0") && i + 1 < argc) {
-            g_f0dump = fopen_utf8(argv[++i], "w");
+            const char *fp_path = argv[++i];
+            if (g_f0dump) fclose(g_f0dump);
+            g_f0dump = fopen_utf8(fp_path, "w");
+            if (!g_f0dump) {
+                fprintf(stderr, "WARN cannot open --dump-f0 '%s'\n", fp_path);
+                fflush(stderr);
+            }
         } else if (!strcmp(argv[i], "--set-at") && i + 1 < argc) { /* SECONDS:key=value */
             const char *a = argv[++i], *c = strchr(a, ':');
             if (c && g_n_at < 32) {
@@ -3465,14 +3489,19 @@ int main(int argc, char **argv) {
 #endif
     }
 
-    pthread_t th_in;
-    int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
-
     e.extra_lat_ms = has_loop ? 10.0 : 0.0;
-    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * e.np.active_lat / SAMPLE_RATE) : 0.0;
+    pthread_mutex_lock(&g_lock);
+    int np_init_en = g_p.neural_polish;
+    pthread_mutex_unlock(&g_lock);
+    double np_ready_ms = (__atomic_load_n(&e.np.available, __ATOMIC_ACQUIRE) && np_init_en)
+                             ? (1000.0 * __atomic_load_n(&e.np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
+                             : 0.0;
     double lat_ms = 1000.0 * (e.latency + 3 * BLOCK_SIZE) / SAMPLE_RATE + e.extra_lat_ms + np_ready_ms;
     fprintf(stderr, "READY latency_ms=%.0f mode=%s aec=%d\n", lat_ms, low_latency ? "short" : "standard", has_loop);
     fflush(stderr);
+
+    pthread_t th_in;
+    int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
 
     float in[BLOCK_SIZE], out[BLOCK_SIZE], ref[BLOCK_SIZE];
     while (g_running) {
@@ -3499,7 +3528,8 @@ int main(int argc, char **argv) {
 #ifdef N3K0_HAVE_AEC
         if (aec && has_loop) {
             unsigned rn;
-            while ((rn = wring_pop_nb(&g_aec_ref, ref, BLOCK_SIZE)) > 0) aec_render(aec, ref, (int)rn);
+            int aec_iters = 0;
+            while (aec_iters++ < 8 && (rn = wring_pop_nb(&g_aec_ref, ref, BLOCK_SIZE)) > 0) aec_render(aec, ref, (int)rn);
             aec_process(aec, in, BLOCK_SIZE);
         }
 #else
@@ -3528,6 +3558,7 @@ int main(int argc, char **argv) {
     ma_device_uninit(&dev_out);
     ma_device_uninit(&dev_in);
     engine_free(&e);
+    if (g_f0dump) { fclose(g_f0dump); g_f0dump = NULL; }
     ma_context_uninit(&ctx);
     return 0;
 #else
@@ -3572,15 +3603,20 @@ int main(int argc, char **argv) {
         return 4;
     }
 
-    pthread_t th_in, th_mon;
-    int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
-    int th_mon_ok = (pthread_create(&th_mon, NULL, monitor_thread, NULL) == 0);
-
     /* end-to-end estimate: DSP + capture fragment + playback target */
-    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * e.np.active_lat / SAMPLE_RATE) : 0.0;
+    pthread_mutex_lock(&g_lock);
+    int np_init_en = g_p.neural_polish;
+    pthread_mutex_unlock(&g_lock);
+    double np_ready_ms = (__atomic_load_n(&e.np.available, __ATOMIC_ACQUIRE) && np_init_en)
+                             ? (1000.0 * __atomic_load_n(&e.np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
+                             : 0.0;
     double lat_ms = 1000.0 * (e.latency + BLOCK_SIZE + 2 * BLOCK_SIZE) / SAMPLE_RATE + np_ready_ms;
     fprintf(stderr, "READY latency_ms=%.0f mode=%s\n", lat_ms, low_latency ? "short" : "standard");
     fflush(stderr);
+
+    pthread_t th_in, th_mon;
+    int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
+    int th_mon_ok = (pthread_create(&th_mon, NULL, monitor_thread, NULL) == 0);
 
     float in[BLOCK_SIZE], out[BLOCK_SIZE], st[BLOCK_SIZE * 2];
     int rc = 0;
@@ -3614,6 +3650,7 @@ int main(int argc, char **argv) {
     if (th_mon_ok) pthread_join(th_mon, NULL);
     if (th_in_ok) pthread_join(th_in, NULL);
     engine_free(&e);
+    if (g_f0dump) { fclose(g_f0dump); g_f0dump = NULL; }
     p_pa_simple_free(pa_in);
     p_pa_simple_free(pa_out);
     return rc;

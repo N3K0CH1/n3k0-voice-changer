@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.8.1 (2026-12-19)
+
+Fixes bugs, races, and edge cases uncovered by a fresh three-domain whole-codebase scan (C/C++ engine & neural pipeline, Python app/UI, and scripts/CI/packaging) for both Linux and Windows.
+
+### C/C++ engine & Neural Polish (`neural_polish.h`, `voicechanger_engine.c`)
+- **Fixed async FlashSR startup race (HIGH):** `np_load()` previously set `available = 1` before warmup inference and `worker_th` creation, letting the audio thread race concurrently against the loader thread. Warmup now runs via an explicit `bypass_avail` flag, `worker_th` finishes starting (or falling back), and `available = 1` + `init_tried = 1` are published last with release/acquire ordering.
+- **Smooth LR4 crossover ramp:** live Feminine ↔ Masculine switches now ramp `np->xover_hz` smoothly (`≤ 125 Hz`/block) instead of jumping 1 kHz instantaneously.
+- **Windows console, AEC & race hardening:** locked `g_p.neural_polish` before spawning `stdin_thread` for `READY` latency reporting; switched Windows interactive console `stdin_thread` to non-blocking `ReadConsoleInputW` line accumulation (no longer hangs shutdown waiting for Enter); capped the Windows `aec_render` drain loop per block (`max 8` iterations); widened Windows `utf8_path` log buffer (`2560 → 3840`).
+- **Minor engine fixes:** added `fflush(stderr)` to `run_offline` `READY` and `wav_start` `WARN`, guarded `wav_write(n <= 0)`, closed previous `--dump-f0` handles / warned on open failure / closed on live exit, always clamped `formant_target()` to `[0.7, 1.5]`, and called `tt_recompute()` when turning `auto_formant` off mid-`spk_xfade`.
+
+### Python app & UI (`n3k0vc/`)
+- **Fixed stuck `"relearning…"` across `restart()` (HIGH):** `restart()` now resets per-engine state (`_awaiting_relearn_epoch`, `_calib_end_t`, `last_sw_count`, `_np_state`, `_np_unavailable`) via a shared `_reset_engine_state()` helper, and closes `self.echo` if VB-Cable is missing during restart.
+- **Fixed stranded system default mic (HIGH, Linux):** all cleanup paths and `_on_default_mic(False)` now restore whenever `self.prev_default_source` is set (even if the user unchecked the toggle during `"starting"`).
+- **UI & reliability fixes:** added `ParamRow.set_tooltip()` so Masculine mode updates `warp`'s slider/value tooltips cleanly with the reset/scroll suffix; handled `"Neural Polish init failed"` in `_on_warning()` and avoided duplicate unavailable toasts; ignored `angleDelta().y() == 0` in `Slider.wheelEvent()`; prevented `Space` from hijacking focused buttons/combos; blocked manual `Play back` while recording is active; capped `PresetCard` `"edited"` badge width; retried `self._tray()` when enabling tray icon; stored post-call timestamp in `_win_raw_devices()`; closed `proc.stdin` in a `finally` block in `Engine.stop()`.
+
+### Scripts, packaging, CI, tests & docs
+- **Windows installer & CI (`installer/n3k0vc.iss`, `.github/workflows/build.yml`):** switched `CloseApplications=force` (fixes upgrades stalling on close-to-tray), cleared stale root `{app}\*.dll` in `[InstallDelete]`, pinned CI Python installs to `-r requirements.txt pyinstaller`, checked `choco` exit code, and added `*.sh text eol=lf` in `.gitattributes`.
+- **Linux build & installer (`install-linux.sh`, `launch.sh`, `install.sh`, `build.sh`, `build_win.sh`):** cleaned managed subdirs (preserving `.venv`) and removed stale binary in `install-linux.sh` + failed non-zero if `build.sh` fails; added `python3-venv` check; watched `./build.sh` in `launch.sh` and dropped destructive `uv venv --clear` on reinstall; fixed 2-pass Desktop Entry `Exec=` escaping (`%` + double-quote + string-value) and added Masculine metadata in `install.sh`; added RubberBand `>= 3.0` check and made `-march=x86-64-v2` opt-in in `build.sh`; added `trap` cleanup, atomic `.tmp` output, and `g++` link in `build_win.sh`.
+- **Tests & docs:** asserted `underflows_b` and `underflows_dry` in `tests/offline_test.py` (and removed dead `glottal()` vars); aligned CPU figure (`~1.6%`), Linux `pipewire` / `python3-venv` requirements, and `assets/models/README.md` crossover frequencies (`8.2 / 9.2 kHz`).
+
 ## 1.8.0 (2026-12-19)
 
 Significant **naturalness, latency, and realtime-smoothness upgrade** across both pure DSP and Hybrid Neural Polish — every change was individually ablated and benchmarked before vs. after.

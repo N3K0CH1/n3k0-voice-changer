@@ -135,7 +135,7 @@ def _win_raw_devices(force: bool = False) -> dict[str, list[tuple[str, str]]]:
             "sources": [(a, b) for a, b in data.get("sources", []) if a],
             "sinks": [(a, b) for a, b in data.get("sinks", []) if a],
         }
-        _WIN_DEV_CACHE = (now, res)
+        _WIN_DEV_CACHE = (time.monotonic(), res)
         return res
     except Exception:
         return {"sources": [], "sinks": []}
@@ -442,9 +442,14 @@ class Engine(QObject):
             return
         try:
             if proc.poll() is None and proc.stdin:
-                proc.stdin.write("quit\n")
-                proc.stdin.flush()
-                proc.stdin.close()
+                try:
+                    proc.stdin.write("quit\n")
+                    proc.stdin.flush()
+                finally:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
             proc.wait(timeout=2)
         except Exception:
             try:

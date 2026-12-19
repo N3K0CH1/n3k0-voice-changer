@@ -16,6 +16,10 @@ if [[ -f "${RB_PREFIX}/include/rubberband/rubberband-c.h" ]]; then
   RB_CFLAGS=(-I"${RB_PREFIX}/include")
   RB_LIBS=(-L"${RB_PREFIX}/lib" -Wl,-rpath,"${RB_PREFIX}/lib" -lrubberband)
 elif command -v pkg-config >/dev/null 2>&1 && pkg-config --exists rubberband; then
+  if ! pkg-config --atleast-version=3.0 rubberband; then
+    echo "RubberBand >= 3.0 is required (found $(pkg-config --modversion rubberband)). Install a newer version (e.g. 'brew install rubberband')." >&2
+    exit 1
+  fi
   rb_cf="$(pkg-config --cflags rubberband)"
   rb_lf="$(pkg-config --libs rubberband)"
   read -r -a RB_CFLAGS <<< "$rb_cf"
@@ -29,7 +33,7 @@ else
 fi
 
 ARCH_FLAGS=()
-if [[ "$(uname -m)" == "x86_64" ]]; then
+if [[ "${N3K0_MARCH_V2:-0}" == "1" && "$(uname -m)" == "x86_64" ]]; then
   ARCH_FLAGS=(-march=x86-64-v2)
 fi
 # Link against the stable 'opt' symlink so 'brew upgrade rubberband' does not break the binary.
