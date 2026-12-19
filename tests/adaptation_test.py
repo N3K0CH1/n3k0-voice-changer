@@ -59,6 +59,17 @@ yh, ih, _, _ = run(speech(255, 1.17), MEDIUM)
 print(f"[high female 255 Hz] timbre est={ih['timbre']} Hz f0_est={ih['f0_est']} Hz formant={ih['formant']}")
 ok &= float(ih["timbre"]) > 1300.0 and float(ih["formant"]) < 1.10
 
+# masculine mode check: female speaker gets lowered pitch + formants; already-male speaker passes near 1.0x / 0 st
+MASC_MEDIUM = dict(voice_mode=1, formant=0.81, pitch_mode=2, target_hz=110, max_st=9, crossover=4400,
+                   body=3.0, eq_pres=0.5, eq_sib=-1.5, eq_air=-2.0, comp=0.5, auto_formant=1, auto_gate=1,
+                   auto_level=1, intonation=0.78, warp=0.5, light=0.35, breath=0.0, fric=0.91)
+_, imf, _, _ = run(speech(205, 1.17), MASC_MEDIUM)
+_, imm, _, _ = run(speech(105, 1.0), MASC_MEDIUM)
+print(f"[masc female 205 Hz] shift={imf['shift_st']} st formant={imf['formant']} h1boost={imf['h1boost']}")
+print(f"[masc male 105 Hz]   shift={imm['shift_st']} st formant={imm['formant']} h1boost={imm['h1boost']}")
+ok &= float(imf["shift_st"]) < -6.0 and float(imf["formant"]) < 0.86
+ok &= float(imm["shift_st"]) > -0.5 and float(imm["formant"]) > float(imf["formant"]) + 0.08
+
 stem = ""
 if os.path.exists(stem):
     raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", stem, "-ac", "1", "-ar", "48000", "-f", "f32le", "-"],

@@ -54,6 +54,7 @@ def main() -> int:
     ap.add_argument("--screenshot")
     ap.add_argument("--delay", type=int, default=2500)
     ap.add_argument("--tab", type=int, default=0)
+    ap.add_argument("--mode", choices=["fem", "masc"], help="Override voice mode (for demos/screenshots)")
     args, qt_args = ap.parse_known_args()
 
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
@@ -62,6 +63,9 @@ def main() -> int:
     app.setApplicationName(C.APP_NAME)
     app.setApplicationVersion(C.VERSION)
     app.setQuitOnLastWindowClosed(False)
+    cfg_init = C.load()
+    start_mode = (C.MODE_MASC if args.mode == "masc" else C.MODE_FEM) if args.mode else cfg_init.get("voice_mode", C.MODE_FEM)
+    theme.set_mode(start_mode)
     theme.FONT_FAMILY = theme.pick_font_family()
     app.setFont(theme.font(10))
     app.setStyleSheet(theme.stylesheet((C.ASSETS / "chevron.svg").as_posix()))
@@ -75,7 +79,7 @@ def main() -> int:
 
     from n3k0vc.main_window import MainWindow  # import after QApplication exists
 
-    win = MainWindow(demo=args.demo)
+    win = MainWindow(demo=args.demo, force_mode=start_mode if args.mode else None)
     win.show()
 
     # Ctrl+C / SIGTERM -> clean shutdown (restores default mic, removes the virtual device)

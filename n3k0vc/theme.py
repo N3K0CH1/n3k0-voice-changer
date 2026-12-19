@@ -17,9 +17,40 @@ VIOLET_HI = "#a78bfa"
 PINK = "#ec4899"
 PINK_HI = "#f472b6"
 CYAN = "#38bdf8"
+INPUT_HI = "#60a5fa"
+ACCENT_TEXT = "#e9d5ff"
 GREEN = "#22c55e"
 AMBER = "#f59e0b"
 RED = "#ef4444"
+ACTIVE_MODE = 0
+
+PALETTES = {
+    0: {  # Feminine: violet -> pink, cyan input
+        "BG_TOP": "#0c0e16", "BG_BOTTOM": "#150f24",
+        "SURFACE": "#1d2030", "SURFACE_HI": "#262a3d",
+        "VIOLET": "#8b5cf6", "VIOLET_HI": "#a78bfa",
+        "PINK": "#ec4899", "PINK_HI": "#f472b6",
+        "CYAN": "#38bdf8", "INPUT_HI": "#60a5fa",
+        "ACCENT_TEXT": "#e9d5ff",
+    },
+    1: {  # Masculine: royal steel blue -> cyan/teal, warm amber input
+        "BG_TOP": "#0a1017", "BG_BOTTOM": "#0c1d2e",
+        "SURFACE": "#16202e", "SURFACE_HI": "#1e2d40",
+        "VIOLET": "#2563eb", "VIOLET_HI": "#60a5fa",
+        "PINK": "#06b6d4", "PINK_HI": "#22d3ee",
+        "CYAN": "#f59e0b", "INPUT_HI": "#fb923c",
+        "ACCENT_TEXT": "#bae6fd",
+    },
+}
+
+
+def set_mode(voice_mode: int) -> None:
+    global ACTIVE_MODE
+    mode = 1 if int(voice_mode) == 1 else 0
+    ACTIVE_MODE = mode
+    g = globals()
+    for k, v in PALETTES[mode].items():
+        g[k] = v
 
 
 def qc(hex_or_rgba: str, alpha: float | None = None) -> QColor:

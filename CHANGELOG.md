@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.5.0 (2026-12-19)
+
+Adds **Masculine mode** (pure DSP, zero extra latency) with a **live matching blue/cyan theme**, calibrated on 14 female Mini LibriSpeech `dev-clean-2` speakers.
+
+### Voice engine
+- **`voice_mode` (`MODE_FEM = 0`, `MODE_MASC = 1`):**
+  - Downward auto pitch shift `[-max_st, 0.0]` targeting `130 / 110 / 96 Hz` (`Light / Medium / Strong`).
+  - Adaptive formant target calibrated to `REF_FEMALE_GM = 1385 Hz`, clamped `[0.79, 1.0]` so already-male voices pass through cleanly without shifting upward.
+  - Exact log-domain inverse Peterson & Barney non-uniform formant warp when `formant < 1.0`.
+  - Heavier glottal vocal weight in Masculine mode: attenuates `H1` relative to `H2` (adaptive toward `H1–H2 = 2 dB` when Adapt is on, fixed `-6.0 × light` dB when off).
+  - Downward fricative (`/s/`, `/sh/`) shifting (`fric < 1.0`, range `0.75–1.25`).
+  - Pitch-range compression when `intonation < 1.0` in Auto mode (trims upward swoops fully, dips by `0.5×`).
+  - Anti-boom contour dip at `340 Hz` (`-1.5 × amt` dB) in Masculine mode (keeps `950 Hz` anti-honk dip in Feminine mode).
+  - Smooth mode-switch reset for `h12_ema` and `fast_slew`.
+- **Calibrated Masculine presets** (14 female Mini LibriSpeech speakers; raw `P(male) 0.016`, `UTMOS 4.20`):
+  - **Light** (`0.88×`, `130 Hz`): `P(male) = 0.46`, `UTMOS = 3.46`
+  - **Medium** (`0.81×`, `110 Hz`): `P(male) = 0.89`, `UTMOS = 3.33`
+  - **Strong** (`0.79×`, `96 Hz`): `P(male) = 0.96`, `UTMOS = 3.28`
+
+### App & theme
+- **Top-bar `♀ Feminine` / `♂ Masculine` switcher** with instant live theme switching (zero restart):
+  - **Feminine:** violet/pink dark-glass theme with cyan input pitch line.
+  - **Masculine:** steel blue/cyan dark-glass theme with warm amber input pitch line.
+- Mode-aware preset cards, subtitle, slider labels (*Heavier voice weight*, *Deeper s-sounds*, *Pitch variation*, *Male resonance shape*), widened parameter ranges (`formant 0.75–1.40×`, `target_hz 85–260 Hz`, `pitch_st -12..+12 st`, `intonation 0.60–1.60×`, `fric 0.80–1.20×`, `body -10..+6 dB`), and `--mode fem|masc` CLI override.
+- Added Masculine adaptation regression checks to `tests/adaptation_test.py` and refreshed `docs/screenshot.png` + added `docs/screenshot-masculine.png`.
+
 ## 1.4.3 (2026-12-19)
 
 Fixes additional subtle bugs and edge cases found in a deep Windows + Linux codebase audit.

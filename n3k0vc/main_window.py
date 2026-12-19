@@ -49,10 +49,16 @@ def timbre_word(gm: float) -> str:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, demo: bool = False) -> None:
+    def __init__(self, demo: bool = False, force_mode: int | None = None) -> None:
         super().__init__()
         self.demo = demo
         self.cfg = C.load()
+        if force_mode is not None:
+            self.cfg["voice_mode"] = int(force_mode)
+            preset = C.presets_for(self.cfg["voice_mode"])[self.cfg["preset"]]
+            for k in C.PRESET_KEYS:
+                self.cfg[k] = preset[k]
+        T.set_mode(int(self.cfg.get("voice_mode", C.MODE_FEM)))
         self.engine = audio.Engine()
         self.vmic = audio.VirtualMic()
         self.echo = audio.EchoCancel()
@@ -134,9 +140,18 @@ class MainWindow(QMainWindow):
         tcol = QVBoxLayout()
         tcol.setSpacing(0)
         tcol.addWidget(label(C.APP_NAME, "AppTitle"))
-        tcol.addWidget(label("Real-time voice feminization that adapts to your voice", "AppSubtitle"))
+        self.subtitle_lbl = label("", "AppSubtitle")
+        tcol.addWidget(self.subtitle_lbl)
         top.addLayout(tcol)
         top.addStretch(1)
+        self.voice_mode_seg = Segmented([
+            (C.MODE_FEM, "♀ Feminine", "Shift voice toward a natural feminine range (violet/pink theme)."),
+            (C.MODE_MASC, "♂ Masculine", "Shift voice toward a natural masculine range (blue/cyan theme)."),
+        ])
+        self.voice_mode_seg.setFixedWidth(250)
+        self.voice_mode_seg.setFixedHeight(34)
+        self.voice_mode_seg.changed.connect(self._on_voice_mode)
+        top.addWidget(self.voice_mode_seg)
         self.bypass_btn = QPushButton("A/B  Bypass")
         self.bypass_btn.setObjectName("Chip")
         self.bypass_btn.setCheckable(True)
@@ -255,9 +270,11 @@ class MainWindow(QMainWindow):
         graph = Card("Live pitch")
         legend = QHBoxLayout()
         legend.setSpacing(14)
-        for text, col in (("● you", T.CYAN), ("● output", T.PINK_HI), ("╌ target", "#fde68a")):
-            l = label(text)
-            l.setStyleSheet(f"color: {col}; font-size: 9.5pt; font-weight: 600;")
+        self.legend_you = label("● you")
+        self.legend_out = label("● output")
+        self.legend_tgt = label("╌ target")
+        self.legend_tgt.setStyleSheet("color: #fde68a; font-size: 9.5pt; font-weight: 600;")
+        for l in (self.legend_you, self.legend_out, self.legend_tgt):
             legend.addWidget(l)
         graph.header.addLayout(legend)
         self.graph = PitchGraph()
@@ -380,7 +397,7 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(4, 12, 4, 4)
         lay.setSpacing(8)
-        lay.addWidget(label("Cues beyond pitch and resonance that make a voice read as female – melody, "
+        lay.addWidget(label("Cues beyond pitch and resonance that shape gender perception – melody, "
                             "vocal weight, breath and fricatives. Set by the presets; fine-tune here.",
                             "Muted", wrap=True))
         for k in C.CHARACTER_KEYS:
@@ -520,6 +537,7 @@ class MainWindow(QMainWindow):
     # ================================================================== values & config
     def _load_values(self) -> None:
         cfg = self.cfg
+        self.voice_mode_seg.set_value(int(cfg.get("voice_mode", C.MODE_FEM)), animate=False)
         self.mode.set_value(int(cfg["pitch_mode"]), animate=False)
         for t, key in ((self.adapt, "auto_formant"), (self.autogate, "auto_gate"), (self.autolevel, "auto_level"),
                        (self.mon_toggle, "mon_enable"), (self.lowlat, "low_latency"),
@@ -530,10 +548,53 @@ class MainWindow(QMainWindow):
             t.toggle.setChecked(bool(cfg[key]))
             t.toggle.sync()
             t.toggle.blockSignals(False)
+        self._apply_voice_mode_ui(int(cfg.get("voice_mode", C.MODE_FEM)))
         self._update_mode_ui()
         self._update_presets()
         self.rows["gate"].setEnabled(not cfg["auto_gate"])
         self._update_profile({})
+
+    def _cur_presets(self) -> dict[str, dict]:
+        return C.presets_for(self.voice_mode_seg.value())
+
+    def _on_voice_mode(self, mode: int) -> None:
+        self.cfg["voice_mode"] = int(mode)
+        self.engine.send("voice_mode", float(mode))
+        self._apply_voice_mode_ui(mode)
+        self.apply_preset(self.cfg["preset"], silent=True)
+        if self.demo:
+            self._reset_demo_history()
+        label_name = "Masculine" if mode == C.MODE_MASC else "Feminine"
+        self.toast.show_message(f"{label_name} mode · {self._cur_presets()[self.cfg['preset']]['desc']}", T.TEXT, 1800)
+        self._schedule_save()
+
+    def _apply_voice_mode_ui(self, mode: int) -> None:
+        masc = mode == C.MODE_MASC
+        T.set_mode(mode)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(T.stylesheet((C.ASSETS / "chevron.svg").as_posix()))
+        self.subtitle_lbl.setText(
+            "Real-time voice masculinization that adapts to your voice"
+            if masc else "Real-time voice feminization that adapts to your voice")
+        self.in_meter.ca, self.in_meter.cb = T.CYAN, T.INPUT_HI
+        self.out_meter.ca, self.out_meter.cb = T.VIOLET, T.PINK
+        self.legend_you.setStyleSheet(f"color: {T.CYAN}; font-size: 9.5pt; font-weight: 600;")
+        self.legend_out.setStyleSheet(f"color: {T.PINK_HI}; font-size: 9.5pt; font-weight: 600;")
+        presets = C.presets_for(mode)
+        for name, card in self.preset_cards.items():
+            card.desc = presets[name]["desc"]
+        if "light" in self.rows:
+            self.rows["light"].name.setText("Heavier voice weight" if masc else "Lighter voice weight")
+        if "fric" in self.rows:
+            self.rows["fric"].name.setText("Deeper s-sounds" if masc else "Brighter s-sounds")
+        if "intonation" in self.rows:
+            self.rows["intonation"].name.setText("Pitch variation" if masc else "Livelier melody")
+        if "warp" in self.rows:
+            self.rows["warp"].name.setText("Male resonance shape" if masc else "Female resonance shape")
+        for w in self.findChildren(QWidget):
+            w.update()
+        self.update()
 
     def _schedule_save(self) -> None:
         self.save_timer.start()
@@ -543,6 +604,7 @@ class MainWindow(QMainWindow):
         for k, row in self.rows.items():
             c[k] = round(row.value(), 4)
         c.update(
+            voice_mode=self.voice_mode_seg.value(),
             pitch_mode=self.mode.value(), auto_formant=self.adapt.toggle.isChecked(),
             auto_gate=self.autogate.toggle.isChecked(), auto_level=self.autolevel.toggle.isChecked(),
             mon_enable=self.mon_toggle.toggle.isChecked(), low_latency=self.lowlat.toggle.isChecked(),
@@ -558,6 +620,7 @@ class MainWindow(QMainWindow):
 
     def engine_params(self) -> dict[str, float]:
         p = {k: row.value() for k, row in self.rows.items()}
+        p["voice_mode"] = float(self.voice_mode_seg.value())
         p["pitch_mode"] = float(self.mode.value())
         p["auto_formant"] = float(self.adapt.toggle.isChecked())
         p["auto_gate"] = float(self.autogate.toggle.isChecked())
@@ -567,8 +630,8 @@ class MainWindow(QMainWindow):
         return p
 
     # ================================================================== presets & parameters
-    def apply_preset(self, name: str) -> None:
-        preset = C.PRESETS[name]
+    def apply_preset(self, name: str, silent: bool = False) -> None:
+        preset = self._cur_presets()[name]
         for k in C.PRESET_KEYS:
             self.rows[k].set_value(preset[k])
             self.engine.send(k, float(preset[k]))
@@ -576,14 +639,15 @@ class MainWindow(QMainWindow):
         self._update_presets()
         self._update_mode_ui()
         self.graph.target = self.rows["target_hz"].value() if self.mode.value() == C.PITCH_AUTO else None
-        self.toast.show_message(f"{name} · {preset['desc']}", T.TEXT, 1600)
+        if not silent:
+            self.toast.show_message(f"{name} · {preset['desc']}", T.TEXT, 1600)
         self._schedule_save()
 
     def reset_to_preset(self) -> None:
         self.apply_preset(self.cfg["preset"])
 
     def _reset_param(self, key: str) -> None:
-        val = C.PRESETS[self.cfg["preset"]][key] if key in C.PRESET_KEYS else C.DEFAULTS[key]
+        val = self._cur_presets()[self.cfg["preset"]][key] if key in C.PRESET_KEYS else C.DEFAULTS[key]
         self.rows[key].set_value(float(val))
         self._on_param(key, float(val))
 
@@ -598,10 +662,11 @@ class MainWindow(QMainWindow):
 
     def _update_presets(self) -> None:
         active = self.cfg["preset"]
+        presets = self._cur_presets()
         for name, card in self.preset_cards.items():
             card.setChecked(name == active)
             card.modified = name == active and any(
-                abs(self.rows[k].value() - C.PRESETS[name][k]) > 1e-6 for k in C.PRESET_KEYS)
+                abs(self.rows[k].value() - presets[name][k]) > 1e-6 for k in C.PRESET_KEYS)
             card.update()
 
     def _on_mode(self, mode: int) -> None:
@@ -617,8 +682,9 @@ class MainWindow(QMainWindow):
             self.rows["intonation"].setEnabled(mode == C.PITCH_AUTO)
         self.graph.target = self.rows["target_hz"].value() if mode == C.PITCH_AUTO else None
         if mode == C.PITCH_AUTO:
+            sign = "−" if self.voice_mode_seg.value() == C.MODE_MASC else "+"
             hint = (f"Your average pitch is moved to ≈{self.rows['target_hz'].value():.0f} Hz "
-                    f"(at most +{self.rows['max_st'].value():.1f} semitones); speech melody is kept and lifted.")
+                    f"(at most {sign}{self.rows['max_st'].value():.1f} semitones); speech melody is kept natural.")
         elif mode == C.PITCH_FIXED:
             val = self.rows["pitch_st"].value()
             verb = "lowered" if val < 0 else "raised"
@@ -1072,29 +1138,38 @@ class MainWindow(QMainWindow):
         self.demo_timer = QTimer(self, interval=43)
         self.demo_timer.timeout.connect(self._demo_tick)
         self.demo_timer.start()
-        # pre-fill ten seconds of history
+        self._reset_demo_history()
+
+    def _reset_demo_history(self) -> None:
+        self.graph.points.clear()
         now = time.monotonic()
+        masc = self.voice_mode_seg.value() == C.MODE_MASC
+        st = -9.0 if masc else 7.6
         for i in range(240):
             t = now - 10 + i * 10 / 240
-            f_in = self._demo_f0(t - now + 30)
-            self.graph.points.append((t, f_in, f_in * 2 ** (7.6 / 12) if f_in else 0.0))
+            f_in = self._demo_f0(t - now + 30, masc)
+            self.graph.points.append((t, f_in, f_in * 2 ** (st / 12) if f_in else 0.0))
 
     @staticmethod
-    def _demo_f0(t: float) -> float:
+    def _demo_f0(t: float, masc: bool = False) -> float:
         phrase = (t % 2.6)
         if phrase > 1.9 or (0.8 < phrase < 0.92):
             return 0.0
-        return 112 * (1 + 0.10 * math.sin(t * 5.1) + 0.05 * math.sin(t * 13.7)) * (1.06 - 0.05 * phrase)
+        base = 206.0 if masc else 112.0
+        return base * (1 + 0.10 * math.sin(t * 5.1) + 0.05 * math.sin(t * 13.7)) * (1.06 - 0.05 * phrase)
 
     def _demo_tick(self) -> None:
         t = time.monotonic() - self.demo_t0 + 30
-        f0 = self._demo_f0(t)
+        masc = self.voice_mode_seg.value() == C.MODE_MASC
+        f0 = self._demo_f0(t, masc)
         voiced = f0 > 0
         self._on_meter(None, {
             "in": -24 + random.uniform(-3, 3) if voiced else -63, "out": -19 + random.uniform(-3, 2) if voiced else -95,
             "peak": -7 + random.uniform(-2, 1) if voiced else -90, "gate": 1.0 if voiced else 0.0, "f0": f0,
-            "f0est": 112.4, "st": 8.0, "pready": 1, "pprog": 1, "formant": 1.19, "timbre": 1142, "tprog": 1,
-            "gthr": -51, "noise": -63, "lvl": 4.5, "ct": 0.4, "h1": 1.4, "lat": 119, "bk": 1})
+            "f0est": 206.3 if masc else 112.4, "st": -9.0 if masc else 8.0, "pready": 1, "pprog": 1,
+            "formant": 0.82 if masc else 1.19, "timbre": 1385 if masc else 1142, "tprog": 1,
+            "gthr": -51, "noise": -63, "lvl": 3.2 if masc else 4.5, "ct": -0.3 if masc else 0.4,
+            "h1": -1.2 if masc else 1.4, "lat": 119, "bk": 1})
 
     # ================================================================== shutdown
     def closeEvent(self, e: QCloseEvent) -> None:

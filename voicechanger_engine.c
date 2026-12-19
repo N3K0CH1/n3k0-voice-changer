@@ -223,8 +223,10 @@ typedef struct {
 /* Parameters (shared with control thread)                             */
 /* ------------------------------------------------------------------ */
 enum { PITCH_OFF = 0, PITCH_FIXED = 1, PITCH_AUTO = 2 };
+enum { MODE_FEM = 0, MODE_MASC = 1 };
 
 typedef struct {
+    int voice_mode;     /* MODE_FEM (0) or MODE_MASC (1) */
     double formant;     /* absolute formant ratio (1.0 = unchanged) */
     int pitch_mode;     /* PITCH_OFF / PITCH_FIXED / PITCH_AUTO */
     double pitch_st;    /* fixed pitch shift in semitones */
@@ -249,6 +251,7 @@ typedef struct {
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static Params g_p = {
+    .voice_mode = MODE_FEM,
     .formant = 1.19,
     .pitch_mode = PITCH_AUTO,
     .pitch_st = 6.0,
@@ -289,7 +292,8 @@ static void apply_param(const char *key, double v) {
     if (!isfinite(v)) return;
     pthread_mutex_lock(&g_lock);
     Params *p = &g_p;
-    if (!strcmp(key, "formant")) p->formant = clampd(v, 0.7, 1.5);
+    if (!strcmp(key, "voice_mode")) p->voice_mode = (int)clampd(floor(v + 0.5), 0, 1);
+    else if (!strcmp(key, "formant")) p->formant = clampd(v, 0.7, 1.5);
     else if (!strcmp(key, "pitch_mode")) p->pitch_mode = (int)clampd(floor(v + 0.5), 0, 2);
     else if (!strcmp(key, "pitch_st")) p->pitch_st = clampd(v, -12.0, 12.0);
     else if (!strcmp(key, "target_hz")) p->target_hz = clampd(v, 80.0, 400.0);
@@ -314,7 +318,7 @@ static void apply_param(const char *key, double v) {
     else if (!strcmp(key, "warp")) p->warp = clampd(v, 0.0, 1.5);
     else if (!strcmp(key, "light")) p->light = clampd(v, 0.0, 1.0);
     else if (!strcmp(key, "breath")) p->breath = clampd(v, 0.0, 1.0);
-    else if (!strcmp(key, "fric")) p->fric = clampd(v, 0.9, 1.25);
+    else if (!strcmp(key, "fric")) p->fric = clampd(v, 0.75, 1.25);
     else if (!strcmp(key, "relearn")) { if (v >= 0.5) g_relearn = 1; }
     g_dirty = 1;
     pthread_mutex_unlock(&g_lock);
@@ -960,8 +964,9 @@ static void pt_reset(PitchTracker *t) {
 #define TT_FLO 150.0
 #define TT_FHI 4600.0
 #define TT_INIT_N 25
-#define REF_MALE_GM 1163.0 /* this estimator's median for adult male speakers (calibrated on Mini LibriSpeech:
-                              male 1163, female 1385 -> ratio 1.19, matching Peterson & Barney's ~1.17) */
+#define REF_MALE_GM 1163.0   /* this estimator's median for adult male speakers (calibrated on Mini LibriSpeech:
+                                male 1163, female 1385 -> ratio 1.19, matching Peterson & Barney's ~1.17) */
+#define REF_FEMALE_GM 1385.0 /* this estimator's median for adult female speakers (Mini LibriSpeech) */
 
 static double tt_cos[TT_NF][TT_P + 1], tt_sin[TT_NF][TT_P + 1];
 static int tt_tables_ready = 0;
@@ -1207,7 +1212,8 @@ typedef struct {
     double breath;    /* 0..1 */
     double fric;      /* ratio */
     double min_rms;   /* frames below this are left untouched */
-    int adapt_light;  /* 1 = adapt H1-H2 via EMA, 0 = fixed boost from light slider */
+    int adapt_light;  /* 1 = adapt H1-H2 via EMA, 0 = fixed shift from light slider */
+    int voice_mode;   /* MODE_FEM boosts H1; MODE_MASC attenuates H1 (heavier vocal weight) */
 } SFCtl;
 
 typedef struct {
@@ -1267,9 +1273,16 @@ static void sf_tables(SFStage *s, const SFCtl *c) {
     const double Fu = c->formant;
     for (int k = 0; k < SF_NB; k++) {
         double f = (double)k * SAMPLE_RATE / SF_N;
-        /* desired total warp w(f) = 1 + (Fu-1) * (1 + warp*(shape(f)-1)), shape normalised to mean 1 */
-        double shape = (pb_ratio(f) - 1.0) / (PB_MEAN - 1.0);
-        double w = 1.0 + (Fu - 1.0) * (1.0 + c->warp * (shape - 1.0));
+        /* desired total warp w(f): uniform Fu modulated by Peterson & Barney frequency shape */
+        double w;
+        if (Fu >= 1.0) {
+            double shape = (pb_ratio(f) - 1.0) / (PB_MEAN - 1.0);
+            w = 1.0 + (Fu - 1.0) * (1.0 + c->warp * (shape - 1.0));
+        } else {
+            /* log-domain inverse for masculinization: front-vowel F2 drops most, back-vowel F2 least */
+            double shape_log = log(pb_ratio(f)) / log(PB_MEAN);
+            w = exp(log(Fu) * (1.0 + c->warp * (shape_log - 1.0)));
+        }
         double r = w / Fu;                                  /* residual relative to the uniform shift */
         r = 1.0 + (r - 1.0) * (1.0 - smoothstep(4500.0, 5500.0, f)); /* leave the high band alone */
         s->rtab[k] = (f / r) * SF_N / SAMPLE_RATE;
@@ -1363,27 +1376,30 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
             for (int k = 1; k < SF_NB; k++) G[k] += interp_bin(env, s->rtab[k]) - env[k];
         if (c->light > 0.0) {
             double bf = s->f0 * SF_N / SAMPLE_RATE;
-            double boost;
+            double delta_db = 0.0;
             if (c->adapt_light) {
-                /* measure H1-H2 on the actual (shifted) output and boost H1 toward the target */
+                /* measure H1-H2 on the actual (shifted) output */
                 double h1 = -1e9, h2 = -1e9;
                 for (int k = (int)(bf * 0.8); k <= (int)(bf * 1.2) + 1 && k < SF_NB; k++) h1 = fmax(h1, logm[k]);
                 for (int k = (int)(bf * 1.8); k <= (int)(bf * 2.2) + 1 && k < SF_NB; k++) h2 = fmax(h2, logm[k]);
                 double h12 = 8.6859 * (h1 - h2);
                 if (h12 > -30.0 && h12 < 40.0) s->h12_ema += 0.03 * (h12 - s->h12_ema);
-                boost = clampd(c->h1_target - s->h12_ema, 0.0, 6.0) * c->light;
+                if (c->voice_mode == MODE_MASC)
+                    delta_db = -clampd(s->h12_ema - c->h1_target, 0.0, 6.0) * c->light;
+                else
+                    delta_db = clampd(c->h1_target - s->h12_ema, 0.0, 6.0) * c->light;
             } else {
-                /* fixed, non-drifting boost when "Adapt to my voice" is turned off */
-                boost = 6.0 * c->light;
+                /* fixed, non-drifting H1 shift when "Adapt to my voice" is turned off */
+                delta_db = (c->voice_mode == MODE_MASC ? -6.0 : 6.0) * c->light;
             }
-            s->h1_boost_db = boost;
-            if (boost > 0.05)
+            s->h1_boost_db = delta_db;
+            if (fabs(delta_db) > 0.05)
                 for (int k = 1; k < SF_NB; k++) {
                     double z = log2(((double)k / bf)) / 0.30;
-                    if (fabs(z) < 4.0) G[k] += boost / 8.6859 * exp(-0.5 * z * z);
+                    if (fabs(z) < 4.0) G[k] += delta_db / 8.6859 * exp(-0.5 * z * z);
                 }
         }
-    } else if (s->fricative && c->fric > 1.0005) {
+    } else if (s->fricative && fabs(c->fric - 1.0) > 0.0005) {
         for (int k = 1; k < SF_NB; k++) G[k] += interp_bin(env, s->ftab[k]) - env[k];
     }
     const double gmax = 10.0 / 8.6859;
@@ -1565,6 +1581,7 @@ typedef struct {
     double est_log2;   /* speaker's average pitch (log2 Hz) */
     double iw;         /* intonation weight 0..1 */
     int inton_on;
+    int voice_mode;
 } PsCtl;
 
 static inline double ps_center(int64_t k) {
@@ -1830,7 +1847,10 @@ static void ps_synth(Psola *s, const PsCtl *c) {
             if (c->inton_on && mk->f0 > 0.0f) {
                 double dev = clampd(12.0 * (log2((double)mk->f0) - c->est_log2), -8.0, 8.0);
                 double kk = c->intonation - 1.0;
-                cst = clampd(c->iw * (dev > 0.0 ? kk * dev : 0.3 * kk * dev), -4.0, 4.0);
+                if (c->voice_mode == MODE_MASC && c->intonation < 1.0)
+                    cst = clampd(c->iw * (dev > 0.0 ? kk * dev : 0.5 * kk * dev), -4.0, 4.0);
+                else
+                    cst = clampd(c->iw * (dev > 0.0 ? kk * dev : 0.3 * kk * dev), -4.0, 4.0);
             }
             s->contour_sm += 0.35 * (cst - s->contour_sm);
             rho = pow(2.0, (c->st + s->contour_sm) / 12.0);
@@ -1916,7 +1936,7 @@ typedef struct {
     double comp_env;
     double sm_in, sm_makeup, sm_wet, byp, hf_blend, lo_blend;
     double cur_st, applied_st, applied_formant;
-    int was_ready, fast_slew;
+    int was_ready, fast_slew, last_voice_mode;
     double contour_st; /* per-block intonation expansion term */
 
     SFStage sf;
@@ -1971,6 +1991,8 @@ static double target_shift_st(const Engine *e, const Params *p) {
         return p->pitch_st;
     case PITCH_AUTO:
         if (!e->pt.ready) return e->cur_st; /* hold until the speaker's pitch is known */
+        if (p->voice_mode == MODE_MASC)
+            return clampd(12.0 * (log2(p->target_hz) - e->pt.est_log2), -p->max_st, 0.0);
         return clampd(12.0 * (log2(p->target_hz) - e->pt.est_log2), 0.0, p->max_st);
     default:
         return 0.0;
@@ -1981,6 +2003,14 @@ static double formant_target(const Engine *e, const Params *p) {
     if (!p->auto_formant || !e->tt.ready) return p->formant;
     /* blend in the measurement as confidence grows (~5 s of voiced speech for full weight) */
     double w = clampd(e->tt.frames / 250.0, 0.0, 1.0);
+    if (p->voice_mode == MODE_MASC) {
+        double mult = pow(2.0, w * (log2(REF_FEMALE_GM) - e->tt.est_log2));
+        mult = clampd(mult, 0.85, 1.25);
+        double f = p->formant * mult;
+        /* never shift an already-male voice upward, and avoid hollow/giant over-shifting below ~0.79x */
+        if (p->formant <= 1.0) f = clampd(f, fmin(0.79, p->formant), 1.0);
+        return f;
+    }
     double mult = pow(2.0, w * (log2(REF_MALE_GM) - e->tt.est_log2));
     /* conservative range: mainly avoids over-shifting voices that are already bright/feminine,
      * and adds only a little extra for very deep voices */
@@ -1998,9 +2028,12 @@ static void engine_update_filters(Engine *e, const Params *p) {
     bq_lowpass(&e->xlpA2, p->crossover, q);
     bq_highpass(&e->xhpB1, p->crossover, q);
     bq_highpass(&e->xhpB2, p->crossover, q);
-    /* gentle anti-"honk" dip that scales with the formant shift amount */
+    /* gentle anti-"honk" (fem) or anti-"boom" (masc) dip scaled with the formant shift amount */
     double amt = clampd(fabs(e->formant_cur - 1.0) / 0.10, 0.0, 1.5);
-    bq_peak(&e->contour, 950.0, 0.9, -1.0 * amt);
+    if (p->voice_mode == MODE_MASC)
+        bq_peak(&e->contour, 340.0, 1.0, -1.5 * amt);
+    else
+        bq_peak(&e->contour, 950.0, 0.9, -1.0 * amt);
     e->contour_formant = e->formant_cur;
     bq_lowshelf(&e->body, 180.0, 0.7, p->body_db);
     bq_peak(&e->pres, 3000.0, 1.0, p->pres_db);
@@ -2144,6 +2177,8 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     e->sw_gain = 1.0;
     fft_init();
     sf_init(&e->sf);
+    e->sf.h12_ema = (p.voice_mode == MODE_MASC) ? 6.0 : 10.0;
+    e->last_voice_mode = p.voice_mode;
 
     bq_highpass(&e->hpf1, 80.0, 0.5412); /* 4th-order Butterworth: rejects 50/60 Hz mains hum */
     bq_highpass(&e->hpf2, 80.0, 1.3066);
@@ -2174,6 +2209,12 @@ static void engine_process(Engine *e, const float *in, float *out) {
     dirty = g_dirty;
     g_dirty = 0;
     pthread_mutex_unlock(&g_lock);
+    if (p.voice_mode != e->last_voice_mode) {
+        e->last_voice_mode = p.voice_mode;
+        e->sf.h12_ema = (p.voice_mode == MODE_MASC) ? 6.0 : 10.0;
+        e->fast_slew = SAMPLE_RATE / BLOCK_SIZE;
+        engine_update_filters(e, &p);
+    }
     if (dirty) engine_update_filters(e, &p);
 
     pthread_mutex_lock(&g_lock);
@@ -2185,7 +2226,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         pt_reset(&e->pt);
         if (relearn) tt_reset(&e->tt);
         else tt_relearn(&e->tt); /* automatic switch: keep previous estimate until new one is ready */
-        e->sf.h12_ema = 10.0;
+        e->sf.h12_ema = (p.voice_mode == MODE_MASC) ? 6.0 : 10.0;
     }
     e->pt.speaker_changed = 0;
 
@@ -2235,8 +2276,8 @@ static void engine_process(Engine *e, const float *in, float *out) {
     /* ---- intonation: expand the melody around the speaker's own average (female speech uses a
      * wider semitone range); smoothed per block, decays to neutral in unvoiced gaps ---- */
     double ctgt = 0.0;
-    /* weight: only voices that are being shifted noticeably get the livelier melody */
-    const double iw = clampd(e->cur_st / 3.0, 0.0, 1.0);
+    /* weight: only voices that are being shifted noticeably get contour shaping */
+    const double iw = clampd(fabs(e->cur_st) / 3.0, 0.0, 1.0);
     if (e->backend == BK_PSOLA) {
         /* PSOLA applies the contour per pitch period (see ps_synth) */
         if (p.pitch_mode != PITCH_AUTO) {
@@ -2254,7 +2295,10 @@ static void engine_process(Engine *e, const float *in, float *out) {
             /* rise-biased: rises are expanded fully, dips only slightly (expanding the low parts of
              * the melody pulls it back toward the male range; feminine intonation is "more upward") */
             double k = p.intonation - 1.0;
-            ctgt = clampd(iw * (dev > 0.0 ? k * dev : 0.3 * k * dev), -4.0, 4.0);
+            if (p.voice_mode == MODE_MASC && p.intonation < 1.0)
+                ctgt = clampd(iw * (dev > 0.0 ? k * dev : 0.5 * k * dev), -4.0, 4.0);
+            else
+                ctgt = clampd(iw * (dev > 0.0 ? k * dev : 0.3 * k * dev), -4.0, 4.0);
             e->contour_st += 0.25 * (ctgt - e->contour_st);
         } else {
             e->contour_st *= 0.85;
@@ -2338,6 +2382,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         .est_log2 = e->pt.est_log2,
         .iw = iw,
         .inton_on = p.pitch_mode == PITCH_AUTO && e->pt.ready && fabs(p.intonation - 1.0) > 1e-3 && iw > 0.0,
+        .voice_mode = p.voice_mode,
     };
     ps_run(&e->ps, &pc);
     ps_pull(&e->ps, psout, BLOCK_SIZE);
@@ -2422,11 +2467,12 @@ static void engine_process(Engine *e, const float *in, float *out) {
         .formant = e->formant_cur,
         .warp = p.warp,
         .light = p.light,
-        .h1_target = 12.0,
+        .h1_target = (p.voice_mode == MODE_MASC) ? 2.0 : 12.0,
         .breath = p.breath,
         .fric = p.fric,
         .min_rms = 0.5 * open_thr,
         .adapt_light = p.auto_formant,
+        .voice_mode = p.voice_mode,
     };
     sf_process(&e->sf, vbs, vsf, &sc);
 

@@ -221,7 +221,7 @@ class PresetCard(QAbstractButton):
         p.setPen(QColor("#ffffff") if sel else QColor(T.TEXT))
         p.setFont(T.font(12.5, QFont.Weight.Bold))
         p.drawText(QRectF(r.left() + 12, r.top() + 30, r.width() - 20, 26), Qt.AlignmentFlag.AlignLeft, self.title)
-        p.setPen(QColor("#e9d5ff") if sel else QColor(T.MUTED))
+        p.setPen(QColor(T.ACCENT_TEXT) if sel else QColor(T.MUTED))
         p.setFont(T.font(8.8))
         p.drawText(QRectF(r.left() + 12, r.top() + 56, r.width() - 20, r.height() - 60),
                    Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, self.desc)
@@ -678,8 +678,8 @@ class PitchGraph(QWidget):
         clip = QPainterPath()
         clip.addRoundedRect(full.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
         p.fillPath(clip, QColor("#121420"))
-        # ranges
-        for lo, hi, col, text in ((85, 155, T.CYAN, "typical male"), (165, 255, T.PINK, "typical female")):
+        # ranges (always semantic colors: blue/teal male, pink female)
+        for lo, hi, col, text in ((85, 155, "#38bdf8", "typical male"), (165, 255, "#ec4899", "typical female")):
             y1, y2 = self._y(hi, r), self._y(lo, r)
             band = QLinearGradient(r.left(), 0, r.right(), 0)
             band.setColorAt(0, T.qc(col, 0.02))

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.4.3-8b5cf6?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.5.0-8b5cf6?style=for-the-badge">
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-ec4899?style=for-the-badge&logo=linux&logoColor=white">
   <img alt="engine" src="https://img.shields.io/badge/DSP-PSOLA%20%2B%20RubberBand%20R3-a78bfa?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
@@ -11,12 +11,13 @@
 </p>
 
 <p align="center">
-  <b>Turn your microphone into a natural-sounding female voice, live.</b><br>
+  <b>Turn your microphone into a natural-sounding female or male voice, live.</b><br>
   It runs in Discord, OBS, games and browsers through a virtual microphone, and it adapts automatically to whoever is speaking.
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Screenshot of N3K0 Voice Changer" width="92%">
+  <img src="docs/screenshot.png" alt="Feminine mode screenshot" width="49%">
+  <img src="docs/screenshot-masculine.png" alt="Masculine mode screenshot" width="49%">
 </p>
 
 ---
@@ -25,7 +26,7 @@
 
 | | |
 |---|---|
-| 🎚️ **Three strength presets** | **Light** (soft, androgynous), **Medium** (natural feminine), **Strong** (clearly female, bright). Switch with keys `1` `2` `3`. |
+| 🎚️ **Dual modes & dynamic themes** | Switch live between **♀ Feminine** (violet/pink theme) and **♂ Masculine** (steel blue/cyan theme) from the top bar — with **Light**, **Medium**, and **Strong** presets (`1` `2` `3`) tailored for each direction. |
 | 🎙️ **Natural-sounding speech engine** | A real-time, pitch-synchronous **PSOLA** engine (the method behind Praat's "Change gender") re-spaces your own glottal pulses instead of phase-vocoding them, so there's no metallic "phasiness". It also has **lower latency** (≈119 ms end-to-end). |
 | 🧠 **Adapts to every voice** | Learns your average **pitch** and your **vocal-tract size** (formants) while you talk, then tailors the shift. Deep voices get a little more, voices that are already high get less (down to none). The profile is remembered, and a new speaker is detected automatically. |
 | 🗣️ **Livelier female melody** | Auto mode moves your *average* pitch to a feminine target while rise-biased intonation expansion widens upward inflections so speech never sounds flat or robotic. |
@@ -78,7 +79,7 @@ Press the big button (or `Space`), then choose **"N3K0 Voice Changer Mic"** as t
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed virtual audio driver) and reboot once if prompted.
-2. Download **`n3k0-voice-changer-1.4.3-windows-x64-setup.exe`** (installer) or `n3k0-voice-changer-1.4.3-windows-x64.zip` (portable) from the [Releases](https://github.com/N3K0CH1/n3k0-voice-changer/releases) page.
+2. Download **`n3k0-voice-changer-1.5.0-windows-x64-setup.exe`** (installer) or `n3k0-voice-changer-1.5.0-windows-x64.zip` (portable) from the [Releases](https://github.com/N3K0CH1/n3k0-voice-changer/releases) page.
 3. Run the installer (no admin rights needed) and launch **N3K0 Voice Changer** — pick your microphone in **Devices**, and press the big button (or `Space`).
 4. In Discord, OBS, games or your browser, select **"CABLE Output (VB-Audio Virtual Cable)"** as your microphone.
 
@@ -123,6 +124,14 @@ The objective scores below come from UTMOS (a naturalness predictor, 1–5) and 
 | **Strong** | 1.25× | 205 Hz | +10 st | 1.30× | 50% | 35% | 40% | 1.03× |
 
 Medium's 1.19× equals the female/male formant ratio measured on LibriSpeech with this estimator (1361 / 1140 Hz). The adaptive timbre is capped at 1.25×, because formants shifted much further than natural female/male differences start to sound like a child.
+
+**Masculine mode presets** (measured on 14 female Mini LibriSpeech `dev-clean-2` speakers; raw `P(male) = 0.016`, `UTMOS = 4.20`):
+
+| Preset | Timbre (avg. female voice) | Target pitch | Max shift | Pitch variation | Heavier weight | S-shift | P(male) | UTMOS |
+|---|---|---|---|---|---|---|---|---|
+| **Light** | 0.88× | 130 Hz | −7 st | 0.88× | 25% | 0.95× | 0.46 | 3.46 |
+| **Medium** | 0.81× | 110 Hz | −9 st | 0.78× | 35% | 0.91× | 0.89 | 3.33 |
+| **Strong** | 0.79× | 96 Hz | −11 st | 0.70× | 45% | 0.88× | 0.96 | 3.28 |
 
 **Speaker adaptation.** The timbre tracker estimates the geometric mean of your first three formants (F1–F3), which scales with vocal-tract length. The preset amount is calibrated for an average adult male (≈1163 Hz on this LPC estimator, calibrated on Mini LibriSpeech). Your measured value scales it automatically, while H1–H2 vocal weight adapts to how light your voice already is. A typical female voice ends up near **1.00×** with **0 st** and passes through untouched.
 
