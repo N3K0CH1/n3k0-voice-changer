@@ -3,21 +3,34 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.5.1-8b5cf6?style=for-the-badge">
-  <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-ec4899?style=for-the-badge&logo=linux&logoColor=white">
-  <img alt="engine" src="https://img.shields.io/badge/DSP-PSOLA%20%2B%20RubberBand%20R3-a78bfa?style=for-the-badge">
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v1.5.1-8b5cf6?style=for-the-badge"></a>
+  <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
+  <img alt="engine" src="https://img.shields.io/badge/Pure%20DSP-PSOLA%20%2B%20RubberBand%20R3-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-22c55e?style=for-the-badge">
 </p>
 
 <p align="center">
   <b>Turn your microphone into a natural-sounding female or male voice, live.</b><br>
-  It runs in Discord, OBS, games and browsers through a virtual microphone, and it adapts automatically to whoever is speaking.
+  Works in Discord, OBS, games and browsers through a virtual microphone — no GPU, no neural models, ~1.5% CPU.
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Feminine mode screenshot" width="49%">
-  <img src="docs/screenshot-masculine.png" alt="Masculine mode screenshot" width="49%">
+  <a href="#-download--quick-start"><b>Download</b></a> ·
+  <a href="#-features">Features</a> ·
+  <a href="#-how-it-works">How it works</a> ·
+  <a href="#-benchmarks--presets">Benchmarks</a> ·
+  <a href="#-shortcuts">Shortcuts</a> ·
+  <a href="#-faq--troubleshooting">FAQ</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshot.png" alt="Feminine mode (violet/pink theme)" width="49%">
+  <img src="docs/screenshot-masculine.png" alt="Masculine mode (steel blue/cyan theme)" width="49%">
+</p>
+<p align="center">
+  <sub><b>Left:</b> ♀ Feminine mode (violet / pink theme) &nbsp;·&nbsp; <b>Right:</b> ♂ Masculine mode (steel blue / cyan theme) — switch live with zero restart.</sub>
 </p>
 
 ---
@@ -26,23 +39,41 @@
 
 | | |
 |---|---|
-| 🎚️ **Dual modes & dynamic themes** | Switch live between **♀ Feminine** (violet/pink theme) and **♂ Masculine** (steel blue/cyan theme) from the top bar — with **Light**, **Medium**, and **Strong** presets (`1` `2` `3`) tailored for each direction. |
-| 🎙️ **Natural-sounding speech engine** | A real-time, pitch-synchronous **PSOLA** engine (the method behind Praat's "Change gender") re-spaces your own glottal pulses instead of phase-vocoding them, so there's no metallic "phasiness". It also has **lower latency** (≈119 ms end-to-end). |
-| 🧠 **Adapts to every voice** | Learns your average **pitch** and your **vocal-tract size** (formants) while you talk, then tailors the shift. Deep voices get a little more, voices that are already high get less (down to none). The profile is remembered, and a new speaker is detected automatically. |
-| 🗣️ **Livelier female melody** | Auto mode moves your *average* pitch to a feminine target while rise-biased intonation expansion widens upward inflections so speech never sounds flat or robotic. |
-| 🌬️ **Full vocal character** | Beyond pitch and uniform formants: non-uniform (Peterson & Barney) formant warping, adaptive lighter vocal weight (H1–H2), pulse-synchronous breathiness, and brighter feminine s/sh fricatives — all pure DSP, no neural models. |
-| 🎤 **Clean bypass** | Already-female voices (0 st, ~1.00× timbre) pass through untouched. |
-| 🎵 **Singing mode** | *Off · singing* keeps your key and changes only the timbre (RubberBand R3 band-split engine; the app switches engines seamlessly). |
-| 🔇 **Smart cleanup & echo cancellation** | Adaptive noise gate (10 ms look-ahead so word starts are never clipped), automatic level, soft compressor, and optional **WebRTC echo cancellation** (PipeWire on Linux, built-in WebRTC AEC3 on Windows) to ignore games, videos and calls playing on your PC. |
-| 📈 **Live pitch graph** | See your pitch and the output pitch over the last 10 s, against the typical male and female ranges. |
-| 🎧 **Monitor & test** | Hear yourself on headphones, or record an 8-second sample and play it back. |
-| 🖥️ **Polished app** | Dark glass UI, A/B bypass, tray icon, keyboard shortcuts, optional "system default mic while live". |
+| ♀♂ **Dual modes & dynamic themes** | Switch live between **Feminine** (violet/pink theme) and **Masculine** (steel blue/cyan theme) from the top bar. Each mode remembers its own preset, sliders, and toggles. |
+| 🎚️ **Three strength presets** | **Light**, **Medium**, and **Strong** (`1` `2` `3`), calibrated on real multi-speaker speech (Mini LibriSpeech). |
+| 🎙️ **Natural-sounding PSOLA engine** | Pitch-synchronous **TD-PSOLA** (Praat's "Change gender" method) re-spaces your own glottal pulses instead of phase-vocoding them — eliminating metallic phasiness while keeping latency low (**≈119 ms** end-to-end). |
+| 🧠 **Adapts to every speaker** | Learns your average **pitch** (YIN) and **vocal-tract size** (LPC F1–F3) while you speak, then scales the shift automatically. Deep voices get more, already-matching voices pass through untouched (**0 st / ~1.00×**). |
+| 🔒 **Deterministic Fixed mode** | Turning off *Adapt to my voice* and using *Fixed shift* freezes learned pitch, timbre, vocal weight, and automatic speaker resets so the sound stays strictly constant. |
+| 🌬️ **Full vocal character cues** | Non-uniform (Peterson & Barney) formant warping, directional `H1–H2` vocal weight (lighter for feminine, heavier for masculine), pulse-synchronous breathiness, directional `/s/`–`/sh/` shifting, and pitch-contour shaping. |
+| 🎵 **Singing mode** | *Off · singing* preserves your pitch/key and shifts only timbre using a band-split **RubberBand R3** engine (seamless live crossfade). |
+| 🔇 **Noise gate & echo cancellation** | Adaptive look-ahead noise gate (10 ms look-ahead keeps word starts intact), soft compressor, optional auto-leveller, and **WebRTC echo cancellation** (PipeWire on Linux, built-in WebRTC AEC3 on Windows) to ignore games, videos, and calls. |
+| 📈 **Live monitoring & feedback** | Real-time pitch graph (input vs. output against typical male/female bands), headphone monitor, A/B bypass, and built-in 8-second test recorder. |
+| 🖥️ **Cross-platform desktop app** | Native **Linux (PipeWire)** and **Windows 10/11 (WASAPI + VB-Cable)** builds with tray icon, keyboard shortcuts, and per-user settings. |
 
-## 🚀 Quick start
+---
+
+## 🚀 Download & Quick start
+
+| Platform | Download | Setup |
+|---|---|---|
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.5.1-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
+| **Windows (portable)** | [`n3k0-voice-changer-1.5.1-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Linux (latest tarball)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — always points to the newest release. |
+
+### Windows 10 / 11 (x64)
+
+1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed virtual audio driver) and reboot once if prompted.
+   - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
+2. Run **`n3k0-voice-changer-1.5.1-windows-x64-setup.exe`** (no admin rights required).
+   - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
+3. Open **N3K0 Voice Changer**, choose your microphone in **Devices**, and press the power button (or `Space`).
+4. In Discord, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** as your microphone.
+
+*(Build from source on Windows using MSYS2 UCRT64 via `./build_win.sh` and PyInstaller via `n3k0vc.spec` — see [`.github/workflows/build.yml`](.github/workflows/build.yml).)*
 
 ### Linux (PipeWire)
 
-Download the latest release (stable URL, always points to the newest version):
+**Download the latest release:**
 
 ```bash
 curl -fLO https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz
@@ -54,98 +85,101 @@ brew install rubberband      # or your distro's rubberband (>= 3.0) dev package
 ./launch.sh                  # builds the engine + Python env on first run, then starts
 ```
 
-Or clone the repository:
+**Or use the installer helper:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/N3K0CH1/n3k0-voice-changer/main/install-linux.sh | bash
+```
+
+**Or clone the repository:**
 
 ```bash
 git clone https://github.com/N3K0CH1/n3k0-voice-changer.git
 cd n3k0-voice-changer
 brew install rubberband      # or your distro's rubberband (>= 3.0) dev package
-./install.sh                 # optional: adds the app to your application menu
-./launch.sh                  # builds the engine + Python env on first run, then starts
+./install.sh && ./launch.sh
 ```
 
-> **Private repo note:** While the repository is private, anonymous `curl` returns `404`. Use GitHub CLI instead (or make the repo public for the `curl` URL to work for anyone):
+> **Private repository note:** While this repo is set to **Private**, unauthenticated `curl` returns `404`. Use GitHub CLI instead (or switch the repo to Public for direct `curl` downloads):
 > ```bash
 > gh release download --repo N3K0CH1/n3k0-voice-changer --pattern n3k0-voice-changer-linux.tar.gz
 > ```
 
-Press the big button (or `Space`), then choose **"N3K0 Voice Changer Mic"** as the microphone in your app.
+**Linux requirements:** PipeWire (`pw-loopback`, `pactl`, `pw-record`, `pw-play`), `gcc`, **RubberBand ≥ 3.0** (Homebrew works cleanly on immutable distros like Bazzite/Silverblue), and Python ≥ 3.10.
 
-**Requirements (Linux):**
-- Linux with **PipeWire** (`pw-loopback`, `pactl`, `pw-record`, `pw-play`)
-- `gcc` and **RubberBand ≥ 3.0** (R3 engine). Homebrew works great on immutable distros such as Bazzite or Silverblue.
-- Python ≥ 3.10. `launch.sh` creates a local `.venv` with PySide6 (using `uv` if it is installed).
+---
 
-### Windows 10 / 11 (x64)
-
-1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed virtual audio driver) and reboot once if prompted.
-2. Download **`n3k0-voice-changer-1.5.1-windows-x64-setup.exe`** (installer) or `n3k0-voice-changer-1.5.1-windows-x64.zip` (portable) from the [Releases](https://github.com/N3K0CH1/n3k0-voice-changer/releases) page.
-3. Run the installer (no admin rights needed) and launch **N3K0 Voice Changer** — pick your microphone in **Devices**, and press the big button (or `Space`).
-4. In Discord, OBS, games or your browser, select **"CABLE Output (VB-Audio Virtual Cable)"** as your microphone.
-
-*(Building from source on Windows uses MSYS2 UCRT64 via `./build_win.sh` and PyInstaller via `n3k0vc.spec` — see [`.github/workflows/build.yml`](.github/workflows/build.yml).)*
-
-## 🎛️ How it sounds natural
+## 🎛️ How it works
 
 ```mermaid
 flowchart LR
-    MIC["🎤 Mic"] --> HPF["80 Hz 4th-order HPF"]
-    HPF --> PT["Speaker pitch<br/>(YIN, learned average)"]
-    HPF --> TT["Timbre tracker<br/>(LPC formants)"]
-    HPF --> NF["Noise-floor tracker"]
+    MIC["🎤 Mic"] --> AEC["WebRTC AEC<br/>(optional)"]
+    AEC --> HPF["80 Hz 4th-order HPF"]
+    HPF --> PT["Pitch tracker<br/>(YIN, learned avg)"]
+    HPF --> TT["Timbre tracker<br/>(LPC F1–F3)"]
+    HPF --> NF["Noise-floor<br/>tracker"]
     HPF --> PS["PSOLA speech engine<br/>NCCF + Viterbi pitch<br/>pitch-synchronous grains"]
     HPF --> RB["RubberBand R3<br/>(singing mode)"]
-    PT -- "auto pitch +<br/>rise-biased melody" --> PS
-    TT -- "auto timbre" --> PS & RB
-    PS --> SF["Source-Filter STFT<br/>Fant warp · H1 weight<br/>breath · fricatives"]
+    PT -- "auto pitch +<br/>contour shaping" --> PS
+    TT -- "auto timbre<br/>(♀ 1163 / ♂ 1385 Hz)" --> PS & RB
+    PS --> SF["Source-Filter STFT<br/>Fant warp · H1–H2 weight<br/>breath · fricatives"]
     RB --> SF
-    SF --> EQ["Tone EQ +<br/>soft compressor"] --> LV["Leveller"] --> G["Look-ahead gate"] --> LIM["−0.5 dBFS limiter"] --> VM["🔊 Virtual mic"]
+    SF --> EQ["Tone EQ +<br/>anti-honk / anti-boom"] --> CMP["Soft comp &<br/>leveller"] --> G["Look-ahead<br/>gate"] --> LIM["−0.5 dBFS<br/>limiter"] --> VM["🔊 Virtual mic"]
     NF -- "threshold" --> G
 ```
 
-**Why PSOLA?** In 1.1 the app shifted pitch with a phase vocoder (RubberBand). Measurements showed that this step alone roughly halved the naturalness of the voice. The 1.2 speech engine:
+**Why TD-PSOLA instead of a phase vocoder?**
+Phase vocoders smear phase relationships inside each glottal pulse, which creates the familiar metallic/robotic "processed" sound on speech. The speech engine:
+1. tracks pitch every 5 ms using normalized cross-correlation candidates + fixed-lag Viterbi decoding (Boersma's costs, 25 ms decision lag);
+2. cuts the signal into two-period grains centered on each glottal pulse, phase-aligned by cross-correlation;
+3. re-spaces grains at the target pitch period while reading each grain **F×** faster (feminine) or slower (masculine) — the causal real-time equivalent of Praat's *resample + PSOLA*.
 
-1. tracks pitch with normalised cross-correlation candidates every 5 ms and a fixed-lag Viterbi path (Boersma's costs, 25 ms decision delay);
-2. cuts the voice into two-period grains centred on each glottal pulse, keeping them at the same point in the cycle by cross-correlation;
-3. re-spaces the grains at the new pitch period and reads each one *F×* faster to move the formants. This is the grain-by-grain equivalent of Praat's resample-then-PSOLA.
+---
 
-The objective scores below come from UTMOS (a naturalness predictor, 1–5) and an ECAPA gender classifier. The test set is the developer's 3 recordings plus 12 male and 14 female LibriSpeech speakers.
+## 📊 Benchmarks & presets
 
-| Medium preset | Naturalness, male voices | Naturalness, developer | P(female), male voices | Latency (end-to-end) |
+All objective scores use **UTMOS** (naturalness predictor, 1–5) and **ECAPA-TDNN** gender classification (`JaesungHuh/voice-gender-classifier`) on **Mini LibriSpeech `dev-clean-2`** (12 male + 14 female speakers) plus the reference speech set. *(Neural models are used for offline benchmarking only — the runtime app is 100% pure DSP.)*
+
+### Feminine mode (`v1.1` → `v1.2+` PSOLA upgrade)
+
+| Medium preset | UTMOS (male voices) | UTMOS (developer) | P(female) (male voices) | End-to-end latency |
 |---|---|---|---|---|
-| 1.1 (RubberBand) | 2.04 | 2.65 | 0.90 | ≈145 ms |
-| **1.2 (PSOLA)** | **3.46** | **3.20** | 0.84 | **≈119 ms** |
-| Original input | 4.20 | 3.52 | 0.01 | – |
+| v1.1 (RubberBand) | 2.04 | 2.65 | 0.90 | ≈145 ms |
+| **v1.2+ (PSOLA)** | **3.46** | **3.20** | **0.84** | **≈119 ms** |
+| Original input | 4.20 | 3.52 | 0.01 | — |
 
-| Preset | Timbre (avg. male voice) | Target pitch | Max shift | Melody | Resonance shape | Light weight | Breath | Extra s-lift |
+| Preset | Timbre (avg. male) | Target pitch | Max shift | Melody | Warp | Light weight | Breath | S-shift |
 |---|---|---|---|---|---|---|---|---|
-| **Light** | 1.13× | 165 Hz | +6 st | 1.15× | 50% | 25% | 25% | 1.00× |
-| **Medium** | 1.19× | 185 Hz | +8 st | 1.25× | 50% | 30% | 30% | 1.00× |
-| **Strong** | 1.25× | 205 Hz | +10 st | 1.30× | 50% | 35% | 40% | 1.03× |
+| **Light** | `1.13×` | `165 Hz` | `+6 st` | `1.15×` | `50%` | `25%` | `25%` | `1.00×` |
+| **Medium** | `1.19×` | `185 Hz` | `+8 st` | `1.25×` | `50%` | `30%` | `30%` | `1.00×` |
+| **Strong** | `1.25×` | `205 Hz` | `+10 st` | `1.30×` | `50%` | `35%` | `40%` | `1.03×` |
 
-Medium's 1.19× equals the female/male formant ratio measured on LibriSpeech with this estimator (1361 / 1140 Hz). The adaptive timbre is capped at 1.25×, because formants shifted much further than natural female/male differences start to sound like a child.
+### Masculine mode (14 female Mini LibriSpeech speakers)
 
-**Masculine mode presets** (measured on 14 female Mini LibriSpeech `dev-clean-2` speakers; raw `P(male) = 0.016`, `UTMOS = 4.20`):
-
-| Preset | Timbre (avg. female voice) | Target pitch | Max shift | Pitch variation | Heavier weight | S-shift | P(male) | UTMOS |
+| Preset | Timbre (avg. female) | Target pitch | Max shift | Pitch variation | Heavier weight | S-shift | P(male) | UTMOS |
 |---|---|---|---|---|---|---|---|---|
-| **Light** | 0.88× | 130 Hz | −7 st | 0.88× | 25% | 0.95× | 0.46 | 3.46 |
-| **Medium** | 0.81× | 110 Hz | −9 st | 0.78× | 35% | 0.91× | 0.89 | 3.33 |
-| **Strong** | 0.79× | 96 Hz | −11 st | 0.70× | 45% | 0.88× | 0.96 | 3.28 |
+| **Light** | `0.88×` | `130 Hz` | `−7 st` | `0.88×` | `25%` | `0.95×` | **0.46** | **3.46** |
+| **Medium** | `0.81×` | `110 Hz` | `−9 st` | `0.78×` | `35%` | `0.91×` | **0.89** | **3.33** |
+| **Strong** | `0.79×` | `96 Hz` | `−11 st` | `0.70×` | `45%` | `0.88×` | **0.96** | **3.28** |
+| *Original female input* | — | — | — | — | — | — | *0.016* | *4.20* |
 
-**Speaker adaptation.** The timbre tracker estimates the geometric mean of your first three formants (F1–F3), which scales with vocal-tract length. The preset amount is calibrated for an average adult male (≈1163 Hz on this LPC estimator, calibrated on Mini LibriSpeech). Your measured value scales it automatically, while H1–H2 vocal weight adapts to how light your voice already is. A typical female voice ends up near **1.00×** with **0 st** and passes through untouched.
+**Latency** (DSP + audio I/O): speech **≈119 ms** (**≈104 ms** in low-latency mode); singing **≈145 ms** (**≈113 ms**). Echo cancellation adds **≈10 ms**.
 
-**Latency** (DSP plus PipeWire I/O): speech ≈119 ms (≈104 ms in low-latency mode); singing ≈145 ms (≈113 ms).
+---
 
 ## ⌨️ Shortcuts
 
 | Key | Action |
 |---|---|
 | `Space` | Start / stop |
-| `B` | A/B bypass |
+| `B` | A/B bypass (hear raw voice) |
 | `1` `2` `3` | Light / Medium / Strong |
-| `M` | Hear myself |
+| `M` | Hear myself (monitor) |
 | `Ctrl+Q` | Quit |
+
+*Tip: Double-click any slider to reset it to the current preset value.*
+
+---
 
 ## 🖼️ More screenshots
 
@@ -155,37 +189,86 @@ Medium's 1.19× equals the female/male formant ratio measured on LibriSpeech wit
   <img src="docs/screenshot-dynamics.png" width="46%" alt="Dynamics settings">
 </p>
 
-## 🧪 Tests
+---
+
+## ❓ FAQ & Troubleshooting
+
+<details>
+<summary><b>The app shows "N3K0 Voice Changer is already running" when it isn't (Linux).</b></summary>
+<br>
+Upgrading from v1.3.x can leave an empty 0-byte <code>~/.config/n3k0-voice-changer/instance.lock</code> file. Versions 1.4.2+ clean this up automatically; on older builds simply delete that file and relaunch.
+</details>
+
+<details>
+<summary><b>Why doesn't N3K0 Voice Changer show up in Discord / Audacity / OBS?</b></summary>
+<br>
+<ul>
+  <li><b>Linux:</b> Make sure the app is running (<code>pw-loopback</code> creates <i>N3K0 Voice Changer Mic</i>). If your app uses ALSA instead of PipeWire/PulseAudio, select the <code>pulse</code> / <code>pipewire</code> input and pick <i>N3K0 Voice Changer Mic</i> in your desktop sound settings (or enable <i>Make it the system default mic while live</i>).</li>
+  <li><b>Windows:</b> Install <a href="https://vb-audio.com/Cable/">VB-Cable</a>, restart the app, and pick <i>CABLE Output (VB-Audio Virtual Cable)</i> inside your target app.</li>
+</ul>
+</details>
+
+<details>
+<summary><b>My voice changes slightly over time even with Fixed shift.</b></summary>
+<br>
+Fixed in <b>v1.4.2+</b>: turning off <i>Adapt to my voice</i> and using <i>Fixed shift</i> now freezes learned pitch, timbre, vocal weight (<code>H1–H2</code>), melody shaping, and automatic speaker-change resets. Note that if <i>Echo cancellation</i> is enabled, WebRTC's adaptive filter can still subtly affect tone while PC audio plays.
+</details>
+
+<details>
+<summary><b>Why no neural / RVC AI voice conversion?</b></summary>
+<br>
+This project focuses on lightweight, zero-GPU, real-time DSP (~1.5% CPU, ~119 ms latency) that runs cleanly on integrated graphics and older CPUs without downloading gigabytes of models.
+</details>
+
+<details>
+<summary><b>Where are my settings and test recordings stored?</b></summary>
+<br>
+<ul>
+  <li><b>Linux:</b> <code>~/.config/n3k0-voice-changer/config.json</code> and <code>~/Music/N3K0 Voice Changer/</code></li>
+  <li><b>Windows:</b> <code>%APPDATA%\n3k0-voice-changer\config.json</code> and <code>%USERPROFILE%\Music\N3K0 Voice Changer\</code></li>
+</ul>
+</details>
+
+---
+
+## 🧪 Development & tests
 
 ```bash
 .venv/bin/pip install -r requirements-dev.txt   # numpy, scipy
 .venv/bin/python tests/offline_test.py          # alignment, pitch accuracy, gate, limiter, dropouts
-.venv/bin/python tests/adaptation_test.py       # speaker adaptation (male / deep / female voices)
-.venv/bin/python tests/gui_smoke_test.py        # live end-to-end run with the real engine
+.venv/bin/python tests/adaptation_test.py       # speaker adaptation (feminine & masculine voices)
+.venv/bin/python tests/gui_smoke_test.py        # live end-to-end GUI, mode switch & engine test
 ```
 
-The engine also has an offline mode for experiments:
+Offline CLI mode (mono `float32` raw PCM @ 48 kHz):
 
 ```bash
-./voicechanger_engine --offline in.f32 out.f32 --set formant=1.19 --set target_hz=185 --set pitch_mode=2   # mono float32 @ 48 kHz
-# --set-at 3.0:pitch_mode=0   change a parameter mid-file    --dump-f0 track.txt   write the pitch track
+./voicechanger_engine --offline in.f32 out.f32 --set voice_mode=0 --set formant=1.19 --set target_hz=185 --set pitch_mode=2
+# --set-at 3.0:pitch_mode=0   change parameters mid-file    --dump-f0 track.txt   export pitch track
 ```
 
-## 🗂️ Project layout
+### Project layout
 
 ```
-voicechanger_engine.c   real-time DSP engine (C: PSOLA speech engine, RubberBand R3 for singing, STFT source-filter, libpulse-simple)
-app.py                  GUI entry point
-n3k0vc/                 Qt GUI package (theme, custom widgets, audio/engine glue, config)
-assets/                 icon + UI assets
-calibration/            offline acoustic analysis & multi-speaker calibration harness
-tests/                  offline DSP, adaptation and live GUI tests
-build.sh / launch.sh    build the engine / run the app
-install.sh              add a desktop menu entry
+voicechanger_engine.c      real-time DSP engine (PSOLA, RubberBand R3, STFT source-filter, PulseAudio / WASAPI)
+aec_win.h / aec_win.cpp    Windows WebRTC AEC3 wrapper (webrtc-audio-processing-1)
+third_party/miniaudio.h    vendored WASAPI audio backend (v0.11.26)
+app.py                     GUI entry point (single-instance QLockFile, theme boot, CLI flags)
+n3k0vc/                    Qt 6 UI package (dual theme, custom widgets, audio/engine helpers, config)
+assets/                    SVG + multi-size ICO icons and UI assets
+installer/n3k0vc.iss       Inno Setup script for Windows x64 installer
+n3k0vc.spec                PyInstaller spec for Windows x64 bundle
+.github/workflows/         CI builds for Windows (.exe + .zip) and stable Linux tarball
+calibration/               offline acoustic analysis & LibriSpeech benchmark harness
+tests/                     offline DSP, adaptation, and live GUI smoke tests
+build.sh / build_win.sh    Linux / MSYS2 UCRT64 engine build scripts
+launch.sh / install.sh     Linux launcher & desktop menu entry installer
+install-linux.sh           one-command Linux release installer/updater
 ```
 
-Settings live in `~/.config/n3k0-voice-changer/config.json`. Test recordings are saved to `~/Music/N3K0 Voice Changer/`.
+---
 
 ## 📄 License
 
-GPL-3.0-or-later. RubberBand is GPL, PySide6 is LGPL.
+Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE) for details.
+RubberBand is GPL · PySide6 is LGPL · miniaudio is Public Domain / MIT-0.
