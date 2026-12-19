@@ -41,6 +41,20 @@
 
 ### Linux (PipeWire)
 
+Download the latest release (stable URL, always points to the newest version):
+
+```bash
+curl -fLO https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz
+mkdir -p ~/.local/share/n3k0-voice-changer
+tar -xzf n3k0-voice-changer-linux.tar.gz --strip-components=1 -C ~/.local/share/n3k0-voice-changer
+cd ~/.local/share/n3k0-voice-changer
+brew install rubberband      # or your distro's rubberband (>= 3.0) dev package
+./install.sh                 # optional: adds the app to your application menu
+./launch.sh                  # builds the engine + Python env on first run, then starts
+```
+
+Or clone the repository:
+
 ```bash
 git clone https://github.com/N3K0CH1/n3k0-voice-changer.git
 cd n3k0-voice-changer
@@ -48,6 +62,11 @@ brew install rubberband      # or your distro's rubberband (>= 3.0) dev package
 ./install.sh                 # optional: adds the app to your application menu
 ./launch.sh                  # builds the engine + Python env on first run, then starts
 ```
+
+> **Private repo note:** While the repository is private, anonymous `curl` returns `404`. Use GitHub CLI instead (or make the repo public for the `curl` URL to work for anyone):
+> ```bash
+> gh release download --repo N3K0CH1/n3k0-voice-changer --pattern n3k0-voice-changer-linux.tar.gz
+> ```
 
 Press the big button (or `Space`), then choose **"N3K0 Voice Changer Mic"** as the microphone in your app.
 

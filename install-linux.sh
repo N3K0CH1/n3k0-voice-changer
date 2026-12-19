@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Installs or updates N3K0 Voice Changer to ~/.local/share/n3k0-voice-changer
+# and adds a desktop menu entry.
+#
+# Usage (public repo):
+#   curl -fsSL https://raw.githubusercontent.com/N3K0CH1/n3k0-voice-changer/main/install-linux.sh | bash
+# Or with GitHub CLI (works for private repos too):
+#   gh api repos/N3K0CH1/n3k0-voice-changer/contents/install-linux.sh -H "Accept: application/vnd.github.raw" | bash
+set -euo pipefail
+
+REPO="N3K0CH1/n3k0-voice-changer"
+ASSET="n3k0-voice-changer-linux.tar.gz"
+INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/n3k0-voice-changer"
+URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
+
+for tool in tar pw-loopback pactl gcc; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "Missing required tool: $tool" >&2
+    exit 1
+  fi
+done
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+echo "Downloading latest ${ASSET}..."
+if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+  gh release download --repo "$REPO" --pattern "$ASSET" --dir "$TMP"
+else
+  curl -fL "$URL" -o "$TMP/$ASSET"
+fi
+
+mkdir -p "$INSTALL_DIR"
+tar -xzf "$TMP/$ASSET" --strip-components=1 -C "$INSTALL_DIR"
+
+echo "Installing desktop entry..."
+"$INSTALL_DIR/install.sh"
+
+echo "Building engine..."
+if "$INSTALL_DIR/build.sh"; then
+  echo "Done! Launch 'N3K0 Voice Changer' from your application menu or run:"
+else
+  echo "Note: build failed (make sure rubberband >= 3.0 is installed, e.g. 'brew install rubberband')." >&2
+  echo "Once installed, launch with:"
+fi
+echo "  $INSTALL_DIR/launch.sh"
