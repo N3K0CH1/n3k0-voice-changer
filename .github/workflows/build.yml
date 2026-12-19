@@ -30,7 +30,19 @@ jobs:
           TAG="${{ inputs.release_tag }}"
           if [[ -z "$TAG" ]]; then TAG="${{ github.ref_name }}"; fi
           VER="${TAG#v}"
-          git archive --format=tar.gz --prefix="n3k0-voice-changer-${VER}/" -o "n3k0-voice-changer-linux.tar.gz" HEAD
+          STAGE="n3k0-voice-changer-${VER}"
+          rm -rf "$STAGE" ort_dl
+          mkdir -p "$STAGE" ort_dl
+          git archive --format=tar HEAD | tar -x -C "$STAGE"
+          curl -fSL "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz" -o ort_dl/ort.tgz
+          tar -xzf ort_dl/ort.tgz -C ort_dl
+          mkdir -p "$STAGE/ort"
+          cp -a ort_dl/onnxruntime-linux-x64-1.32.0/lib/libonnxruntime.so* "$STAGE/ort/"
+          test -f "$STAGE/assets/models/flashsr.onnx"
+          test -e "$STAGE/ort/libonnxruntime.so.1"
+          tar -czf "n3k0-voice-changer-linux.tar.gz" "$STAGE"
+          rm -rf "$STAGE" ort_dl
+          ls -lh "n3k0-voice-changer-linux.tar.gz"
           for i in 1 2 3 4 5 6; do
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" "n3k0-voice-changer-linux.tar.gz" --clobber
@@ -74,6 +86,22 @@ jobs:
           done
           ls -la win_deps/
 
+      - name: Download ONNX Runtime (win-x64 v1.32.0) for Neural Polish
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ortVer = "1.32.0"
+          $url = "https://github.com/microsoft/onnxruntime/releases/download/v$ortVer/onnxruntime-win-x64-$ortVer.zip"
+          Invoke-WebRequest -Uri $url -OutFile "ort_win.zip"
+          Expand-Archive -Path "ort_win.zip" -DestinationPath "ort_win" -Force
+          $libDir = "ort_win/onnxruntime-win-x64-$ortVer/lib"
+          Copy-Item "$libDir/onnxruntime.dll" win_deps/
+          if (Test-Path "$libDir/onnxruntime_providers_shared.dll") {
+            Copy-Item "$libDir/onnxruntime_providers_shared.dll" win_deps/
+          }
+          Remove-Item -Recurse -Force ort_win, ort_win.zip
+          ls win_deps/onnxruntime*.dll
+
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
@@ -86,15 +114,24 @@ jobs:
           New-Item -ItemType Directory -Force -Path smoke_dir | Out-Null
           Copy-Item voicechanger_engine.exe smoke_dir/
           Copy-Item win_deps/*.dll smoke_dir/
+          New-Item -ItemType Directory -Force -Path smoke_dir/assets/models | Out-Null
+          Copy-Item assets/models/* smoke_dir/assets/models/
           $out = & ./smoke_dir/voicechanger_engine.exe --list-devices
           Write-Host "devices: $out"
           if ($LASTEXITCODE -ne 0) { throw "--list-devices failed with $LASTEXITCODE" }
-          python -c "import struct; open('smoke_dir/in.f32','wb').write(struct.pack('<48000f', *[0.0]*48000))"
+          python -c "import math, struct; n=48000; open('smoke_dir/in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
           & ./smoke_dir/voicechanger_engine.exe --offline smoke_dir/in.f32 smoke_dir/out.f32
           if ($LASTEXITCODE -ne 0) { throw "--offline failed with $LASTEXITCODE" }
           $len = (Get-Item smoke_dir/out.f32).Length
           Write-Host "offline output bytes: $len"
           if ($len -lt 192000) { throw "unexpected offline output size: $len" }
+          $npErr = & ./smoke_dir/voicechanger_engine.exe --offline smoke_dir/in.f32 smoke_dir/out_np.f32 --set neural_polish=1 2>&1 | Out-String
+          Write-Host "neural_polish stderr: $npErr"
+          if ($LASTEXITCODE -ne 0) { throw "--offline neural_polish=1 failed with $LASTEXITCODE" }
+          if ($npErr -notmatch "Neural Polish ready") { throw "Neural Polish failed to load: $npErr" }
+          $lenNp = (Get-Item smoke_dir/out_np.f32).Length
+          if ($lenNp -lt 192000) { throw "unexpected neural_polish output size: $lenNp" }
+          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_dir/out_np.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite output'"
           Remove-Item -Recurse -Force smoke_dir
 
       - name: Package GUI with PyInstaller
@@ -105,6 +142,8 @@ jobs:
           pyinstaller --noconfirm n3k0vc.spec
           Copy-Item voicechanger_engine.exe dist/N3K0VoiceChanger/
           Copy-Item win_deps/*.dll dist/N3K0VoiceChanger/
+          New-Item -ItemType Directory -Force -Path dist/N3K0VoiceChanger/assets/models | Out-Null
+          Copy-Item assets/models/* dist/N3K0VoiceChanger/assets/models/
           Copy-Item LICENSE, README.md dist/N3K0VoiceChanger/
           $tagName = if ("${{ inputs.release_tag }}" -ne "") { "${{ inputs.release_tag }}" } elseif ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "" }
           $ver = if ($tagName -ne "") { $tagName.TrimStart("v") } else { "dev" }

@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.7.0 (2026-12-19)
+
+Pure-DSP naturalness polish **plus** optional toggleable **Hybrid DSP + Neural Polish (FlashSR)** — with the model (`487 KB`, Apache-2.0) and ONNX Runtime `v1.32.0` **bundled directly inside both Linux and Windows releases** (zero extra user downloads).
+
+### Pure-DSP naturalness upgrades (`voicechanger_engine.c`)
+- **8-tap Blackman-windowed sinc interpolation:** replaced 4-tap Catmull-Rom grain resampling with a 1024-phase, 8-tap Blackman-sinc lookup table (exact tap alignment at `k=3`).
+- **Soft COLA grain energy compensation:** compensates overlap energy variations smoothly on voiced marks (`pow(clampd(Tout/L, 0.5, 1.5), 0.5)`).
+- **Glottal-cycle-locked breath modulation:** aligns breathiness phase toward `SF_LAT`-delayed pitch-mark phase with gentle per-block steering (no block-rate clicks).
+- **Minimum-phase source-filter EQ:** folds `SFStage` gain response to minimum phase via real-cepstrum folding to eliminate pre-echo, paired with transient-aware `gs[k]` smoothing (`0.90` on voicing flips / sharp onsets, `0.65` steady state).
+- **Full glottal spectral tilt:** smooth LF-style tilt across ~120 Hz – 6.2 kHz (`-2.0 × light` dB/oct Feminine, `+1.0 × light` dB/oct Masculine, centered at 700 Hz).
+- **Speaker-anchored Peterson & Barney warp:** anchors non-uniform formant warp frequencies to the speaker's estimated vocal-tract scale (`est_gm / REF_MALE_GM`).
+- **Soft Feminine anti-fry cushion:** gentle pitch lift on vocal-fry dips (`dev < -3.5 st`, factor `0.20`, cap `1.0 st`).
+- **Benchmark (`DSP`, zero extra latency, ~1.7% CPU, 12M + 12F Mini LibriSpeech):** Fem Medium `P(f) 0.84 / UTMOS 3.24`, Fem Strong `P(f) 0.97 / UTMOS 3.11`, Masc Light `P(m) 0.42 / UTMOS 3.47`, Masc Medium `P(m) 0.94 / UTMOS 3.36`, Masc Strong `P(m) 0.97 / UTMOS 3.30`.
+
+### Optional Hybrid DSP + Neural Polish (`neural_polish.h`, `assets/models/flashsr.onnx`, `n3k0vc/`)
+- **Toggleable *Neural Polish (FlashSR)* switch** in the Voice card (off by default for lowest latency; toggle live with smooth comb-free fade out/in).
+- **Dynamically loaded ONNX Runtime `v1.32.0` C API** (`dlopen` on Linux, `LoadLibraryW` on Windows) — zero hard link dependency and graceful pure-DSP fallback if runtime/model is absent.
+- **Exact linear-phase 31-tap Kaiser FIR decimation (`48 → 16 kHz`):** eliminates the 18-sample Butterworth phase lag across the crossover (`corr 0.9995`, `NP_LAT = 2316` samples / `+48.3 ms`).
+- **7.5 kHz Linkwitz-Riley 4th-order crossover:** keeps `< 7.5 kHz` 100% pure DSP and uses streaming FlashSR (`16 → 48 kHz`) to synthesize clean `7.5–24 kHz` studio air.
+- **Peak-anchored inference:** pins FlashSR's internal peak normalization inside the discarded left padding (`seg[0] = max(cpk, gpeak)`) with spike clamping and silent-hop tail fade-out to eliminate quiet-chunk pumping and clicks.
+- **Soft limiter runs after Neural Polish** so restored HF air cannot clip above `−0.5 dBFS`.
+- **Benchmark (native C engine, `RTF ≈ 0.28–0.29×` / ~3.5× faster than real time):**
+  - **Masculine Medium (reference speech):** `UTMOS` **`2.524 → 2.543 (+0.019)`**, **`12–18 kHz: +25.0 dB`**, **`18–23 kHz: +27.5 dB`**.
+  - **Feminine Medium (reference speech):** `UTMOS` `2.932 → 2.919 (-0.013)` (neutral within noise), `18–23 kHz: +4.4 dB`. *(Note: `UTMOS` downsamples to 16 kHz, so it does not score 8–24 kHz restoration.)*
+- **Bundled release assets:** `build-linux-tarball` bundles `ort/libonnxruntime.so*` + `assets/models/flashsr.onnx`; `build-windows` bundles `onnxruntime.dll` + `assets/models/flashsr.onnx` and smoke-tests `--set neural_polish=1` outside MSYS2 PATH.
+
+### Post-audit fixes
+- Fixed undeclared `p.neural_polish` in `engine_meter()` (thread-safe snapshot under `g_lock`).
+- Fixed `.gitignore` `ort/` → `/ort/` so `third_party/ort/` headers are tracked by git and included in CI builds.
+- Fixed `+0.5`-sample offset in `init_sinc_table()`, 220 Hz spectral-tilt step, and block-rate GCI phase snapping.
+- Switched Windows model/runtime path handling in `neural_polish.h` to wide-char APIs (`GetModuleFileNameW`, `_wfopen`, `LoadLibraryW`) and fixed resource leak on `fail:`.
+- Disabled ORT intra-op spin-waiting, guarded non-finite samples & output tensor bounds, cleared stale Neural Polish delay/filter states when settled to 0, and made toggle crossfades comb-filter-free.
+- Fixed `INFO ` stderr lines being misclassified as `ERROR` in `n3k0vc/audio.py`.
+- Fixed Windows AEC `+10 ms` latency double-counting in `MainWindow._on_meter`.
+- Wired `np=` meter telemetry for unavailable-runtime warnings, cleared stale calibration timers on mode switches, and wrapped the left column in a borderless scroll area for shorter displays/DPI scaling.
+
 ## 1.6.1 (2026-12-19)
 
 Fixes bugs and edge cases uncovered by a full Linux + Windows audit of the engine, GUI, audio routing, scripts, and tests.

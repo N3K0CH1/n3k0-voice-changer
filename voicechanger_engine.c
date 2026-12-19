@@ -74,6 +74,8 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+#include "neural_polish.h"
+
 #define SAMPLE_RATE 48000
 #define BLOCK_SIZE 512
 #define FIFO_CAP 32768 /* power of two */
@@ -247,6 +249,7 @@ typedef struct {
     double light;      /* 0..1 lighter vocal weight: adaptive H1 emphasis */
     double breath;     /* 0..1 pulse-synchronous aspiration noise */
     double fric;       /* fricative (s/sh) spectral lift ratio, 1 = off */
+    int neural_polish; /* 1 = hybrid DSP + FlashSR neural HF polish (toggleable) */
 } Params;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -278,6 +281,7 @@ static Params g_p = {
     .light = 0.30,
     .breath = 0.30,
     .fric = 1.00,
+    .neural_polish = 0,
 };
 static int g_dirty = 1;
 static int g_relearn = 0;
@@ -319,6 +323,7 @@ static void apply_param(const char *key, double v) {
     else if (!strcmp(key, "light")) p->light = clampd(v, 0.0, 1.0);
     else if (!strcmp(key, "breath")) p->breath = clampd(v, 0.0, 1.0);
     else if (!strcmp(key, "fric")) p->fric = clampd(v, 0.75, 1.25);
+    else if (!strcmp(key, "neural_polish")) p->neural_polish = v >= 0.5;
     else if (!strcmp(key, "relearn")) { if (v >= 0.5) g_relearn = 1; }
     g_dirty = 1;
     pthread_mutex_unlock(&g_lock);
@@ -1436,6 +1441,12 @@ typedef struct {
     int adapt_light;  /* 1 = adapt H1*-H2* via slow EMA, 0 = fixed shift from light slider */
     int voice_mode;   /* MODE_FEM boosts H1; MODE_MASC attenuates H1 (heavier vocal weight) */
     double f1, b1, f2, b2; /* input formant estimates for Iseli & Alwan H1*-H2* correction */
+    double vtl_scale; /* speaker-anchored Peterson & Barney frequency scale (gm / 1239) */
+    double gci_phase; /* glottal cycle phase (0..2pi) at block start for cycle-locked breath */
+    double gci_step;  /* radians per sample */
+    int use_gci_sync;
+    int use_minph;
+    double tilt_db_oct; /* glottal spectral tilt (LF Rd-style) coupled to light */
 } SFCtl;
 
 typedef struct {
@@ -1446,9 +1457,11 @@ typedef struct {
     double ola[SF_N], nola[SF_N];
     double gs[SF_NB];
     double rtab[SF_NB], ftab[SF_NB];
-    double tab_formant, tab_warp, tab_fric;
+    double tab_formant, tab_warp, tab_fric, tab_vtl;
     double h12_ema;
     double phase, mod_f0, mod_amp;
+    double prev_rms;
+    int prev_voiced;
     uint32_t rng;
     double f0, voicing;
     int voiced, fricative;
@@ -1495,25 +1508,27 @@ static void sf_init(SFStage *s) {
     for (int n = 0; n < SF_N; n++) s->win[n] = sqrt(0.5 - 0.5 * cos(2.0 * M_PI * n / SF_N)); /* periodic sqrt-Hann */
     s->rng = 0x9E3779B9u;
     s->h12_ema = 10.0;
-    s->tab_formant = s->tab_warp = s->tab_fric = -1.0;
+    s->tab_formant = s->tab_warp = s->tab_fric = s->tab_vtl = -1.0;
     for (int k = 0; k < SF_NB; k++) s->rtab[k] = s->ftab[k] = k;
 }
 
 static void sf_tables(SFStage *s, const SFCtl *c) {
+    double vtl = clampd(c->vtl_scale > 0.0 ? c->vtl_scale : 1.0, 0.82, 1.22);
     if (fabs(c->formant - s->tab_formant) < 1e-4 && fabs(c->warp - s->tab_warp) < 1e-4 &&
-        fabs(c->fric - s->tab_fric) < 1e-4)
+        fabs(c->fric - s->tab_fric) < 1e-4 && fabs(vtl - s->tab_vtl) < 5e-3)
         return;
     const double Fu = c->formant;
     for (int k = 0; k < SF_NB; k++) {
         double f = (double)k * SAMPLE_RATE / SF_N;
-        /* desired total warp w(f): uniform Fu modulated by Peterson & Barney frequency shape */
+        /* Speaker-anchored Peterson & Barney frequency shape */
+        double f_ref = f / vtl;
         double w;
         if (Fu >= 1.0) {
-            double shape = (pb_ratio(f) - 1.0) / (PB_MEAN - 1.0);
+            double shape = (pb_ratio(f_ref) - 1.0) / (PB_MEAN - 1.0);
             w = 1.0 + (Fu - 1.0) * (1.0 + c->warp * (shape - 1.0));
         } else {
             /* log-domain inverse for masculinization: front-vowel F2 drops most, back-vowel F2 least */
-            double shape_log = log(pb_ratio(f)) / log(PB_MEAN);
+            double shape_log = log(pb_ratio(f_ref)) / log(PB_MEAN);
             w = exp(log(Fu) * (1.0 + c->warp * (shape_log - 1.0)));
         }
         double r = w / Fu;                                  /* residual relative to the uniform shift */
@@ -1525,6 +1540,7 @@ static void sf_tables(SFStage *s, const SFCtl *c) {
     s->tab_formant = c->formant;
     s->tab_warp = c->warp;
     s->tab_fric = c->fric;
+    s->tab_vtl = vtl;
 }
 
 static inline double interp_bin(const double *a, double pos) {
@@ -1648,23 +1664,64 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
                     double z = log2(((double)k / bf)) / 0.30;
                     if (fabs(z) < 4.0) G[k] += delta_db / 8.6859 * exp(-0.5 * z * z);
                 }
+            /* Gentle glottal spectral tilt (LF Rd-style slope across ~120 Hz - 6.2 kHz, smooth taper) */
+            if (fabs(c->tilt_db_oct) > 0.01) {
+                for (int k = 1; k < SF_NB; k++) {
+                    double f = (double)k * SAMPLE_RATE / SF_N;
+                    double oct = clampd(log2(f / 700.0), -1.6, 2.6);
+                    double env_w = smoothstep(120.0, 260.0, f) * (1.0 - smoothstep(4200.0, 6200.0, f));
+                    G[k] += (c->tilt_db_oct * oct * env_w) / 8.6859;
+                }
+            }
         }
     } else if (s->fricative && fabs(c->fric - 1.0) > 0.0005) {
         for (int k = 1; k < SF_NB; k++) G[k] += interp_bin(env, s->ftab[k]) - env[k];
     }
     const double gmax = 10.0 / 8.6859;
+    /* Transient-aware smoothing: react fast on voicing flips or sharp consonant/vowel onsets */
+    int onset = (s->voiced != s->prev_voiced) || (s->prev_rms > 1e-5 && rms > 2.0 * s->prev_rms);
+    double g_alpha = onset ? 0.90 : 0.65;
+    s->prev_voiced = s->voiced;
+    s->prev_rms = rms;
     for (int k = 0; k < SF_NB; k++) {
         double g = clampd(G[k], -gmax, gmax);
-        s->gs[k] = 0.35 * s->gs[k] + 0.65 * g; /* light temporal smoothing: no musical noise */
+        s->gs[k] = (1.0 - g_alpha) * s->gs[k] + g_alpha * g;
     }
 
-    /* ---- apply and resynthesise ---- */
+    /* ---- apply (minimum-phase via real cepstrum folding to eliminate pre-echo) and resynthesise ---- */
     static double X_hf_pow[SF_NB];
-    for (int k = 0; k < SF_NB; k++) {
-        double g = exp(s->gs[k]);
-        X[k].re *= g;
-        X[k].im *= g;
-        X_hf_pow[k] = X[k].re * X[k].re + X[k].im * X[k].im;
+    if (c->use_minph) {
+        for (int k = 0; k < SF_N; k++) {
+            C[k].re = s->gs[k <= SF_N / 2 ? k : SF_N - k];
+            C[k].im = 0.0;
+        }
+        fft(C, 1);
+        for (int n = 1; n < SF_N / 2; n++) {
+            C[n].re *= 2.0;
+            C[n].im = 0.0;
+        }
+        for (int n = SF_N / 2 + 1; n < SF_N; n++) {
+            C[n].re = 0.0;
+            C[n].im = 0.0;
+        }
+        C[0].im = 0.0;
+        C[SF_N / 2].im = 0.0;
+        fft(C, 0);
+        for (int k = 0; k < SF_NB; k++) {
+            double mag = exp(C[k].re);
+            double gr = mag * cos(C[k].im), gi = mag * sin(C[k].im);
+            double xr = X[k].re, xi = X[k].im;
+            X[k].re = xr * gr - xi * gi;
+            X[k].im = xr * gi + xi * gr;
+            X_hf_pow[k] = X[k].re * X[k].re + X[k].im * X[k].im;
+        }
+    } else {
+        for (int k = 0; k < SF_NB; k++) {
+            double g = exp(s->gs[k]);
+            X[k].re *= g;
+            X[k].im *= g;
+            X_hf_pow[k] = X[k].re * X[k].re + X[k].im * X[k].im;
+        }
     }
     for (int k = 1; k < SF_N / 2; k++) {
         X[SF_N - k].re = X[k].re;
@@ -1714,6 +1771,7 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
 /* push one engine block (BLOCK_SIZE, multiple of SF_HOP); returns the block delayed by SF_LAT */
 static void sf_process(SFStage *s, const double *in, double *out, const SFCtl *c) {
     int o = 0;
+    int hop_idx = 0;
     for (int i = 0; i < BLOCK_SIZE; i++) {
         s->newbuf[s->fill++] = in[i];
         if (s->fill < SF_HOP) continue;
@@ -1721,10 +1779,23 @@ static void sf_process(SFStage *s, const double *in, double *out, const SFCtl *c
         memmove(s->hist, s->hist + SF_HOP, sizeof(double) * (SF_N - SF_HOP));
         memcpy(s->hist + SF_N - SF_HOP, s->newbuf, sizeof(double) * SF_HOP);
         sf_frame(s, c);
+        if (c->use_gci_sync && c->gci_step > 0.0 && s->voiced && hop_idx == 0) {
+            /* gently nudge breath modulation phase toward pitch-mark phase (avoid block-rate clicks) */
+            double err = c->gci_phase - s->phase;
+            while (err > M_PI) err -= 2.0 * M_PI;
+            while (err < -M_PI) err += 2.0 * M_PI;
+            s->phase += 0.25 * err;
+            if (s->phase < 0.0) s->phase += 2.0 * M_PI;
+            if (s->phase >= 2.0 * M_PI) s->phase -= 2.0 * M_PI;
+        }
+        hop_idx++;
         for (int j = 0; j < SF_HOP; j++) {
             /* pulse-synchronous modulation: aspiration is strongest in the open phase */
             double m = 0.25 + 0.75 * 0.5 * (1.0 + cos(s->phase));
-            if (s->mod_f0 > 0.0) {
+            if (c->use_gci_sync && c->gci_step > 0.0) {
+                s->phase += c->gci_step;
+                if (s->phase > 2.0 * M_PI) s->phase -= 2.0 * M_PI;
+            } else if (s->mod_f0 > 0.0) {
                 s->phase += 2.0 * M_PI * s->mod_f0 / SAMPLE_RATE;
                 if (s->phase > 2.0 * M_PI) s->phase -= 2.0 * M_PI;
             }
@@ -1825,8 +1896,37 @@ typedef struct {
     double contour_sm;
     float last_f0, last_rf, last_rms;
     int voiced_streak;
+    double last_gci_t, last_Tout;
     long voiced_frames, frames;
 } Psola;
+
+/* 8-tap Blackman-windowed sinc interpolation table (centered at tap index 3 -> i-3..i+4) */
+#define SINC_PHASES 1024
+#define SINC_TAPS 8
+static float g_sinc_tab[SINC_PHASES][SINC_TAPS];
+static int g_sinc_ready = 0;
+
+static void init_sinc_table(void) {
+    if (g_sinc_ready) return;
+    const double half = 3.0; /* tap k=3 aligns with x[i] when ps_interp uses base=-3 */
+    for (int ph = 0; ph < SINC_PHASES; ph++) {
+        double frac = (double)ph / SINC_PHASES;
+        double sum = 0.0;
+        for (int k = 0; k < SINC_TAPS; k++) {
+            double x = (double)k - half - frac;
+            double sc = fabs(x) < 1e-8 ? 1.0 : sin(M_PI * x) / (M_PI * x);
+            double u = 0.5 + x / SINC_TAPS;
+            double w = (u <= 0.0 || u >= 1.0) ? 0.0
+                                              : 0.42 - 0.50 * cos(2.0 * M_PI * u) + 0.08 * cos(4.0 * M_PI * u);
+            double v = sc * w;
+            g_sinc_tab[ph][k] = (float)v;
+            sum += v;
+        }
+        if (fabs(sum) > 1e-9)
+            for (int k = 0; k < SINC_TAPS; k++) g_sinc_tab[ph][k] = (float)(g_sinc_tab[ph][k] / sum);
+    }
+    g_sinc_ready = 1;
+}
 
 typedef struct {
     double formant;    /* uniform formant ratio */
@@ -1844,6 +1944,7 @@ static inline double ps_center(int64_t k) {
 
 static void ps_init(Psola *s, int low_latency) {
     memset(s, 0, sizeof(*s));
+    init_sinc_table();
     bq_lowpass_sr(&s->aa1, 2200.0, 0.5412, SAMPLE_RATE);
     bq_lowpass_sr(&s->aa2, 2200.0, 1.3066, SAMPLE_RATE);
     s->lag = low_latency ? 2 : 5;
@@ -1859,11 +1960,13 @@ static inline float ps_x(const Psola *s, int64_t i) { return i < 0 ? 0.0f : s->x
 static inline double ps_interp(const Psola *s, double t) {
     int64_t i = (int64_t)floor(t);
     double f = t - (double)i;
-    double xm1 = ps_x(s, i - 1), x0 = ps_x(s, i), x1 = ps_x(s, i + 1), x2 = ps_x(s, i + 2);
-    double c1 = 0.5 * (x1 - xm1);
-    double c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
-    double c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
-    return ((c3 * f + c2) * f + c1) * f + x0;
+    int ph = (int)(f * SINC_PHASES);
+    if (ph >= SINC_PHASES) ph = SINC_PHASES - 1;
+    const float *c = g_sinc_tab[ph];
+    double acc = 0.0;
+    const int base = -3;
+    for (int k = 0; k < SINC_TAPS; k++) acc += (double)c[k] * ps_x(s, i + base + k);
+    return acc;
 }
 
 static void ps_push(Psola *s, const float *in, int n) {
@@ -2107,7 +2210,7 @@ static void ps_synth(Psola *s, const PsCtl *c) {
         const PsMark *mk = &s->m[s->mj % PS_MARKS];
         /* nearest mark must be certain: either a later mark exists or ts is well inside this one */
         if (s->mj + 1 >= s->m_n && s->ts > mk->pos + 0.3 * mk->T) break;
-        double rho = 1.0;
+        double rho = 1.0, F_eff = F;
         if (mk->voiced) {
             double cst = 0.0;
             if (c->inton_on && mk->f0 > 0.0f) {
@@ -2117,25 +2220,29 @@ static void ps_synth(Psola *s, const PsCtl *c) {
                     cst = clampd(c->iw * (dev > 0.0 ? kk * dev : 0.5 * kk * dev), -4.0, 4.0);
                 else
                     cst = clampd(c->iw * (dev > 0.0 ? kk * dev : 0.3 * kk * dev), -4.0, 4.0);
+                /* Gentle feminine anti-fry cushion: softly lift phrase-final creaky drops */
+                if (c->voice_mode == MODE_FEM && dev < -3.5)
+                    cst += c->iw * clampd((-3.5 - dev) * 0.20, 0.0, 1.0);
             }
             s->contour_sm += 0.35 * (cst - s->contour_sm);
             rho = pow(2.0, (c->st + s->contour_sm) / 12.0);
+            s->last_gci_t = s->ts;
+            s->last_Tout = mk->T / rho;
         } else {
             s->contour_sm *= 0.9;
         }
         const double Tin = mk->T, Tout = Tin / rho;
         const double max_fl = 1.7 * PS_TMAX + 92.0; /* keep grain reach inside ps_init look-ahead budget */
-        const double L = fmin(fmax(Tin / F, Tout), max_fl / F);
-        if (mk->pos + F * L + 4.0 >= (double)s->n_in) break;
-        /* unity grain gain: overlapping grains of real speech add up roughly in power, which keeps
-         * the level within ~0.5 dB of the input (measured; matches Praat's PSOLA) */
-        const double g = 1.0;
+        const double L = fmin(fmax(Tin / F_eff, Tout), max_fl / F_eff);
+        if (mk->pos + F_eff * L + 5.0 >= (double)s->n_in) break;
+        /* Soft COLA energy compensation for voiced overlap changes (exact 1.0 for unvoiced) */
+        const double g = mk->voiced ? pow(clampd(Tout / L, 0.5, 1.5), 0.5) : 1.0;
         int64_t k0 = (int64_t)ceil(s->ts - L), k1 = (int64_t)floor(s->ts + L);
         if (k0 < s->n_emit) k0 = s->n_emit;
         for (int64_t kk = k0; kk <= k1; kk++) {
             double u = (double)kk - s->ts;
             double w = 0.5 + 0.5 * cos(M_PI * u / L);
-            s->y[kk & PS_MASK] += (float)(g * w * ps_interp(s, mk->pos + F * u));
+            s->y[kk & PS_MASK] += (float)(g * w * ps_interp(s, mk->pos + F_eff * u));
         }
         s->last_L = L;
         s->ts += Tout;
@@ -2225,6 +2332,7 @@ typedef struct {
 
     /* speech backend (PSOLA) + backend switching */
     Psola ps;
+    NeuralPolish np;
     int backend;
     unsigned lat_active, lat_rb;
     int sw_phase, sw_hold;
@@ -2471,10 +2579,13 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     e->hf_blend = (fabs(e->cur_st) < 0.01) ? 0.0 : 1.0;
     e->lo_blend = (fabs(e->cur_st) < 0.01 && fabs(e->formant_cur - 1.0) < 0.003) ? 0.0 : 1.0;
     e->applied_st = e->cur_st;
+    np_init_struct(&e->np, SAMPLE_RATE);
+    if (p.neural_polish) np_load(&e->np);
     return 0;
 }
 
 static void engine_free(Engine *e) {
+    np_free(&e->np);
     if (e->rbA) rubberband_delete(e->rbA);
     if (e->rbB) rubberband_delete(e->rbB);
     e->rbA = e->rbB = NULL;
@@ -2845,7 +2956,16 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->dl_pos = (e->dl_pos + 1) % SF_LAT;
     }
 
-    /* source-filter stage: non-uniform formant warp, vocal weight, breath, fricatives */
+    /* source-filter stage: speaker-anchored Fant warp, minimum-phase correction, glottal tilt,
+     * cycle-locked breath, and fricatives */
+    double gci_step = (e->backend == BK_PSOLA && e->ps.last_Tout > 20.0) ? (2.0 * M_PI / e->ps.last_Tout) : 0.0;
+    double gci_phase = 0.0;
+    if (gci_step > 0.0) {
+        double off = (double)e->ps.n_emit - (double)(BLOCK_SIZE + SF_LAT) - e->ps.last_gci_t;
+        gci_phase = fmod(off * gci_step, 2.0 * M_PI);
+        if (gci_phase < 0.0) gci_phase += 2.0 * M_PI;
+    }
+    double tilt = (p.voice_mode == MODE_MASC) ? (1.0 * p.light) : (-2.0 * p.light);
     SFCtl sc = {
         .formant = e->formant_cur,
         .warp = p.warp,
@@ -2860,6 +2980,12 @@ static void engine_process(Engine *e, const float *in, float *out) {
         .b1 = e->tt.last_b1,
         .f2 = e->tt.last_f2,
         .b2 = e->tt.last_b2,
+        .vtl_scale = e->tt.ready ? (pow(2.0, e->tt.est_log2) / REF_MALE_GM) : 1.0,
+        .gci_phase = gci_phase,
+        .gci_step = gci_step,
+        .use_gci_sync = (e->backend == BK_PSOLA && gci_step > 0.0),
+        .use_minph = 1,
+        .tilt_db_oct = tilt,
     };
     sf_process(&e->sf, vbs, vsf, &sc);
 
@@ -2920,6 +3046,11 @@ static void engine_process(Engine *e, const float *in, float *out) {
         y *= e->sw_gain;
 
         if (!isfinite(y)) y = 0.0;
+        out[i] = (float)y;
+    }
+    np_process(&e->np, out, BLOCK_SIZE, p.neural_polish);
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        double y = isfinite(out[i]) ? (double)out[i] : 0.0;
         /* soft limiter (tanh knee above -1.9 dBFS, hard ceiling -0.5 dBFS) */
         double ay = fabs(y), knee = ceil_lin * 0.85;
         if (ay > knee) {
@@ -2955,17 +3086,22 @@ static void engine_meter(Engine *e, FILE *fp) {
     if (e->pt.ready && e->tt.ready) prof_conf = fmin(clampd(e->pt.n_eff / 200.0, 0.0, 1.0), e->tt.conf);
     else if (e->pt.ready) prof_conf = clampd(e->pt.n_eff / 200.0, 0.0, 1.0);
     else if (e->tt.ready) prof_conf = e->tt.conf;
+    double np_lat_ms = (e->np.mix > 0.01 && e->np.available) ? (1000.0 * NP_LAT / SAMPLE_RATE) : 0.0;
+    pthread_mutex_lock(&g_lock);
+    int np_en = g_p.neural_polish;
+    pthread_mutex_unlock(&g_lock);
     fprintf(fp,
             "METER in=%.1f out=%.1f peak=%.1f gate=%.2f f0=%.1f f0est=%.1f st=%.2f pready=%d pprog=%.2f "
             "formant=%.3f timbre=%.0f tprog=%.2f gthr=%.1f noise=%.1f lvl=%.1f ct=%.2f h1=%.1f lat=%.0f bk=%d "
-            "vbins=%d sw=%d h12=%.1f conf=%.2f rep=%d\n",
+            "vbins=%d sw=%d h12=%.1f conf=%.2f rep=%d np=%d\n",
             10.0 * log10(e->m_in_sq / n + 1e-12), 10.0 * log10(e->m_out_sq / n + 1e-12),
             20.0 * log10(e->m_peak + 1e-9), e->gate_gain, (double)e->ps.last_f0,
             e->pt.ready ? pow(2.0, e->pt.est_log2) : 0.0, e->cur_st, e->pt.ready, pitch_prog, e->formant_cur,
             e->tt.ready ? pow(2.0, e->tt.est_log2) : 0.0, timbre_prog, e->gate_thr_db, e->noise_db,
             e->lvl_gain_db, e->contour_st, e->sf.h1_boost_db,
-            1000.0 * (e->latency + 3 * BLOCK_SIZE) / SAMPLE_RATE + e->extra_lat_ms, e->backend, e->tt.n_vbins,
-            e->spk_sw_count, e->sf.h12_ema, prof_conf, e->relearn_epoch);
+            1000.0 * (e->latency + 3 * BLOCK_SIZE) / SAMPLE_RATE + e->extra_lat_ms + np_lat_ms, e->backend,
+            e->tt.n_vbins, e->spk_sw_count, e->sf.h12_ema, prof_conf, e->relearn_epoch,
+            (e->np.available && e->np.mix > 0.5) ? 1 : (e->np.init_tried && !e->np.available && np_en) ? -1 : 0);
     fflush(fp);
     e->m_in_sq = e->m_out_sq = e->m_peak = 0.0;
     e->m_blocks = 0;

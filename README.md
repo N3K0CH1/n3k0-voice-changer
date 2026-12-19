@@ -3,16 +3,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v1.6.1-8b5cf6?style=for-the-badge"></a>
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v1.7.0-8b5cf6?style=for-the-badge"></a>
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
-  <img alt="engine" src="https://img.shields.io/badge/Pure%20DSP-PSOLA%20%2B%20RubberBand%20R3-ec4899?style=for-the-badge">
+  <img alt="engine" src="https://img.shields.io/badge/Pure%20DSP%20%7C%20Hybrid-PSOLA%20%2B%20FlashSR-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-22c55e?style=for-the-badge">
 </p>
 
 <p align="center">
   <b>Turn your microphone into a natural-sounding female or male voice, live.</b><br>
-  Works in Discord, OBS, games and browsers through a virtual microphone — no GPU, no neural models, ~1.5% CPU.
+  Works in Discord, OBS, games and browsers through a virtual microphone — pure DSP by default (~1.7% CPU), with optional bundled <b>FlashSR</b> neural air polish.
 </p>
 
 <p align="center">
@@ -41,7 +41,8 @@
 |---|---|
 | ♀♂ **Dual modes & dynamic themes** | Switch live between **Feminine** (violet/pink theme) and **Masculine** (steel blue/cyan theme) from the top bar. Each mode remembers its own preset, sliders, and toggles. |
 | 🎚️ **Three strength presets** | **Light**, **Medium**, and **Strong** (`1` `2` `3`), calibrated on real multi-speaker speech (Mini LibriSpeech). |
-| 🎙️ **Natural-sounding PSOLA engine** | Pitch-synchronous **TD-PSOLA** (Praat's "Change gender" method) re-spaces your own glottal pulses instead of phase-vocoding them — eliminating metallic phasiness while keeping latency low (**≈119 ms** end-to-end). |
+| 🎙️ **Natural-sounding PSOLA engine** | Pitch-synchronous **TD-PSOLA** with 8-tap Blackman-sinc resampling, minimum-phase source-filter EQ, soft COLA compensation, and cycle-locked breath — low latency (**≈119 ms** end-to-end). |
+| ✨ **Optional Neural Polish (FlashSR)** | Toggle on **Hybrid DSP + FlashSR** (bundled `487 KB` Apache-2.0 model + ONNX Runtime `v1.32.0`, zero extra downloads) to restore crisp `7.5–24 kHz` studio air (+48 ms, ~3.5× real time on CPU). |
 | 🧠 **Adapts to every speaker** | Learns your average **pitch** (YIN) and **vocal-tract size** (LPC F1–F3) while you speak, then scales the shift automatically. Deep voices get more, already-matching voices pass through untouched (**0 st / ~1.00×**). |
 | 🔒 **Deterministic Fixed mode** | Turning off *Adapt to my voice* and using *Fixed shift* freezes learned pitch, timbre, vocal weight, and automatic speaker resets so the sound stays strictly constant. |
 | 🌬️ **Full vocal character cues** | Non-uniform (Peterson & Barney) formant warping, directional `H1–H2` vocal weight (lighter for feminine, heavier for masculine), pulse-synchronous breathiness, directional `/s/`–`/sh/` shifting, and pitch-contour shaping. |
@@ -56,15 +57,15 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.6.1-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
-| **Windows (portable)** | [`n3k0-voice-changer-1.6.1-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.7.0-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
+| **Windows (portable)** | [`n3k0-voice-changer-1.7.0-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
 | **Linux (latest tarball)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — always points to the newest release. |
 
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed virtual audio driver) and reboot once if prompted.
    - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
-2. Run **`n3k0-voice-changer-1.6.1-windows-x64-setup.exe`** (no admin rights required).
+2. Run **`n3k0-voice-changer-1.7.0-windows-x64-setup.exe`** (no admin rights required).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
 3. Open **N3K0 Voice Changer**, choose your microphone in **Devices**, and press the power button (or `Space`).
 4. In Discord, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** as your microphone.
@@ -163,7 +164,16 @@ All objective scores use **UTMOS** (naturalness predictor, 1–5) and **ECAPA-TD
 | **Strong** | `0.79×` | `96 Hz` | `−11 st` | `0.70×` | `45%` | `0.88×` | **0.97** | **3.35** |
 | *Original female input* | — | — | — | — | — | — | *0.016* | *4.20* |
 
-**Latency** (DSP + audio I/O): speech **≈119 ms** (**≈104 ms** in low-latency mode); singing **≈145 ms** (**≈113 ms**). Echo cancellation adds **≈10 ms**.
+**Latency** (DSP + audio I/O): speech **≈119 ms** (**≈104 ms** in low-latency mode); singing **≈145 ms** (**≈113 ms**). Echo cancellation adds **≈10 ms**; optional **Neural Polish (FlashSR)** adds **≈48 ms**.
+
+### Hybrid DSP + Neural Polish (optional toggle, bundled FlashSR 487 KB)
+
+| Mode (reference speech) | UTMOS (pure DSP) | UTMOS (Hybrid FlashSR) | 12–18 kHz gain | 18–23 kHz gain | CPU speed |
+|---|---|---|---|---|---|
+| **Masculine Medium** | 2.524 | **2.543 (+0.019)** | **+25.0 dB** | **+27.5 dB** | `RTF ≈ 0.28×` |
+| **Feminine Medium** | 2.932 | 2.919 (−0.013) | −2.2 dB | **+4.4 dB** | `RTF ≈ 0.28×` |
+
+<sub>Both Linux and Windows release archives bundle `assets/models/flashsr.onnx` and ONNX Runtime `v1.32.0` — no extra download required. Note that `UTMOS` downsamples to 16 kHz, so it does not measure restored 8–24 kHz studio air.</sub>
 
 ---
 
@@ -215,9 +225,9 @@ Fixed in <b>v1.4.2+</b>: turning off <i>Adapt to my voice</i> and using <i>Fixed
 </details>
 
 <details>
-<summary><b>Why no neural / RVC AI voice conversion?</b></summary>
+<summary><b>Why not full neural / RVC AI voice conversion?</b></summary>
 <br>
-This project focuses on lightweight, zero-GPU, real-time DSP (~1.5% CPU, ~119 ms latency) that runs cleanly on integrated graphics and older CPUs without downloading gigabytes of models.
+Pure DSP stays at ~1.7% CPU and ~119 ms latency on any machine without downloading gigabytes of models. For extra high-frequency realism, toggle on the bundled <b>Neural Polish (FlashSR)</b> option (487 KB ONNX model + ONNX Runtime v1.32.0, included in both Linux and Windows releases) — it keeps &lt;7.5 kHz 100% pure DSP and re-synthesizes crisp 7.5–24 kHz air on CPU.
 </details>
 
 <details>

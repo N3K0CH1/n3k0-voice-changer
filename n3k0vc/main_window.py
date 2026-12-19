@@ -79,6 +79,7 @@ class MainWindow(QMainWindow):
         self._awaiting_relearn_epoch: int | None = None
         self._calib_end_t = 0.0
         self._calib_vbins = 0
+        self._np_state = 0
         self.manual_relearn_t = 0.0
         self.last_info_t = 0.0
         self.errors: list[str] = []
@@ -183,7 +184,9 @@ class MainWindow(QMainWindow):
         left_w = QWidget()
         left_w.setLayout(left)
         left_w.setFixedWidth(460)
-        cols.addWidget(left_w)
+        left_scroll = self._scroll(left_w)
+        left_scroll.setFixedWidth(476)
+        cols.addWidget(left_scroll)
 
         hero = Card()
         hl = QHBoxLayout()
@@ -242,6 +245,13 @@ class MainWindow(QMainWindow):
         self.adapt.toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.adapt.toggle.toggled.connect(self._on_adapt)
         voice.body.addWidget(self.adapt)
+        self.neural_toggle = ToggleRow(
+            "Neural Polish (FlashSR)",
+            "Hybrid DSP + neural high-band air (48 kHz) · adds ~48 ms latency",
+            False)
+        self.neural_toggle.toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.neural_toggle.toggle.toggled.connect(self._on_neural)
+        voice.body.addWidget(self.neural_toggle)
         self.mode_hint = label("", "Faint", wrap=True)
         voice.body.addWidget(self.mode_hint)
         left.addWidget(voice)
@@ -555,7 +565,8 @@ class MainWindow(QMainWindow):
         cfg = self.cfg
         self.voice_mode_seg.set_value(int(cfg.get("voice_mode", C.MODE_FEM)), animate=False)
         self.mode.set_value(int(cfg["pitch_mode"]), animate=False)
-        for t, key in ((self.adapt, "auto_formant"), (self.autogate, "auto_gate"), (self.autolevel, "auto_level"),
+        for t, key in ((self.adapt, "auto_formant"), (self.neural_toggle, "neural_polish"),
+                       (self.autogate, "auto_gate"), (self.autolevel, "auto_level"),
                        (self.mon_toggle, "mon_enable"), (self.lowlat, "low_latency"),
                        (self.echo_toggle, "echo_cancel"),
                        (self.defmic, "set_default_mic"), (self.autostart, "autostart"), (self.tray_toggle, "tray"),
@@ -623,6 +634,8 @@ class MainWindow(QMainWindow):
         self._apply_voice_mode_ui(mode)
         self._update_presets()
         self._update_mode_ui()
+        if self.mode.value() != C.PITCH_AUTO or not self.adapt.toggle.isChecked():
+            self._calib_end_t = 0.0
         if self.demo:
             self._reset_demo_history()
         label_name = "Masculine" if mode == C.MODE_MASC else "Feminine"
@@ -667,6 +680,7 @@ class MainWindow(QMainWindow):
         c.update(
             voice_mode=self.voice_mode_seg.value(),
             pitch_mode=self.mode.value(), auto_formant=self.adapt.toggle.isChecked(),
+            neural_polish=self.neural_toggle.toggle.isChecked(),
             auto_gate=self.autogate.toggle.isChecked(), auto_level=self.autolevel.toggle.isChecked(),
             mon_enable=self.mon_toggle.toggle.isChecked(), low_latency=self.lowlat.toggle.isChecked(),
             echo_cancel=self.echo_toggle.toggle.isChecked(),
@@ -684,6 +698,7 @@ class MainWindow(QMainWindow):
         p["voice_mode"] = float(self.voice_mode_seg.value())
         p["pitch_mode"] = float(self.mode.value())
         p["auto_formant"] = float(self.adapt.toggle.isChecked())
+        p["neural_polish"] = float(self.neural_toggle.toggle.isChecked())
         p["auto_gate"] = float(self.autogate.toggle.isChecked())
         p["auto_level"] = float(self.autolevel.toggle.isChecked())
         p["mon_enable"] = float(self.mon_toggle.toggle.isChecked())
@@ -732,6 +747,8 @@ class MainWindow(QMainWindow):
 
     def _on_mode(self, mode: int) -> None:
         self.engine.send("pitch_mode", float(mode))
+        if mode != C.PITCH_AUTO:
+            self._calib_end_t = 0.0
         self._update_mode_ui()
         self._schedule_save()
 
@@ -757,7 +774,18 @@ class MainWindow(QMainWindow):
 
     def _on_adapt(self, on: bool) -> None:
         self._send_flag("auto_formant", on)
+        if not on:
+            self._calib_end_t = 0.0
         self.toast.show_message("Adapting to your voice" if on else "Using fixed preset amounts", T.TEXT, 1600)
+
+    def _on_neural(self, on: bool) -> None:
+        self._send_flag("neural_polish", on)
+        if on and self._np_state == -1:
+            self.toast.show_message("Neural Polish unavailable – using pure DSP", T.AMBER, 3000)
+        else:
+            self.toast.show_message(
+                "Hybrid DSP + Neural Polish on (+48 ms)" if on else "Pure DSP mode (lowest latency)",
+                T.PINK_HI if on else T.TEXT, 1800)
 
     def _on_autogate(self, on: bool) -> None:
         self.rows["gate"].setEnabled(not on)
@@ -1028,6 +1056,7 @@ class MainWindow(QMainWindow):
             self._last_rep = 0
             self._awaiting_relearn_epoch = None
             self._calib_end_t = 0.0
+            self._np_state = 0
             self.in_meter.reset()
             self.out_meter.reset()
             self.in_db.setText("–")
@@ -1057,11 +1086,16 @@ class MainWindow(QMainWindow):
         self.power.set_level((out_db + 50) / 40)
         lat = g("lat", 0.0)
         if lat > 0:
-            if self.echo.active:
+            if not C.IS_WIN and self.echo.active:
                 lat += 10.0
             txt = f"≈ {lat:.0f} ms latency"
             if self.lat_lbl.text() != txt:
                 self.lat_lbl.setText(txt)
+        np_raw = g("np", 0.0)
+        np_st = int(np_raw) if math.isfinite(np_raw) else 0
+        if np_st == -1 and self._np_state != -1 and self.neural_toggle.toggle.isChecked():
+            self.toast.show_message("Neural Polish unavailable – using pure DSP", T.AMBER, 3500)
+        self._np_state = np_st
         f0, st = g("f0", 0.0), g("st", 0.0)
         st_out = 0.0 if self.bypass_btn.isChecked() else st + g("ct", 0.0)
         self.graph.add(f0, f0 * 2 ** (st_out / 12) if f0 > 0 else 0.0)
@@ -1342,7 +1376,8 @@ class MainWindow(QMainWindow):
             "f0est": 206.3 if masc else 112.4, "st": -9.0 if masc else 8.0, "pready": 1, "pprog": 1,
             "formant": 0.82 if masc else 1.19, "timbre": 1413 if masc else 1239, "tprog": 1,
             "gthr": -51, "noise": -63, "lvl": 3.2 if masc else 4.5, "ct": -0.3 if masc else 0.4,
-            "h1": -1.2 if masc else 1.4, "lat": 119, "bk": 1, "vbins": 4, "sw": 0, "h12": 6.0, "conf": 1.0})
+            "h1": -1.2 if masc else 1.4, "lat": 119, "bk": 1, "vbins": 4, "sw": 0, "h12": 6.0, "conf": 1.0,
+            "np": 0})
 
     # ================================================================== shutdown
     def closeEvent(self, e: QCloseEvent) -> None:

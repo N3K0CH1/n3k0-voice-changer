@@ -407,11 +407,13 @@ class Engine(QObject):
                 continue
             if line.startswith("READY"):
                 self.ready.emit(proc, dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv))
-            elif line.startswith("WARN"):
+            elif line.startswith("WARN "):
                 self.warning.emit(proc, line[5:])
+            elif line.startswith("INFO "):
+                print(f"[engine] {line}", file=sys.stderr)
             else:
                 print(f"[engine] {line}", file=sys.stderr)
-                self.error.emit(proc, line[6:] if line.startswith("ERROR") else line)
+                self.error.emit(proc, line[6:] if line.startswith("ERROR ") else line)
 
     def send(self, key: str, value: float) -> None:
         self.send_line(f"set {key} {value:.6f}")

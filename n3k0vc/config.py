@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -156,6 +156,7 @@ DEFAULTS: dict = {
     "mode_profiles": {},
     "pitch_mode": PITCH_AUTO,
     "auto_formant": True,
+    "neural_polish": False,
     "auto_gate": True,
     "auto_level": True,
     "input_device": "",

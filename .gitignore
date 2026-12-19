@@ -1,6 +1,8 @@
 # build output
 voicechanger_engine
 voicechanger_engine.tmp
+voicechanger_engine.exe
+/ort/
 # python
 .venv/
 __pycache__/
