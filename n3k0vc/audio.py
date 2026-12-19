@@ -256,7 +256,7 @@ context.modules = [
 ]
 """
         try:
-            ECHO_CONF_PATH.write_text(cfg)
+            ECHO_CONF_PATH.write_text(cfg, encoding="utf-8")
             self.proc = subprocess.Popen(
                 ["pipewire", "-c", str(ECHO_CONF_PATH)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=set_pdeathsig)

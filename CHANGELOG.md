@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4.3 (2026-12-19)
+
+Fixes additional subtle bugs and edge cases found in a deep Windows + Linux codebase audit.
+
+### Windows fixes
+- **UTF-8 command-line arguments (`voicechanger_engine.c`, `build_win.sh`):** convert `GetCommandLineW()` via `CommandLineToArgvW` to UTF-8 at startup (linking `-lshell32`), fixing non-ASCII microphone/speaker names failing to match `miniaudio`'s UTF-8 device list (and non-ASCII `--offline` paths).
+- **Monitor & loopback startup checks (`voicechanger_engine.c`):** check `ma_device_start()` return values for `dev_mon` and `dev_loop`; cleanly uninit/free on failure so `READY` never falsely reports `aec=1`.
+- **Native window/tray icon on Windows (`main_window.py`):** use `assets/icon.ico` directly on Windows instead of relying on Qt's SVG imageformat plugin.
+
+### Cross-platform & Linux fixes
+- **Stale contour offset cleared outside Auto mode (`voicechanger_engine.c`):** explicitly zero `ps.contour_sm` and `contour_st` when `pitch_mode != PITCH_AUTO` so switching from Auto → Singing → Fixed never leaves a stale contour offset.
+- **Engine spawn error handling & cleanup (`main_window.py`, `audio.py`):** catch `OSError` when launching the engine, close any leftover PipeWire echo-cancel client before `vmic.ensure()` failure returns, and write `echo-cancel.conf` explicitly as UTF-8.
+- **Toast resize clamping & idle graph CPU (`widgets.py`, `main_window.py`):** extract `Toast.reposition()` and call it in `resizeEvent()` so visible toasts re-clamp on window shrink; prune old points and skip idle repaints in `PitchGraph` when hidden or stopped.
+- **Fixed-shift hint wording (`main_window.py`):** show `"lowered by X semitones"` for negative shifts instead of `"raised by -X semitones"`.
+- Updated default `AppVersion` in `installer/n3k0vc.iss`.
+
 ## 1.4.2 (2026-12-19)
 
 Makes **Fixed shift** and **Adapt to my voice = off** strictly deterministic (no drifting trackers or hidden automatic resets), and fixes upgrading from pre-1.4 lock files on Linux.

@@ -39,6 +39,7 @@
 #else
 #include <ctype.h>
 #include <windows.h>
+#include <shellapi.h>
 #endif
 #include <errno.h>
 #include <math.h>
@@ -598,6 +599,28 @@ static const ma_device_id *win_find_device(const ma_device_info *list, ma_uint32
     for (ma_uint32 i = 0; i < count; i++)
         if (ci_contains(list[i].name, wanted)) return &list[i].id;
     return NULL;
+}
+
+static void win_utf8_argv(int *argc_out, char ***argv_out) {
+    int wargc = 0;
+    LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (!wargv || wargc <= 0) return;
+    char **uargv = (char **)calloc((size_t)wargc + 1, sizeof(char *));
+    if (!uargv) {
+        LocalFree(wargv);
+        return;
+    }
+    for (int i = 0; i < wargc; i++) {
+        int need = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, NULL, 0, NULL, NULL);
+        if (need > 0) {
+            uargv[i] = (char *)malloc((size_t)need);
+            if (uargv[i]) WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, uargv[i], need, NULL, NULL);
+        }
+        if (!uargv[i]) uargv[i] = _strdup("");
+    }
+    LocalFree(wargv);
+    *argc_out = wargc;
+    *argv_out = uargv;
 }
 #endif /* _WIN32 */
 
@@ -2216,7 +2239,12 @@ static void engine_process(Engine *e, const float *in, float *out) {
     const double iw = clampd(e->cur_st / 3.0, 0.0, 1.0);
     if (e->backend == BK_PSOLA) {
         /* PSOLA applies the contour per pitch period (see ps_synth) */
-        e->contour_st = e->ps.contour_sm;
+        if (p.pitch_mode != PITCH_AUTO) {
+            e->ps.contour_sm = 0.0;
+            e->contour_st = 0.0;
+        } else {
+            e->contour_st = e->ps.contour_sm;
+        }
         e->applied_st = e->cur_st;
         e->applied_formant = e->formant_cur;
     } else {
@@ -2566,6 +2594,9 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
 /* Live mode                                                           */
 /* ------------------------------------------------------------------ */
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    win_utf8_argv(&argc, &argv);
+#endif
     const char *in_dev = NULL, *out_dev = NULL, *mon_dev = NULL, *off_in = NULL, *off_out = NULL;
     int low_latency = 0, list_devs = 0, echo_cancel = 0;
     double f0_init = 0.0, timbre_init = 0.0;
@@ -2734,8 +2765,22 @@ int main(int argc, char **argv) {
         ma_context_uninit(&ctx);
         return 5;
     }
-    if (has_mon) ma_device_start(&dev_mon);
-    if (has_loop) ma_device_start(&dev_loop);
+    if (has_mon && ma_device_start(&dev_mon) != MA_SUCCESS) {
+        fprintf(stderr, "WARN monitor device failed to start: %s\n", mon_dev);
+        ma_device_uninit(&dev_mon);
+        has_mon = 0;
+    }
+    if (has_loop && ma_device_start(&dev_loop) != MA_SUCCESS) {
+        fprintf(stderr, "WARN echo cancellation loopback failed to start\n");
+        ma_device_uninit(&dev_loop);
+        has_loop = 0;
+#ifdef N3K0_HAVE_AEC
+        if (aec) {
+            aec_free(aec);
+            aec = NULL;
+        }
+#endif
+    }
 
     pthread_t th_in;
     pthread_create(&th_in, NULL, stdin_thread, NULL);

@@ -37,12 +37,12 @@ gcc -O2 -Wall -Wextra \
 if [[ "$USE_AEC" == "1" ]]; then
   g++ -O2 voicechanger_engine.o "${AEC_OBJS[@]}" \
     $RB_LIBS $AEC_LIBS \
-    -lole32 -lwinmm -lksuser -luuid -lm -lpthread \
+    -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe
 else
   gcc -O2 voicechanger_engine.o \
     $RB_LIBS \
-    -lole32 -lwinmm -lksuser -luuid -lm -lpthread \
+    -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe
 fi
 

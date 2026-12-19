@@ -644,8 +644,16 @@ class PitchGraph(QWidget):
         self.setMinimumHeight(220)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self.update)
+        self.timer.timeout.connect(self._tick)
         self.timer.start(40)
+
+    def _tick(self) -> None:
+        if self.points:
+            now = time.monotonic()
+            while self.points and now - self.points[0][0] > self.SPAN + 1:
+                self.points.popleft()
+        if self.isVisible() and (self.live or self.points):
+            self.update()
 
     def add(self, f_in: float, f_out: float) -> None:
         now = time.monotonic()
@@ -760,14 +768,19 @@ class Toast(QLabel):
         if self.effect.opacity() <= 0.01:
             self.hide()
 
-    def show_message(self, text: str, color: str = T.TEXT, ms: int = 3200) -> None:
-        self.setText(text)
-        self.setStyleSheet(f"color: {color};")
+    def reposition(self) -> None:
         par = self.parentWidget()
+        if not par:
+            return
         self.setMaximumWidth(max(200, par.width() - 48))
         self.setWordWrap(True)
         self.adjustSize()
         self.move(max(12, (par.width() - self.width()) // 2), max(12, par.height() - self.height() - 26))
+
+    def show_message(self, text: str, color: str = T.TEXT, ms: int = 3200) -> None:
+        self.setText(text)
+        self.setStyleSheet(f"color: {color};")
+        self.reposition()
         self.show()
         self.raise_()
         self.anim.stop()

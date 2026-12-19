@@ -72,7 +72,7 @@ class MainWindow(QMainWindow):
         self.errors: list[str] = []
 
         self.setWindowTitle(C.APP_NAME)
-        icon_path = C.ASSETS / "icon.svg"
+        icon_path = C.ASSETS / ("icon.ico" if C.IS_WIN else "icon.svg")
         self.app_icon = QIcon(str(icon_path)) if icon_path.exists() else QIcon()
         self.setWindowIcon(self.app_icon)
 
@@ -620,7 +620,9 @@ class MainWindow(QMainWindow):
             hint = (f"Your average pitch is moved to ≈{self.rows['target_hz'].value():.0f} Hz "
                     f"(at most +{self.rows['max_st'].value():.1f} semitones); speech melody is kept and lifted.")
         elif mode == C.PITCH_FIXED:
-            hint = f"Pitch is always raised by {self.rows['pitch_st'].value():+.1f} semitones."
+            val = self.rows["pitch_st"].value()
+            verb = "lowered" if val < 0 else "raised"
+            hint = f"Pitch is always {verb} by {abs(val):.1f} semitones."
         else:
             hint = ("Pitch and key stay untouched – only the timbre changes (RubberBand engine, ideal for singing "
                     "along to music).")
@@ -758,6 +760,8 @@ class MainWindow(QMainWindow):
             in_dev = mic
             echo_arg = ["1"] if self.echo_toggle.toggle.isChecked() else ["0"]
         else:
+            if not self.echo_toggle.toggle.isChecked():
+                self.echo.close()
             if not self.vmic.ensure():
                 self._set_state("error", "Could not create the virtual microphone – is PipeWire running?")
                 return
@@ -769,8 +773,6 @@ class MainWindow(QMainWindow):
                     in_dev = C.ECHO_MIC
                 else:
                     self.toast.show_message("Echo cancellation unavailable – using raw microphone", T.AMBER, 5000)
-            else:
-                self.echo.close()
         args = ["--in", in_dev, "--out", out_dev, "--low-latency", "1" if self.lowlat.toggle.isChecked() else "0",
                 "--f0-init", f"{float(self.cfg['f0_est']):.2f}", "--timbre-init", f"{float(self.cfg['timbre_est']):.1f}"]
         if echo_arg:
@@ -782,7 +784,11 @@ class MainWindow(QMainWindow):
             args += ["--set", f"{k}={v:.6f}"]
         self.errors.clear()
         self._set_state("starting")
-        self.engine.start(args)
+        try:
+            self.engine.start(args)
+        except OSError as exc:
+            self.echo.close()
+            self._set_state("error", f"Could not start the audio engine: {exc}")
 
     def stop(self) -> None:
         self._cancel_recording()
@@ -1131,5 +1137,4 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         if self.toast.isVisible():
-            self.toast.move((self.centralWidget().width() - self.toast.width()) // 2,
-                            self.centralWidget().height() - self.toast.height() - 26)
+            self.toast.reposition()

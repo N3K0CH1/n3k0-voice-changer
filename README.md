@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.4.2-8b5cf6?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.4.3-8b5cf6?style=for-the-badge">
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-ec4899?style=for-the-badge&logo=linux&logoColor=white">
   <img alt="engine" src="https://img.shields.io/badge/DSP-PSOLA%20%2B%20RubberBand%20R3-a78bfa?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
@@ -59,7 +59,7 @@ Press the big button (or `Space`), then choose **"N3K0 Voice Changer Mic"** as t
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed virtual audio driver) and reboot once if prompted.
-2. Download **`n3k0-voice-changer-1.4.2-windows-x64-setup.exe`** (installer) or `n3k0-voice-changer-1.4.2-windows-x64.zip` (portable) from the [Releases](https://github.com/N3K0CH1/n3k0-voice-changer/releases) page.
+2. Download **`n3k0-voice-changer-1.4.3-windows-x64-setup.exe`** (installer) or `n3k0-voice-changer-1.4.3-windows-x64.zip` (portable) from the [Releases](https://github.com/N3K0CH1/n3k0-voice-changer/releases) page.
 3. Run the installer (no admin rights needed) and launch **N3K0 Voice Changer** — pick your microphone in **Devices**, and press the big button (or `Space`).
 4. In Discord, OBS, games or your browser, select **"CABLE Output (VB-Audio Virtual Cable)"** as your microphone.
 
