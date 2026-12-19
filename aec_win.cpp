@@ -33,7 +33,7 @@ extern "C" AecState *aec_new(int sample_rate) {
     s->sr = sample_rate;
     s->frame = sample_rate / 100;
     s->tmp_out.resize(s->frame);
-    /* prefill 1 frame of latency so every 512-sample block returns 512 processed samples */
+    /* prefill 1 frame of latency so every call returns processed samples without underflow */
     s->cap_out.assign(s->frame, 0.0f);
     return s;
 }

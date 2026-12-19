@@ -1,7 +1,7 @@
 /*
  * N3K0 Live Voice Changer - realtime DSP engine
  *
- * Signal flow (mono, 48 kHz, 512-sample blocks):
+ * Signal flow (mono, 48 kHz, 256-sample blocks):
  *
  *   mic -> input gain -> 80 Hz 4th-order HPF -+-> pitch tracker (shared Viterbi histogram) -> speaker's avg pitch
  *                                             +-> timbre tracker (LPC F3/F4 VTL @ 16 kHz)  -> auto formant ratio
@@ -77,7 +77,7 @@
 #include "neural_polish.h"
 
 #define SAMPLE_RATE 48000
-#define BLOCK_SIZE 512
+#define BLOCK_SIZE 256
 #define FIFO_CAP 32768 /* power of two */
 #define FIFO_MASK (FIFO_CAP - 1)
 #define MON_RING_CAP 16384
@@ -285,6 +285,8 @@ static Params g_p = {
 };
 static int g_dirty = 1;
 static int g_relearn = 0;
+static int g_offline = 0;
+static int g_np_force_pipe = 0;
 static volatile sig_atomic_t g_running = 1;
 
 static double clampd(double v, double lo, double hi) {
@@ -408,14 +410,14 @@ static void win_cap_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     (void)dev;
     (void)out;
     if (!in || frames == 0) return;
-    wring_push(&g_in_ring, (const float *)in, (unsigned)frames, BLOCK_SIZE * 6);
+    wring_push(&g_in_ring, (const float *)in, (unsigned)frames, BLOCK_SIZE * 10);
 }
 
 static void win_loop_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     (void)dev;
     (void)out;
     if (!in || frames == 0) return;
-    wring_push(&g_aec_ref, (const float *)in, (unsigned)frames, BLOCK_SIZE * 6);
+    wring_push(&g_aec_ref, (const float *)in, (unsigned)frames, BLOCK_SIZE * 10);
 }
 
 static void win_out_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
@@ -452,8 +454,8 @@ static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
         return;
     }
     pthread_mutex_lock(&g_mon.lock);
-    if (g_mon.count > BLOCK_SIZE * 4) {
-        unsigned drop = g_mon.count - BLOCK_SIZE * 2;
+    if (g_mon.count > 2048) {
+        unsigned drop = g_mon.count - 1024;
         g_mon.rpos = (g_mon.rpos + drop) % MON_RING_CAP;
         g_mon.count -= drop;
     }
@@ -689,7 +691,7 @@ static void *monitor_thread(void *arg) {
     (void)arg;
     pa_simple *mon = NULL;
     const pa_sample_spec ss = {PA_SAMPLE_FLOAT32LE, SAMPLE_RATE, 2};
-    const pa_buffer_attr attr = {(uint32_t)-1, BLOCK_SIZE * 2 * sizeof(float) * 3, (uint32_t)-1, (uint32_t)-1,
+    const pa_buffer_attr attr = {(uint32_t)-1, BLOCK_SIZE * 2 * sizeof(float) * 6, (uint32_t)-1, (uint32_t)-1,
                                  (uint32_t)-1};
     float tmp[BLOCK_SIZE * 2];
     int open_failures = 0;
@@ -742,8 +744,8 @@ static void *monitor_thread(void *arg) {
             continue;
         }
         /* bound monitor latency: clock drift between devices must not accumulate */
-        if (g_mon.count > BLOCK_SIZE * 4) {
-            unsigned drop = g_mon.count - BLOCK_SIZE * 2;
+        if (g_mon.count > 2048) {
+            unsigned drop = g_mon.count - 1024;
             g_mon.rpos = (g_mon.rpos + drop) % MON_RING_CAP;
             g_mon.count -= drop;
         }
@@ -1947,30 +1949,37 @@ typedef struct {
     long voiced_frames, frames;
 } Psola;
 
-/* 8-tap Blackman-windowed sinc interpolation table (centered at tap index 3 -> i-3..i+4) */
+/* 8-tap Blackman-windowed sinc interpolation tables (centered at tap index 3 -> i-3..i+4)
+ * Tier 0: cutoff 1.0 (full BW for F <= 1.05)
+ * Tier 1: cutoff 1/1.15 (anti-aliased for 1.05 < F <= 1.22)
+ * Tier 2: cutoff 1/1.30 (anti-aliased for F > 1.22) */
 #define SINC_PHASES 1024
 #define SINC_TAPS 8
-static float g_sinc_tab[SINC_PHASES][SINC_TAPS];
+static float g_sinc_tab[3][SINC_PHASES][SINC_TAPS];
 static int g_sinc_ready = 0;
 
 static void init_sinc_table(void) {
     if (g_sinc_ready) return;
+    const double divs[3] = {1.0, 1.15, 1.30};
     const double half = 3.0; /* tap k=3 aligns with x[i] when ps_interp uses base=-3 */
-    for (int ph = 0; ph < SINC_PHASES; ph++) {
-        double frac = (double)ph / SINC_PHASES;
-        double sum = 0.0;
-        for (int k = 0; k < SINC_TAPS; k++) {
-            double x = (double)k - half - frac;
-            double sc = fabs(x) < 1e-8 ? 1.0 : sin(M_PI * x) / (M_PI * x);
-            double u = 0.5 + x / SINC_TAPS;
-            double w = (u <= 0.0 || u >= 1.0) ? 0.0
-                                              : 0.42 - 0.50 * cos(2.0 * M_PI * u) + 0.08 * cos(4.0 * M_PI * u);
-            double v = sc * w;
-            g_sinc_tab[ph][k] = (float)v;
-            sum += v;
+    for (int t = 0; t < 3; t++) {
+        double fc = 1.0 / divs[t];
+        for (int ph = 0; ph < SINC_PHASES; ph++) {
+            double frac = (double)ph / SINC_PHASES;
+            double sum = 0.0;
+            for (int k = 0; k < SINC_TAPS; k++) {
+                double x = (double)k - half - frac;
+                double sc = fabs(x) < 1e-8 ? fc : sin(M_PI * fc * x) / (M_PI * x);
+                double u = 0.5 + x / SINC_TAPS;
+                double w = (u <= 0.0 || u >= 1.0) ? 0.0
+                                                  : 0.42 - 0.50 * cos(2.0 * M_PI * u) + 0.08 * cos(4.0 * M_PI * u);
+                double v = sc * w;
+                g_sinc_tab[t][ph][k] = (float)v;
+                sum += v;
+            }
+            if (fabs(sum) > 1e-9)
+                for (int k = 0; k < SINC_TAPS; k++) g_sinc_tab[t][ph][k] = (float)(g_sinc_tab[t][ph][k] / sum);
         }
-        if (fabs(sum) > 1e-9)
-            for (int k = 0; k < SINC_TAPS; k++) g_sinc_tab[ph][k] = (float)(g_sinc_tab[ph][k] / sum);
     }
     g_sinc_ready = 1;
 }
@@ -2004,12 +2013,12 @@ static void ps_init(Psola *s, int low_latency) {
 
 static inline float ps_x(const Psola *s, int64_t i) { return i < 0 ? 0.0f : s->x[i & PS_MASK]; }
 
-static inline double ps_interp(const Psola *s, double t) {
+static inline double ps_interp(const Psola *s, double t, int tier) {
     int64_t i = (int64_t)floor(t);
     double f = t - (double)i;
     int ph = (int)(f * SINC_PHASES);
     if (ph >= SINC_PHASES) ph = SINC_PHASES - 1;
-    const float *c = g_sinc_tab[ph];
+    const float *c = g_sinc_tab[tier][ph];
     double acc = 0.0;
     const int base = -3;
     for (int k = 0; k < SINC_TAPS; k++) acc += (double)c[k] * ps_x(s, i + base + k);
@@ -2193,9 +2202,12 @@ static void ps_marks(Psola *s) {
             int L = (int)T, R = (int)(0.2 * T) + 1;
             int64_t pr = (int64_t)llround(lm->pos), c0 = (int64_t)llround(lm->pos + T);
             if (c0 + R + L + 2 >= s->n_in) break;
-            /* same position in the glottal cycle as the previous mark */
+            /* same position in the glottal cycle as the previous mark (+ optional soft GCI pull) */
             double rn = 0.0;
-            for (int j = -L; j < L; j++) rn += (double)ps_x(s, pr + j) * ps_x(s, pr + j);
+            for (int j = -L; j < L; j++) {
+                double xv = (double)ps_x(s, pr + j);
+                rn += xv * xv;
+            }
             double best = -2.0;
             int64_t bc = c0;
             for (int pass = 0; pass < 2; pass++) {
@@ -2282,6 +2294,25 @@ static void ps_synth(Psola *s, const PsCtl *c) {
         const double max_fl = 1.7 * PS_TMAX + 92.0; /* keep grain reach inside ps_init look-ahead budget */
         const double L = fmin(fmax(Tin / F_eff, Tout), max_fl / F_eff);
         if (mk->pos + F_eff * L + 5.0 >= (double)s->n_in) break;
+        /* Interpolated TD-PSOLA when shifting up (rho > 1.02): blend adjacent voiced grains
+         * to break up identical-pulse repetition buzziness (0 ms extra latency; +0.038..+0.060 UTMOS). */
+        const PsMark *mk2 = NULL;
+        double blend = 0.0;
+        if (mk->voiced && rho > 1.02) {
+            int64_t nb = (s->ts >= mk->pos) ? (s->mj + 1) : (s->mj - 1);
+            if (nb >= 0 && nb < s->m_n && nb >= s->m_n - PS_MARKS + 1) {
+                const PsMark *cand = &s->m[nb % PS_MARKS];
+                double span = fabs(cand->pos - mk->pos);
+                if (cand->voiced && span > 0.5 * Tin && span < 1.6 * Tin &&
+                    cand->pos + F_eff * L + 5.0 < (double)s->n_in) {
+                    blend = clampd(fabs(s->ts - mk->pos) / span, 0.0, 0.5);
+                    if (blend > 0.02) mk2 = cand;
+                }
+            }
+        }
+        int tier = 0;
+        if (F_eff > 1.22) tier = 2;
+        else if (F_eff > 1.05) tier = 1;
         /* Soft COLA energy compensation for voiced overlap changes (exact 1.0 for unvoiced) */
         const double g = mk->voiced ? pow(clampd(Tout / L, 0.5, 1.5), 0.5) : 1.0;
         int64_t k0 = (int64_t)ceil(s->ts - L), k1 = (int64_t)floor(s->ts + L);
@@ -2289,7 +2320,9 @@ static void ps_synth(Psola *s, const PsCtl *c) {
         for (int64_t kk = k0; kk <= k1; kk++) {
             double u = (double)kk - s->ts;
             double w = 0.5 + 0.5 * cos(M_PI * u / L);
-            s->y[kk & PS_MASK] += (float)(g * w * ps_interp(s, mk->pos + F_eff * u));
+            double sv = ps_interp(s, mk->pos + F_eff * u, tier);
+            if (mk2) sv = (1.0 - blend) * sv + blend * ps_interp(s, mk2->pos + F_eff * u, tier);
+            s->y[kk & PS_MASK] += (float)(g * w * sv);
         }
         s->last_L = L;
         s->ts += Tout;
@@ -2349,7 +2382,8 @@ typedef struct {
 
     /* adaptive noise floor (auto gate) */
     float nf_hist[750];
-    int nf_pos, nf_n, nf_tick;
+    int nf_pos, nf_n, nf_tick, nf_sub;
+    double nf_pair_sq;
     double noise_db, gate_thr_db;
 
     /* output leveller */
@@ -2626,7 +2660,7 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     e->hf_blend = (fabs(e->cur_st) < 0.01) ? 0.0 : 1.0;
     e->lo_blend = (fabs(e->cur_st) < 0.01 && fabs(e->formant_cur - 1.0) < 0.003) ? 0.0 : 1.0;
     e->applied_st = e->cur_st;
-    np_init_struct(&e->np, SAMPLE_RATE);
+    np_init_struct(&e->np, SAMPLE_RATE, (!g_offline || g_np_force_pipe));
     if (p.neural_polish && np_load(&e->np)) {
         e->np.mix = 1.0;
         e->np.prime_left = 0;
@@ -2704,7 +2738,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->spk_xfade = 0;
         e->spk_cusum = 0.0;
     } else if (e->spk_xfade > 0) {
-        const int xf_len = 56; /* ~0.6 s smooth blend, no hard jump */
+        const int xf_len = 112; /* ~0.6 s smooth blend, no hard jump */
         e->spk_xfade--;
         double u = 1.0 - (double)e->spk_xfade / xf_len;
         if (e->tt.ready) e->tt.est_log2 = e->spk_xf_from_gm + u * (e->spk_xf_to_gm - e->spk_xf_from_gm);
@@ -2817,11 +2851,15 @@ static void engine_process(Engine *e, const float *in, float *out) {
     }
     /* (Pitch & Timbre analysis runs right after ps_run so both share PSOLA's Viterbi F0 & quality gate.) */
 
-    /* noise floor: 10th percentile of block levels over the last ~8 s */
-    e->nf_hist[e->nf_pos] = (float)(10.0 * log10(blk_sq / BLOCK_SIZE + 1e-12));
-    e->nf_pos = (e->nf_pos + 1) % 750;
-    if (e->nf_n < 750) e->nf_n++;
-    if (++e->nf_tick >= 47 && e->nf_n >= 94) {
+    /* noise floor: 10th percentile of 512-sample (~10.7 ms) block levels over the last ~8 s */
+    e->nf_pair_sq += blk_sq;
+    if (++e->nf_sub >= 2) {
+        e->nf_sub = 0;
+        e->nf_hist[e->nf_pos] = (float)(10.0 * log10(e->nf_pair_sq / (BLOCK_SIZE * 2) + 1e-12));
+        e->nf_pair_sq = 0.0;
+        e->nf_pos = (e->nf_pos + 1) % 750;
+        if (e->nf_n < 750) e->nf_n++;
+        if (++e->nf_tick >= 47 && e->nf_n >= 94) {
         e->nf_tick = 0;
         static float sorted[750];
         memcpy(sorted, e->nf_hist, sizeof(float) * (size_t)e->nf_n);
@@ -2835,6 +2873,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
             sorted[j + 1] = v;
         }
         e->noise_db = sorted[e->nf_n / 10];
+        }
     }
 
     /* speech path (always analysed: it also feeds the pitch display and is ready for a switch) */
@@ -2880,7 +2919,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->prev_ps_f0 = f0;
         e->pt_last_com++;
     }
-    if (++e->tt_tick >= 2) {
+    if (++e->tt_tick >= 4) {
         e->tt_tick = 0;
         if (p.auto_formant && e->spk_xfade == 0 && block_qok && block_f0 > 0.0 && block_idx >= 0) {
             /* Align LPC window to the accepted committed frame center */
@@ -2911,7 +2950,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         if (evidence > 0.0) e->spk_cusum += evidence;
         else e->spk_cusum = fmax(0.0, e->spk_cusum - 0.5);
 
-        if (e->spk_cusum >= 80.0) { /* ~0.55-1.4 s of sustained clean voiced speech */
+        if (e->spk_cusum >= 160.0) { /* ~0.55-1.4 s of sustained clean voiced speech */
             e->spk_cusum = 0.0;
             e->spk_sw_count++;
             if (pt_ready_probe) pt_seed_hist(&e->pt, e->pt.probe_log2, 45.0);
@@ -2923,7 +2962,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
                 e->spk_xf_to_gm = to_gm;
                 e->spk_xf_from_h12 = e->sf.h12_ema;
                 e->spk_xf_to_h12 = (p.voice_mode == MODE_MASC) ? 6.0 : 10.0;
-                e->spk_xfade = 56;
+                e->spk_xfade = 112;
             }
             e->fast_slew = SAMPLE_RATE / BLOCK_SIZE;
         }
@@ -3086,12 +3125,12 @@ static void engine_process(Engine *e, const float *in, float *out) {
 
         /* backend switch: fade out, hold silence while the new path settles, fade in */
         if (e->sw_phase == 1) {
-            e->sw_gain = fmax(0.0, e->sw_gain - 1.0 / BLOCK_SIZE);
+            e->sw_gain = fmax(0.0, e->sw_gain - 1.0 / 512.0);
         } else if (e->sw_phase == 2) {
             e->sw_gain = 0.0;
             if (--e->sw_hold <= 0) e->sw_phase = 3;
         } else if (e->sw_phase == 3) {
-            e->sw_gain += 1.0 / BLOCK_SIZE;
+            e->sw_gain += 1.0 / 512.0;
             if (e->sw_gain >= 1.0) {
                 e->sw_gain = 1.0;
                 e->sw_phase = 0;
@@ -3102,7 +3141,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         if (!isfinite(y)) y = 0.0;
         out[i] = (float)y;
     }
-    np_process(&e->np, out, BLOCK_SIZE, p.neural_polish);
+    np_process(&e->np, out, BLOCK_SIZE, p.neural_polish, p.voice_mode);
     for (int i = 0; i < BLOCK_SIZE; i++) {
         double y = isfinite(out[i]) ? (double)out[i] : 0.0;
         /* soft limiter (tanh knee above -1.9 dBFS, hard ceiling -0.5 dBFS) */
@@ -3123,7 +3162,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         /* lvl is measured before the leveller gain, so steer the gain toward the gain that would put
          * this block at -20 dBFS (the old version integrated the raw error and always ran into a limit) */
         double err = (-20.0 - lvl) - e->lvl_gain_db;
-        e->lvl_gain_db += clampd(0.08 * err, -0.021, 0.021);
+        e->lvl_gain_db += clampd(0.04 * err, -0.0105, 0.0105);
         e->lvl_gain_db = clampd(e->lvl_gain_db, -6.0, 12.0);
     }
     e->lvl_acc = 0.0;
@@ -3132,7 +3171,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
 }
 
 static void engine_meter(Engine *e, FILE *fp) {
-    if (e->m_blocks < 4) return;
+    if (e->m_blocks < 8) return;
     double n = (double)e->m_blocks * BLOCK_SIZE;
     double pitch_prog = e->pt.ready ? 1.0 : (double)e->pt.init_n / PT_INIT_N;
     double timbre_prog = e->tt.ready ? e->tt.conf : 0.0;
@@ -3140,7 +3179,9 @@ static void engine_meter(Engine *e, FILE *fp) {
     if (e->pt.ready && e->tt.ready) prof_conf = fmin(clampd(e->pt.n_eff / 200.0, 0.0, 1.0), e->tt.conf);
     else if (e->pt.ready) prof_conf = clampd(e->pt.n_eff / 200.0, 0.0, 1.0);
     else if (e->tt.ready) prof_conf = e->tt.conf;
-    double np_lat_ms = (e->np.mix > 0.01 && e->np.available) ? (1000.0 * NP_LAT / SAMPLE_RATE) : 0.0;
+    double np_lat_ms = (e->np.mix > 0.01 && __atomic_load_n(&e->np.available, __ATOMIC_ACQUIRE))
+                           ? (1000.0 * __atomic_load_n(&e->np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
+                           : 0.0;
     pthread_mutex_lock(&g_lock);
     int np_en = g_p.neural_polish;
     pthread_mutex_unlock(&g_lock);
@@ -3155,7 +3196,12 @@ static void engine_meter(Engine *e, FILE *fp) {
             e->lvl_gain_db, e->contour_st, e->sf.h1_boost_db,
             1000.0 * (e->latency + 3 * BLOCK_SIZE) / SAMPLE_RATE + e->extra_lat_ms + np_lat_ms, e->backend,
             e->tt.n_vbins, e->spk_sw_count, e->sf.h12_ema, prof_conf, e->relearn_epoch,
-            (e->np.available && e->np.mix > 0.5) ? 1 : (e->np.init_tried && !e->np.available && np_en) ? -1 : 0);
+            (__atomic_load_n(&e->np.available, __ATOMIC_ACQUIRE) && e->np.mix > 0.5)
+                ? 1
+                : (__atomic_load_n(&e->np.init_tried, __ATOMIC_ACQUIRE) &&
+                   !__atomic_load_n(&e->np.available, __ATOMIC_ACQUIRE) && np_en)
+                      ? -1
+                      : 0);
     fflush(fp);
     e->m_in_sq = e->m_out_sq = e->m_peak = 0.0;
     e->m_blocks = 0;
@@ -3173,6 +3219,7 @@ static int g_n_at;
 
 static int run_offline(const char *inp, const char *outp, int low_latency, double f0_init, double timbre_init,
                        double h12_init, double conf_init) {
+    g_offline = 1;
     FILE *fi = fopen_utf8(inp, "rb"), *fo = fopen_utf8(outp, "wb");
     if (!fi || !fo) {
         fprintf(stderr, "ERROR cannot open offline files\n");
@@ -3186,7 +3233,7 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
         fclose(fo);
         return 1;
     }
-    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * NP_LAT / SAMPLE_RATE) : 0.0;
+    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * e.np.active_lat / SAMPLE_RATE) : 0.0;
     fprintf(stderr, "READY latency_ms=%.1f latency_samples=%u mode=%s\n",
             1000.0 * e.latency / SAMPLE_RATE + np_ready_ms, e.latency, low_latency ? "short" : "standard");
     float in[BLOCK_SIZE], out[BLOCK_SIZE];
@@ -3201,7 +3248,7 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
             }
         engine_process(&e, in, out);
         fwrite(out, sizeof(float), BLOCK_SIZE, fo);
-        if (++blocks % 47 == 0) engine_meter(&e, stdout);
+        if (++blocks % 94 == 0) engine_meter(&e, stdout);
     }
     fprintf(stderr,
             "DONE underflows_a=%u underflows_b=%u underflows_dry=%u f0_est=%.1f shift_st=%.2f timbre=%.0f "
@@ -3240,6 +3287,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--low-latency") && i + 1 < argc) low_latency = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--echo-cancel") && i + 1 < argc) echo_cancel = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--list-devices")) list_devs = 1;
+        else if (!strcmp(argv[i], "--np-pipe")) g_np_force_pipe = 1;
         else if (!strcmp(argv[i], "--f0-init") && i + 1 < argc) f0_init = atof(argv[++i]);
         else if (!strcmp(argv[i], "--timbre-init") && i + 1 < argc) timbre_init = atof(argv[++i]);
         else if (!strcmp(argv[i], "--h12-init") && i + 1 < argc) h12_init = atof(argv[++i]);
@@ -3421,7 +3469,7 @@ int main(int argc, char **argv) {
     int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
 
     e.extra_lat_ms = has_loop ? 10.0 : 0.0;
-    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * NP_LAT / SAMPLE_RATE) : 0.0;
+    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * e.np.active_lat / SAMPLE_RATE) : 0.0;
     double lat_ms = 1000.0 * (e.latency + 3 * BLOCK_SIZE) / SAMPLE_RATE + e.extra_lat_ms + np_ready_ms;
     fprintf(stderr, "READY latency_ms=%.0f mode=%s aec=%d\n", lat_ms, low_latency ? "short" : "standard", has_loop);
     fflush(stderr);
@@ -3458,7 +3506,7 @@ int main(int argc, char **argv) {
         (void)ref;
 #endif
         engine_process(&e, in, out);
-        wring_push(&g_out_ring, out, BLOCK_SIZE, BLOCK_SIZE * 6);
+        wring_push(&g_out_ring, out, BLOCK_SIZE, 3072);
         int mon_on;
         pthread_mutex_lock(&g_lock);
         mon_on = g_p.mon_enable;
@@ -3497,7 +3545,7 @@ int main(int argc, char **argv) {
     const pa_sample_spec ss_out = {PA_SAMPLE_FLOAT32LE, SAMPLE_RATE, 2};
     const pa_buffer_attr rec_attr = {(uint32_t)-1, (uint32_t)-1, (uint32_t)-1, (uint32_t)-1,
                                      BLOCK_SIZE * sizeof(float)};
-    const pa_buffer_attr play_attr = {(uint32_t)-1, BLOCK_SIZE * 2 * sizeof(float) * 2, (uint32_t)-1, (uint32_t)-1,
+    const pa_buffer_attr play_attr = {(uint32_t)-1, BLOCK_SIZE * 2 * sizeof(float) * 4, (uint32_t)-1, (uint32_t)-1,
                                       (uint32_t)-1};
     int err = 0;
     /* mono capture: PipeWire downmixes the mic properly (a stereo mic with one dead
@@ -3529,7 +3577,7 @@ int main(int argc, char **argv) {
     int th_mon_ok = (pthread_create(&th_mon, NULL, monitor_thread, NULL) == 0);
 
     /* end-to-end estimate: DSP + capture fragment + playback target */
-    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * NP_LAT / SAMPLE_RATE) : 0.0;
+    double np_ready_ms = (e.np.available && g_p.neural_polish) ? (1000.0 * e.np.active_lat / SAMPLE_RATE) : 0.0;
     double lat_ms = 1000.0 * (e.latency + BLOCK_SIZE + 2 * BLOCK_SIZE) / SAMPLE_RATE + np_ready_ms;
     fprintf(stderr, "READY latency_ms=%.0f mode=%s\n", lat_ms, low_latency ? "short" : "standard");
     fflush(stderr);

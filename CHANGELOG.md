@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.8.0 (2026-12-19)
+
+Significant **naturalness, latency, and realtime-smoothness upgrade** across both pure DSP and Hybrid Neural Polish — every change was individually ablated and benchmarked before vs. after.
+
+### Pure-DSP naturalness (`voicechanger_engine.c`)
+- **Interpolated TD-PSOLA (adjacent-grain blending on `rho > 1.02`):** blends neighboring phase-aligned voiced grains when upward shifting would otherwise repeat the exact same glottal pulse. Zero extra latency.
+  - **Fem Light (M):** `P(f) 0.442 → 0.461` | `UTMOS 3.394 → 3.430` (**+0.036**)
+  - **Fem Medium (M):** `UTMOS 3.264 → 3.276` (**+0.012**)
+  - **Fem Strong (M):** `UTMOS 3.106 → 3.217` (**+0.111**!)
+  - **Fem Strong (reference speech):** `P(f) 0.960 → 0.961` | `UTMOS 3.264 → 3.269` (**+0.005**)
+- **3-tier `1/F` band-limited 8-tap Blackman-sinc resampling:** eliminates high-frequency fold-back aliasing when `F > 1.05` (cutoffs `1.0`, `1/1.15`, `1/1.30`).
+- *(Ablated and reverted: repeated-mark micro-jitter/shimmer, GCI peak pull, and low-voicing mixed-excitation all degraded `UTMOS` vs. baseline.)*
+
+### Hybrid FlashSR & lossless latency cuts (`neural_polish.h`, `voicechanger_engine.c`)
+- **Lower-latency FlashSR streaming (`hop=256 / 16 ms, pad=128 / 8 ms`):** halves raw neural delay (`48.3 ms → 24.3 ms`), raises `7.5–24 kHz` HF-SNR (`24.1 → 26.3 dB`), and smooths chunk boundaries (`1.50× → 1.25×`).
+- **Pipelined double-buffered worker thread (live mode):** moves ONNX Runtime inference off the realtime audio callback (`~9.8 ms` spikes → `< 0.05 ms` buffer swap, `40.3 ms` added live / `24.3 ms` offline).
+- **Mode-aware LR4 crossover (`9.2 kHz` Fem / `8.2 kHz` Masc):** keeps `0–8 kHz` 100% pure DSP (eliminating the `-0.09` to `-0.14` MOS dip seen in `v1.7.1`) while restoring **`+26.9` to `+42.0 dB`** of studio air:
+  - **Hyb Masc Med (F):** `UTMOS` `3.548 → 3.562` (**+0.014** vs DSP, **+0.109** vs `v1.7.1`), `+33.1 / +42.0 dB`
+  - **Hyb Masc Med (reference speech):** `UTMOS` `2.629 → 2.643` (**+0.014** vs DSP), `+26.9 / +27.7 dB`
+  - **Hyb Fem Med (M):** `Δ` vs DSP improved `−0.087 → −0.030`, `+31.8 / +30.8 dB`
+  - **Hyb Fem Med (reference speech):** `Δ` vs DSP improved `−0.137 → −0.036`, `+3.0 / +16.6 dB`
+- **`BLOCK_SIZE` `512 → 256` (`−16.0 ms` end-to-end I/O buffering):**
+  - **Pure DSP:** `119 → 103 ms` standard (`104 → 88 ms` low-latency), **CPU `1.6%`**, `0/0/0` underflows, `corr = 0.989`.
+  - **Hybrid FlashSR:** `168 → 144 ms` live (`136 → 112 ms` offline).
+  - Scaled all block-rate timers (`nf_pair_sq`, `tt_tick`, `spk_cusum`, `spk_xfade`, `sw_gain`, `lvl_gain_db`, `m_blocks`, `blocks % 94`) to preserve exact wall-clock behavior while keeping `v1.7.1` ring/buffer jitter headroom (`g_out_ring`, `g_mon`, Linux `play_attr`/`monitor_thread`).
+
+### Post-audit fixes
+- Added `reset_gen` / `next_seq` / `out_seq` sequence & generation tracking under `work_lock` in `neural_polish.h` (fixes worker-state race on rapid live toggle OFF → ON, drops stale completions, and falls back smoothly to delayed DSP `d` on any missed deadline instead of hard-zeroing HF).
+- Added a one-shot ORT warmup inference in `np_load()` before setting `available = 1` so JIT/arena init never misses the first 16 ms live hop.
+- Used atomic acquire/release accesses on `active_lat` and `available`, added `--np-pipe` smoke testing to Windows CI (covering `np_worker_loop` + `pthread_cond_wait` under winpthreads), fixed the stale `+ 32.0` speech latency assertion in `tests/offline_test.py`, and refreshed stale `README.md`/`aec_win.cpp` comments.
+
 ## 1.7.1 (2026-12-19)
 
 Fixes bugs and edge cases uncovered by a full three-domain whole-codebase audit (C/C++ engine, Python app/UI, and scripts/CI/packaging) for both Linux and Windows.

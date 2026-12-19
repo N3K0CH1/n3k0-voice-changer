@@ -248,7 +248,7 @@ class MainWindow(QMainWindow):
         voice.body.addWidget(self.adapt)
         self.neural_toggle = ToggleRow(
             "Neural Polish (FlashSR)",
-            "Hybrid DSP + neural high-band air (48 kHz) · adds ~48 ms latency",
+            "Hybrid DSP + neural high-band air (48 kHz) · adds ~40 ms latency",
             False)
         self.neural_toggle.toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.neural_toggle.toggle.toggled.connect(self._on_neural)
@@ -400,7 +400,7 @@ class MainWindow(QMainWindow):
         self.mon_toggle.toggle.toggled.connect(self._on_monitor)
         lay.addWidget(self.mon_toggle)
         lay.addWidget(self._param_row("mon_gain"))
-        self.lowlat = ToggleRow("Low latency mode", "About 105 ms instead of 120 ms (speech), with slightly less "
+        self.lowlat = ToggleRow("Low latency mode", "About 88 ms instead of 103 ms (speech), with slightly less "
                                 "robust pitch tracking.", False)
         self.lowlat.toggle.toggled.connect(lambda _v: self._devices_changed())
         lay.addWidget(self.lowlat)
@@ -792,7 +792,7 @@ class MainWindow(QMainWindow):
             self.toast.show_message("Neural Polish unavailable – using pure DSP", T.AMBER, 3000)
         else:
             self.toast.show_message(
-                "Hybrid DSP + Neural Polish on (+48 ms)" if on else "Pure DSP mode (lowest latency)",
+                "Hybrid DSP + Neural Polish on (+40 ms)" if on else "Pure DSP mode (lowest latency)",
                 T.PINK_HI if on else T.TEXT, 1800)
 
     def _on_autogate(self, on: bool) -> None:
@@ -1394,7 +1394,7 @@ class MainWindow(QMainWindow):
     def _start_demo(self) -> None:
         self.state = "stopped"
         self._set_state("live")
-        self.lat_lbl.setText("≈ 119 ms latency")
+        self.lat_lbl.setText("≈ 103 ms latency")
         self.demo_t0 = time.monotonic()
         self.demo_timer = QTimer(self, interval=43)
         self.demo_timer.timeout.connect(self._demo_tick)
@@ -1430,7 +1430,7 @@ class MainWindow(QMainWindow):
             "f0est": 206.3 if masc else 112.4, "st": -9.0 if masc else 8.0, "pready": 1, "pprog": 1,
             "formant": 0.82 if masc else 1.19, "timbre": 1413 if masc else 1239, "tprog": 1,
             "gthr": -51, "noise": -63, "lvl": 3.2 if masc else 4.5, "ct": -0.3 if masc else 0.4,
-            "h1": -1.2 if masc else 1.4, "lat": 119, "bk": 1, "vbins": 4, "sw": 0, "h12": 6.0, "conf": 1.0,
+            "h1": -1.2 if masc else 1.4, "lat": 103, "bk": 1, "vbins": 4, "sw": 0, "h12": 6.0, "conf": 1.0,
             "np": 0})
 
     # ================================================================== shutdown

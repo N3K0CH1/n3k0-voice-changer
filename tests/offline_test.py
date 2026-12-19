@@ -148,12 +148,12 @@ def main():
             bands = [(100, 1000), (1000, 4000), (4000, 6000), (6000, 12000)]
             resp = [10 * np.log10(B[(f >= lo) & (f < hi)].sum() / A[(f >= lo) & (f < hi)].sum()) for lo, hi in bands]
             print(f"[transparency {label} ll={ll}] backend={info['backend']} latency={info['latency_ms']}ms "
-                  f"(~{float(info['latency_ms']) + 32:.0f} ms end-to-end) corr={c:.3f} band gains dB={np.round(resp, 2)} "
+                  f"(~{float(info['latency_ms']) + 16:.0f} ms end-to-end) corr={c:.3f} band gains dB={np.round(resp, 2)} "
                   f"underflows={info['underflows_a']}/{info['underflows_b']}/{info['ps_underflows']}")
             ok &= int(info["underflows_a"]) == 0 and int(info["ps_underflows"]) == 0 and max(abs(r) for r in resp) < 1.5
-            ok &= float(info["latency_ms"]) + 32.0 <= 150.0  # DSP + PA I/O stays within 150 ms budget
+            ok &= float(info["latency_ms"]) + 16.0 <= 150.0  # DSP + PA I/O stays within 150 ms budget
             if label.startswith("speech"):
-                ok &= info["backend"] == "psola" and float(info["latency_ms"]) + 32.0 <= 125.0
+                ok &= info["backend"] == "psola" and float(info["latency_ms"]) + 16.0 <= 125.0
 
     # 2) Presets on synthetic male speech (auto pitch learns the speaker)
     for name, sets in PRESETS.items():

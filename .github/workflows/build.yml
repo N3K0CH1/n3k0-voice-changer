@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v1.7.1)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v1.8.0)"
         required: false
         type: string
 
@@ -192,6 +192,11 @@ jobs:
           $lenNp = (Get-Item smoke_tmp/out_np.f32).Length
           if ($lenNp -lt 192000) { throw "unexpected neural_polish output size: $lenNp" }
           python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_np.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite output'"
+          $npPipeErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_npp.f32 --set neural_polish=1 --np-pipe 2>&1 | Out-String
+          Write-Host "neural_polish pipe stderr: $npPipeErr"
+          if ($LASTEXITCODE -ne 0) { throw "--offline --np-pipe failed with $LASTEXITCODE" }
+          if ($npPipeErr -notmatch "Neural Polish ready") { throw "Pipelined Neural Polish failed: $npPipeErr" }
+          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_npp.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite pipelined output'"
           Remove-Item -Recurse -Force smoke_tmp
 
       - name: Create portable Windows zip
