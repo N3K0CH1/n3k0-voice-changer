@@ -487,25 +487,29 @@ static void wav_put_u16(unsigned char *p, uint16_t v) {
     p[1] = (unsigned char)((v >> 8) & 0xFF);
 }
 
+static void wav_write_header(FILE *fp, uint32_t data_bytes) {
+    unsigned char hdr[44];
+    memset(hdr, 0, sizeof(hdr));
+    memcpy(hdr, "RIFF", 4);
+    wav_put_u32(hdr + 4, 36 + data_bytes);
+    memcpy(hdr + 8, "WAVEfmt ", 8);
+    wav_put_u32(hdr + 16, 16);
+    wav_put_u16(hdr + 20, 1); /* PCM */
+    wav_put_u16(hdr + 22, 1); /* mono */
+    wav_put_u32(hdr + 24, SAMPLE_RATE);
+    wav_put_u32(hdr + 28, SAMPLE_RATE * 2);
+    wav_put_u16(hdr + 32, 2);
+    wav_put_u16(hdr + 34, 16);
+    memcpy(hdr + 36, "data", 4);
+    wav_put_u32(hdr + 40, data_bytes);
+    fwrite(hdr, 1, sizeof(hdr), fp);
+}
+
 static void wav_stop(void) {
     pthread_mutex_lock(&g_wav.lock);
     if (g_wav.fp) {
-        unsigned char hdr[44];
-        memset(hdr, 0, sizeof(hdr));
-        memcpy(hdr, "RIFF", 4);
-        wav_put_u32(hdr + 4, 36 + g_wav.data_bytes);
-        memcpy(hdr + 8, "WAVEfmt ", 8);
-        wav_put_u32(hdr + 16, 16);
-        wav_put_u16(hdr + 20, 1); /* PCM */
-        wav_put_u16(hdr + 22, 1); /* mono */
-        wav_put_u32(hdr + 24, SAMPLE_RATE);
-        wav_put_u32(hdr + 28, SAMPLE_RATE * 2);
-        wav_put_u16(hdr + 32, 2);
-        wav_put_u16(hdr + 34, 16);
-        memcpy(hdr + 36, "data", 4);
-        wav_put_u32(hdr + 40, g_wav.data_bytes);
         fseek(g_wav.fp, 0, SEEK_SET);
-        fwrite(hdr, 1, sizeof(hdr), g_wav.fp);
+        wav_write_header(g_wav.fp, g_wav.data_bytes);
         fclose(g_wav.fp);
         g_wav.fp = NULL;
         g_wav.data_bytes = 0;
@@ -520,9 +524,7 @@ static void wav_start(const char *path) {
     int wn = MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, (int)(sizeof(wpath) / sizeof(wpath[0])));
     FILE *fp = wn > 0 ? _wfopen(wpath, L"wb") : fopen(path, "wb");
     if (fp) {
-        unsigned char zeros[44];
-        memset(zeros, 0, sizeof(zeros));
-        fwrite(zeros, 1, sizeof(zeros), fp);
+        wav_write_header(fp, 0);
         g_wav.fp = fp;
         g_wav.data_bytes = 0;
     } else {
@@ -2445,7 +2447,7 @@ typedef struct {
 
 /* 8-tap Blackman-windowed sinc interpolation tables (centered at tap index 3 -> i-3..i+4)
  * Tier 0: cutoff 1.0    (full BW for F <= 1.05)
- * Tier 1: cutoff 1/1.15 (anti-aliased for 1.05 < F <= 1.22)
+ * Tier 1: cutoff 1/1.22 (anti-aliased for 1.05 < F <= 1.22)
  * Tier 2: cutoff 1/1.30 (anti-aliased for 1.22 < F <= 1.30)
  * Tier 3: cutoff 1/1.55 (anti-aliased for F > 1.30, up to manual 1.50x) */
 #define SINC_PHASES 1024
@@ -2455,7 +2457,7 @@ static int g_sinc_ready = 0;
 
 static void init_sinc_table(void) {
     if (g_sinc_ready) return;
-    const double divs[4] = {1.0, 1.15, 1.30, 1.55};
+    const double divs[4] = {1.0, 1.22, 1.30, 1.55};
     const double half = 3.0; /* tap k=3 aligns with x[i] when ps_interp uses base=-3 */
     for (int t = 0; t < 4; t++) {
         double fc = 1.0 / divs[t];
@@ -3716,14 +3718,16 @@ int main(int argc, char **argv) {
             }
         } else if (!strcmp(argv[i], "--set-at") && i + 1 < argc) { /* SECONDS:key=value */
             const char *a = argv[++i], *c = strchr(a, ':');
-            if (!c) {
+            char *end = NULL;
+            double ts = c ? strtod(a, &end) : -1.0;
+            if (!c || end == a || end != c || !isfinite(ts) || ts < 0.0) {
                 fprintf(stderr, "WARN ignored invalid --set-at '%s'\n", a);
                 fflush(stderr);
             } else if (g_n_at >= 32) {
                 fprintf(stderr, "WARN ignoring extra --set-at '%s' (max 32)\n", a);
                 fflush(stderr);
             } else {
-                g_at[g_n_at].t = atof(a);
+                g_at[g_n_at].t = ts;
                 g_at[g_n_at].kv = c + 1;
                 g_n_at++;
             }

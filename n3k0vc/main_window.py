@@ -615,7 +615,7 @@ class MainWindow(QMainWindow):
         self.cfg["voice_mode"] = int(mode)
         saved = self.cfg.get("mode_profiles", {}).get(str(mode))
         mode_presets = C.presets_for(mode)
-        if isinstance(saved, dict) and saved.get("preset") in mode_presets:
+        if isinstance(saved, dict) and isinstance(saved.get("preset"), str) and saved["preset"] in mode_presets:
             pm = saved.get("pitch_mode", self.mode.value())
             if isinstance(pm, int) and not isinstance(pm, bool) and pm in (C.PITCH_OFF, C.PITCH_FIXED, C.PITCH_AUTO):
                 self.mode.set_value(int(pm), animate=False)
@@ -882,8 +882,10 @@ class MainWindow(QMainWindow):
         else:
             self.sources = audio.list_devices("sources", force=force)
             self.sinks = audio.list_devices("sinks", force=force)
-        self._fill(self.in_combo, self.sources, self.cfg["input_device"], audio.default_device("sources"))
-        self._fill(self.mon_combo, self.sinks, self.cfg["monitor_device"], audio.default_device("sinks"))
+        self._fill(self.in_combo, self.sources, self.cfg["input_device"],
+                   "" if self.demo else audio.default_device("sources"))
+        self._fill(self.mon_combo, self.sinks, self.cfg["monitor_device"],
+                   "" if self.demo else audio.default_device("sinks"))
         if not self.sources:
             self.toast.show_message("No microphone found – plug one in and press ⟳", T.AMBER, 5000)
 
@@ -1493,7 +1495,10 @@ class MainWindow(QMainWindow):
             self.win_play_timer.start()
         else:
             ok = self.play_sample(auto_play=True)
-            self.rec_lbl.setText(f"Saved {self.last_recording.name}" + (" – playing back" if ok else ""))
+            if self.last_recording and self.last_recording.exists():
+                self.rec_lbl.setText(f"Saved {self.last_recording.name}" + (" – playing back" if ok else ""))
+            else:
+                self.rec_lbl.setText("Recording failed – no audio was saved")
 
     def play_sample(self, auto_play: bool = False) -> bool:
         if not auto_play and (self.rec_proc or self.rec_win_active):

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.9.7 (2026-12-20)
+
+Clears all remaining verified low-severity findings from the `v1.9.6` audit across DSP anti-aliasing, config hardening, Windows WAV crash resilience, demo-mode purity, and unit tests.
+
+### Engine (`voicechanger_engine.c`)
+- **Fixed Tier-1 sinc anti-aliasing divisor (`1.15 → 1.22`):** closes the `(1.15, 1.22]` anti-alias gap covering the default `formant = 1.19` so every anti-aliased tier's cutoff covers its full upper bound.
+- **Crash-resilient Windows WAV header (`wav_write_header`):** writes a valid RIFF/WAVE header on `wav_start()` (instead of 44 zero bytes) and patches final sizes on `wav_stop()`, so mid-recording crashes leave a salvageable file.
+- **Strict `--set-at` timestamp validation:** replaced `atof` with `strtod` end-pointer and finiteness checks so malformed timestamps (e.g. `abc:formant=1.2`) warn and are ignored rather than firing at `t = 0`.
+
+### UI & Config (`n3k0vc/`)
+- **Config hardening:** guarded legacy `v2` `"crossover"` migration against non-numeric/non-finite values in `config.py`, and guarded `mode_profiles` preset lookups with `isinstance(..., str)` in `main_window.py` to prevent crashes or half-switched voice modes on corrupted config files.
+- **Hermetic demo mode:** skipped `audio.default_device()` calls in `_refresh_devices()` when `demo=True`, restoring the "no audio devices touched" contract and making the `--screenshot` / headless CI path hermetic on hosts with PipeWire.
+- **Truthful recording label:** `_rec_tick()` only displays `"Saved <file>"` when the recording file actually exists on disk, otherwise displaying `"Recording failed – no audio was saved"`.
+
+### Tests (`tests/unit_test.py`)
+- Added unit tests enforcing the sinc tier-coverage invariant (`divs[t] >= upper_boundary[t]`), corrupt legacy `v2` config migration, corrupt `mode_profiles` unhashable preset handling, zero-subprocess demo mode (`pactl`/`default_device`/`list_devices`), malformed `--set-at` timestamps, and missing-file recording label behavior.
+
 ## 1.9.6 (2026-12-20)
 
 Implements the agreed polish, DSP anti-aliasing, Windows recording cleanup, and headless Qt UI test coverage from the `v1.9.5` audit.

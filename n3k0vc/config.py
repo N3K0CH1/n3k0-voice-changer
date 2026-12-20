@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.9.6"
+VERSION = "1.9.7"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -250,7 +250,10 @@ def load() -> dict:
         sig_keys = ("formant", "target_hz", "pitch_st", "max_st", "crossover",
                     "body", "eq_pres", "eq_sib", "eq_air", "comp")
         p = cfg["preset"]
-        cur_sig = tuple(float(raw_data.get("crossover", 5000.0)) if k == "crossover" else float(cfg[k]) for k in sig_keys)
+        raw_xo = raw_data.get("crossover", 5000.0)
+        xo = float(raw_xo) if (isinstance(raw_xo, (int, float)) and not isinstance(raw_xo, bool)
+                               and math.isfinite(float(raw_xo))) else 5000.0
+        cur_sig = tuple(xo if k == "crossover" else float(cfg[k]) for k in sig_keys)
         if any(all(abs(a - b) < 1e-4 for a, b in zip(cur_sig, s)) for s in old_sigs[p]):
             for k in PRESET_KEYS:
                 cfg[k] = PRESETS[p][k]

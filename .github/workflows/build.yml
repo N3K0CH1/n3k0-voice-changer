@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v1.9.6)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v1.9.7)"
         required: false
         type: string
 

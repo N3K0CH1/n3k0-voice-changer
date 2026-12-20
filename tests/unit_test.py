@@ -1,6 +1,7 @@
 """Fast hermetic unit tests (no audio hardware, no PipeWire daemon, no Qt display needed)."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,21 @@ class ConfigTests(unittest.TestCase):
                 self.assertNotIn("crossover", saved)
             finally:
                 C.CONFIG_PATH = old_p
+
+    def test_legacy_v2_migration_corrupt_crossover(self):
+        for bad_xo in ("abc", None, [5000], True, float("inf")):
+            with tempfile.TemporaryDirectory() as td:
+                old_p = C.CONFIG_PATH
+                try:
+                    p = Path(td) / "config.json"
+                    raw = {"config_version": 2, "preset": "Medium", "formant": 1.13, "crossover": bad_xo}
+                    p.write_text(json.dumps(raw, allow_nan=True))
+                    C.CONFIG_PATH = p
+                    cfg = C.load()
+                    self.assertEqual(cfg["config_version"], 4)
+                    self.assertNotIn("crossover", cfg)
+                finally:
+                    C.CONFIG_PATH = old_p
 
     def test_sanitizes_virtual_device_names(self):
         for bad in (C.VIRTUAL_MIC, C.VIRTUAL_SINK, f"{C.VIRTUAL_SINK}.monitor", C.ECHO_MIC):
@@ -149,15 +165,33 @@ class EngineCLITests(unittest.TestCase):
             self.assertEqual(r.returncode, 2)
             self.assertIn("refusing to capture own virtual device", r.stderr)
 
+    def test_sinc_tier_coverage_invariant(self):
+        src = (ROOT / "voicechanger_engine.c").read_text(encoding="utf-8")
+        m_divs = re.search(r"const double divs\[\d+\]\s*=\s*\{([^}]+)\}", src)
+        self.assertIsNotNone(m_divs, "divs[] table not found in voicechanger_engine.c")
+        divs = [float(x.strip()) for x in m_divs.group(1).split(",")]
+        # Extract `if (F_eff > X) tier = T;` / `else if (F_eff > X) tier = T;` thresholds
+        pairs = re.findall(r"if\s*\(\s*F_eff\s*>\s*([0-9.]+)\s*\)\s*tier\s*=\s*(\d+)\s*;", src)
+        self.assertEqual(len(pairs), len(divs) - 1)
+        by_tier = {int(t): float(lo) for lo, t in pairs}
+        max_formant = float(C.PARAMS["formant"][2])
+        for t in range(1, len(divs)):
+            upper = by_tier[t + 1] if (t + 1) in by_tier else max_formant
+            self.assertGreaterEqual(
+                divs[t], upper,
+                f"sinc tier {t} divisor {divs[t]} is smaller than its upper F_eff bound {upper}",
+            )
+
     def test_warns_on_unknown_and_excess_set_at(self):
         with tempfile.TemporaryDirectory() as td:
             fi, fo = os.path.join(td, "in.f32"), os.path.join(td, "out.f32")
             np.zeros(4096, dtype=np.float32).tofile(fi)
-            cmd = [str(ENGINE), "--offline", fi, fo, "--set-at", "0.0:typo_key=1"]
+            cmd = [str(ENGINE), "--offline", fi, fo, "--set-at", "0.0:typo_key=1", "--set-at", "abc:formant=1.2"]
             for idx in range(33):
                 cmd += ["--set-at", f"0.0:wet=1"]
             r = subprocess.run(cmd, capture_output=True, text=True, check=True)
             self.assertIn("WARN ignored invalid --set-at 'typo_key=1'", r.stderr)
+            self.assertIn("WARN ignored invalid --set-at 'abc:formant=1.2'", r.stderr)
             self.assertIn("WARN ignoring extra --set-at", r.stderr)
 
     def test_cep_flat_auto_level_tracks_voicing(self):
@@ -354,6 +388,49 @@ class OffscreenUITests(unittest.TestCase):
                     scheduled[1][1]()
                     self.assertFalse(rec.exists())
                     self.assertNotIn(rec, win._pending_unlinks)
+
+    def test_corrupt_mode_profiles_unhashable_preset(self):
+        from n3k0vc import theme
+        with tempfile.TemporaryDirectory() as td:
+            win = self._make_window(td)
+            win.cfg["mode_profiles"] = {str(C.MODE_MASC): {"preset": ["unhashable"]}}
+            win.voice_mode_seg.set_value(C.MODE_MASC, animate=False, emit=True)
+            self.assertEqual(theme.ACTIVE_MODE, C.MODE_MASC)
+            self.assertEqual(win.cfg["voice_mode"], C.MODE_MASC)
+            self.assertAlmostEqual(win.rows["formant"].value(), 0.81, places=2)
+
+    def test_demo_mode_touches_no_audio_devices(self):
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(audio, "default_device", side_effect=AssertionError("default_device called in demo")), \
+             mock.patch.object(audio, "list_devices", side_effect=AssertionError("list_devices called in demo")), \
+             mock.patch.object(audio, "pactl", side_effect=AssertionError("pactl called in demo")):
+            win = self._make_window(td)
+            self.assertTrue(win.demo)
+            self.assertEqual(len(win.sources), 1)
+
+    @unittest.skipIf(C.IS_WIN, "Linux pw-record save-failure label check")
+    def test_rec_tick_missing_file_does_not_claim_saved(self):
+        class FakeRecProc:
+            def poll(self):
+                return None
+
+            def send_signal(self, _sig):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+        with tempfile.TemporaryDirectory() as td:
+            win = self._make_window(td)
+            win.last_recording = Path(td) / "missing.wav"
+            win.rec_proc = FakeRecProc()
+            win.rec_left = 0
+            with mock.patch.object(win.toast, "show_message") as toast_mock:
+                win._rec_tick()
+                toast_mock.assert_called_once()
+                self.assertIn("Recording failed", toast_mock.call_args[0][0])
+            self.assertNotIn("Saved ", win.rec_lbl.text())
+            self.assertIn("Recording failed", win.rec_lbl.text())
 
 
 if __name__ == "__main__":
