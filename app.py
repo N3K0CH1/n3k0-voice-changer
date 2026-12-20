@@ -60,6 +60,7 @@ def main() -> int:
     ap.add_argument("--delay", type=int, default=2500)
     ap.add_argument("--tab", type=int, default=0)
     ap.add_argument("--mode", choices=["fem", "masc"], help="Override voice mode (for demos/screenshots)")
+    ap.add_argument("--size", help="Override initial window size as WxH (e.g. 1320x920)")
     args, qt_args = ap.parse_known_args()
 
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
@@ -85,6 +86,12 @@ def main() -> int:
     from n3k0vc.main_window import MainWindow  # import after QApplication exists
 
     win = MainWindow(demo=args.demo, force_mode=start_mode if args.mode else None)
+    if args.size and "x" in args.size.lower():
+        try:
+            sw, sh = (int(p) for p in args.size.lower().split("x", 1))
+            win.resize(max(460, sw), max(500, sh))
+        except ValueError:
+            pass
     win.show()
 
     # Ctrl+C / SIGTERM -> clean shutdown via flag checked in Qt timer (async-signal-safe)

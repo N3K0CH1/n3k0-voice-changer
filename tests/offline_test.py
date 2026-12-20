@@ -75,6 +75,8 @@ def run(x, sets, low_latency=0, f0_init=0, extra=()):
             cmd += ["--set", f"{k}={v}"]
         t0 = time.perf_counter()
         r = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        if "WARN bad --set" in r.stderr:
+            raise AssertionError(f"Engine rejected --set option:\n{r.stderr}")
         el = time.perf_counter() - t0
         y = np.fromfile(fo, dtype=np.float32)
     info = dict(
@@ -119,11 +121,11 @@ FLAT = dict(formant=1.0, pitch_mode=0, body=0, eq_pres=0, eq_sib=0, eq_air=0, co
             breath=0.0, fric=1.0)
 PRESETS = {
     "light": dict(formant=1.13, pitch_mode=2, target_hz=165, max_st=6, body=-2, eq_pres=1, eq_sib=0,
-                  eq_air=1, comp=0.4, intonation=1.15, warp=0.5, light=0.25, breath=0.25, fric=1.0),
+                  eq_air=1, comp=0.25, intonation=1.15, warp=0.5, light=0.25, breath=0.25, fric=1.0),
     "medium": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, body=-3, eq_pres=1.5,
-                   eq_sib=-0.5, eq_air=1.5, comp=0.5, intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.0),
+                   eq_sib=-0.5, eq_air=1.5, comp=0.28, intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.0),
     "strong": dict(formant=1.25, pitch_mode=2, target_hz=205, max_st=10, body=-4, eq_pres=2, eq_sib=-1,
-                   eq_air=2, comp=0.55, intonation=1.30, warp=0.5, light=0.35, breath=0.4, fric=1.03),
+                   eq_air=2, comp=0.32, intonation=1.30, warp=0.5, light=0.35, breath=0.4, fric=1.03),
 }
 
 def main():
@@ -197,7 +199,7 @@ def main():
     ok &= int(info["underflows_dry"]) == 0 and int(info["ps_underflows"]) == 0
 
     # 3d) soft COLA RMS-energy regression pin (+6 st, F=1.19) and 4th sinc anti-aliasing tier (F=1.40)
-    cola_sets = dict(FLAT, pitch_mode=1, pitch_st=6, formant=1.19, adapt=0, auto_level=0, comp=0, intonation=1.0)
+    cola_sets = dict(FLAT, pitch_mode=1, pitch_st=6, formant=1.19, auto_formant=0, auto_level=0, comp=0, intonation=1.0)
     yc, infoc, _, _ = run(x, cola_sets)
     latc = int(infoc["latency_samples"])
     a_c = x[int(0.5 * SR):int(3.5 * SR)]

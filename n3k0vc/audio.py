@@ -11,10 +11,10 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QThread, Signal
 
 from .config import (CONFIG_DIR, ECHO_CONF_PATH, ECHO_MIC, ECHO_MIC_DESC, ENGINE_BIN, IS_WIN, VBCABLE_HINT,
-                     VIRTUAL_MIC, VIRTUAL_MIC_DESC, VIRTUAL_SINK, VIRTUAL_SINK_DESC)
+                     VIRTUAL_MIC, VIRTUAL_MIC_DESC, VIRTUAL_SINK, VIRTUAL_SINK_DESC, WIN_VIRTUAL_SINKS)
 
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 _WIN_JOB = None
@@ -144,22 +144,50 @@ def _win_raw_devices(force: bool = False) -> dict[str, list[tuple[str, str]]]:
 
 
 def find_vbcable_sink(force: bool = False) -> str:
-    """Return the exact Windows playback device name for VB-Cable Input, or ''."""
+    """Return the exact Windows virtual playback sink name (VB-Cable or Virtual-Audio-Driver), or ''."""
     if not IS_WIN:
         return VIRTUAL_SINK
+    sinks = _win_raw_devices(force=force)["sinks"]
+    for play_hint, _cap_hint, _label in WIN_VIRTUAL_SINKS:
+        for name, _desc in sinks:
+            if play_hint in name.lower():
+                return name
     hint = VBCABLE_HINT.lower()
-    for name, _desc in _win_raw_devices(force=force)["sinks"]:
+    for name, _desc in sinks:
         if hint in name.lower():
             return name
     return ""
+
+
+def virtual_mic_display_name(force: bool = False) -> str:
+    """User-facing virtual microphone name shown in the hero card."""
+    if not IS_WIN:
+        return VIRTUAL_MIC_DESC
+    sinks = _win_raw_devices(force=force)["sinks"]
+    for play_hint, _cap_hint, label in WIN_VIRTUAL_SINKS:
+        if any(play_hint in n.lower() for n, _d in sinks):
+            return label
+    return VIRTUAL_MIC_DESC
+
+
+def is_own_virtual_mic(name: str) -> bool:
+    """Return True if `name` is one of our own virtual loopback endpoints (capturing it causes feedback)."""
+    if not name:
+        return False
+    if name in (VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC):
+        return True
+    if IS_WIN:
+        low = name.lower()
+        return any(cap_hint in low for _play_hint, cap_hint, _label in WIN_VIRTUAL_SINKS)
+    return False
 
 
 def list_devices(kind: str, force: bool = False) -> list[tuple[str, str]]:
     """(name, description) of real sources ('sources') or sinks ('sinks')."""
     if IS_WIN:
         raw = _win_raw_devices(force=force).get(kind, [])
-        skip = "cable output" if kind == "sources" else "cable input"
-        return [(n, d) for n, d in raw if skip not in n.lower()]
+        skips = tuple(cap if kind == "sources" else play for play, cap, _lbl in WIN_VIRTUAL_SINKS)
+        return [(n, d) for n, d in raw if not any(s in n.lower() for s in skips)]
     items: list[tuple[str, str]] = []
     try:
         for d in json.loads(pactl("-f", "json", "list", kind)):
@@ -297,6 +325,7 @@ class EchoCancel:
     """Owns a PipeWire WebRTC echo-cancel client on Linux; tracks in-engine AEC3 on Windows."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.proc: subprocess.Popen | None = None
         self.mic: str = ""
         self._win_active: bool = False
@@ -305,7 +334,8 @@ class EchoCancel:
     def active(self) -> bool:
         if IS_WIN:
             return self._win_active
-        return self.proc is not None and self.proc.poll() is None
+        with self._lock:
+            return self.proc is not None and self.proc.poll() is None
 
     def set_win_active(self, on: bool) -> None:
         self._win_active = bool(on)
@@ -313,11 +343,12 @@ class EchoCancel:
     def ensure(self, mic_name: str) -> bool:
         if IS_WIN:
             return True
-        if self.proc and self.proc.poll() is None and self.mic == mic_name and source_exists(ECHO_MIC):
-            return True
-        self.close()
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        cfg = f"""context.properties = {{
+        with self._lock:
+            if self.proc and self.proc.poll() is None and self.mic == mic_name and source_exists(ECHO_MIC):
+                return True
+            self._close_locked()
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            cfg = f"""context.properties = {{
     log.level = 0
 }}
 context.spa-libs = {{
@@ -360,98 +391,110 @@ context.modules = [
     }}
 ]
 """
-        try:
-            ECHO_CONF_PATH.write_text(cfg, encoding="utf-8")
-            self.proc = subprocess.Popen(
-                ["pipewire", "-c", str(ECHO_CONF_PATH)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=set_pdeathsig)
-        except OSError:
-            self.proc = None
-            return False
-        self.mic = mic_name
-        for _ in range(60):
-            if source_exists(ECHO_MIC):
-                return True
-            if self.proc.poll() is not None:
-                self.proc.wait()
-                self.close()
-                return False
-            time.sleep(0.05)
-        ok = source_exists(ECHO_MIC)
-        if not ok:
-            self.close()
-        return ok
-
-    def close(self) -> None:
-        self._win_active = False
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
             try:
-                self.proc.wait(timeout=2)
+                ECHO_CONF_PATH.write_text(cfg, encoding="utf-8")
+                proc = subprocess.Popen(
+                    ["pipewire", "-c", str(ECHO_CONF_PATH)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=set_pdeathsig)
+            except OSError:
+                self.proc = None
+                return False
+            self.proc = proc
+            self.mic = mic_name
+            for _ in range(60):
+                if source_exists(ECHO_MIC):
+                    return True
+                if proc.poll() is not None:
+                    proc.wait()
+                    self._close_locked()
+                    return False
+                time.sleep(0.05)
+            ok = source_exists(ECHO_MIC)
+            if not ok:
+                self._close_locked()
+            return ok
+
+    def _close_locked(self) -> None:
+        self._win_active = False
+        proc, self.proc = self.proc, None
+        self.mic = ""
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
+                proc.kill()
                 try:
-                    self.proc.wait(timeout=1)
+                    proc.wait(timeout=1)
                 except (subprocess.TimeoutExpired, OSError):
                     pass
-        self.proc = None
-        self.mic = ""
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
 
 
 class VirtualMic:
-    """Linux: owns a pw-loopback virtual mic pair. Windows: checks for VB-Cable Input."""
+    """Linux: owns a pw-loopback virtual mic pair. Windows: checks for VB-Cable / Virtual-Audio-Driver."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.proc: subprocess.Popen | None = None
 
     def ensure(self) -> bool:
         if IS_WIN:
             return bool(find_vbcable_sink())
-        if self.proc and self.proc.poll() is None:
+        with self._lock:
+            if self.proc and self.proc.poll() is None:
+                if sink_exists(VIRTUAL_SINK):
+                    return True
+                self._close_locked()
             if sink_exists(VIRTUAL_SINK):
+                print(f"audio: reusing existing sink '{VIRTUAL_SINK}' (not owned by this instance)", file=sys.stderr)
                 return True
-            self.close()
-        if sink_exists(VIRTUAL_SINK):
-            print(f"audio: reusing existing sink '{VIRTUAL_SINK}' (not owned by this instance)", file=sys.stderr)
-            return True
-        try:
-            self.proc = subprocess.Popen(
-                ["pw-loopback", "-n", "N3K0_VoiceChanger",
-                 "--capture-props",
-                 f'media.class=Audio/Sink node.name={VIRTUAL_SINK} node.description="{VIRTUAL_SINK_DESC}" '
-                 "audio.position=[FL FR]",
-                 "--playback-props",
-                 f'media.class=Audio/Source node.name={VIRTUAL_MIC} node.description="{VIRTUAL_MIC_DESC}" '
-                 "audio.position=[FL FR]"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=set_pdeathsig)
-        except FileNotFoundError:
-            return False
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
-            if sink_exists(VIRTUAL_SINK):
-                return True
-            if self.proc.poll() is not None:
-                self.proc.wait(timeout=1)
-                self.proc = None
-                return False
-            time.sleep(0.05)
-        ok = sink_exists(VIRTUAL_SINK)
-        if not ok:
-            self.close()
-        return ok
-
-    def close(self) -> None:
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
             try:
-                self.proc.wait(timeout=2)
+                proc = subprocess.Popen(
+                    ["pw-loopback", "-n", "N3K0_VoiceChanger",
+                     "--capture-props",
+                     f'media.class=Audio/Sink node.name={VIRTUAL_SINK} node.description="{VIRTUAL_SINK_DESC}" '
+                     "audio.position=[FL FR]",
+                     "--playback-props",
+                     f'media.class=Audio/Source node.name={VIRTUAL_MIC} node.description="{VIRTUAL_MIC_DESC}" '
+                     "audio.position=[FL FR]"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=set_pdeathsig)
+            except FileNotFoundError:
+                return False
+            self.proc = proc
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if sink_exists(VIRTUAL_SINK):
+                    return True
+                if proc.poll() is not None:
+                    proc.wait(timeout=1)
+                    self.proc = None
+                    return False
+                time.sleep(0.05)
+            ok = sink_exists(VIRTUAL_SINK)
+            if not ok:
+                self._close_locked()
+            return ok
+
+    def _close_locked(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
+                proc.kill()
                 try:
-                    self.proc.wait(timeout=1)
+                    proc.wait(timeout=1)
                 except (subprocess.TimeoutExpired, OSError):
                     pass
-        self.proc = None
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
 
 
 class Engine(QObject):
@@ -470,17 +513,25 @@ class Engine(QObject):
 
     @property
     def alive(self) -> bool:
-        return self.proc is not None and self.proc.poll() is None
+        with self.lock:
+            return self.proc is not None and self.proc.poll() is None
 
     def start(self, args: list[str]) -> None:
-        self.proc = subprocess.Popen(
+        proc = subprocess.Popen(
             [str(ENGINE_BIN), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1, **_popen_kwargs(is_engine=True))
-        _attach_win_job(self.proc)
-        proc = self.proc
+        _attach_win_job(proc)
+        with self.lock:
+            self.proc = proc
         t_err = threading.Thread(target=self._read_err, args=(proc,), daemon=True)
         t_err.start()
         threading.Thread(target=self._read_out, args=(proc, t_err), daemon=True).start()
+
+    def _safe_emit(self, sig, *args) -> None:
+        try:
+            sig.emit(*args)
+        except RuntimeError:
+            pass  # QObject already destroyed during shutdown
 
     def _read_out(self, proc: subprocess.Popen, t_err: threading.Thread) -> None:
         assert proc.stdout is not None
@@ -496,7 +547,7 @@ class Engine(QObject):
                                 vals[k] = fv
                         except ValueError:
                             pass
-                    self.meter.emit(proc, vals)
+                    self._safe_emit(self.meter, proc, vals)
         finally:
             try:
                 proc.stdout.close()
@@ -504,7 +555,7 @@ class Engine(QObject):
                 pass
         rc = proc.wait()
         t_err.join(timeout=1.0)  # deliver error text before the exit notification
-        self.exited.emit(proc, rc)
+        self._safe_emit(self.exited, proc, rc)
 
     def _read_err(self, proc: subprocess.Popen) -> None:
         assert proc.stderr is not None
@@ -514,14 +565,14 @@ class Engine(QObject):
                 if not line:
                     continue
                 if line == "READY" or line.startswith("READY "):
-                    self.ready.emit(proc, dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv))
+                    self._safe_emit(self.ready, proc, dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv))
                 elif line.startswith("WARN "):
-                    self.warning.emit(proc, line[5:])
+                    self._safe_emit(self.warning, proc, line[5:])
                 elif line.startswith("INFO "):
                     print(f"[engine] {line}", file=sys.stderr)
                 elif line.startswith("ERROR "):
                     print(f"[engine] {line}", file=sys.stderr)
-                    self.error.emit(proc, line[6:])
+                    self._safe_emit(self.error, proc, line[6:])
                 else:
                     print(f"[engine] {line}", file=sys.stderr)
         finally:
@@ -534,6 +585,8 @@ class Engine(QObject):
         self.send_line(f"set {key} {value:.6f}")
 
     def send_line(self, line: str) -> None:
+        if "\n" in line or "\r" in line:
+            return
         with self.lock:
             if self.proc and self.proc.poll() is None and self.proc.stdin:
                 try:
@@ -542,16 +595,22 @@ class Engine(QObject):
                 except (BrokenPipeError, OSError, ValueError):
                     pass
 
-    def stop(self) -> None:
+    def detach(self) -> subprocess.Popen | None:
+        """Atomically detach self.proc on the GUI thread so queued stale signals are ignored."""
         with self.lock:
             proc, self.proc = self.proc, None
+            return proc
+
+    @staticmethod
+    def stop_proc(proc: subprocess.Popen | None) -> None:
         if not proc:
             return
         try:
-            if proc.poll() is None and proc.stdin:
+            if proc.stdin:
                 try:
-                    proc.stdin.write("quit\n")
-                    proc.stdin.flush()
+                    if proc.poll() is None:
+                        proc.stdin.write("quit\n")
+                        proc.stdin.flush()
                 finally:
                     try:
                         proc.stdin.close()
@@ -568,3 +627,32 @@ class Engine(QObject):
                     proc.wait(timeout=1)
                 except Exception:
                     pass
+
+    def stop(self) -> None:
+        self.stop_proc(self.detach())
+
+
+class AsyncWorker(QThread):
+    """Runs a single blocking callable (e.g. PipeWire/WASAPI start/stop/device probe) off the GUI thread."""
+
+    done = Signal(object, object)  # (result, error_or_None)
+
+    def __init__(self, fn, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._fn = fn
+        self._res = None
+        self._err: Exception | None = None
+        # Connected first so `done` is always delivered synchronously on the GUI thread
+        # after the worker thread has exited, strictly before any external `finished` cleanup.
+        self.finished.connect(self._deliver)
+
+    def run(self) -> None:
+        try:
+            self._res = self._fn()
+            self._err = None
+        except Exception as exc:
+            self._res = None
+            self._err = exc
+
+    def _deliver(self) -> None:
+        self.done.emit(self._res, self._err)

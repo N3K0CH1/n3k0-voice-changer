@@ -49,8 +49,8 @@ fi
 tar -tzf "$TMP/$ASSET" >/dev/null
 mkdir -p "$TMP/extract" "$INSTALL_DIR"
 tar -xzf "$TMP/$ASSET" --strip-components=1 -C "$TMP/extract"
-# Clean managed subdirectories (preserving .venv) so removed/stale files never linger
-rm -rf "$INSTALL_DIR/n3k0vc" "$INSTALL_DIR/assets" "$INSTALL_DIR/third_party" \
+# Clean managed subdirectories (preserving .venv and user data/models) so removed/stale files never linger
+rm -rf "$INSTALL_DIR/n3k0vc" "$INSTALL_DIR/src" "$INSTALL_DIR/assets" "$INSTALL_DIR/third_party" \
        "$INSTALL_DIR/tests" "$INSTALL_DIR/calibration" "$INSTALL_DIR/docs" \
        "$INSTALL_DIR/ort" "$INSTALL_DIR/voicechanger_engine"
 cp -a "$TMP/extract/." "$INSTALL_DIR/"
@@ -63,7 +63,7 @@ if "$INSTALL_DIR/build.sh"; then
   echo "Done! Launch 'N3K0 Voice Changer' from your application menu or run:"
   echo "  $INSTALL_DIR/launch.sh"
 else
-  echo "Error: build failed (make sure gcc is installed)." >&2
+  echo "Error: build failed (make sure gcc and C standard library headers are installed)." >&2
   echo "Once installed, run:  $INSTALL_DIR/build.sh && $INSTALL_DIR/launch.sh" >&2
   exit 1
 fi

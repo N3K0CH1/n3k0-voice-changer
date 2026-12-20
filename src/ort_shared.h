@@ -1,0 +1,376 @@
+/* ------------------------------------------------------------------ */
+/* Shared Dynamic ONNX Runtime Loader + GPU Execution Provider Helper  */
+/* Used by both FlashSR Neural Polish (neural_polish.h) and RVC v2     */
+/* Persona Mode (src/rvc_engine.h). Zero hard link dependency; probes  */
+/* DirectML (Windows AMD/NVIDIA/Intel), CUDA, ROCm, and MIGraphX       */
+/* dynamically via GetAvailableProviders and falls back cleanly to CPU.*/
+/* ------------------------------------------------------------------ */
+#ifndef N3K0_ORT_SHARED_H
+#define N3K0_ORT_SHARED_H
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <wchar.h>
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
+#include <pthread.h>
+
+#include "../third_party/ort/onnxruntime_c_api.h"
+
+enum {
+    N3K0_EP_AUTO = 0,
+    N3K0_EP_CPU = 1,
+    N3K0_EP_GPU = 2,
+};
+
+enum {
+    N3K0_EP_ACTIVE_CPU = 0,
+    N3K0_EP_ACTIVE_DML = 1,
+    N3K0_EP_ACTIVE_CUDA = 2,
+    N3K0_EP_ACTIVE_ROCM = 3,
+    N3K0_EP_ACTIVE_MIGRAPHX = 4,
+};
+
+typedef const OrtApiBase *(ORT_API_CALL *n3k0_fn_OrtGetApiBase)(void);
+typedef OrtStatus *(ORT_API_CALL *n3k0_fn_AppendDML)(OrtSessionOptions *options, int device_id);
+
+static pthread_mutex_t g_n3k0_ort_lock = PTHREAD_MUTEX_INITIALIZER;
+static void *g_n3k0_ort_lib = NULL;
+static const OrtApi *g_n3k0_ort_api = NULL;
+static OrtEnv *g_n3k0_ort_env = NULL;
+static OrtMemoryInfo *g_n3k0_ort_mem = NULL;
+static int g_n3k0_ort_refs = 0;
+
+static const char *n3k0_ort_ep_name(int ep_active) {
+    switch (ep_active) {
+    case N3K0_EP_ACTIVE_DML:      return "dml";
+    case N3K0_EP_ACTIVE_CUDA:     return "cuda";
+    case N3K0_EP_ACTIVE_ROCM:     return "rocm";
+    case N3K0_EP_ACTIVE_MIGRAPHX: return "migraphx";
+    default:                      return "cpu";
+    }
+}
+
+#ifdef _WIN32
+static void n3k0_exe_dir_w(wchar_t *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = L'\0';
+    DWORD n = GetModuleFileNameW(NULL, out, (DWORD)cap);
+    if (n > 0 && n < cap) {
+        out[n] = L'\0';
+        wchar_t *sl = wcsrchr(out, L'\\');
+        if (!sl) sl = wcsrchr(out, L'/');
+        if (sl) *sl = L'\0';
+        else out[0] = L'\0';
+    } else {
+        out[0] = L'\0';
+    }
+}
+
+static void *n3k0_load_dll_w(const wchar_t *path) {
+    if (!path || !path[0]) return NULL;
+    HMODULE h = NULL;
+    if (wcschr(path, L'\\') || wcschr(path, L'/')) {
+        h = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    }
+    if (!h) h = LoadLibraryW(path);
+    return (void *)h;
+}
+
+static int n3k0_utf8_to_wide(const char *u8, wchar_t *out, size_t cap) {
+    if (!u8 || !u8[0] || cap == 0) return 0;
+    int n = MultiByteToWideChar(CP_UTF8, 0, u8, -1, out, (int)cap);
+    if (n <= 0) {
+        out[0] = L'\0';
+        return 0;
+    }
+    return 1;
+}
+
+static int n3k0_file_exists_utf8(const char *path) {
+    wchar_t wpath[2048];
+    if (!n3k0_utf8_to_wide(path, wpath, 2048)) return 0;
+    FILE *fp = _wfopen(wpath, L"rb");
+    if (!fp) return 0;
+    fclose(fp);
+    return 1;
+}
+#else
+static void n3k0_exe_dir(char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    ssize_t n = readlink("/proc/self/exe", out, cap - 1);
+    if (n > 0 && n < (ssize_t)(cap - 1)) {
+        out[n] = '\0';
+        char *sl = strrchr(out, '/');
+        if (sl) *sl = '\0';
+        else out[0] = '\0';
+    } else {
+        out[0] = '\0';
+    }
+}
+
+static int n3k0_file_exists_utf8(const char *path) {
+    if (!path || !path[0]) return 0;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    fclose(fp);
+    return 1;
+}
+#endif
+
+static OrtStatus *n3k0_ort_create_session_utf8(const OrtApi *api, const OrtEnv *env, const char *utf8_path,
+                                               const OrtSessionOptions *opts, OrtSession **out) {
+    if (!utf8_path || !utf8_path[0]) {
+        return api->CreateStatus(ORT_INVALID_ARGUMENT, "empty model path");
+    }
+#ifdef _WIN32
+    wchar_t wpath[2048];
+    if (!n3k0_utf8_to_wide(utf8_path, wpath, 2048)) {
+        return api->CreateStatus(ORT_INVALID_ARGUMENT, "invalid UTF-8 model path");
+    }
+    return api->CreateSession(env, wpath, opts, out);
+#else
+    return api->CreateSession(env, utf8_path, opts, out);
+#endif
+}
+
+static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryInfo **mem_out, void **lib_out) {
+    pthread_mutex_lock(&g_n3k0_ort_lock);
+    if (g_n3k0_ort_refs > 0 && g_n3k0_ort_api && g_n3k0_ort_env && g_n3k0_ort_mem) {
+        g_n3k0_ort_refs++;
+        if (api_out) *api_out = g_n3k0_ort_api;
+        if (env_out) *env_out = g_n3k0_ort_env;
+        if (mem_out) *mem_out = g_n3k0_ort_mem;
+        if (lib_out) *lib_out = g_n3k0_ort_lib;
+        pthread_mutex_unlock(&g_n3k0_ort_lock);
+        return 1;
+    }
+
+    void *lib = NULL;
+    OrtStatus *st = NULL;
+    const OrtApi *api = NULL;
+    OrtEnv *env = NULL;
+    OrtMemoryInfo *mem = NULL;
+
+#ifdef _WIN32
+    const wchar_t *env_lib = _wgetenv(L"N3K0_ORT_LIB");
+    if (env_lib && env_lib[0]) lib = n3k0_load_dll_w(env_lib);
+    wchar_t dir[1024];
+    n3k0_exe_dir_w(dir, 1024);
+    const wchar_t *lib_cands[] = {
+        L"onnxruntime.dll",
+        L"_internal\\onnxruntime.dll",
+        L"ort\\onnxruntime.dll",
+        L"_internal\\ort\\onnxruntime.dll",
+    };
+    for (int i = 0; i < 4 && !lib; i++) {
+        wchar_t cand[1280];
+        if (dir[0]) {
+            swprintf(cand, 1280, L"%ls\\%ls", dir, lib_cands[i]);
+            lib = n3k0_load_dll_w(cand);
+        }
+    }
+    if (!lib) lib = n3k0_load_dll_w(L"onnxruntime.dll");
+    if (!lib) {
+        fprintf(stderr, "WARN ONNX Runtime unavailable: failed to load onnxruntime.dll (err=%lu)\n",
+                (unsigned long)GetLastError());
+        fflush(stderr);
+        pthread_mutex_unlock(&g_n3k0_ort_lock);
+        return 0;
+    }
+    n3k0_fn_OrtGetApiBase get_base =
+        (n3k0_fn_OrtGetApiBase)(void *)GetProcAddress((HMODULE)lib, "OrtGetApiBase");
+#else
+    const char *env_lib = getenv("N3K0_ORT_LIB");
+    if (env_lib && env_lib[0]) lib = dlopen(env_lib, RTLD_NOW | RTLD_LOCAL);
+    char dir[1024];
+    n3k0_exe_dir(dir, sizeof(dir));
+    const char *lib_cands[] = {
+        "ort/libonnxruntime.so.1",
+        "libonnxruntime.so.1",
+        "ort/libonnxruntime.so",
+        "libonnxruntime.so",
+    };
+    for (int i = 0; i < 4 && !lib; i++) {
+        char cand[1280];
+        if (dir[0]) {
+            snprintf(cand, sizeof(cand), "%s/%s", dir, lib_cands[i]);
+            lib = dlopen(cand, RTLD_NOW | RTLD_LOCAL);
+        }
+    }
+    if (!lib) lib = dlopen("libonnxruntime.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) lib = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) {
+        const char *de = dlerror();
+        fprintf(stderr, "WARN ONNX Runtime unavailable: failed to load libonnxruntime.so (%s)\n",
+                de ? de : "not found");
+        fflush(stderr);
+        pthread_mutex_unlock(&g_n3k0_ort_lock);
+        return 0;
+    }
+    n3k0_fn_OrtGetApiBase get_base = (n3k0_fn_OrtGetApiBase)dlsym(lib, "OrtGetApiBase");
+#endif
+    if (!get_base) {
+        fprintf(stderr, "WARN ONNX Runtime unavailable: OrtGetApiBase missing\n");
+        fflush(stderr);
+        goto fail;
+    }
+    const OrtApiBase *base = get_base();
+    api = base ? base->GetApi(20) : NULL;
+    if (!api) {
+        fprintf(stderr, "WARN ONNX Runtime unavailable: incompatible API version (need >= 20)\n");
+        fflush(stderr);
+        goto fail;
+    }
+    st = api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "n3k0_ort", &env);
+    if (st) goto fail;
+    st = api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &mem);
+    if (st) goto fail;
+
+    g_n3k0_ort_lib = lib;
+    g_n3k0_ort_api = api;
+    g_n3k0_ort_env = env;
+    g_n3k0_ort_mem = mem;
+    g_n3k0_ort_refs = 1;
+    if (api_out) *api_out = api;
+    if (env_out) *env_out = env;
+    if (mem_out) *mem_out = mem;
+    if (lib_out) *lib_out = lib;
+    pthread_mutex_unlock(&g_n3k0_ort_lock);
+    return 1;
+
+fail:
+    if (st && api) {
+        fprintf(stderr, "WARN ONNX Runtime init failed: %s\n", api->GetErrorMessage(st));
+        fflush(stderr);
+        api->ReleaseStatus(st);
+    }
+    if (api) {
+        if (mem) api->ReleaseMemoryInfo(mem);
+        if (env) api->ReleaseEnv(env);
+    }
+#ifdef _WIN32
+    if (lib) FreeLibrary((HMODULE)lib);
+#else
+    if (lib) dlclose(lib);
+#endif
+    pthread_mutex_unlock(&g_n3k0_ort_lock);
+    return 0;
+}
+
+static void n3k0_ort_release(void) {
+    pthread_mutex_lock(&g_n3k0_ort_lock);
+    if (g_n3k0_ort_refs > 0) g_n3k0_ort_refs--;
+    /* Keep ORT shared library & OrtEnv pinned for process lifetime once loaded:
+     * mid-process dlclose/FreeLibrary + reload of ONNX Runtime can corrupt C++ static registries. */
+    pthread_mutex_unlock(&g_n3k0_ort_lock);
+}
+
+static int n3k0_ort_has_provider(const OrtApi *api, const char *name) {
+    if (!api || !api->GetAvailableProviders || !api->ReleaseAvailableProviders) return 0;
+    char **provs = NULL;
+    int n = 0;
+    OrtStatus *st = api->GetAvailableProviders(&provs, &n);
+    if (st) {
+        api->ReleaseStatus(st);
+        return 0;
+    }
+    int found = 0;
+    for (int i = 0; i < n; i++) {
+        if (provs[i] && strcmp(provs[i], name) == 0) {
+            found = 1;
+            break;
+        }
+    }
+    OrtStatus *rst = api->ReleaseAvailableProviders(provs, n);
+    if (rst) api->ReleaseStatus(rst);
+    return found;
+}
+
+/* Configure session options + optional GPU EP probing. Returns N3K0_EP_ACTIVE_*. */
+static int n3k0_ort_configure_options(const OrtApi *api, void *lib, OrtSessionOptions *opts, int ep_pref,
+                                      int cpu_threads) {
+    if (cpu_threads < 1) cpu_threads = 1;
+    if (cpu_threads > 8) cpu_threads = 8;
+    OrtStatus *st = api->SetIntraOpNumThreads(opts, cpu_threads);
+    if (st) api->ReleaseStatus(st);
+    st = api->SetInterOpNumThreads(opts, 1);
+    if (st) api->ReleaseStatus(st);
+    st = api->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
+    if (st) api->ReleaseStatus(st);
+    if (api->AddSessionConfigEntry) {
+        st = api->AddSessionConfigEntry(opts, "session.intra_op.allow_spinning", "0");
+        if (st) api->ReleaseStatus(st);
+    }
+
+    if (ep_pref == N3K0_EP_CPU) return N3K0_EP_ACTIVE_CPU;
+
+    /* 1) CUDA (Windows & Linux NVIDIA) — use HEURISTIC cuDNN search to avoid multi-second stalls */
+    if (n3k0_ort_has_provider(api, "CUDAExecutionProvider") && api->SessionOptionsAppendExecutionProvider_CUDA) {
+        OrtCUDAProviderOptions co;
+        memset(&co, 0, sizeof(co));
+        co.device_id = 0;
+        co.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchHeuristic;
+        co.gpu_mem_limit = SIZE_MAX;
+        co.do_copy_in_default_stream = 1;
+        st = api->SessionOptionsAppendExecutionProvider_CUDA(opts, &co);
+        if (!st) return N3K0_EP_ACTIVE_CUDA;
+        api->ReleaseStatus(st);
+    }
+
+#ifdef _WIN32
+    /* 2) DirectML (Windows DX12: AMD RX 9070 XT, NVIDIA, Intel Arc/iGPU) */
+    if (lib && n3k0_ort_has_provider(api, "DmlExecutionProvider")) {
+        n3k0_fn_AppendDML fn_dml =
+            (n3k0_fn_AppendDML)(void *)GetProcAddress((HMODULE)lib, "OrtSessionOptionsAppendExecutionProvider_DML");
+        if (fn_dml) {
+            /* DirectML requires sequential execution and disabled mem pattern */
+            st = api->DisableMemPattern(opts);
+            if (st) api->ReleaseStatus(st);
+            st = api->SetSessionExecutionMode(opts, ORT_SEQUENTIAL);
+            if (st) api->ReleaseStatus(st);
+            st = fn_dml(opts, 0);
+            if (!st) return N3K0_EP_ACTIVE_DML;
+            api->ReleaseStatus(st);
+            /* Restore mem pattern for CPU fallback */
+            if (api->EnableMemPattern) {
+                st = api->EnableMemPattern(opts);
+                if (st) api->ReleaseStatus(st);
+            }
+        }
+    }
+#else
+    (void)lib;
+    /* 2) MIGraphX / ROCm (Linux AMD GPUs when user installs GPU ORT; ABI-safe string key-value API) */
+    if (n3k0_ort_has_provider(api, "MIGraphXExecutionProvider") &&
+        api->SessionOptionsAppendExecutionProvider) {
+        const char *mkeys[1] = {"device_id"};
+        const char *mvals[1] = {"0"};
+        st = api->SessionOptionsAppendExecutionProvider(opts, "MIGraphX", mkeys, mvals, 1);
+        if (!st) return N3K0_EP_ACTIVE_MIGRAPHX;
+        api->ReleaseStatus(st);
+    }
+    if (n3k0_ort_has_provider(api, "ROCMExecutionProvider") && api->SessionOptionsAppendExecutionProvider_ROCM) {
+        OrtROCMProviderOptions ro;
+        memset(&ro, 0, sizeof(ro));
+        ro.device_id = 0;
+        ro.gpu_mem_limit = SIZE_MAX;
+        ro.do_copy_in_default_stream = 1;
+        st = api->SessionOptionsAppendExecutionProvider_ROCM(opts, &ro);
+        if (!st) return N3K0_EP_ACTIVE_ROCM;
+        api->ReleaseStatus(st);
+    }
+#endif
+
+    return N3K0_EP_ACTIVE_CPU;
+}
+
+#endif /* N3K0_ORT_SHARED_H */

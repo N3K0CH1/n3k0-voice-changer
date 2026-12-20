@@ -1,25 +1,121 @@
 """Main window of the N3K0 Voice Changer."""
 from __future__ import annotations
 
+import ctypes
+import html
+import json
 import math
 import os
 import random
+import re
 import signal
+import struct
 import subprocess
+import tempfile
+import threading
 import time
+import urllib.request
+import wave
 from datetime import datetime
+from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QThread, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QGridLayout, QHBoxLayout, QMainWindow, QMenu,
-                               QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QTabWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QGridLayout,
+                               QHBoxLayout, QInputDialog, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
+                               QScrollArea, QSizePolicy, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from . import audio
 from . import config as C
 from . import theme as T
-from .widgets import (Backdrop, Card, LevelMeter, Logo, ParamRow, PitchGraph, PowerButton, PresetCard, Segmented,
-                      ThinBar, Toast, ToggleRow, label)
+from .rvc_tab import PersonaTab
+from .widgets import (AutoRefreshComboBox, Backdrop, Card, LevelMeter, Logo, ParamRow, PitchGraph, PowerButton,
+                      PresetCard, ResonanceBar, Segmented, ThinBar, Toast, ToggleRow, label)
+
+_WIN_WINTYPES = None
+if C.IS_WIN:
+    from ctypes import wintypes as _WIN_WINTYPES  # type: ignore[no-redef]
+
+
+def _parse_semver(tag: str) -> tuple[int, int, int, int, str] | None:
+    m = re.match(r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$", tag.strip())
+    if not m:
+        return None
+    pre = m.group(4) or ""
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if pre else 1, pre)
+
+
+def _decode_wav_stdlib(src: Path) -> list[float]:
+    """Decode 16-bit PCM, 24-bit PCM, or 32-bit IEEE float WAV to 48 kHz mono float32 list without ffmpeg."""
+    raw_file = src.read_bytes()
+    if len(raw_file) < 12 or raw_file[:4] != b"RIFF" or raw_file[8:12] != b"WAVE":
+        raise RuntimeError("Not a valid RIFF/WAVE file (install ffmpeg for MP3/FLAC/OGG/M4A)")
+    fmt_tag = ch = sr = bits = 0
+    data_bytes = b""
+    pos = 12
+    while pos + 8 <= len(raw_file):
+        cid = raw_file[pos:pos + 4]
+        csz = struct.unpack_from("<I", raw_file, pos + 4)[0]
+        body_start = pos + 8
+        body_end = min(len(raw_file), body_start + csz)
+        if cid == b"fmt " and body_end - body_start >= 16:
+            fmt_tag, ch, sr, _br, _ba, bits = struct.unpack_from("<HHIIHH", raw_file, body_start)
+            if fmt_tag == 0xFFFE and body_end - body_start >= 40:  # WAVE_FORMAT_EXTENSIBLE
+                sub_fmt = struct.unpack_from("<H", raw_file, body_start + 24)[0]
+                fmt_tag = sub_fmt
+        elif cid == b"data":
+            data_bytes = raw_file[body_start:body_end]
+        pos = body_start + csz + (csz & 1)
+    if ch <= 0 or sr <= 0 or not data_bytes:
+        raise RuntimeError("Empty or unreadable WAV file")
+    bytes_per_sample = bits // 8
+    frame_bytes = ch * bytes_per_sample
+    if bytes_per_sample == 0 or len(data_bytes) < frame_bytes:
+        raise RuntimeError("WAV file contains no audio frames")
+    nf = len(data_bytes) // frame_bytes
+    usable = data_bytes[:nf * frame_bytes]
+    if fmt_tag == 1 and bits == 16:
+        samps = struct.unpack(f"<{nf * ch}h", usable)
+        scale = 1.0 / (ch * 32768.0)
+        mono = [sum(samps[i:i + ch]) * scale for i in range(0, len(samps), ch)]
+    elif fmt_tag == 1 and bits == 24:
+        mono = []
+        inv = 1.0 / (ch * 8388608.0)
+        mv = memoryview(usable)
+        for fi in range(nf):
+            acc = 0.0
+            base = fi * frame_bytes
+            for c in range(ch):
+                o = base + c * 3
+                v = mv[o] | (mv[o + 1] << 8) | (mv[o + 2] << 16)
+                if v & 0x800000:
+                    v -= 0x1000000
+                acc += v
+            mono.append(acc * inv)
+    elif fmt_tag == 3 and bits == 32:
+        samps = struct.unpack(f"<{nf * ch}f", usable)
+        inv = 1.0 / ch
+        mono = []
+        for i in range(0, len(samps), ch):
+            acc = 0.0
+            for x in samps[i:i + ch]:
+                acc += x if math.isfinite(x) else 0.0
+            mono.append(max(-1.0, min(1.0, acc * inv)))
+    else:
+        raise RuntimeError(f"Without ffmpeg, only 16/24-bit PCM or 32-bit float WAV is supported (got fmt={fmt_tag}, {bits}-bit)")
+    if sr != 48000 and mono:
+        n_out = max(1, int(round(len(mono) * 48000.0 / sr)))
+        last = len(mono) - 1
+        rs = []
+        ratio = sr / 48000.0
+        for i in range(n_out):
+            p = i * ratio
+            i0 = min(last, int(p))
+            i1 = min(last, i0 + 1)
+            frac = p - i0
+            rs.append(mono[i0] * (1.0 - frac) + mono[i1] * frac)
+        mono = rs
+    return mono
 
 
 def pitch_word(hz: float) -> str:
@@ -73,6 +169,9 @@ class MainWindow(QMainWindow):
         self._pending_unlinks: list = []
         self.play_proc: subprocess.Popen | None = None
         self.last_recording = None
+        self.last_dry_recording = None
+        self._prev_recording = None
+        self._prev_dry_recording = None
         self.rec_left = 0
         self.last_sw_count = 0
         self._last_rep = 0
@@ -82,6 +181,18 @@ class MainWindow(QMainWindow):
         self._np_state = 0
         self._np_unavailable = False
         self._np_warn_ts = 0.0
+        self._rvc_active_state = 0
+        self._workers: set[QThread] = set()
+        self._lifecycle_busy = False
+        self._desired_state: str | None = None
+        self._file_worker: audio.AsyncWorker | None = None
+        self._file_proc_lock = threading.Lock()
+        self._file_proc: subprocess.Popen | None = None
+        self._update_worker: audio.AsyncWorker | None = None
+        self._hotkeys_registered = False
+        self._hotkey_hwnd: int | None = None
+        self._full_width = 1320
+        self._playing_dry: bool | None = None
         self.manual_relearn_t = 0.0
         self.last_info_t = 0.0
         self.errors: list[str] = []
@@ -117,25 +228,62 @@ class MainWindow(QMainWindow):
         if geo:
             self.restoreGeometry(QByteArray.fromBase64(geo.encode()))
         else:
-            self.resize(1320, 960)
+            screen = QApplication.primaryScreen()
+            if screen is not None:
+                ag = screen.availableGeometry()
+                self.resize(min(1340, max(960, ag.width() - 40)), min(960, max(680, ag.height() - 60)))
+            else:
+                self.resize(1320, 960)
+        if bool(self.cfg.get("compact_mode", False)):
+            self.compact_btn.blockSignals(True)
+            self.compact_btn.setChecked(True)
+            self.compact_btn.blockSignals(False)
+            self._on_compact(True, save=False)
+        if C.IS_WIN and bool(self.cfg.get("global_hotkeys", False)):
+            self._set_global_hotkeys(True)
 
         if demo:
             self._start_demo()
         else:
-            if not C.IS_WIN and self.prev_default_source and audio.default_device("sources") == C.VIRTUAL_MIC:
-                try:
-                    audio.set_default_source(self.prev_default_source)
-                except Exception:
-                    pass
+            if not C.IS_WIN and self.prev_default_source:
+                if audio.default_device("sources") == C.VIRTUAL_MIC:
+                    try:
+                        audio.set_default_source(self.prev_default_source)
+                    except Exception:
+                        pass
                 self.prev_default_source = None
                 self.cfg["prev_default_source"] = ""
                 self._save_prev_default_source("")
-            if not self.vmic.ensure():
-                msg = ("VB-Cable not found. Install it from vb-audio.com/Cable and restart the app."
-                       if C.IS_WIN else "Could not create the virtual microphone (pw-loopback).")
-                self.toast.show_message(msg, T.RED, 7000)
             if self.cfg["autostart"]:
                 self.autostart_timer.start()
+            else:
+                self._ensure_vmic_async()
+
+    def _track_worker(self, w: QThread) -> None:
+        self._workers.add(w)
+
+        def _cleanup() -> None:
+            self._workers.discard(w)
+            w.deleteLater()
+
+        w.finished.connect(_cleanup)
+
+    def _ensure_vmic_async(self) -> None:
+        w = audio.AsyncWorker(self.vmic.ensure, self)
+        self._track_worker(w)
+
+        def on_done(ok, _exc):
+            if self.quitting:
+                return
+            if C.IS_WIN and hasattr(self, "vmic_lbl"):
+                self.vmic_lbl.setText(audio.virtual_mic_display_name(force=False))
+            if not ok:
+                msg = ("Virtual audio driver not found. Install VB-Cable (vb-audio.com/Cable) or Virtual-Audio-Driver and restart."
+                       if C.IS_WIN else "Could not create the virtual microphone (pw-loopback).")
+                self.toast.show_message(msg, T.RED, 7000)
+
+        w.done.connect(on_done)
+        w.start()
 
     # ================================================================== UI construction
     def _build(self) -> None:
@@ -172,8 +320,15 @@ class MainWindow(QMainWindow):
         self.bypass_btn.setToolTip("Compare with your unprocessed voice (B)")
         self.bypass_btn.toggled.connect(self._on_bypass)
         top.addWidget(self.bypass_btn)
-        ver = label(f"v{C.VERSION}", "Faint")
-        top.addWidget(ver)
+        self.compact_btn = QPushButton("Compact")
+        self.compact_btn.setObjectName("AccentChip")
+        self.compact_btn.setCheckable(True)
+        self.compact_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.compact_btn.setToolTip("Toggle compact mini-mode (hides graph and tabs)")
+        self.compact_btn.toggled.connect(self._on_compact)
+        top.addWidget(self.compact_btn)
+        self.ver_lbl = label(f"v{C.VERSION}", "Faint")
+        top.addWidget(self.ver_lbl)
         outer.addLayout(top)
 
         cols = QHBoxLayout()
@@ -186,9 +341,10 @@ class MainWindow(QMainWindow):
         left.setSpacing(14)
         left_w = QWidget()
         left_w.setLayout(left)
-        left_scroll = self._scroll(left_w)
-        left_scroll.setFixedWidth(486)
-        cols.addWidget(left_scroll)
+        self.left_scroll = self._scroll(left_w)
+        self.left_scroll.setMinimumWidth(420)
+        self.left_scroll.setMaximumWidth(500)
+        cols.addWidget(self.left_scroll)
 
         hero = Card()
         hl = QHBoxLayout()
@@ -209,7 +365,8 @@ class MainWindow(QMainWindow):
         mic_row = QHBoxLayout()
         mic_row.setSpacing(6)
         mic_row.addWidget(label("Apps use", "Faint"))
-        mic_row.addWidget(label(f"🎤 {C.VIRTUAL_MIC_DESC}", "MicName", wrap=True), 1)
+        self.vmic_lbl = label(C.VIRTUAL_MIC_DESC, "MicName", wrap=True)
+        mic_row.addWidget(self.vmic_lbl, 1)
         sc.addLayout(mic_row)
         sc.addStretch(1)
         hl.addLayout(sc, 1)
@@ -227,6 +384,35 @@ class MainWindow(QMainWindow):
             prow.addWidget(card)
             self.preset_cards[name] = card
         voice.body.addLayout(prow)
+        crow = QHBoxLayout()
+        crow.setSpacing(6)
+        self.custom_combo = QComboBox()
+        self.custom_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.custom_combo.setMinimumContentsLength(14)
+        self.custom_combo.setToolTip("Your saved custom presets for this voice mode")
+        self.custom_combo.activated.connect(lambda _i: self._apply_custom_preset())
+        crow.addWidget(self.custom_combo, 1)
+        save_p = QPushButton("Save…")
+        save_p.setToolTip("Save current sliders as a named custom preset")
+        save_p.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        save_p.clicked.connect(self._save_custom_preset)
+        crow.addWidget(save_p)
+        del_p = QPushButton("✕")
+        del_p.setToolTip("Delete selected custom preset")
+        del_p.setFixedWidth(34)
+        del_p.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        del_p.clicked.connect(self._delete_custom_preset)
+        crow.addWidget(del_p)
+        io_p = QPushButton("⋯")
+        io_p.setToolTip("Export or import presets JSON")
+        io_p.setFixedWidth(34)
+        io_p.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        io_menu = QMenu(self)
+        io_menu.addAction("Export current settings to JSON…", self._export_preset_json)
+        io_menu.addAction("Import settings from JSON…", self._import_preset_json)
+        io_p.setMenu(io_menu)
+        crow.addWidget(io_p)
+        voice.body.addLayout(crow)
         voice.body.addSpacing(4)
         voice.body.addWidget(label("Pitch", "Muted"))
         self.mode = Segmented([
@@ -284,9 +470,11 @@ class MainWindow(QMainWindow):
         left.addStretch(1)
 
         # ---------------------------------------------------------- right column
-        right = QVBoxLayout()
+        self.right_widget = QWidget()
+        right = QVBoxLayout(self.right_widget)
+        right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(16)
-        cols.addLayout(right, 1)
+        cols.addWidget(self.right_widget, 1)
 
         graph = Card("Live pitch")
         legend = QHBoxLayout()
@@ -338,6 +526,9 @@ class MainWindow(QMainWindow):
         for c in range(3):
             g.setColumnStretch(c, 1)
         prof.body.addLayout(g)
+        self.res_bar = ResonanceBar()
+        self.res_bar.setToolTip("Live vocal-tract resonance zone and formant frequencies (F1 / F2)")
+        prof.body.addWidget(self.res_bar)
         right.addWidget(prof)
 
         tabs_card = Card()
@@ -348,7 +539,15 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._tab_character(), "Character")
         self.tabs.addTab(self._tab_tone(), "Tone")
         self.tabs.addTab(self._tab_dynamics(), "Dynamics")
-        self.tabs.addTab(self._tab_test(), "Test recording")
+        self.persona_tab = PersonaTab(self.cfg)
+        self.persona_tab.paramChanged.connect(self._on_rvc_param)
+        self.persona_tab.enableChanged.connect(self._on_rvc_enable)
+        self.persona_tab.loadRequested.connect(self._on_rvc_load)
+        self.persona_tab.unloadRequested.connect(lambda: self.engine.send_line("rvc_unload"))
+        self.persona_tab.configDirty.connect(self._schedule_save)
+        self.persona_tab.toastRequested.connect(lambda msg, col, ms: self.toast.show_message(msg, col, ms))
+        self.tabs.addTab(self._scroll(self.persona_tab), "Persona / Neural")
+        self.tabs.addTab(self._tab_test(), "Test")
         self.tabs.addTab(self._tab_app(), "App")
         tabs_card.body.addWidget(self.tabs)
         right.addWidget(tabs_card, 5)
@@ -381,7 +580,10 @@ class MainWindow(QMainWindow):
         g.setHorizontalSpacing(12)
         g.setVerticalSpacing(8)
         g.addWidget(label("Microphone", "Muted"), 0, 0)
-        self.in_combo = QComboBox()
+        self.in_combo = AutoRefreshComboBox()
+        self.in_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.in_combo.setMinimumContentsLength(14)
+        self.in_combo.popupOpened.connect(self._on_combo_popup)
         self.in_combo.activated.connect(lambda _i: self._devices_changed())
         g.addWidget(self.in_combo, 0, 1)
         refresh = QPushButton("⟳")
@@ -390,7 +592,10 @@ class MainWindow(QMainWindow):
         refresh.clicked.connect(lambda: self._refresh_devices(force=True))
         g.addWidget(refresh, 0, 2)
         g.addWidget(label("Hear myself on", "Muted"), 1, 0)
-        self.mon_combo = QComboBox()
+        self.mon_combo = AutoRefreshComboBox()
+        self.mon_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.mon_combo.setMinimumContentsLength(14)
+        self.mon_combo.popupOpened.connect(self._on_combo_popup)
         self.mon_combo.activated.connect(lambda _i: self._devices_changed())
         g.addWidget(self.mon_combo, 1, 1, 1, 2)
         g.setColumnStretch(1, 1)
@@ -400,7 +605,7 @@ class MainWindow(QMainWindow):
         self.mon_toggle.toggle.toggled.connect(self._on_monitor)
         lay.addWidget(self.mon_toggle)
         lay.addWidget(self._param_row("mon_gain"))
-        self.lowlat = ToggleRow("Low latency mode", "About 88 ms instead of 103 ms (speech), with slightly less "
+        self.lowlat = ToggleRow("Low latency mode", "About 83 ms instead of 98 ms (speech), with slightly less "
                                 "robust pitch tracking.", False)
         self.lowlat.toggle.toggled.connect(lambda _v: self._devices_changed())
         lay.addWidget(self.lowlat)
@@ -416,6 +621,17 @@ class MainWindow(QMainWindow):
         self.defmic.toggle.toggled.connect(self._on_default_mic)
         if C.IS_WIN:
             self.defmic.setVisible(False)
+            win_row = QHBoxLayout()
+            snd_btn = QPushButton("Open Windows Sound Settings")
+            snd_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            snd_btn.clicked.connect(lambda: self._open_win_uri("ms-settings:sound"))
+            drv_btn = QPushButton("Virtual mic driver help")
+            drv_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            drv_btn.clicked.connect(self._show_win_driver_help)
+            win_row.addWidget(snd_btn)
+            win_row.addWidget(drv_btn)
+            win_row.addStretch(1)
+            lay.addLayout(win_row)
         lay.addWidget(self.defmic)
         lay.addStretch(1)
         return self._scroll(w)
@@ -430,6 +646,14 @@ class MainWindow(QMainWindow):
                             "Muted", wrap=True))
         for k in C.CHARACTER_KEYS:
             lay.addWidget(self._param_row(k))
+        self.auto_cep_toggle = ToggleRow(
+            "Zero-PSOLA bypass when pitch shift ≈ 0",
+            "Automatically uses the phase-exact True-Envelope Cepstral engine whenever your voice needs "
+            "almost no pitch change (−50 ms latency, ultra-natural on already-in-range voices).",
+            False,
+        )
+        self.auto_cep_toggle.toggle.toggled.connect(lambda v: self._send_flag("auto_cep", v))
+        lay.addWidget(self.auto_cep_toggle)
         row = QHBoxLayout()
         row.addWidget(label("Double-click any slider to reset it to the preset value.", "Faint"))
         row.addStretch(1)
@@ -469,6 +693,7 @@ class MainWindow(QMainWindow):
         self.autogate.toggle.toggled.connect(self._on_autogate)
         lay.addWidget(self.autogate)
         lay.addWidget(self._param_row("gate"))
+        lay.addWidget(self._param_row("denoise"))
         self.autolevel = ToggleRow("Automatic level", "Keeps quiet and loud speakers at a consistent volume.", True)
         self.autolevel.toggle.toggled.connect(lambda v: self._send_flag("auto_level", v))
         lay.addWidget(self.autolevel)
@@ -482,17 +707,23 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(4, 12, 4, 4)
         lay.setSpacing(10)
-        lay.addWidget(label("Record a few sentences through the virtual mic and listen back – the most honest way "
-                            "to judge how you sound (no monitoring delay to confuse you).", "Muted", wrap=True))
+        lay.addWidget(label("Record a few sentences and compare your Original vs. Changed voice side by side "
+                            "(simultaneous time-aligned capture, no monitoring delay to confuse you), "
+                            "or test an existing audio file offline.", "Muted", wrap=True))
         row = QHBoxLayout()
         self.rec_btn = QPushButton(f"⏺  Record {C.RECORD_SECONDS} s")
         self.rec_btn.setObjectName("Primary")
         self.rec_btn.clicked.connect(self.record_sample)
-        self.play_btn = QPushButton("▶  Play back")
-        self.play_btn.clicked.connect(self.play_sample)
-        folder = QPushButton("Open folder")
+        self.play_btn = QPushButton("▶  Play changed")
+        self.play_btn.clicked.connect(lambda: self.play_sample(dry=False))
+        self.play_dry_btn = QPushButton("▶  Play original")
+        self.play_dry_btn.clicked.connect(lambda: self.play_sample(dry=True))
+        self.test_file_btn = QPushButton("Test audio file…")
+        self.test_file_btn.setToolTip("Process any .wav / .mp3 file offline with your current settings (Pure DSP or Persona)")
+        self.test_file_btn.clicked.connect(self.process_audio_file)
+        folder = QPushButton("Folder")
         folder.clicked.connect(self.open_folder)
-        for b in (self.rec_btn, self.play_btn, folder):
+        for b in (self.rec_btn, self.play_btn, self.play_dry_btn, self.test_file_btn, folder):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             row.addWidget(b)
         row.addStretch(1)
@@ -516,9 +747,26 @@ class MainWindow(QMainWindow):
         self.close_tray = ToggleRow("Keep running in the tray when the window is closed", "", False)
         self.close_tray.toggle.toggled.connect(lambda _v: self._schedule_save())
         lay.addWidget(self.close_tray)
-        vmic_note = "WASAPI + VB-Cable virtual microphone" if C.IS_WIN else "PipeWire virtual microphone"
-        lay.addWidget(label(f"{C.APP_NAME} {C.VERSION} · pitch-synchronous PSOLA speech engine · True-Envelope Cepstral for singing · "
-                            f"{vmic_note} · "
+        hk_desc = ("Ctrl+Alt+B bypass · Ctrl+Alt+M monitor · Ctrl+Alt+Space start/stop (works while in games)"
+                   if C.IS_WIN else
+                   "Global hotkeys are available natively on Windows; on Linux Wayland use your desktop shortcuts.")
+        self.hotkey_toggle = ToggleRow("Global hotkeys (in-game)", hk_desc, False)
+        self.hotkey_toggle.toggle.toggled.connect(self._on_hotkey_toggle)
+        if not C.IS_WIN:
+            self.hotkey_toggle.toggle.setEnabled(False)
+        lay.addWidget(self.hotkey_toggle)
+        upd_row = QHBoxLayout()
+        self.upd_btn = QPushButton("Check for updates")
+        self.upd_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.upd_btn.clicked.connect(self._check_updates)
+        self.upd_lbl = label(f"Installed: v{C.VERSION}", "Faint", wrap=True)
+        self.upd_lbl.setOpenExternalLinks(True)
+        upd_row.addWidget(self.upd_btn)
+        upd_row.addWidget(self.upd_lbl, 1)
+        lay.addLayout(upd_row)
+        vmic_note = "WASAPI + VB-Cable / Virtual-Audio-Driver" if C.IS_WIN else "PipeWire virtual microphone"
+        lay.addWidget(label(f"{C.APP_NAME} {C.VERSION} · 16-tap interpolated TD-PSOLA · True-Envelope Cepstral · "
+                            f"24-band Bark denoiser · optional RVC v2 ONNX Persona · {vmic_note} · "
                             "Shortcuts: Space start/stop · B bypass · 1/2/3 presets · M monitor", "Faint", wrap=True))
         lay.addStretch(1)
         return self._scroll(w)
@@ -526,9 +774,13 @@ class MainWindow(QMainWindow):
     def _shortcuts(self) -> None:
         def guard(fn, skip_controls: bool = False):
             def run() -> None:
-                if any(cb.view().isVisible() for cb in (self.in_combo, self.mon_combo)):
+                combos = (self.in_combo, self.mon_combo, self.custom_combo, self.persona_tab.voice_combo)
+                if any(cb.view().isVisible() for cb in combos):
                     return
-                if skip_controls and isinstance(self.focusWidget(), (QAbstractButton, QComboBox)):
+                fw = self.focusWidget()
+                if isinstance(fw, (QLineEdit, QAbstractSpinBox)):
+                    return
+                if skip_controls and isinstance(fw, (QAbstractButton, QComboBox)):
                     return
                 fn()
             return run
@@ -546,7 +798,7 @@ class MainWindow(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray = QSystemTrayIcon(self.app_icon, self)
-        menu = QMenu()
+        menu = QMenu(self)
         self.tray_start = QAction("Start", self, triggered=self.toggle)
         self.tray_bypass = QAction("Bypass", self, checkable=True, triggered=lambda v: self.bypass_btn.setChecked(v))
         menu.addAction(QAction("Show window", self, triggered=self._show_window))
@@ -564,8 +816,13 @@ class MainWindow(QMainWindow):
     def _sync_tray_state(self) -> None:
         if not self.tray:
             return
-        active = self.state in ("starting", "live")
-        self.tray_start.setText("Stop" if active else "Start")
+        if self.state == "stopping":
+            self.tray_start.setText("Stopping…")
+            self.tray_start.setEnabled(False)
+        else:
+            active = self.state in ("starting", "live")
+            self.tray_start.setText("Stop" if active else "Start")
+            self.tray_start.setEnabled(True)
         self.tray.setToolTip(f"{C.APP_NAME} – {self.state}")
         if hasattr(self, "bypass_btn"):
             self.tray_bypass.setChecked(self.bypass_btn.isChecked())
@@ -580,19 +837,22 @@ class MainWindow(QMainWindow):
         cfg = self.cfg
         self.voice_mode_seg.set_value(int(cfg.get("voice_mode", C.MODE_FEM)), animate=False)
         self.mode.set_value(int(cfg["pitch_mode"]), animate=False)
-        for t, key in ((self.adapt, "auto_formant"), (self.neural_toggle, "neural_polish"),
+        for t, key in ((self.adapt, "auto_formant"), (self.auto_cep_toggle, "auto_cep"),
+                       (self.neural_toggle, "neural_polish"),
                        (self.autogate, "auto_gate"), (self.autolevel, "auto_level"),
                        (self.mon_toggle, "mon_enable"), (self.lowlat, "low_latency"),
                        (self.echo_toggle, "echo_cancel"),
                        (self.defmic, "set_default_mic"), (self.autostart, "autostart"), (self.tray_toggle, "tray"),
-                       (self.close_tray, "close_to_tray")):
+                       (self.close_tray, "close_to_tray"), (self.hotkey_toggle, "global_hotkeys")):
             t.toggle.blockSignals(True)
             t.toggle.setChecked(bool(cfg[key]))
             t.toggle.sync()
             t.toggle.blockSignals(False)
+        self.persona_tab.load_from_cfg()
         self._apply_voice_mode_ui(int(cfg.get("voice_mode", C.MODE_FEM)))
         self._update_mode_ui()
         self._update_presets()
+        self._refresh_custom_presets()
         self.rows["gate"].setEnabled(not cfg["auto_gate"])
         self._update_profile({})
 
@@ -648,6 +908,7 @@ class MainWindow(QMainWindow):
         self.engine.send("voice_mode", float(mode))
         self._apply_voice_mode_ui(mode)
         self._update_presets()
+        self._refresh_custom_presets()
         self._update_mode_ui()
         if self.mode.value() != C.PITCH_AUTO or not self.adapt.toggle.isChecked():
             self._calib_end_t = 0.0
@@ -701,12 +962,15 @@ class MainWindow(QMainWindow):
         c.update(
             voice_mode=self.voice_mode_seg.value(),
             pitch_mode=self.mode.value(), auto_formant=self.adapt.toggle.isChecked(),
+            auto_cep=self.auto_cep_toggle.toggle.isChecked(),
             neural_polish=self.neural_toggle.toggle.isChecked(),
             auto_gate=self.autogate.toggle.isChecked(), auto_level=self.autolevel.toggle.isChecked(),
             mon_enable=self.mon_toggle.toggle.isChecked(), low_latency=self.lowlat.toggle.isChecked(),
             echo_cancel=self.echo_toggle.toggle.isChecked(),
             set_default_mic=self.defmic.toggle.isChecked(), autostart=self.autostart.toggle.isChecked(),
             tray=self.tray_toggle.toggle.isChecked(), close_to_tray=self.close_tray.toggle.isChecked(),
+            compact_mode=self.compact_btn.isChecked(),
+            global_hotkeys=self.hotkey_toggle.toggle.isChecked(),
             input_device=(
                 self._sel(self.in_combo, self.sources)
                 if (not c["input_device"] or any(n == c["input_device"] for n, _d in self.sources))
@@ -719,6 +983,7 @@ class MainWindow(QMainWindow):
             ),
             geometry=bytes(self.saveGeometry().toBase64()).decode(),
         )
+        self.persona_tab.save_into_cfg()
         if not self._no_persist:
             C.save(c)
 
@@ -727,23 +992,33 @@ class MainWindow(QMainWindow):
         p["voice_mode"] = float(self.voice_mode_seg.value())
         p["pitch_mode"] = float(self.mode.value())
         p["auto_formant"] = float(self.adapt.toggle.isChecked())
+        p["auto_cep"] = float(self.auto_cep_toggle.toggle.isChecked())
         p["neural_polish"] = float(self.neural_toggle.toggle.isChecked())
         p["auto_gate"] = float(self.autogate.toggle.isChecked())
         p["auto_level"] = float(self.autolevel.toggle.isChecked())
         p["mon_enable"] = float(self.mon_toggle.toggle.isChecked())
         p["bypass"] = float(self.bypass_btn.isChecked())
+        p.update(self.persona_tab.engine_params())
         return p
 
     # ================================================================== presets & parameters
+    def _clear_custom_selection(self) -> None:
+        if hasattr(self, "custom_combo") and self.custom_combo.count() > 0:
+            self.custom_combo.blockSignals(True)
+            self.custom_combo.setCurrentIndex(0)
+            self.custom_combo.blockSignals(False)
+
     def apply_preset(self, name: str, silent: bool = False) -> None:
         preset = self._cur_presets()[name]
         for k in C.PRESET_KEYS:
             self.rows[k].set_value(preset[k])
             self.engine.send(k, float(preset[k]))
         self.cfg["preset"] = name
+        self._clear_custom_selection()
         self._update_presets()
         self._update_mode_ui()
         self.graph.target = self.rows["target_hz"].value() if self.mode.value() == C.PITCH_AUTO else None
+        self.graph.update()
         if not silent:
             self.toast.show_message(f"{name} · {preset['desc']}", T.TEXT, 1600)
         self._schedule_save()
@@ -759,9 +1034,11 @@ class MainWindow(QMainWindow):
     def _on_param(self, key: str, value: float) -> None:
         self.engine.send(key, value)
         if key in C.PRESET_KEYS:
+            self._clear_custom_selection()
             self._update_presets()
         if key == "target_hz" and self.mode.value() == C.PITCH_AUTO:
             self.graph.target = value
+            self.graph.update()
         self._update_mode_ui()
         self._schedule_save()
 
@@ -773,6 +1050,329 @@ class MainWindow(QMainWindow):
             card.modified = name == active and any(
                 abs(self.rows[k].value() - presets[name][k]) > 1e-6 for k in C.PRESET_KEYS)
             card.update()
+
+    # ---- Named custom presets + JSON export/import
+    def _mode_custom_map(self) -> dict[str, dict[str, float]]:
+        mkey = str(self.voice_mode_seg.value())
+        return self.cfg.setdefault("custom_presets", {}).setdefault(mkey, {})
+
+    def _refresh_custom_presets(self) -> None:
+        cmap = self._mode_custom_map()
+        self.custom_combo.blockSignals(True)
+        self.custom_combo.clear()
+        if not cmap:
+            self.custom_combo.addItem("Custom presets…", "")
+        else:
+            self.custom_combo.addItem("Custom presets…", "")
+            for name in sorted(cmap.keys(), key=str.lower):
+                self.custom_combo.addItem(f"★  {name}", name)
+        self.custom_combo.blockSignals(False)
+
+    def _apply_custom_preset(self) -> None:
+        name = self.custom_combo.currentData()
+        if not name:
+            return
+        vals = self._mode_custom_map().get(name)
+        if not vals:
+            return
+        for k in C.PRESET_KEYS:
+            if k in vals:
+                self.rows[k].set_value(float(vals[k]))
+                self.engine.send(k, float(vals[k]))
+        self._update_presets()
+        self._update_mode_ui()
+        self.toast.show_message(f"Loaded custom preset: {name}", T.PINK_HI, 1800)
+        self._schedule_save()
+
+    def _save_custom_preset(self) -> None:
+        current = str(self.custom_combo.currentData() or "")
+        name, ok = QInputDialog.getText(self, "Save Custom Preset", "Preset name:", text=current)
+        if not ok or not name.strip():
+            return
+        clean = name.strip()[:40]
+        self._mode_custom_map()[clean] = {k: round(self.rows[k].value(), 4) for k in C.PRESET_KEYS}
+        self._refresh_custom_presets()
+        idx = self.custom_combo.findData(clean)
+        if idx >= 0:
+            self.custom_combo.setCurrentIndex(idx)
+        self.toast.show_message(f"Saved preset: {clean}", "#86efac", 2000)
+        self._schedule_save()
+
+    def _delete_custom_preset(self) -> None:
+        name = self.custom_combo.currentData()
+        if not name:
+            self.toast.show_message("Select a custom preset first", T.AMBER, 2000)
+            return
+        cmap = self._mode_custom_map()
+        if name in cmap:
+            del cmap[name]
+            self._refresh_custom_presets()
+            self.toast.show_message(f"Deleted preset: {name}", T.TEXT, 1800)
+            self._schedule_save()
+
+    def _export_preset_json(self) -> None:
+        path_str, _ = QFileDialog.getSaveFileName(
+            self, "Export Voice Preset", str(Path.home() / "n3k0-preset.json"), "JSON Files (*.json)"
+        )
+        if not path_str:
+            return
+        if not path_str.lower().endswith(".json"):
+            path_str += ".json"
+        payload = {
+            "app": C.APP_NAME,
+            "version": C.VERSION,
+            "voice_mode": self.voice_mode_seg.value(),
+            "pitch_mode": self.mode.value(),
+            "auto_formant": self.adapt.toggle.isChecked(),
+            "params": {k: round(self.rows[k].value(), 4) for k in C.PRESET_KEYS},
+        }
+        try:
+            Path(path_str).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            self.toast.show_message(f"Exported preset to {Path(path_str).name}", "#86efac", 2500)
+        except OSError as exc:
+            self.toast.show_message(f"Export failed: {exc}", T.RED, 4000)
+
+    def _import_preset_json(self) -> None:
+        path_str, _ = QFileDialog.getOpenFileName(
+            self, "Import Voice Preset", str(Path.home()), "JSON Files (*.json)"
+        )
+        if not path_str:
+            return
+        try:
+            data = json.loads(Path(path_str).read_text(encoding="utf-8"))
+            params = data.get("params") if isinstance(data, dict) else None
+            if not isinstance(params, dict):
+                raise ValueError("Missing 'params' object")
+            vm_raw = data.get("voice_mode")
+            if isinstance(vm_raw, int) and not isinstance(vm_raw, bool) and vm_raw in (C.MODE_FEM, C.MODE_MASC):
+                if vm_raw != self.voice_mode_seg.value():
+                    self.voice_mode_seg.set_value(vm_raw, animate=False, emit=True)
+            pm_raw = data.get("pitch_mode")
+            if isinstance(pm_raw, int) and not isinstance(pm_raw, bool) and pm_raw in (C.PITCH_OFF, C.PITCH_FIXED, C.PITCH_AUTO):
+                self.mode.set_value(pm_raw, animate=False)
+                self.engine.send("pitch_mode", float(pm_raw))
+            af_raw = data.get("auto_formant")
+            if isinstance(af_raw, bool):
+                self.adapt.toggle.blockSignals(True)
+                self.adapt.toggle.setChecked(af_raw)
+                self.adapt.toggle.sync()
+                self.adapt.toggle.blockSignals(False)
+                self.engine.send("auto_formant", 1.0 if af_raw else 0.0)
+            applied = 0
+            for k in C.PRESET_KEYS:
+                v = params.get(k)
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+                    _t, lo, hi, *_r = C.PARAMS[k]
+                    fv = float(min(hi, max(lo, float(v))))
+                    self.rows[k].set_value(fv)
+                    self.engine.send(k, fv)
+                    applied += 1
+            if applied == 0:
+                raise ValueError("No valid preset parameters found")
+            self._clear_custom_selection()
+            self._update_presets()
+            self._update_mode_ui()
+            self._schedule_save()
+            self.toast.show_message(f"Imported {applied} settings from {Path(path_str).name}", "#86efac", 2500)
+        except Exception as exc:
+            self.toast.show_message(f"Import failed: {exc}", T.RED, 4000)
+
+    # ---- Persona / Neural (RVC v2 ONNX) handlers
+    def _on_rvc_param(self, key: str, value: float) -> None:
+        self.engine.send(key, value)
+
+    def _on_rvc_enable(self, on: bool) -> None:
+        if self.state != "live":
+            self.persona_tab.update_telemetry({}, False)
+        self._refresh_hero_status()
+        self.toast.show_message(
+            "Persona / Neural Mode enabled (RVC v2 — different voice identity)" if on else "Switched back to Pure DSP mode",
+            "#fde68a" if on else T.TEXT,
+            2600,
+        )
+
+    def _on_rvc_load(self, voice: str, vec: str, fcpe: str, index: str) -> None:
+        if any(("|" in p or "\n" in p or "\r" in p) for p in (voice, vec, fcpe, index)):
+            self.toast.show_message("Model path cannot contain '|' or newline characters", T.RED, 4500)
+            return
+        self.engine.send_line(f"rvc_load {voice}|{vec}|{fcpe}|{index}")
+
+    def _rvc_effective_pitch_st(self, f0e: float) -> float:
+        if self.persona_tab.auto_pitch.toggle.isChecked():
+            if math.isfinite(f0e) and f0e > 55.0:
+                return max(-16.0, min(16.0, 12.0 * math.log2(self.rows["target_hz"].value() / f0e)))
+            return self.persona_tab.pitch_row.value()
+        return self.persona_tab.pitch_row.value()
+
+    def _refresh_hero_status(self) -> None:
+        if self.state != "live":
+            return
+        if self._rvc_active_state == 1 or (self.persona_tab.enable_row.toggle.isChecked() and self._rvc_active_state == 3):
+            self.status_title.setText("Live · Persona")
+            self.status_title.setStyleSheet("color: #fde68a;")
+            self.status_detail.setText("RVC v2 Persona active (different voice identity) · streaming to virtual mic")
+        elif self._np_state == 1:
+            self.status_title.setText("Live · Hybrid")
+            self.status_title.setStyleSheet("color: #86efac;")
+            self.status_detail.setText("Pure DSP + FlashSR Neural Polish · select the virtual mic in Discord, OBS…")
+        else:
+            self.status_title.setText("Live")
+            self.status_title.setStyleSheet("color: #86efac;")
+            self.status_detail.setText("Select the virtual mic in Discord, OBS, your browser…")
+
+    # ---- Compact Mini-Mode, Global Hotkeys, Update Checker, Windows Driver Helpers
+    def _on_compact(self, on: bool, save: bool = True) -> None:
+        if on:
+            if not self.right_widget.isHidden():
+                self._full_width = max(960, self.width())
+            if self.isMaximized():
+                self.showNormal()
+            self.right_widget.hide()
+            self.subtitle_lbl.hide()
+            self.ver_lbl.hide()
+            self.voice_mode_seg.set_labels(["♀", "♂"])
+            self.voice_mode_seg.setFixedWidth(96)
+            self.left_scroll.setMaximumWidth(16777215)
+            self.resize(min(470, self.width()), self.height())
+        else:
+            self.right_widget.show()
+            self.subtitle_lbl.show()
+            self.ver_lbl.show()
+            self.voice_mode_seg.set_labels(["♀ Feminine", "♂ Masculine"])
+            self.voice_mode_seg.setFixedWidth(250)
+            self.left_scroll.setMaximumWidth(500)
+            self.resize(max(self._full_width, 1080), self.height())
+        if save:
+            self._schedule_save()
+
+    def _on_hotkey_toggle(self, on: bool) -> None:
+        if C.IS_WIN:
+            ok = self._set_global_hotkeys(on)
+            if on and not ok:
+                self.toast.show_message("Could not register one or more global hotkeys (already in use)", T.AMBER, 3500)
+            elif on:
+                self.toast.show_message("Global hotkeys active: Ctrl+Alt+B / M / Space", "#86efac", 2500)
+        self._schedule_save()
+
+    def _set_global_hotkeys(self, enable: bool) -> bool:
+        if not C.IS_WIN or _WIN_WINTYPES is None:
+            return False
+        if not enable and not self._hotkeys_registered and self._hotkey_hwnd is None:
+            return True
+        try:
+            u32 = ctypes.windll.user32
+            u32.RegisterHotKey.argtypes = [_WIN_WINTYPES.HWND, ctypes.c_int, _WIN_WINTYPES.UINT, _WIN_WINTYPES.UINT]
+            u32.RegisterHotKey.restype = _WIN_WINTYPES.BOOL
+            u32.UnregisterHotKey.argtypes = [_WIN_WINTYPES.HWND, ctypes.c_int]
+            u32.UnregisterHotKey.restype = _WIN_WINTYPES.BOOL
+            hwnd = self._hotkey_hwnd if (not enable and self._hotkey_hwnd is not None) else int(self.winId())
+            for hid in (101, 102, 103):
+                u32.UnregisterHotKey(hwnd, hid)
+            self._hotkeys_registered = False
+            if not enable:
+                self._hotkey_hwnd = None
+                return True
+            self._hotkey_hwnd = hwnd
+            MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
+            mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
+            ok1 = bool(u32.RegisterHotKey(hwnd, 101, mods, 0x42))  # Ctrl+Alt+B
+            ok2 = bool(u32.RegisterHotKey(hwnd, 102, mods, 0x4D))  # Ctrl+Alt+M
+            ok3 = bool(u32.RegisterHotKey(hwnd, 103, mods, 0x20))  # Ctrl+Alt+Space
+            self._hotkeys_registered = ok1 or ok2 or ok3
+            return ok1 and ok2 and ok3
+        except Exception:
+            return False
+
+    def nativeEvent(self, eventType, message):
+        if (C.IS_WIN and self._hotkeys_registered and _WIN_WINTYPES is not None
+                and eventType in (b"windows_generic_MSG", b"windows_dispatcher_MSG")):
+            try:
+                msg = _WIN_WINTYPES.MSG.from_address(int(message))
+                if msg.message == 0x0312:  # WM_HOTKEY
+                    if msg.wParam == 101:
+                        self.bypass_btn.toggle()
+                        return True, 0
+                    if msg.wParam == 102:
+                        self.mon_toggle.toggle.toggle()
+                        return True, 0
+                    if msg.wParam == 103:
+                        self.toggle()
+                        return True, 0
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
+
+    def _open_win_uri(self, uri: str) -> None:
+        if C.IS_WIN:
+            try:
+                os.startfile(uri)
+            except OSError as exc:
+                self.toast.show_message(f"Could not open settings: {exc}", T.RED)
+
+    def _show_win_driver_help(self) -> None:
+        found = audio.find_vbcable_sink(force=True)
+        status = f"Detected virtual sink: {found}" if found else "No virtual audio driver detected yet."
+        QMessageBox.information(
+            self,
+            f"{C.APP_NAME} – Windows Virtual Microphone",
+            f"{status}\n\n"
+            "N3K0 Voice Changer supports either of these free virtual audio drivers on Windows:\n"
+            "• VB-Cable (https://vb-audio.com/Cable/) — apps select 'CABLE Output'\n"
+            "• Virtual-Audio-Driver (open-source, github.com/VirtualDrivers/Virtual-Audio-Driver) — "
+            "apps select 'Virtual Microphone'\n\n"
+            "After installing either driver, click the ⟳ button in Devices (or restart the app).",
+        )
+
+    def _check_updates(self) -> None:
+        if self._update_worker and self._update_worker.isRunning():
+            return
+        self.upd_btn.setEnabled(False)
+        self.upd_lbl.setText("Checking GitHub releases…")
+
+        def fetch():
+            req = urllib.request.Request(
+                "https://api.github.com/repos/N3K0CH1/n3k0-voice-changer/releases/latest",
+                headers={"User-Agent": f"N3K0-Voice-Changer/{C.VERSION}", "Accept": "application/vnd.github+json"},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        w = audio.AsyncWorker(fetch, self)
+        self._update_worker = w
+        self._track_worker(w)
+
+        def on_done(data, err):
+            if self._update_worker is w:
+                self._update_worker = None
+            if self.quitting:
+                return
+            self.upd_btn.setEnabled(True)
+            if err or not isinstance(data, dict):
+                self.upd_lbl.setText(f"Installed: v{C.VERSION} (could not check — offline or rate-limited)")
+                return
+            tag = str(data.get("tag_name") or "").lstrip("vV")
+            if not tag:
+                self.upd_lbl.setText(f"Installed: v{C.VERSION}")
+                return
+            remote_v, local_v = _parse_semver(tag), _parse_semver(C.VERSION)
+            if remote_v and local_v and remote_v > local_v:
+                url = str(data.get("html_url") or "")
+                if url.startswith("https://github.com/"):
+                    safe_url = html.escape(url, quote=True)
+                    safe_tag = html.escape(tag)
+                    self.upd_lbl.setText(
+                        f'Update available: v{safe_tag} (installed v{C.VERSION}) · '
+                        f'<a href="{safe_url}" style="color: {T.PINK_HI};">Open release</a>'
+                    )
+                else:
+                    self.upd_lbl.setText(f"Update available: v{tag} (installed v{C.VERSION})")
+                self.toast.show_message(f"New version v{tag} available on GitHub Releases!", "#86efac", 5000)
+            else:
+                self.upd_lbl.setText(f"Up to date (v{C.VERSION})")
+                self.toast.show_message(f"You are on the latest version (v{C.VERSION})", T.TEXT, 2500)
+
+        w.done.connect(on_done)
+        w.start()
 
     def _on_mode(self, mode: int) -> None:
         self.engine.send("pitch_mode", float(mode))
@@ -790,10 +1390,11 @@ class MainWindow(QMainWindow):
         if "max_st" in self.rows:
             self.rows["max_st"].setEnabled(mode == C.PITCH_AUTO)
         self.graph.target = self.rows["target_hz"].value() if mode == C.PITCH_AUTO else None
+        self.graph.update()
+        self.persona_tab.set_target_hz_hint(self.rows["target_hz"].value())
         if mode == C.PITCH_AUTO:
-            sign = "−" if self.voice_mode_seg.value() == C.MODE_MASC else "+"
             hint = (f"Your average pitch is moved to ≈{self.rows['target_hz'].value():.0f} Hz "
-                    f"(at most {sign}{self.rows['max_st'].value():.1f} semitones); speech melody is kept natural.")
+                    f"(up to ±{self.rows['max_st'].value():.1f} semitones); speech melody is kept natural.")
         elif mode == C.PITCH_FIXED:
             val = self.rows["pitch_st"].value()
             verb = "lowered" if val < 0 else "raised"
@@ -875,13 +1476,19 @@ class MainWindow(QMainWindow):
         self._schedule_save()
 
     # ================================================================== devices
+    def _on_combo_popup(self) -> None:
+        if not self.demo and self.state == "stopped":
+            self._refresh_devices(force=True)
+
     def _refresh_devices(self, force: bool = False) -> None:
         if self.demo:
             self.sources = [("demo_mic", "USB Studio Microphone")]
             self.sinks = [("demo_out", "Studio Headphones")]
         else:
             self.sources = audio.list_devices("sources", force=force)
-            self.sinks = audio.list_devices("sinks", force=force)
+            self.sinks = audio.list_devices("sinks", force=(False if C.IS_WIN else force))
+            if C.IS_WIN and hasattr(self, "vmic_lbl"):
+                self.vmic_lbl.setText(audio.virtual_mic_display_name(force=False))
         self._fill(self.in_combo, self.sources, self.cfg["input_device"],
                    "" if self.demo else audio.default_device("sources"))
         self._fill(self.mon_combo, self.sinks, self.cfg["monitor_device"],
@@ -891,16 +1498,18 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _fill(combo: QComboBox, items: list[tuple[str, str]], wanted: str, fallback: str = "") -> None:
+        existing = [(combo.itemData(i), combo.itemText(i)) for i in range(combo.count())]
         combo.blockSignals(True)
-        combo.clear()
-        for name, desc in items:
-            combo.addItem(desc, name)
+        if existing != items:
+            combo.clear()
+            for name, desc in items:
+                combo.addItem(desc, name)
         idx = next((i for i, (n, _d) in enumerate(items) if wanted and n == wanted), -1)
         if idx < 0 and fallback:
             idx = next((i for i, (n, _d) in enumerate(items) if n == fallback), -1)
         if idx < 0:
             idx = 0
-        if items:
+        if items and combo.currentIndex() != idx:
             combo.setCurrentIndex(idx)
         combo.blockSignals(False)
 
@@ -964,8 +1573,13 @@ class MainWindow(QMainWindow):
                 elif not current:
                     self.toast.show_message("Could not read current default mic – keeping it unchanged", T.AMBER)
                 elif current == C.VIRTUAL_MIC:
-                    self.toast.show_message(
-                        "Virtual mic is already the system default (no previous mic saved)", T.AMBER)
+                    if self.prev_default_source:
+                        real_mic = self._sel(self.in_combo, self.sources) or self.prev_default_source
+                        audio.ensure_no_feedback(real_mic)
+                        QTimer.singleShot(300, lambda m=real_mic: self._guard_no_feedback(m))
+                    else:
+                        self.toast.show_message(
+                            "Virtual mic is already the system default (no previous mic saved)", T.AMBER)
                 else:
                     self.toast.show_message(f"Default mic is a virtual device ({current}) – keeping it unchanged", T.AMBER)
             elif not enable and self.prev_default_source:
@@ -991,15 +1605,21 @@ class MainWindow(QMainWindow):
             self.toast.show_message("System tray is unavailable on this desktop", T.AMBER)
         self._schedule_save()
 
-    # ================================================================== engine lifecycle
+    # ================================================================== engine lifecycle (serialized async)
     def toggle(self) -> None:
         if self.state in ("starting", "live"):
             self.stop()
-        else:
+        elif self.state != "stopping":
             self.start()
 
     def start(self) -> None:
-        if self.demo or self.state in ("starting", "live"):
+        if self.demo or self.quitting:
+            return
+        if self._lifecycle_busy:
+            if self.state == "stopping":
+                self._desired_state = "live"
+            return
+        if self.state in ("starting", "live"):
             return
         if not C.ENGINE_BIN.exists():
             self.echo.close()
@@ -1019,85 +1639,187 @@ class MainWindow(QMainWindow):
                 self._apply_default_mic(False)
             self._set_state("error", "No microphone selected")
             return
-        if mic in (C.VIRTUAL_MIC, C.VIRTUAL_SINK, f"{C.VIRTUAL_SINK}.monitor", C.ECHO_MIC) or (
-            C.IS_WIN and "cable output" in mic.lower()
-        ):
+        if audio.is_own_virtual_mic(mic):
             self.echo.close()
             if self.prev_default_source:
                 self._apply_default_mic(False)
             self._set_state("error", "Cannot capture our own virtual microphone (would cause feedback)")
             return
-        if C.IS_WIN:
-            out_dev = audio.find_vbcable_sink()
-            if not out_dev:
-                self.echo.close()
-                self._set_state("error", "VB-Cable not found – install it from vb-audio.com/Cable")
-                return
-            in_dev = mic
-            echo_arg = ["1"] if self.echo_toggle.toggle.isChecked() else ["0"]
-        else:
-            if not self.echo_toggle.toggle.isChecked():
+
+        want_echo = self.echo_toggle.toggle.isChecked()
+        self.errors.clear()
+        self._lifecycle_busy = True
+        self._desired_state = None
+        self._set_state("starting")
+
+        def prepare():
+            warn_msg = ""
+            if C.IS_WIN:
+                out_dev = audio.find_vbcable_sink(force=True)
+                if not out_dev:
+                    return None, "Virtual audio driver not found – install VB-Cable or Virtual-Audio-Driver", ""
+                return (mic, out_dev, ["1"] if want_echo else ["0"]), "", ""
+            if not want_echo:
                 self.echo.close()
             if not self.vmic.ensure():
                 self.echo.close()
-                if self.prev_default_source:
-                    self._apply_default_mic(False)
-                self._set_state("error", "Could not create the virtual microphone – is PipeWire running?")
-                return
+                return None, "Could not create the virtual microphone – is PipeWire running?", ""
             out_dev = C.VIRTUAL_SINK
             in_dev = mic
-            echo_arg = []
-            if self.echo_toggle.toggle.isChecked():
+            if want_echo:
                 if self.echo.ensure(mic):
                     in_dev = C.ECHO_MIC
                 else:
-                    self.toast.show_message("Echo cancellation unavailable – using raw microphone", T.AMBER, 5000)
-        args = ["--in", in_dev, "--out", out_dev, "--low-latency", "1" if self.lowlat.toggle.isChecked() else "0",
-                "--f0-init", f"{float(self.cfg['f0_est']):.2f}", "--timbre-init", f"{float(self.cfg['timbre_est']):.1f}",
-                "--conf-init", f"{float(self.cfg.get('profile_conf', 0.0)):.2f}"]
-        h12_init = self.cfg.get("h12_est")
-        if h12_init is not None and not isinstance(h12_init, bool) and math.isfinite(float(h12_init)):
-            args += ["--h12-init", f"{float(h12_init):.1f}"]
-        if echo_arg:
-            args += ["--echo-cancel", echo_arg[0]]
-        mon = self._sel(self.mon_combo, self.sinks)
-        if mon:
-            args += ["--mon", mon]
-        for k, v in self.engine_params().items():
-            args += ["--set", f"{k}={v:.6f}"]
-        self.errors.clear()
-        self._set_state("starting")
-        try:
-            self.engine.start(args)
-        except OSError as exc:
-            self.echo.close()
+                    warn_msg = "Echo cancellation unavailable – using raw microphone"
+            return (in_dev, out_dev, []), "", warn_msg
+
+        w = audio.AsyncWorker(prepare, self)
+        self._track_worker(w)
+
+        def on_prepared(res, exc):
+            self._lifecycle_busy = False
+            if self.quitting:
+                self.echo.close()
+                return
+            if self._desired_state == "stopped":
+                self._desired_state = None
+                self._run_async_stop(None, close_echo=True)
+                return
+            if self._desired_state == "restart":
+                self._desired_state = None
+                self._set_state("stopped")
+                self.start()
+                return
+            if self.state != "starting":
+                return
+            if exc is not None or not res:
+                self._close_echo_async()
+                if self.prev_default_source:
+                    self._apply_default_mic(False)
+                self._set_state("error", f"Could not prepare audio devices: {exc}")
+                return
+            devs, err_msg, warn_msg = res
+            if warn_msg:
+                self.toast.show_message(warn_msg, T.AMBER, 5000)
+            if err_msg or not devs:
+                self._close_echo_async()
+                if self.prev_default_source:
+                    self._apply_default_mic(False)
+                self._set_state("error", err_msg or "Failed to prepare audio engine")
+                return
+            in_dev, out_dev, echo_arg = devs
+            # Build CLI args fresh on the GUI thread so any edits during "starting" are preserved
+            low_lat = self.lowlat.toggle.isChecked()
+            mon = self._sel(self.mon_combo, self.sinks)
+            params = self.engine_params()
+            f0_init = float(self.cfg["f0_est"])
+            timbre_init = float(self.cfg["timbre_est"])
+            conf_init = float(self.cfg.get("profile_conf", 0.0))
+            h12_init = self.cfg.get("h12_est")
+            rvc_armed = self.persona_tab.enable_row.toggle.isChecked()
+            rvc_paths = self.persona_tab.active_paths_tuple() if rvc_armed else ("", "", "", "")
+            args = [
+                "--in", in_dev, "--out", out_dev, "--low-latency", "1" if low_lat else "0",
+                "--f0-init", f"{f0_init:.2f}", "--timbre-init", f"{timbre_init:.1f}",
+                "--conf-init", f"{conf_init:.2f}",
+            ]
+            if h12_init is not None and not isinstance(h12_init, bool) and math.isfinite(float(h12_init)):
+                args += ["--h12-init", f"{float(h12_init):.1f}"]
+            if echo_arg:
+                args += ["--echo-cancel", echo_arg[0]]
+            if mon:
+                args += ["--mon", mon]
+            v_p, c_p, f_p, i_p = rvc_paths
+            if v_p and c_p:
+                args += ["--rvc-voice", v_p, "--rvc-vec", c_p]
+                if f_p:
+                    args += ["--rvc-fcpe", f_p]
+                if i_p:
+                    args += ["--rvc-index", i_p]
+            for k, v in params.items():
+                args += ["--set", f"{k}={v:.6f}"]
+            try:
+                self.engine.start(args)
+            except OSError as oexc:
+                self._close_echo_async()
+                if self.prev_default_source:
+                    self._apply_default_mic(False)
+                self._set_state("error", f"Could not start the audio engine: {oexc}")
+
+        w.done.connect(on_prepared)
+        w.start()
+
+    def _close_echo_async(self) -> None:
+        w = audio.AsyncWorker(self.echo.close, self)
+        self._track_worker(w)
+        w.start()
+
+    def _run_async_stop(self, proc: subprocess.Popen | None, close_echo: bool) -> None:
+        self._lifecycle_busy = True
+        self._set_state("stopping")
+
+        def do_stop():
+            audio.Engine.stop_proc(proc)
+            if close_echo:
+                self.echo.close()
+            return True
+
+        w = audio.AsyncWorker(do_stop, self)
+        self._track_worker(w)
+
+        def on_stopped(_res, _exc):
+            self._lifecycle_busy = False
+            self._flush_pending_unlinks()
+            want = self._desired_state
+            self._desired_state = None
+            if want in ("restart", "live") and not self.quitting:
+                self._reset_engine_state()
+                self._set_state("stopped")
+                self.start()
+                return
             if self.prev_default_source:
                 self._apply_default_mic(False)
-            self._set_state("error", f"Could not start the audio engine: {exc}")
+            self._reset_engine_state()
+            self._set_state("stopped")
+
+        w.done.connect(on_stopped)
+        w.start()
 
     def stop(self) -> None:
         self._cancel_recording()
         self._stop_playback()
-        self.engine.stop()
-        self._flush_pending_unlinks()
-        self.echo.close()
-        if self.prev_default_source:
-            self._apply_default_mic(False)
-        self._set_state("stopped")
+        if self.demo:
+            self._set_state("stopped")
+            return
+        if self._lifecycle_busy:
+            self._desired_state = "stopped"
+            if self.state != "stopping":
+                self._set_state("stopping")
+            return
+        proc = self.engine.detach()
+        if proc is None and self.state == "stopped" and not self.echo.active:
+            if self.prev_default_source:
+                self._apply_default_mic(False)
+            return
+        self._desired_state = None
+        self._run_async_stop(proc, close_echo=True)
 
     def restart(self) -> None:
-        if self.demo:
+        if self.demo or self.quitting:
             return
         self._cancel_recording()
         self._stop_playback()
-        self.engine.stop()
-        self._flush_pending_unlinks()
-        self._reset_engine_state()
-        self._set_state("stopped")
-        self.start()
+        if self._lifecycle_busy:
+            self._desired_state = "restart"
+            if self.state != "stopping":
+                self._set_state("stopping")
+            return
+        proc = self.engine.detach()
+        self._desired_state = "restart"
+        self._run_async_stop(proc, close_echo=False)
 
     def _on_ready(self, proc, info: dict) -> None:
-        if proc is not self.engine.proc:
+        if self.state != "starting" or proc is not self.engine.proc:
             return
         if C.IS_WIN:
             self.echo.set_win_active(info.get("aec") == "1")
@@ -1118,11 +1840,11 @@ class MainWindow(QMainWindow):
             self.errors.append(msg)
 
     def _on_exit(self, proc, rc: int) -> None:
-        if proc is not self.engine.proc:
+        if self.state not in ("starting", "live") or proc is not self.engine.proc:
             return
         self._cancel_recording()
-        self.engine.proc = None
-        self.echo.close()
+        self.engine.detach()
+        self._close_echo_async()
         if self.prev_default_source:
             self._apply_default_mic(False)
         msg = self.errors[-1] if self.errors else f"The audio engine stopped unexpectedly (code {rc})."
@@ -1135,22 +1857,24 @@ class MainWindow(QMainWindow):
         self._calib_end_t = 0.0
         self._np_state = 0
         self._np_unavailable = False
+        self._rvc_active_state = 0
 
     def _set_state(self, state: str, detail: str = "") -> None:
         self.state = state
-        self.power.set_state(state)
+        self.power.set_state("starting" if state == "stopping" else state)
         live = state == "live"
         titles = {"stopped": ("Ready", "Press the button to start", T.TEXT),
                   "starting": ("Starting…", "Opening microphone and virtual mic", T.AMBER),
+                  "stopping": ("Stopping…", "Closing audio streams cleanly", T.AMBER),
                   "live": ("Live", "Select the virtual mic in Discord, OBS, your browser…", "#86efac"),
                   "error": ("Error", detail, "#fca5a5")}
         t, d, col = titles[state]
         self.status_title.setText(t)
         self.status_title.setStyleSheet(f"color: {col};")
         self.status_detail.setText(detail or d)
-        self.graph.live = live
+        self.graph.set_live(live)
+        self._sync_tray_state()
         if self.tray:
-            self.tray_start.setText("Stop" if state in ("starting", "live") else "Start")
             self.tray.setToolTip(f"{C.APP_NAME} – {t}")
         if not live:
             self._reset_engine_state()
@@ -1161,8 +1885,12 @@ class MainWindow(QMainWindow):
             self.gate_lbl.setText("")
             self.level_hint.setText("")
             self.power.set_level(0.0)
-            if state != "starting":
+            self.res_bar.set_values(float(self.cfg.get("timbre_est", 0.0)), 0.0, 0.0)
+            self.persona_tab.update_telemetry({}, False)
+            if state not in ("starting", "stopping"):
                 self.lat_lbl.setText("")
+        else:
+            self._refresh_hero_status()
         if state == "error":
             self.toast.show_message(detail, T.RED, 6000)
         self._update_profile({})
@@ -1197,9 +1925,20 @@ class MainWindow(QMainWindow):
                     self.toast.show_message("Neural Polish unavailable – using pure DSP", T.AMBER, 3500)
         elif np_st == 1:
             self._np_unavailable = False
+        prev_np = self._np_state
         self._np_state = np_st
+        rvc_raw = g("rvc", 0.0)
+        rvc_st = int(rvc_raw) if math.isfinite(rvc_raw) else 0
+        prev_rvc = self._rvc_active_state
+        self._rvc_active_state = rvc_st
+        if rvc_st != prev_rvc or np_st != prev_np:
+            self._refresh_hero_status()
+        self.persona_tab.update_telemetry(m, True)
         f0, st = g("f0", 0.0), g("st", 0.0)
-        st_out = 0.0 if self.bypass_btn.isChecked() else st + g("ct", 0.0)
+        if rvc_st == 1:
+            st_out = 0.0 if self.bypass_btn.isChecked() else self._rvc_effective_pitch_st(g("f0est", 0.0))
+        else:
+            st_out = 0.0 if self.bypass_btn.isChecked() else st + g("ct", 0.0)
         f_out = 0.0
         if math.isfinite(f0) and f0 > 0 and math.isfinite(st_out):
             try:
@@ -1326,6 +2065,15 @@ class MainWindow(QMainWindow):
         self.p_bar.set(pprog)
         self.t_bar.set(tprog)
         if m and live:
+            self.res_bar.set_values(tim, m.get("f1", 0.0), m.get("f2", 0.0))
+        else:
+            self.res_bar.set_values(tim, 0.0, 0.0)
+        if m and live:
+            if self._rvc_active_state == 1:
+                st_rvc = self._rvc_effective_pitch_st(f0e)
+                self.a_val.setText(f"{st_rvc:+.1f} st")
+                self.applied_lbl.setText("RVC v2 Persona active")
+                return
             st, fr = m.get("st", 0), m.get("formant", 1)
             if mode == C.PITCH_OFF:
                 self.a_val.setText("0.0 st")
@@ -1341,6 +2089,16 @@ class MainWindow(QMainWindow):
             self.applied_lbl.setText("remembered between sessions")
 
     # ================================================================== test recording
+    def _is_playing(self) -> bool:
+        return self.play_proc is not None and self.play_proc.poll() is None
+
+    def _reset_play_buttons(self) -> None:
+        self._playing_dry = None
+        if hasattr(self, "play_btn"):
+            self.play_btn.setText("▶  Play changed")
+        if hasattr(self, "play_dry_btn"):
+            self.play_dry_btn.setText("▶  Play original")
+
     def _stop_playback(self) -> None:
         self.win_play_timer.stop()
         if self.play_proc and self.play_proc.poll() is None:
@@ -1354,6 +2112,7 @@ class MainWindow(QMainWindow):
                 except subprocess.TimeoutExpired:
                     pass
         self.play_proc = None
+        self._reset_play_buttons()
         if C.IS_WIN:
             try:
                 import winsound
@@ -1362,7 +2121,7 @@ class MainWindow(QMainWindow):
                 pass
 
     def _unlink_with_retry(self, path, retries: int = 1) -> None:
-        if not path:
+        if not path or path not in self._pending_unlinks:
             return
         try:
             if path.exists():
@@ -1389,6 +2148,7 @@ class MainWindow(QMainWindow):
         self.rec_timer.stop()
         was_win_rec = self.rec_win_active
         cancelled_path = self.last_recording if (self.rec_proc or self.rec_win_active) else None
+        cancelled_dry = self.last_dry_recording if (self.rec_proc or self.rec_win_active) else None
         if self.rec_win_active:
             self.engine.send_line("record_stop")
             self.rec_win_active = False
@@ -1404,18 +2164,24 @@ class MainWindow(QMainWindow):
                     except subprocess.TimeoutExpired:
                         pass
             self.rec_proc = None
-            if cancelled_path and cancelled_path.exists():
-                try:
-                    cancelled_path.unlink()
-                except OSError:
-                    pass
+            for cp in (cancelled_path, cancelled_dry):
+                if cp and cp.exists():
+                    try:
+                        cp.unlink()
+                    except OSError:
+                        pass
         elif was_win_rec and cancelled_path is not None:
-            if cancelled_path not in self._pending_unlinks:
-                self._pending_unlinks.append(cancelled_path)
-            QTimer.singleShot(300, lambda p=cancelled_path: self._unlink_with_retry(p, 1))
+            for cp in (cancelled_path, cancelled_dry):
+                if cp is not None:
+                    if cp not in self._pending_unlinks:
+                        self._pending_unlinks.append(cp)
+                    QTimer.singleShot(300, lambda p=cp: self._unlink_with_retry(p, 1))
         if cancelled_path is not None and hasattr(self, "_prev_recording"):
             self.last_recording = self._prev_recording
             self._prev_recording = None
+        if cancelled_dry is not None and hasattr(self, "_prev_dry_recording"):
+            self.last_dry_recording = self._prev_dry_recording
+            self._prev_dry_recording = None
         if hasattr(self, "rec_btn"):
             self.rec_btn.setText(f"⏺  Record {C.RECORD_SECONDS} s")
             self.rec_btn.setObjectName("Primary")
@@ -1426,6 +2192,9 @@ class MainWindow(QMainWindow):
     def record_sample(self) -> None:
         self._stop_playback()
         if self.rec_proc or self.rec_win_active:
+            # Clicking active Record button stops & finalizes early
+            self.rec_left = 0
+            self._rec_tick()
             return
         if self.demo:
             self.toast.show_message("Recording is disabled in demo mode", T.AMBER)
@@ -1438,20 +2207,17 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self.toast.show_message(f"Could not create recording folder: {exc}", T.RED)
             return
-        path = C.RECORD_DIR / f"sample-{datetime.now():%Y%m%d-%H%M%S}.wav"
-        if C.IS_WIN:
-            self.engine.send_line(f"record {path}")
-            self.rec_win_active = True
-        else:
-            try:
-                self.rec_proc = subprocess.Popen(
-                    ["pw-record", "--target", C.VIRTUAL_MIC, "--rate", "48000", "--channels", "1", str(path)],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=audio.set_pdeathsig)
-            except OSError as exc:
-                self.toast.show_message(f"Could not start pw-record: {exc}", T.RED)
-                return
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
+        path = C.RECORD_DIR / f"sample-{stamp}.wav"
+        dry_path = C.RECORD_DIR / f"sample-{stamp}-original.wav"
+        # Cross-platform simultaneous sample-aligned wet + dry in-engine WAV capture
+        self.engine.send_line(f"record {path}")
+        self.engine.send_line(f"record_dry {dry_path}")
+        self.rec_win_active = True
         self._prev_recording = self.last_recording
+        self._prev_dry_recording = self.last_dry_recording
         self.last_recording = path
+        self.last_dry_recording = dry_path
         self.rec_left = C.RECORD_SECONDS
         self.rec_btn.setObjectName("Danger")
         self.rec_btn.setStyle(self.rec_btn.style())
@@ -1467,11 +2233,12 @@ class MainWindow(QMainWindow):
             self.toast.show_message("Recording stopped unexpectedly", T.RED)
             return
         if self.rec_left > 0:
-            self.rec_btn.setText(f"⏺  Recording… {self.rec_left}")
-            self.rec_lbl.setText("Talk now!")
+            self.rec_btn.setText(f"⏹  Stop ({self.rec_left}s)")
+            self.rec_lbl.setText("Talk now! (capturing Original + Changed simultaneously — click Stop to finish early)")
             self.rec_left -= 1
             return
         self.rec_timer.stop()
+        was_engine_rec = self.rec_win_active
         if self.rec_win_active:
             self.engine.send_line("record_stop")
             self.rec_win_active = False
@@ -1487,11 +2254,12 @@ class MainWindow(QMainWindow):
                     pass
             self.rec_proc = None
         self._prev_recording = None
+        self._prev_dry_recording = None
         self.rec_btn.setText(f"⏺  Record {C.RECORD_SECONDS} s")
         self.rec_btn.setObjectName("Primary")
         self.rec_btn.setStyle(self.rec_btn.style())
-        if C.IS_WIN:
-            self.rec_lbl.setText(f"Saved {self.last_recording.name} – playing back")
+        if was_engine_rec:
+            self.rec_lbl.setText(f"Finalizing {self.last_recording.name}…")
             self.win_play_timer.start()
         else:
             ok = self.play_sample(auto_play=True)
@@ -1500,35 +2268,59 @@ class MainWindow(QMainWindow):
             else:
                 self.rec_lbl.setText("Recording failed – no audio was saved")
 
-    def play_sample(self, auto_play: bool = False) -> bool:
+    def play_sample(self, auto_play: bool = False, dry: bool = False) -> bool:
         if not auto_play and (self.rec_proc or self.rec_win_active):
             self.toast.show_message("Wait for the recording to finish", T.AMBER)
             return False
-        if not self.last_recording or not self.last_recording.exists():
+        if not auto_play and self._is_playing() and self._playing_dry == dry:
+            self._stop_playback()
+            return False
+        self._stop_playback()
+        target = self.last_dry_recording if dry else self.last_recording
+        if not target or not target.exists():
             if auto_play:
+                self.rec_lbl.setText("Recording failed – no audio was saved")
                 self.toast.show_message("Recording failed – no audio was saved", T.RED, 3500)
                 return False
-            files = sorted(C.RECORD_DIR.glob("sample-*.wav")) if C.RECORD_DIR.exists() else []
+            pat = "sample-*-original.wav" if dry else "sample-*.wav"
+            files = sorted(
+                p for p in (C.RECORD_DIR.glob(pat) if C.RECORD_DIR.exists() else [])
+                if dry or not p.name.endswith("-original.wav")
+            )
             if not files:
-                self.toast.show_message("Nothing recorded yet", T.AMBER)
+                self.toast.show_message(
+                    "No original recording yet – record a sample first" if dry else "Nothing recorded yet", T.AMBER
+                )
                 return False
-            self.last_recording = files[-1]
+            target = files[-1]
+            if dry:
+                self.last_dry_recording = target
+            else:
+                self.last_recording = target
+        if auto_play and self.last_recording and self.last_recording.exists():
+            self.rec_lbl.setText(f"Saved {self.last_recording.name} (+ original) – playing back changed voice")
         if C.IS_WIN:
             try:
                 import winsound
-                winsound.PlaySound(str(self.last_recording), winsound.SND_FILENAME | winsound.SND_ASYNC)
+                winsound.PlaySound(str(target), winsound.SND_FILENAME | winsound.SND_ASYNC)
                 return True
             except Exception as exc:
                 self.toast.show_message(f"Playback failed: {exc}", T.RED)
                 return False
-        self._stop_playback()
         args = ["pw-play"]
         mon = self._sel(self.mon_combo, self.sinks)
         if mon:
             args += ["--target", mon]
         try:
-            self.play_proc = subprocess.Popen(args + [str(self.last_recording)], stdout=subprocess.DEVNULL,
-                                              stderr=subprocess.DEVNULL, preexec_fn=audio.set_pdeathsig)
+            proc = subprocess.Popen(args + [str(target)], stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, preexec_fn=audio.set_pdeathsig)
+            self.play_proc = proc
+            self._playing_dry = dry
+            if dry:
+                self.play_dry_btn.setText("⏹  Stop")
+            else:
+                self.play_btn.setText("⏹  Stop")
+            QTimer.singleShot(250, lambda p=proc: self._poll_play_proc(p))
             return True
         except FileNotFoundError:
             self.toast.show_message("pw-play is not installed", T.RED)
@@ -1536,6 +2328,164 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self.toast.show_message(f"Could not start playback: {exc}", T.RED)
             return False
+
+    def _poll_play_proc(self, proc: subprocess.Popen) -> None:
+        if proc is not self.play_proc or self.quitting:
+            return
+        if proc.poll() is not None:
+            self.play_proc = None
+            self._reset_play_buttons()
+        else:
+            QTimer.singleShot(250, lambda p=proc: self._poll_play_proc(p))
+
+    def process_audio_file(self) -> None:
+        """Process any .wav / .mp3 / .flac audio file offline with current settings (Pure DSP or Persona)."""
+        if self.demo:
+            self.toast.show_message("Offline file processing is disabled in demo mode", T.AMBER)
+            return
+        if self.rec_win_active or self.rec_proc:
+            self.toast.show_message("Wait for the recording to finish", T.AMBER)
+            return
+        if self._file_worker and self._file_worker.isRunning():
+            self.toast.show_message("Already processing an audio file…", T.AMBER)
+            return
+        if not C.ENGINE_BIN.exists():
+            self.toast.show_message("Audio engine binary is missing", T.RED)
+            return
+        src_str, _ = QFileDialog.getOpenFileName(
+            self, "Select Audio File to Test", str(Path.home()),
+            "Audio Files (*.wav *.mp3 *.flac *.ogg *.m4a);;All Files (*)",
+        )
+        if not src_str:
+            return
+        src = Path(src_str)
+        try:
+            C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self.toast.show_message(f"Could not create output folder: {exc}", T.RED)
+            return
+        safe_stem = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in src.stem)[:60] or "audio"
+        stamp = datetime.now().strftime("%H%M%S-%f")[:-3]
+        out_wav = C.RECORD_DIR / f"test-{safe_stem}-{stamp}.wav"
+        orig_wav = C.RECORD_DIR / f"test-{safe_stem}-{stamp}-original.wav"
+        params = self.engine_params()
+        params["bypass"] = 0.0
+        rvc_armed = self.persona_tab.enable_row.toggle.isChecked()
+        rvc_paths = self.persona_tab.active_paths_tuple() if rvc_armed else ("", "", "", "")
+        low_lat = self.lowlat.toggle.isChecked()
+
+        self.test_file_btn.setEnabled(False)
+        self.rec_lbl.setText(f"Processing {src.name} offline…")
+
+        def _run_cancellable(cmd: list[str], capture_err: bool = True) -> tuple[int, str]:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE if capture_err else subprocess.DEVNULL,
+                **audio._popen_kwargs(),
+            )
+            with self._file_proc_lock:
+                self._file_proc = proc
+            try:
+                _out, err = proc.communicate()
+                return proc.returncode, (err.decode("utf-8", errors="replace") if err else "")
+            finally:
+                with self._file_proc_lock:
+                    if self._file_proc is proc:
+                        self._file_proc = None
+
+        def run_job():
+            with tempfile.TemporaryDirectory() as td:
+                fi = Path(td) / "in.f32"
+                fo = Path(td) / "out.f32"
+                decoded = False
+                try:
+                    rc, err_txt = _run_cancellable(
+                        ["ffmpeg", "-y", "-v", "error", "-i", str(src), "-ac", "1", "-ar", "48000", "-f", "f32le", str(fi)]
+                    )
+                    if rc != 0:
+                        raise RuntimeError(f"ffmpeg decode failed: {err_txt.strip()}")
+                    decoded = True
+                except FileNotFoundError:
+                    if src.suffix.lower() != ".wav":
+                        raise RuntimeError("Install ffmpeg (or choose a 16/24-bit PCM or 32-bit float WAV file)")
+
+                if not decoded:
+                    mono = _decode_wav_stdlib(src)
+                    fi.write_bytes(struct.pack(f"<{len(mono)}f", *mono))
+
+                raw_in = fi.read_bytes()
+                n_in = len(raw_in) // 4
+                if n_in == 0:
+                    raise RuntimeError("Input audio file contains no samples")
+                # Save time-aligned original WAV so "Play original" works for tested files too
+                in_floats = struct.unpack(f"<{n_in}f", raw_in[:n_in * 4])
+                orig_pcm = struct.pack(
+                    f"<{n_in}h",
+                    *(max(-32768, min(32767, int(round((x if math.isfinite(x) else 0.0) * 32767.0)))) for x in in_floats),
+                )
+                with wave.open(str(orig_wav), "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(48000)
+                    wf.writeframes(orig_pcm)
+
+                # Append 0.6 s trailing silence so full latency (including 240 ms RVC chunks) flushes cleanly
+                with open(fi, "ab") as fp:
+                    fp.write(b"\x00" * (4 * 28800))
+
+                cmd = [str(C.ENGINE_BIN), "--offline", str(fi), str(fo), "--low-latency", "1" if low_lat else "0"]
+                v_p, c_p, f_p, i_p = rvc_paths
+                if v_p and c_p:
+                    cmd += ["--rvc-voice", v_p, "--rvc-vec", c_p]
+                    if f_p:
+                        cmd += ["--rvc-fcpe", f_p]
+                    if i_p:
+                        cmd += ["--rvc-index", i_p]
+                for k, v in params.items():
+                    cmd += ["--set", f"{k}={v:.6f}"]
+                rc, err_txt = _run_cancellable(cmd)
+                if rc != 0:
+                    raise RuntimeError(err_txt.strip() or f"engine exited with {rc}")
+                kv = dict(tok.split("=", 1) for tok in err_txt.split() if "=" in tok)
+                lat = int(kv.get("latency_samples", 0))
+                raw_out = fo.read_bytes()
+                total_out = len(raw_out) // 4
+                floats = struct.unpack(f"<{total_out}f", raw_out[:total_out * 4])
+                sliced = floats[lat:lat + n_in]
+                pcm = struct.pack(
+                    f"<{len(sliced)}h",
+                    *(max(-32768, min(32767, int(round((x if math.isfinite(x) else 0.0) * 32767.0)))) for x in sliced),
+                )
+                with wave.open(str(out_wav), "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(48000)
+                    wf.writeframes(pcm)
+            return out_wav, orig_wav
+
+        w = audio.AsyncWorker(run_job, self)
+        self._file_worker = w
+        self._track_worker(w)
+
+        def on_done(res, exc):
+            if self._file_worker is w:
+                self._file_worker = None
+            if self.quitting:
+                return
+            self.test_file_btn.setEnabled(True)
+            if exc is not None or not res:
+                self.rec_lbl.setText(f"File processing failed: {exc}")
+                self.toast.show_message(f"File test failed: {exc}", T.RED, 5000)
+                return
+            path_out, path_orig = res
+            self.last_recording = path_out
+            self.last_dry_recording = path_orig
+            self.rec_lbl.setText(f"Processed {path_out.name} (+ original) – playing back")
+            self.play_sample(auto_play=True, dry=False)
+
+        w.done.connect(on_done)
+        w.start()
 
     def open_folder(self) -> None:
         try:
@@ -1596,9 +2546,10 @@ class MainWindow(QMainWindow):
             "f0est": 206.3 if masc else 112.4, "st": -9.0 if masc else 8.0, "pready": 1, "pprog": 1,
             "formant": 0.82 if masc else 1.19, "timbre": 1413 if masc else 1239, "tprog": 1,
             "gthr": -51, "noise": -63, "lvl": 3.2 if masc else 4.5, "ct": -0.3 if masc else 0.4,
-            "h1": -1.2 if masc else 1.4, "lat": 53 if self.mode.value() == C.PITCH_OFF else 103,
+            "h1": -1.2 if masc else 1.4, "lat": 48 if self.mode.value() == C.PITCH_OFF else 98,
             "bk": 0 if self.mode.value() == C.PITCH_OFF else 1, "vbins": 4, "sw": 0, "h12": 6.0, "conf": 1.0,
-            "np": 0})
+            "np": 0, "f1": 490 if masc else 610, "f2": 1480 if masc else 1840, "dn": 0.0,
+            "rvc": 0, "rvc_ms": 0.0, "rvc_ep": 0, "rvc_sr": 0})
 
     # ================================================================== shutdown
     def closeEvent(self, e: QCloseEvent) -> None:
@@ -1619,9 +2570,23 @@ class MainWindow(QMainWindow):
         if getattr(self, "_shut", False):
             return
         self._shut = True
+        self.quitting = True
+        self._desired_state = None
         self.autostart_timer.stop()
         self.win_play_timer.stop()
         self.save_timer.stop()
+        self._set_global_hotkeys(False)
+        self.persona_tab.shutdown()
+        with self._file_proc_lock:
+            fp = self._file_proc
+        if fp is not None and fp.poll() is None:
+            try:
+                fp.terminate()
+            except OSError:
+                pass
+        for wk in list(self._workers):
+            if wk.isRunning():
+                wk.wait(3000)
         self.save_config()
         self._cancel_recording()
         self._stop_playback()

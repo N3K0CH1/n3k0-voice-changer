@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.0.0 (2026-12-20)
+
+Major **v2.0.0** release: modularized C engine with substantial **Pure-DSP quality & noise-resilience upgrades**, an optional **Persona / Neural Mode (RVC v2 ONNX)** in its own dedicated tab with native GPU acceleration (DirectML / CUDA / MIGraphX / ROCm + CPU fallback), non-blocking async UI/UX overhaul, and a full three-domain audit pass across C/C++, Python GUI, and CI/packaging.
+
+### Pure-DSP Engine Upgrades (`voicechanger_engine.c`, `src/*.h`, `aec_win.cpp`, `neural_polish.h`)
+- **Modularized C architecture:** split monolithic `voicechanger_engine.c` into clean, single-responsibility headers under `src/` (`denoise.h`, `trackers.h`, `source_filter.h`, `cepstral.h`, `psola.h`, `ort_shared.h`, `rvc_engine.h`).
+- **24-band Bark pre-PSOLA denoiser (`src/denoise.h`):** Gerkmann-Hendriks SPP + Ephraim-Malah MMSE-LSA noise suppressor (`48 kHz, N=512, hop=256`, `<0.3%` CPU, `0 ms` when off, `+5.33 ms` when enabled, perceptually linear `pow(gain_sm, strength)` scaling). Improves noisy-mic UTMOS by **+0.56 to +0.74** (`+14/+20 dB` fan noise) and stabilizes pitch tracking in noisy rooms.
+- **16-tap Blackman-sinc + bidirectional interpolated TD-PSOLA (`src/psola.h`):** upgraded from 8-tap to 16-tap 4-tier anti-aliasing, added auto-polarity GCI onset pitch marking (`skew_ema`), bidirectional interpolation for both upward and downward pitch ratios (`rho > 1.02 || rho < 0.98`), and lowered the masculine low-F0 floor cushion (`78 → 70 Hz`).
+- **Fixed negative-quefrency H1 mirror bug (`src/source_filter.h`, `src/cepstral.h`):** capped `qhi` at `N/2 - 1` so `94–125 Hz` voices no longer misplace H1 into the negative-quefrency mirror, and fixed pre-shift `f1/f2` H1*–H2* correction in `cepstral.h`.
+- **Softer dynamics, latency tightening & platform polish:**
+  - Softened preset compression (`0.25 / 0.28 / 0.32`, v5 config migration preserves custom values) and added a `±1.5 dB` leveller deadband.
+  - Added opt-in **Zero-PSOLA bypass** (`auto_cep`) when pitch shift ≈ 0 (−50 ms latency, `+0.10` UTMOS on in-range voices).
+  - Exact dry/wet delay alignment for FlashSR (`np_dry_delay`), `PIPEWIRE_LATENCY=256/48000` + tightened `pa_buffer_attr` (`−5 ms` Linux), 512-sample WASAPI output ring prefill (eliminates 480-vs-256 beat underruns on Windows), lock-free-idle simultaneous wet+dry `WavRec`, and zero-allocation fixed ring buffers + `try/catch` guards in `aec_win.cpp`.
+- **Pure-DSP Benchmarks (`v1.9.7 → v2.0.0`):**
+  - LibriSpeech M→F (12M): Med `P(f) 0.836 → 0.860`, **UTMOS `3.280 → 3.404` (`+0.124`)**; Str `P(f) 0.964 → 0.971`, **UTMOS `3.211 → 3.297` (`+0.086`)**.
+  - LibriSpeech F→M (12F): Med **UTMOS `3.409 → 3.468` (`+0.059`)**; Str **UTMOS `3.357 → 3.399` (`+0.042`)**.
+  - Reference speech Masculine Light/Med/Str: **UTMOS `3.006 → 3.105` (`+0.099`)**, **`2.949 → 3.026` (`+0.077`)**, **`2.992 → 3.014` (`+0.022`)**, `P(m) = 0.993–0.995`.
+  - Reference speech Feminine Med (`denoise=0.5`): `P(f) 0.939 → 0.954`, **UTMOS `3.369`** (`auto_cep=1`: **`3.431`**, `+0.103`).
+
+### Optional Persona / Neural Mode — RVC v2 ONNX (`src/ort_shared.h`, `src/rvc_engine.h`, `n3k0vc/rvc_tab.py`)
+- **Dedicated separate *Persona / Neural* tab** with an unmistakable notice that Persona models replace vocal timbre and **will NOT sound like your own voice**.
+- **Native pure-C RVC v2 ONNX inference:** dynamically discovers tensor names/shapes for `ContentVec` (768/256-d), optional `FCPE` pitch (`fcpe.onnx`, with lag-compensated Viterbi fallback), any standard RVC v2 `.onnx` generator (`32 / 40 / 48 kHz` auto-detected), and optional `.npy` float32/float16 feature index (4× unrolled cosine top-8 retrieval).
+- **Cross-platform GPU acceleration (`src/ort_shared.h`):** single ref-counted ORT loader probing **Windows DirectML** (AMD/NVIDIA/Intel — bundled in Windows release via `Microsoft.ML.OnnxRuntime.DirectML 1.24.4` + `DirectML 1.15.4`), **CUDA**, **MIGraphX**, and **ROCm**, with automatic CPU fallback on session/warmup failure.
+- **Calibrated & optimized streaming pipeline:** non-blocking persistent async control thread, `fcpe_thr=0.05`, `+1` frame FCPE-to-ContentVec alignment, `+600` sample ContentVec CNN offset, rolling phase-coherent flow noise (`rnd=0.30`), precomputed active-slice 16-tap polyphase resamplers (40k/32k→48k), non-lookahead `chunk_rms` envelope matching, clickless DSP↔RVC crossfade, and 1-click MIT base-model downloader + Unload RAM button.
+- **RVC v2 Benchmarks (calibrated vs. initial C prototype, pure CPU Ryzen 7 9800X3D):** `160 ms` chunk **`P(f) = 0.982`** (LibriSpeech `0.992`), **UTMOS `2.704 → 2.843` (`+0.139`, low register: `3.11`)**, **`F0-r = 0.606 → 0.916` (`+0.310`!)**, chunk compute **`~95 ms → 73.3 ms`**; `80 ms` chunk **UTMOS `+0.215`**; Viterbi fallback **UTMOS `1.989 → 2.593` (`+0.604`!)**.
+
+### UI / UX, Reliability & CI (`n3k0vc/`, `.github/workflows/`, `tests/`)
+- **Serialized non-blocking async lifecycle:** PipeWire/WASAPI start, stop, restart, and startup virtual-mic probing run off the GUI thread with tracked workers, atomic process detach, and zero stale-signal races.
+- **New UI features:** live **ResonanceBar** (`F1 / F2` zone indicator), **Compact mini-mode**, **named custom presets** per voice mode + JSON export/import, simultaneous time-aligned **Original vs. Changed** test recording (with click-to-stop-early & Stop playback toggle), offline **Test audio file…** processor (with stdlib 16/24/32-bit float WAV fallback & companion original playback), **Virtual-Audio-Driver** Windows support alongside VB-Cable, Windows in-game **Global Hotkeys** (`Ctrl+Alt+B / M / Space` with `MOD_NOREPEAT`), and a semver GitHub release **Update checker**.
+- **Theme & polish fixes:** replaced hardcoded purple hexes across custom widgets with mode-aware theme tokens (`WELL`, `TRACK`, `POPUP`, `PRESSED`), stopped idle widget paint timers when hidden/stopped, added keyboard/focus-guarded wheel accessibility on `Slider`/`Segmented`, and hardened Windows DirectML CI packaging (including `msvcp140_1.dll`, frozen GUI `--demo --screenshot` smoke test, and `-Werror` on both Linux and Windows).
+
 ## 1.9.7 (2026-12-20)
 
 Clears all remaining verified low-severity findings from the `v1.9.6` audit across DSP anti-aliasing, config hardening, Windows WAV crash resilience, demo-mode purity, and unit tests.

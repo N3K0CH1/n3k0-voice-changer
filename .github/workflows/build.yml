@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v1.9.7)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v2.0.0)"
         required: false
         type: string
 
@@ -51,6 +51,24 @@ jobs:
           rm -rf "$STAGE" ort_dl
           ls -lh "n3k0-voice-changer-linux.tar.gz"
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Smoke test Linux tarball (extract, compile, FlashSR offline)
+        run: |
+          set -euo pipefail
+          rm -rf smoke_linux
+          mkdir -p smoke_linux
+          tar -xzf "n3k0-voice-changer-linux.tar.gz" --strip-components=1 -C smoke_linux
+          pushd smoke_linux >/dev/null
+          bash -n build.sh build_win.sh install.sh install-linux.sh launch.sh
+          ./build.sh
+          python3 -m py_compile app.py n3k0vc/*.py
+          python3 -c "import math, struct; n=48000; open('in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
+          ./voicechanger_engine --offline in.f32 out.f32 --set neural_polish=1 2>np.err
+          cat np.err
+          grep -q "Neural Polish ready" np.err
+          python3 -c "import math, struct; d=struct.unpack('<48000f', open('out.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d)"
+          popd >/dev/null
+          rm -rf smoke_linux
 
       - name: Upload Linux tarball artifact
         uses: actions/upload-artifact@v4
@@ -112,35 +130,58 @@ jobs:
           done
           ls -la win_deps/
 
-      - name: Download ONNX Runtime (win-x64 v1.32.0) and MSVC runtime DLLs
+      - name: Download ONNX Runtime DirectML (win-x64 v1.24.4) + DirectML 1.15.4 and MSVC runtime DLLs
         shell: pwsh
         env:
-          ORT_VER: "1.32.0"
-          ORT_SHA256: "aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127"
+          ORT_DML_VER: "1.24.4"
+          ORT_DML_SHA256: "57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681"
+          DML_VER: "1.15.4"
+          DML_SHA256: "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9"
         run: |
           $ErrorActionPreference = "Stop"
-          $url = "https://github.com/microsoft/onnxruntime/releases/download/v$env:ORT_VER/onnxruntime-win-x64-$env:ORT_VER.zip"
-          Invoke-WebRequest -Uri $url -OutFile "ort_win.zip"
-          $got = (Get-FileHash "ort_win.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($got -ne $env:ORT_SHA256) {
-            throw "ONNX Runtime SHA-256 mismatch: expected $env:ORT_SHA256 got $got"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $ortUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/$env:ORT_DML_VER/microsoft.ml.onnxruntime.directml.$env:ORT_DML_VER.nupkg"
+          Invoke-WebRequest -Uri $ortUrl -OutFile "ort_dml.zip"
+          $got = (Get-FileHash "ort_dml.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $env:ORT_DML_SHA256) {
+            throw "ONNX Runtime DirectML SHA-256 mismatch: expected $env:ORT_DML_SHA256 got $got"
           }
-          Expand-Archive -Path "ort_win.zip" -DestinationPath "ort_win" -Force
-          $libDir = "ort_win/onnxruntime-win-x64-$env:ORT_VER/lib"
-          Copy-Item "$libDir/onnxruntime.dll" win_deps/
-          if (Test-Path "$libDir/onnxruntime_providers_shared.dll") {
-            Copy-Item "$libDir/onnxruntime_providers_shared.dll" win_deps/
+          $ortZip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "ort_dml.zip"))
+          try {
+            foreach ($rel in @("runtimes/win-x64/native/onnxruntime.dll", "runtimes/win-x64/native/onnxruntime_providers_shared.dll")) {
+              $entry = $ortZip.GetEntry($rel)
+              if ($entry) {
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path "win_deps" (Split-Path $rel -Leaf)), $true)
+              }
+            }
+          } finally {
+            $ortZip.Dispose()
           }
-          # Bundle MSVC runtime DLLs required by official onnxruntime.dll on clean Windows installs
-          foreach ($rt in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+          if (-not (Test-Path "win_deps/onnxruntime.dll")) { throw "onnxruntime.dll missing from DirectML nupkg" }
+          $dmlUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/$env:DML_VER/microsoft.ai.directml.$env:DML_VER.nupkg"
+          Invoke-WebRequest -Uri $dmlUrl -OutFile "ai_dml.zip"
+          $gotDml = (Get-FileHash "ai_dml.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($gotDml -ne $env:DML_SHA256) {
+            throw "DirectML SHA-256 mismatch: expected $env:DML_SHA256 got $gotDml"
+          }
+          $dmlZip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "ai_dml.zip"))
+          try {
+            $dmlEntry = $dmlZip.GetEntry("bin/x64-win/DirectML.dll")
+            if (-not $dmlEntry) { throw "bin/x64-win/DirectML.dll missing from DirectML nupkg" }
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($dmlEntry, "win_deps/DirectML.dll", $true)
+          } finally {
+            $dmlZip.Dispose()
+          }
+          # Bundle MSVC runtime DLLs required by official onnxruntime.dll (DirectML) on clean Windows installs
+          foreach ($rt in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll")) {
             $sysPath = Join-Path $env:SystemRoot "System32\$rt"
             if (-not (Test-Path $sysPath)) {
               throw "Required MSVC runtime DLL not found on runner: $sysPath"
             }
             Copy-Item $sysPath win_deps/
           }
-          Remove-Item -Recurse -Force ort_win, ort_win.zip
-          ls win_deps/onnxruntime*.dll, win_deps/vcruntime*.dll, win_deps/msvcp*.dll
+          Remove-Item -Force ort_dml.zip, ai_dml.zip
+          ls win_deps/onnxruntime*.dll, win_deps/DirectML.dll, win_deps/vcruntime*.dll, win_deps/msvcp*.dll
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -157,7 +198,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           python -m pip install --upgrade pip
           if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt "pyinstaller>=6,<7"
           if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
           pyinstaller --noconfirm n3k0vc.spec
           if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
@@ -169,18 +210,23 @@ jobs:
           echo "APP_VER=$ver" >> $env:GITHUB_ENV
           echo "RELEASE_TAG=$tagName" >> $env:GITHUB_ENV
 
-      - name: Smoke test packaged Windows bundle (engine + FlashSR inside PyInstaller layout)
+      - name: Smoke test packaged Windows bundle (engine, DirectML, FlashSR, denoiser, frozen GUI)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $bundle = "dist/N3K0VoiceChanger"
+          foreach ($reqDll in @("onnxruntime.dll", "DirectML.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
+            if (-not (Test-Path "$bundle/$reqDll")) { throw "Missing bundled DLL: $reqDll" }
+          }
+          python -c "import ctypes, os; d=os.path.abspath('dist/N3K0VoiceChanger'); os.add_dll_directory(d); dll=ctypes.WinDLL(os.path.join(d,'onnxruntime.dll')); assert hasattr(dll,'OrtSessionOptionsAppendExecutionProvider_DML'), 'DirectML EP export missing'"
+          if ($LASTEXITCODE -ne 0) { throw "DirectML DLL export check failed" }
           $out = & "$bundle/voicechanger_engine.exe" --list-devices
           Write-Host "devices: $out"
           if ($LASTEXITCODE -ne 0) { throw "--list-devices failed with $LASTEXITCODE" }
           New-Item -ItemType Directory -Force -Path smoke_tmp | Out-Null
           python -c "import math, struct; n=48000; open('smoke_tmp/in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
-          & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out.f32
-          if ($LASTEXITCODE -ne 0) { throw "--offline failed with $LASTEXITCODE" }
+          & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out.f32 --set denoise=0.8
+          if ($LASTEXITCODE -ne 0) { throw "--offline + denoise failed with $LASTEXITCODE" }
           $len = (Get-Item smoke_tmp/out.f32).Length
           Write-Host "offline output bytes: $len"
           if ($len -lt 192000) { throw "unexpected offline output size: $len" }
@@ -189,9 +235,12 @@ jobs:
           Write-Host "cepstral stderr: $cepErr"
           if ($LASTEXITCODE -ne 0) { throw "--offline pitch_mode=0 failed with $LASTEXITCODE" }
           if ($cepErr -notmatch "backend=cepstral") { throw "Cepstral backend not active: $cepErr" }
-          $lenCep = (Get-Item smoke_tmp/out_cep.f32).Length
-          if ($lenCep -lt 192000) { throw "unexpected cepstral output size: $lenCep" }
-          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_cep.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite cepstral output'"
+          $autoCepErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_acep.f32 --set pitch_mode=1 --set pitch_st=0 --set auto_cep=1 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "--offline auto_cep=1 failed with $LASTEXITCODE" }
+          if ($autoCepErr -notmatch "backend=cepstral") { throw "auto_cep=1 did not bypass PSOLA: $autoCepErr" }
+          $rvcErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_rvc.f32 --rvc-voice smoke_tmp/missing.onnx --rvc-vec smoke_tmp/missing_vec.onnx --set rvc_enable=1 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "--offline missing RVC fallback failed with $LASTEXITCODE" }
+          if ($rvcErr -notmatch "RVC model file not found") { throw "Expected missing RVC model warning: $rvcErr" }
           $npErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_np.f32 --set neural_polish=1 2>&1 | Out-String
           Write-Host "neural_polish stderr: $npErr"
           if ($LASTEXITCODE -ne 0) { throw "--offline neural_polish=1 failed with $LASTEXITCODE" }
@@ -204,6 +253,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "--offline --np-pipe failed with $LASTEXITCODE" }
           if ($npPipeErr -notmatch "Neural Polish ready") { throw "Pipelined Neural Polish failed: $npPipeErr" }
           python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_npp.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite pipelined output'"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          & "$bundle/N3K0VoiceChanger.exe" --demo --screenshot smoke_tmp/gui.png --delay 800
+          if ($LASTEXITCODE -ne 0) { throw "Frozen GUI --demo smoke test failed with $LASTEXITCODE" }
+          if (-not (Test-Path "smoke_tmp/gui.png") -or (Get-Item "smoke_tmp/gui.png").Length -lt 10000) {
+            throw "Frozen GUI screenshot missing or too small"
+          }
           Remove-Item -Recurse -Force smoke_tmp
 
       - name: Create portable Windows zip
@@ -256,6 +311,7 @@ jobs:
             gh release view "$env:RELEASE_TAG" *> $null
             if ($LASTEXITCODE -eq 0) {
               gh release upload "$env:RELEASE_TAG" "$env:ZIP_NAME" "$env:SETUP_PATH" --clobber
+              if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
               exit 0
             }
             Write-Host "Waiting for release $env:RELEASE_TAG to be created..."

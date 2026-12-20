@@ -52,5 +52,5 @@
   </g>
   <text x="246" y="156" font-family="Inter, 'Noto Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="56" font-weight="800" fill="#eef0f7">N3K0 Voice Changer</text>
   <text x="248" y="204" font-family="Inter, 'Noto Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" fill="#b4bcd1">Real-time voice feminization &amp; masculinization</text>
-  <text x="248" y="236" font-family="Inter, 'Noto Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" fill="#8993ae">Linux &amp; Windows · Pure DSP · PSOLA + True-Envelope Cepstral · WebRTC AEC</text>
+  <text x="248" y="236" font-family="Inter, 'Noto Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" fill="#8993ae">Linux &amp; Windows · Pure DSP · PSOLA + Cepstral + Bark Denoise · Optional RVC v2 Persona (GPU)</text>
 </svg>

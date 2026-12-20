@@ -16,7 +16,7 @@ need_build=0
 if [[ ! -x ./voicechanger_engine ]]; then
   need_build=1
 else
-  for src in ./voicechanger_engine.c ./neural_polish.h ./third_party/ort/*.h ./build.sh; do
+  for src in ./voicechanger_engine.c ./src/*.h ./neural_polish.h ./third_party/ort/*.h ./build.sh; do
     if [[ -e "$src" && "$src" -nt ./voicechanger_engine ]]; then
       need_build=1
       break
@@ -36,7 +36,7 @@ if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -c "import PySide6" >/d
   echo "Setting up the Python environment (first run only)…"
   if command -v uv >/dev/null 2>&1; then
     if [[ ! -x "$VENV/bin/python" ]]; then
-      uv venv --quiet --python 3.12 "$VENV" 2>/dev/null || uv venv --quiet "$VENV"
+      uv venv --quiet --clear --python 3.12 "$VENV" 2>/dev/null || uv venv --quiet --clear "$VENV"
     fi
     uv pip install --quiet --python "$VENV/bin/python" -r requirements.txt
   else

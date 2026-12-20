@@ -1,9 +1,9 @@
 ; Inno Setup script for N3K0 Voice Changer (Windows x64).
 ; Build from repo root with:
-;   ISCC.exe /DAppVersion=1.9.7 installer\n3k0vc.iss
+;   ISCC.exe /DAppVersion=2.0.0 installer\n3k0vc.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.9.7"
+  #define AppVersion "2.0.0"
 #endif
 
 #define AppName "N3K0 Voice Changer"
@@ -16,11 +16,14 @@ AppId={{B8C2E6A4-5F31-4C9B-A8D7-2E4A19F0C31D}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
+#if (AppVersion != "dev") && (Pos("-", AppVersion) == 0)
+VersionInfoVersion={#AppVersion}.0
+#endif
 AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
-AppComments=Requires VB-Cable (https://vb-audio.com/Cable/) for the virtual microphone.
+AppComments=Requires VB-Cable (https://vb-audio.com/Cable/) or Virtual-Audio-Driver for the virtual microphone.
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -59,5 +62,5 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "https://vb-audio.com/Cable/"; Description: "Open VB-Cable download page (required if not already installed)"; Flags: shellexec postinstall unchecked skipifsilent
+Filename: "https://vb-audio.com/Cable/"; Description: "Open VB-Cable download page (or use Virtual-Audio-Driver if neither is installed)"; Flags: shellexec postinstall unchecked skipifsilent
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

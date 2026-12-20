@@ -9,6 +9,7 @@ import tempfile
 _TMP_CFG = tempfile.mkdtemp(prefix="n3k0cfg-")
 atexit.register(shutil.rmtree, _TMP_CFG, True)
 os.environ["XDG_CONFIG_HOME"] = _TMP_CFG
+os.environ["XDG_DATA_HOME"] = _TMP_CFG
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
@@ -57,8 +58,9 @@ def _():
     check(len(meters) > 20, f"telemetry flowing ({len(meters)} meter lines)")
     last = meters[-1] if meters else {}
     check(last.get("bk") == 1.0, f"speech mode runs the PSOLA backend (bk={last.get('bk')})")
-    check(all(k in last for k in ("f0", "formant", "timbre", "gthr", "lvl", "ct", "h1", "vbins", "sw", "h12", "conf", "rep", "np")),
-          "telemetry has adaptation and character keys")
+    check(all(k in last for k in ("f0", "formant", "timbre", "gthr", "lvl", "ct", "h1", "vbins", "sw", "h12", "conf", "rep", "np",
+                                   "f1", "f2", "dn", "rvc", "rvc_ms", "rvc_ep", "rvc_sr")),
+          "telemetry has adaptation, character, formant, denoiser, and RVC keys")
     check(all(k in win.rows for k in C.CHARACTER_KEYS), "character tab sliders exist")
     win.apply_preset("Strong")
     win.rows["breath"].set_value(0.55, emit=True)
@@ -107,7 +109,7 @@ def _():
     check(abs(win.rows["formant"].value() - 0.81) < 0.01, f"masculine preset loaded ({win.rows['formant'].value()})")
 
 
-@at(8500)
+@at(8700)
 def _():
     last = meters[-1] if meters else {}
     check(abs(last.get("formant", 0) - 0.81) < 0.02,
@@ -117,10 +119,15 @@ def _():
     check(abs(win.rows["formant"].value() - 1.07) < 0.01,
           f"custom feminine profile preserved ({win.rows['formant'].value()})")
     win.stop()
-    check(win.state == "stopped", "stopped")
+    check(win.state in ("stopping", "stopped"), f"stop initiated (state={win.state})")
 
 
-@at(9100)
+@at(9400)
+def _():
+    check(win.state == "stopped", f"stopped cleanly (state={win.state})")
+
+
+@at(9800)
 def _():
     win.quit_app()
 
@@ -134,6 +141,13 @@ leftover = []
 if shutil.which("pgrep"):
     left = subprocess.run(["pgrep", "-fa", "voicechanger_engine|N3K0_VoiceChanger"], capture_output=True, text=True)
     my_pid = str(os.getpid())
-    leftover = [l for l in left.stdout.splitlines() if "pgrep" not in l and not l.startswith(my_pid + " ")]
+    parent_pid = str(os.getppid())
+    leftover = [
+        l for l in left.stdout.splitlines()
+        if "pgrep" not in l
+        and not l.startswith(my_pid + " ")
+        and not l.startswith(parent_pid + " ")
+        and "voicechanger_engine.c" not in l
+    ]
 print("leftover processes:", leftover or "none")
 sys.exit(1 if failures or leftover else 0)

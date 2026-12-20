@@ -1,82 +1,109 @@
 #include "aec_win.h"
 
 #include <cstring>
-#include <deque>
-#include <vector>
 
 #include "modules/audio_processing/include/audio_processing.h"
+
+namespace {
+constexpr int kRingCap = 8192;
+constexpr int kRingMask = kRingCap - 1;
+
+struct FlatRing {
+    float buf[kRingCap];
+    int rpos = 0;
+    int count = 0;
+
+    void clear() { rpos = 0; count = 0; }
+    void push(float v) {
+        if (count >= kRingCap) {
+            rpos = (rpos + 1) & kRingMask;
+            count--;
+        }
+        buf[(rpos + count) & kRingMask] = v;
+        count++;
+    }
+    float pop() {
+        if (count <= 0) return 0.0f;
+        float v = buf[rpos];
+        rpos = (rpos + 1) & kRingMask;
+        count--;
+        return v;
+    }
+};
+} // namespace
 
 struct AecState {
     rtc::scoped_refptr<webrtc::AudioProcessing> apm;
     int sr = 48000;
     int frame = 480; /* 10 ms at 48 kHz */
-    std::vector<float> ref_buf;
-    std::vector<float> cap_in;
-    std::deque<float> cap_out;
-    std::vector<float> tmp_out;
+    FlatRing ref_ring;
+    FlatRing cap_in;
+    FlatRing cap_out;
+    float tmp_in[480];
+    float tmp_out[480];
 };
 
 extern "C" AecState *aec_new(int sample_rate) {
-    if (sample_rate != 16000 && sample_rate != 32000 && sample_rate != 48000) return nullptr;
-    auto apm = webrtc::AudioProcessingBuilder().Create();
-    if (!apm) return nullptr;
-    webrtc::AudioProcessing::Config cfg;
-    cfg.echo_canceller.enabled = true;
-    cfg.echo_canceller.mobile_mode = false;
-    cfg.high_pass_filter.enabled = false;
-    cfg.gain_controller1.enabled = false;
-    cfg.gain_controller2.enabled = false;
-    cfg.noise_suppression.enabled = false;
-    apm->ApplyConfig(cfg);
-    auto *s = new AecState();
-    s->apm = apm;
-    s->sr = sample_rate;
-    s->frame = sample_rate / 100;
-    s->tmp_out.resize(s->frame);
-    s->ref_buf.reserve(s->frame * 4);
-    s->cap_in.reserve(s->frame * 4);
-    /* prefill 1 frame of latency so every call returns processed samples without underflow */
-    s->cap_out.assign(s->frame, 0.0f);
-    return s;
+    try {
+        if (sample_rate != 16000 && sample_rate != 32000 && sample_rate != 48000) return nullptr;
+        auto apm = webrtc::AudioProcessingBuilder().Create();
+        if (!apm) return nullptr;
+        webrtc::AudioProcessing::Config cfg;
+        cfg.echo_canceller.enabled = true;
+        cfg.echo_canceller.mobile_mode = false;
+        cfg.high_pass_filter.enabled = false;
+        cfg.gain_controller1.enabled = false;
+        cfg.gain_controller2.enabled = false;
+        cfg.noise_suppression.enabled = false;
+        apm->ApplyConfig(cfg);
+        auto *s = new AecState();
+        s->apm = apm;
+        s->sr = sample_rate;
+        s->frame = sample_rate / 100;
+        /* prefill 1 frame of latency so every call returns processed samples without underflow */
+        for (int i = 0; i < s->frame; i++) s->cap_out.push(0.0f);
+        return s;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
-extern "C" void aec_free(AecState *s) { delete s; }
+extern "C" void aec_free(AecState *s) {
+    try {
+        delete s;
+    } catch (...) {
+    }
+}
 
 extern "C" void aec_render(AecState *s, const float *mono, int n) {
-    if (!s || !s->apm || n <= 0) return;
-    s->ref_buf.insert(s->ref_buf.end(), mono, mono + n);
-    webrtc::StreamConfig sc(s->sr, 1);
-    int off = 0;
-    while ((int)s->ref_buf.size() - off >= s->frame) {
-        const float *src[1] = {s->ref_buf.data() + off};
-        float *dst[1] = {s->tmp_out.data()};
-        s->apm->ProcessReverseStream(src, sc, sc, dst);
-        off += s->frame;
+    if (!s || !s->apm || !mono || n <= 0) return;
+    try {
+        for (int i = 0; i < n; i++) s->ref_ring.push(mono[i]);
+        webrtc::StreamConfig sc(s->sr, 1);
+        while (s->ref_ring.count >= s->frame) {
+            for (int i = 0; i < s->frame; i++) s->tmp_in[i] = s->ref_ring.pop();
+            const float *src[1] = {s->tmp_in};
+            float *dst[1] = {s->tmp_out};
+            s->apm->ProcessReverseStream(src, sc, sc, dst);
+        }
+    } catch (...) {
     }
-    if (off > 0) s->ref_buf.erase(s->ref_buf.begin(), s->ref_buf.begin() + off);
 }
 
 extern "C" void aec_process(AecState *s, float *mono, int n) {
-    if (!s || !s->apm || n <= 0) return;
-    s->cap_in.insert(s->cap_in.end(), mono, mono + n);
-    webrtc::StreamConfig sc(s->sr, 1);
-    int off = 0;
-    while ((int)s->cap_in.size() - off >= s->frame) {
-        float *ptr = s->cap_in.data() + off;
-        const float *src[1] = {ptr};
-        float *dst[1] = {s->tmp_out.data()};
-        s->apm->set_stream_delay_ms(20);
-        s->apm->ProcessStream(src, sc, sc, dst);
-        for (int i = 0; i < s->frame; i++) s->cap_out.push_back(s->tmp_out[i]);
-        off += s->frame;
-    }
-    if (off > 0) s->cap_in.erase(s->cap_in.begin(), s->cap_in.begin() + off);
-    for (int i = 0; i < n; i++) {
-        if (!s->cap_out.empty()) {
-            mono[i] = s->cap_out.front();
-            s->cap_out.pop_front();
-        } else {
-            mono[i] = 0.0f;
+    if (!s || !s->apm || !mono || n <= 0) return;
+    try {
+        for (int i = 0; i < n; i++) s->cap_in.push(mono[i]);
+        webrtc::StreamConfig sc(s->sr, 1);
+        while (s->cap_in.count >= s->frame) {
+            for (int i = 0; i < s->frame; i++) s->tmp_in[i] = s->cap_in.pop();
+            const float *src[1] = {s->tmp_in};
+            float *dst[1] = {s->tmp_out};
+            s->apm->set_stream_delay_ms(20);
+            s->apm->ProcessStream(src, sc, sc, dst);
+            for (int i = 0; i < s->frame; i++) s->cap_out.push(s->tmp_out[i]);
         }
+        for (int i = 0; i < n; i++) mono[i] = s->cap_out.pop();
+    } catch (...) {
     }
 }

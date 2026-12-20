@@ -8,7 +8,7 @@ from collections import deque
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen,
                            QRadialGradient)
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
                                QSizePolicy, QVBoxLayout, QWidget)
 
 from . import theme as T
@@ -95,19 +95,37 @@ class PowerButton(QAbstractButton):
         self.hover = False
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
-        self.timer.start(33)
+
+    def _sync_timer(self) -> None:
+        need = self.isVisible() and self.state in ("live", "starting")
+        if need and not self.timer.isActive():
+            self.timer.start(33)
+        elif not need and self.timer.isActive():
+            self.timer.stop()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self._sync_timer()
+
+    def hideEvent(self, e) -> None:
+        super().hideEvent(e)
+        self._sync_timer()
 
     def set_state(self, state: str) -> None:
         self.state = state
+        self._sync_timer()
         self.update()
 
     def set_level(self, lin: float) -> None:
         self.level = max(0.0, min(1.0, lin)) if math.isfinite(lin) else 0.0
+        self._sync_timer()
 
     def _tick(self) -> None:
         self.phase = (self.phase + 0.033) % 1000.0
-        if self.state in ("live", "starting") or self.level > 0.01:
+        if self.isVisible() and self.state in ("live", "starting"):
             self.update()
+        else:
+            self.timer.stop()
 
     def enterEvent(self, e) -> None:
         self.hover = True
@@ -136,8 +154,8 @@ class PowerButton(QAbstractButton):
             p.drawEllipse(c, rad + 14, rad + 14)
         # body
         body = QRadialGradient(QPointF(c.x(), c.y() - rad * 0.4), rad * 1.4)
-        body.setColorAt(0, QColor("#2b2f45" if self.hover else "#25283b"))
-        body.setColorAt(1, QColor("#161826"))
+        body.setColorAt(0, QColor(T.SURFACE_HI if self.hover else T.SURFACE))
+        body.setColorAt(1, QColor(T.WELL))
         p.setBrush(body)
         p.setPen(QPen(T.qc("#ffffff", 0.06), 1))
         p.drawEllipse(c, rad, rad)
@@ -154,7 +172,7 @@ class PowerButton(QAbstractButton):
             p.setPen(pen)
             p.drawArc(ring, int(-self.phase * 360 * 16 * 1.5) % (360 * 16), 100 * 16)
         else:
-            p.setPen(QPen(QColor(T.RED if self.state == "error" else "#3a3f57"), 4))
+            p.setPen(QPen(QColor(T.RED if self.state == "error" else T.TRACK), 4))
             p.drawEllipse(ring)
         # power glyph
         icon_col = QColor("#ffffff") if live else QColor(T.TEXT if self.hover else T.MUTED)
@@ -184,10 +202,12 @@ class PresetCard(QAbstractButton):
     def enterEvent(self, e) -> None:
         self.hover = True
         self.update()
+        super().enterEvent(e)
 
     def leaveEvent(self, e) -> None:
         self.hover = False
         self.update()
+        super().leaveEvent(e)
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
@@ -228,9 +248,9 @@ class PresetCard(QAbstractButton):
         if sel and self.modified:
             p.setPen(QColor(T.AMBER))
             p.setFont(T.font(8, QFont.Weight.Bold))
-            w = max(0.0, (r.right() - 32) - (r.left() + 52))
+            w = max(0.0, (r.right() - 24) - (r.left() + 48))
             if w > 24:
-                p.drawText(QRectF(r.left() + 52, r.top() + 10, w, 18), Qt.AlignmentFlag.AlignLeft, "edited")
+                p.drawText(QRectF(r.left() + 48, r.top() + 10, w, 18), Qt.AlignmentFlag.AlignLeft, "edited")
 
 
 # --------------------------------------------------------------------------- segmented control
@@ -248,7 +268,13 @@ class Segmented(QWidget):
         self.setMouseTracking(True)
         self.setFixedHeight(38)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_labels(self, labels: list[str]) -> None:
+        if len(labels) == len(self.options):
+            self.options = [(v, lbl, tip) for (v, _old, tip), lbl in zip(self.options, labels)]
+            self.update()
 
     def _anim(self, v) -> None:
         self.pill = float(v)
@@ -294,9 +320,18 @@ class Segmented(QWidget):
             self.setToolTip(self.options[h][2])
             self.update()
 
-    def leaveEvent(self, _e) -> None:
+    def leaveEvent(self, e) -> None:
         self.hover = -1
         self.update()
+        super().leaveEvent(e)
+
+    def keyPressEvent(self, e) -> None:
+        if e.key() in (Qt.Key.Key_Left, Qt.Key.Key_Up) and self.index > 0:
+            self._select(self.index - 1, True, True)
+        elif e.key() in (Qt.Key.Key_Right, Qt.Key.Key_Down) and self.index + 1 < len(self.options):
+            self._select(self.index + 1, True, True)
+        else:
+            super().keyPressEvent(e)
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
@@ -304,8 +339,8 @@ class Segmented(QWidget):
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         bg = QPainterPath()
         bg.addRoundedRect(r, 12, 12)
-        p.fillPath(bg, QColor("#171a28"))
-        p.setPen(QPen(T.qc("#ffffff", 0.07), 1))
+        p.fillPath(bg, QColor(T.WELL))
+        p.setPen(QPen(T.qc(T.VIOLET_HI, 0.65) if self.hasFocus() else T.qc("#ffffff", 0.07), 1))
         p.drawPath(bg)
         n = len(self.options)
         w = r.width() / n
@@ -355,7 +390,7 @@ class Toggle(QAbstractButton):
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         track = QPainterPath()
         track.addRoundedRect(r, r.height() / 2, r.height() / 2)
-        off = QColor("#2c3045")
+        off = QColor(T.TRACK)
         if self._pos > 0:
             g = T.accent_gradient(r.left(), 0, r.right(), 0)
             p.fillPath(track, off)
@@ -390,7 +425,7 @@ class ToggleRow(QWidget):
             d = label(desc, "Muted", wrap=True)
             col.addWidget(d)
         lay.addLayout(col, 1)
-        self.title.mousePressEvent = lambda _e: self.toggle.toggle()  # type: ignore[assignment]
+        self.title.mousePressEvent = lambda _e: self.toggle.toggle() if self.toggle.isEnabled() else None  # type: ignore[assignment]
 
 
 # --------------------------------------------------------------------------- slider
@@ -409,7 +444,7 @@ class Slider(QWidget):
         self.setFixedHeight(26)
         self.setMinimumWidth(120)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def value(self) -> float:
@@ -452,6 +487,9 @@ class Slider(QWidget):
         self.resetRequested.emit()
 
     def wheelEvent(self, e) -> None:
+        if not self.hasFocus():
+            e.ignore()
+            return
         dy = e.angleDelta().y()
         if dy == 0:
             e.ignore()
@@ -461,20 +499,33 @@ class Slider(QWidget):
         e.accept()
 
     def keyPressEvent(self, e) -> None:
-        if e.key() in (Qt.Key.Key_Left, Qt.Key.Key_Down):
+        k = e.key()
+        if k in (Qt.Key.Key_Left, Qt.Key.Key_Down):
             self.setValue(self._v - self.step, emit=True)
-        elif e.key() in (Qt.Key.Key_Right, Qt.Key.Key_Up):
+        elif k in (Qt.Key.Key_Right, Qt.Key.Key_Up):
             self.setValue(self._v + self.step, emit=True)
+        elif k == Qt.Key.Key_PageDown:
+            self.setValue(self._v - 10 * self.step, emit=True)
+        elif k == Qt.Key.Key_PageUp:
+            self.setValue(self._v + 10 * self.step, emit=True)
+        elif k == Qt.Key.Key_Home:
+            self.setValue(self.lo, emit=True)
+        elif k == Qt.Key.Key_End:
+            self.setValue(self.hi, emit=True)
+        elif k in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
+            self.resetRequested.emit()
         else:
             super().keyPressEvent(e)
 
-    def enterEvent(self, _e) -> None:
+    def enterEvent(self, e) -> None:
         self.hover = True
         self.update()
+        super().enterEvent(e)
 
-    def leaveEvent(self, _e) -> None:
+    def leaveEvent(self, e) -> None:
         self.hover = False
         self.update()
+        super().leaveEvent(e)
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
@@ -483,7 +534,7 @@ class Slider(QWidget):
         x0, x1 = self._x_of(self.lo), self._x_of(self.hi)
         track = QPainterPath()
         track.addRoundedRect(QRectF(x0, cy - 3, x1 - x0, 6), 3, 3)
-        p.fillPath(track, QColor("#2a2e43"))
+        p.fillPath(track, QColor(T.TRACK))
         xv = self._x_of(self._v)
         xo = self._x_of(min(max(self.origin, self.lo), self.hi))
         a, b = sorted((xo, xv))
@@ -497,10 +548,10 @@ class Slider(QWidget):
         if self.origin > self.lo:  # tick at the neutral point for bipolar controls
             p.setPen(QPen(T.qc("#ffffff", 0.25), 1))
             p.drawLine(QPointF(xo, cy - 6), QPointF(xo, cy + 6))
-        rad = 8.5 if (self.hover or self.drag) else 7.5
-        if self.isEnabled() and (self.hover or self.drag):
+        rad = 8.5 if (self.hover or self.drag or self.hasFocus()) else 7.5
+        if self.isEnabled() and (self.hover or self.drag or self.hasFocus()):
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(T.qc(T.PINK, 0.22))
+            p.setBrush(T.qc(T.PINK, 0.24 if self.hasFocus() else 0.22))
             p.drawEllipse(QPointF(xv, cy), rad + 5, rad + 5)
         p.setPen(QPen(T.qc("#000000", 0.25), 1))
         p.setBrush(QColor("#ffffff") if self.isEnabled() else QColor("#7d8297"))
@@ -537,7 +588,7 @@ class ParamRow(QWidget):
         self._refresh()
 
     def set_tooltip(self, tip: str) -> None:
-        full = f"{tip}\n\nDouble-click to reset · scroll to fine-tune"
+        full = f"{tip}\n\nDouble-click to reset · click then scroll to fine-tune"
         for w in (self.name, self.slider, self.val):
             w.setToolTip(full)
 
@@ -601,7 +652,7 @@ class LevelMeter(QWidget):
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         bg = QPainterPath()
         bg.addRoundedRect(r, r.height() / 2, r.height() / 2)
-        p.fillPath(bg, QColor("#1a1d2b"))
+        p.fillPath(bg, QColor(T.WELL))
         w = r.width() * self._norm(self.level)
         if w > 1:
             g = QLinearGradient(r.left(), 0, r.right(), 0)
@@ -643,7 +694,7 @@ class ThinBar(QWidget):
         r = QRectF(self.rect())
         bg = QPainterPath()
         bg.addRoundedRect(r, 3, 3)
-        p.fillPath(bg, QColor("#23263a"))
+        p.fillPath(bg, QColor(T.TRACK))
         if self.v > 0:
             f = QPainterPath()
             f.addRoundedRect(QRectF(r.left(), r.top(), max(6.0, r.width() * self.v), r.height()), 3, 3)
@@ -666,7 +717,26 @@ class PitchGraph(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
-        self.timer.start(40)
+
+    def _sync_timer(self) -> None:
+        need = self.isVisible() and (self.live or bool(self.points))
+        if need and not self.timer.isActive():
+            self.timer.start(40)
+        elif not need and self.timer.isActive():
+            self.timer.stop()
+
+    def set_live(self, live: bool) -> None:
+        self.live = bool(live)
+        self._sync_timer()
+        self.update()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self._sync_timer()
+
+    def hideEvent(self, e) -> None:
+        super().hideEvent(e)
+        self._sync_timer()
 
     def _tick(self) -> None:
         if self.points:
@@ -675,6 +745,8 @@ class PitchGraph(QWidget):
                 self.points.popleft()
         if self.isVisible() and (self.live or self.points):
             self.update()
+        else:
+            self.timer.stop()
 
     def add(self, f_in: float, f_out: float) -> None:
         if not math.isfinite(f_in):
@@ -685,9 +757,11 @@ class PitchGraph(QWidget):
         self.points.append((now, f_in, f_out))
         while self.points and now - self.points[0][0] > self.SPAN + 1:
             self.points.popleft()
+        self._sync_timer()
 
     def clear(self) -> None:
         self.points.clear()
+        self._sync_timer()
         self.update()
 
     def _y(self, f: float, r: QRectF) -> float:
@@ -702,7 +776,7 @@ class PitchGraph(QWidget):
         r = full.adjusted(46, 8, -10, -22)
         clip = QPainterPath()
         clip.addRoundedRect(full.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
-        p.fillPath(clip, QColor("#121420"))
+        p.fillPath(clip, QColor(T.WELL))
         # ranges (always semantic colors: blue/teal male, pink female)
         for lo, hi, col, text in ((85, 155, "#38bdf8", "typical male"), (165, 255, "#ec4899", "typical female")):
             y1, y2 = self._y(hi, r), self._y(lo, r)
@@ -797,9 +871,13 @@ class Toast(QLabel):
         par = self.parentWidget()
         if not par:
             return
-        self.setMaximumWidth(max(200, par.width() - 48))
+        max_w = max(200, par.width() - 48)
+        self.setMaximumWidth(max_w)
         self.setWordWrap(True)
         self.adjustSize()
+        w = min(max_w, self.width())
+        h = self.heightForWidth(w) if self.hasHeightForWidth() else self.sizeHint().height()
+        self.resize(w, max(self.height(), h))
         self.move(max(12, (par.width() - self.width()) // 2), max(12, par.height() - self.height() - 26))
 
     def show_message(self, text: str, color: str = T.TEXT, ms: int = 3200) -> None:
@@ -819,6 +897,73 @@ class Toast(QLabel):
         self.anim.setStartValue(self.effect.opacity())
         self.anim.setEndValue(0.0)
         self.anim.start()
+
+
+class ResonanceBar(QWidget):
+    """Live vocal-tract resonance zone bar (male / androgynous / female) with live marker."""
+
+    LO, HI = 1100.0, 1600.0
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.timbre = 0.0
+        self.f1 = 0.0
+        self.f2 = 0.0
+        self.setFixedHeight(34)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_values(self, timbre: float, f1: float = 0.0, f2: float = 0.0) -> None:
+        self.timbre = timbre if math.isfinite(timbre) and timbre > 0 else 0.0
+        self.f1 = f1 if math.isfinite(f1) and f1 > 0 else 0.0
+        self.f2 = f2 if math.isfinite(f2) and f2 > 0 else 0.0
+        self.update()
+
+    def _x(self, hz: float, r: QRectF) -> float:
+        t = max(0.0, min(1.0, (hz - self.LO) / (self.HI - self.LO)))
+        return r.left() + t * r.width()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        _aa(p)
+        full = QRectF(self.rect())
+        bar = QRectF(full.left() + 8, full.top() + 4, max(1.0, full.width() - 16), 10)
+        clip = QPainterPath()
+        clip.addRoundedRect(bar, 5, 5)
+        p.fillPath(clip, QColor(T.WELL))
+        p.save()
+        p.setClipPath(clip)
+        for lo, hi, col in ((1100, 1295, "#38bdf8"), (1295, 1370, "#a78bfa"), (1370, 1600, "#ec4899")):
+            x1, x2 = self._x(lo, bar), self._x(hi, bar)
+            p.fillRect(QRectF(x1, bar.top(), x2 - x1, bar.height()), T.qc(col, 0.28))
+        p.restore()
+        p.setPen(QPen(T.qc("#ffffff", 0.08), 1))
+        p.drawPath(clip)
+        if self.timbre > 0:
+            mx = self._x(self.timbre, bar)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(T.qc(T.PINK_HI, 0.35))
+            p.drawEllipse(QPointF(mx, bar.center().y()), 7.5, 7.5)
+            p.setBrush(QColor("#ffffff"))
+            p.drawEllipse(QPointF(mx, bar.center().y()), 4.5, 4.5)
+        p.setFont(T.font(8.0))
+        p.setPen(T.qc(T.MUTED, 0.85))
+        y_txt = bar.bottom() + 2
+        p.drawText(QRectF(bar.left(), y_txt, 90, 16), Qt.AlignmentFlag.AlignLeft, "male zone")
+        p.drawText(QRectF(bar.right() - 95, y_txt, 95, 16), Qt.AlignmentFlag.AlignRight, "female zone")
+        if self.f1 > 0 and self.f2 > 0 and bar.width() >= 270:
+            p.setPen(T.qc(T.ACCENT_TEXT, 0.9))
+            p.drawText(QRectF(bar.left() + 80, y_txt, bar.width() - 160, 16),
+                       Qt.AlignmentFlag.AlignCenter, f"F1 {self.f1:.0f} · F2 {self.f2:.0f} Hz")
+
+
+class AutoRefreshComboBox(QComboBox):
+    """QComboBox that emits popupOpened right before opening so hotplugged audio devices appear."""
+
+    popupOpened = Signal()
+
+    def showPopup(self) -> None:
+        self.popupOpened.emit()
+        super().showPopup()
 
 
 class Backdrop(QWidget):

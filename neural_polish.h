@@ -30,7 +30,7 @@
 #endif
 #include <pthread.h>
 
-#include "third_party/ort/onnxruntime_c_api.h"
+#include "src/ort_shared.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -60,8 +60,6 @@ static const float NP_AA_TAPS[NP_FIR_LEN] = {
     0.00077958f,
 };
 
-typedef const OrtApiBase *(ORT_API_CALL *fn_OrtGetApiBase)(void);
-
 typedef struct {
     void *lib;
     const OrtApi *api;
@@ -69,6 +67,7 @@ typedef struct {
     OrtSessionOptions *opts;
     OrtSession *sess;
     OrtMemoryInfo *mem;
+    int ort_held;
     int available;
     int init_tried;
     int loading;
@@ -170,16 +169,6 @@ static void np_set_xover(NeuralPolish *np, double fc_hz) {
 }
 
 #ifdef _WIN32
-static void np_exe_dir_w(wchar_t *out, size_t cap) {
-    out[0] = L'\0';
-    DWORD n = GetModuleFileNameW(NULL, out, (DWORD)cap);
-    if (n > 0 && n < cap) {
-        wchar_t *sl = wcsrchr(out, L'\\');
-        if (!sl) sl = wcsrchr(out, L'/');
-        if (sl) *sl = L'\0';
-    }
-}
-
 static int np_file_exists_w(const wchar_t *path) {
     FILE *fp = _wfopen(path, L"rb");
     if (!fp) return 0;
@@ -187,16 +176,6 @@ static int np_file_exists_w(const wchar_t *path) {
     return 1;
 }
 #else
-static void np_exe_dir(char *out, size_t cap) {
-    out[0] = '\0';
-    ssize_t n = readlink("/proc/self/exe", out, cap - 1);
-    if (n > 0 && n < (ssize_t)(cap - 1)) {
-        out[n] = '\0';
-        char *sl = strrchr(out, '/');
-        if (sl) *sl = '\0';
-    }
-}
-
 static int np_file_exists(const char *path) {
     FILE *fp = fopen(path, "rb");
     if (!fp) return 0;
@@ -283,15 +262,17 @@ static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out,
     float *y = NULL;
     OrtTensorTypeAndShapeInfo *oi = NULL;
     size_t out_n = 0;
+    ONNXTensorElementDataType out_et = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
     st = np->api->GetTensorTypeAndShape(out_t, &oi);
     if (!st && oi) {
-        st = np->api->GetTensorShapeElementCount(oi, &out_n);
+        st = np->api->GetTensorElementType(oi, &out_et);
+        if (!st) st = np->api->GetTensorShapeElementCount(oi, &out_n);
         np->api->ReleaseTensorTypeAndShapeInfo(oi);
     }
-    if (!st && out_n >= (size_t)(NP_PAD48 + NP_HOP48 + NP_XF)) {
+    if (!st && out_et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && out_n >= (size_t)(NP_PAD48 + NP_HOP48 + NP_XF)) {
         st = np->api->GetTensorMutableData(out_t, (void **)&y);
     }
-    if (!st && y && out_n >= (size_t)(NP_PAD48 + NP_HOP48 + NP_XF)) {
+    if (!st && y && out_et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && out_n >= (size_t)(NP_PAD48 + NP_HOP48 + NP_XF)) {
         for (int i = 0; i < NP_HOP48; i++) {
             float v = y[NP_PAD48 + i] * scale;
             dst_out[i] = isfinite(v) ? v : 0.0f;
@@ -370,7 +351,7 @@ static int np_load(NeuralPolish *np) {
     OrtStatus *st = NULL;
 #ifdef _WIN32
     wchar_t dir[1024];
-    np_exe_dir_w(dir, 1024);
+    n3k0_exe_dir_w(dir, 1024);
 
     wchar_t model_path[1280] = {0};
     const wchar_t *rel_models[] = {
@@ -398,32 +379,9 @@ static int np_load(NeuralPolish *np) {
         __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
         return 0;
     }
-
-    const wchar_t *lib_cands[] = {
-        L"onnxruntime.dll",
-        L"_internal\\onnxruntime.dll",
-        L"ort\\onnxruntime.dll",
-        L"_internal\\ort\\onnxruntime.dll",
-    };
-    for (int i = 0; i < 4 && !np->lib; i++) {
-        wchar_t cand[1280];
-        if (dir[0]) {
-            swprintf(cand, 1280, L"%ls\\%ls", dir, lib_cands[i]);
-            np->lib = (void *)LoadLibraryW(cand);
-        }
-    }
-    if (!np->lib) np->lib = (void *)LoadLibraryW(L"onnxruntime.dll");
-    if (!np->lib) {
-        fprintf(stderr, "WARN Neural Polish unavailable: failed to load onnxruntime.dll (err=%lu, using pure DSP)\n",
-                (unsigned long)GetLastError());
-        fflush(stderr);
-        __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
-        return 0;
-    }
-    fn_OrtGetApiBase get_base = (fn_OrtGetApiBase)(void *)GetProcAddress((HMODULE)np->lib, "OrtGetApiBase");
 #else
     char dir[1024];
-    np_exe_dir(dir, sizeof(dir));
+    n3k0_exe_dir(dir, sizeof(dir));
 
     char model_path[1280] = {0};
     const char *rel_models[] = {
@@ -451,61 +409,18 @@ static int np_load(NeuralPolish *np) {
         __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
         return 0;
     }
+#endif
 
-    const char *lib_cands[] = {
-        "ort/libonnxruntime.so.1",
-        "libonnxruntime.so.1",
-        "ort/libonnxruntime.so",
-        "libonnxruntime.so",
-    };
-    for (int i = 0; i < 4 && !np->lib; i++) {
-        char cand[1280];
-        if (dir[0]) {
-            snprintf(cand, sizeof(cand), "%s/%s", dir, lib_cands[i]);
-            np->lib = dlopen(cand, RTLD_NOW | RTLD_LOCAL);
-        }
-    }
-    if (!np->lib) np->lib = dlopen("libonnxruntime.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!np->lib) np->lib = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
-    if (!np->lib) {
-        const char *de = dlerror();
-        fprintf(stderr, "WARN Neural Polish unavailable: failed to load libonnxruntime.so (%s, using pure DSP)\n",
-                de ? de : "not found");
-        fflush(stderr);
+    if (!n3k0_ort_acquire(&np->api, &np->env, &np->mem, &np->lib)) {
         __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
         return 0;
     }
-    fn_OrtGetApiBase get_base = (fn_OrtGetApiBase)dlsym(np->lib, "OrtGetApiBase");
-#endif
-    if (!get_base) {
-        fprintf(stderr, "WARN Neural Polish unavailable: OrtGetApiBase missing\n");
-        fflush(stderr);
-        goto fail;
-    }
-    const OrtApiBase *base = get_base();
-    np->api = base ? base->GetApi(20) : NULL;
-    if (!np->api) {
-        fprintf(stderr, "WARN Neural Polish unavailable: incompatible ONNX Runtime API version\n");
-        fflush(stderr);
-        goto fail;
-    }
-    st = np->api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "n3k0_flashsr", &np->env);
-    if (st) goto fail;
+    np->ort_held = 1;
     st = np->api->CreateSessionOptions(&np->opts);
     if (st) goto fail;
-    st = np->api->SetIntraOpNumThreads(np->opts, 4);
-    if (st) goto fail;
-    st = np->api->SetInterOpNumThreads(np->opts, 1);
-    if (st) goto fail;
-    st = np->api->SetSessionGraphOptimizationLevel(np->opts, ORT_ENABLE_ALL);
-    if (st) goto fail;
-    if (np->api->AddSessionConfigEntry) {
-        OrtStatus *cfg_st = np->api->AddSessionConfigEntry(np->opts, "session.intra_op.allow_spinning", "0");
-        if (cfg_st) np->api->ReleaseStatus(cfg_st);
-    }
+    /* FlashSR is tiny (487 KB, 256-sample hops): CPU is lower-overhead than GPU dispatch */
+    n3k0_ort_configure_options(np->api, np->lib, np->opts, N3K0_EP_CPU, 4);
     st = np->api->CreateSession(np->env, model_path, np->opts, &np->sess);
-    if (st) goto fail;
-    st = np->api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &np->mem);
     if (st) goto fail;
 
     /* Warm up ORT once BEFORE publishing available=1 so neither warmup nor worker setup
@@ -535,7 +450,8 @@ static int np_load(NeuralPolish *np) {
         if (pthread_create(&np->worker_th, NULL, np_worker_loop, np) == 0) {
             np->worker_started = 1;
         } else {
-            np->use_pipe = 0;
+            /* Keep np->use_pipe immutable so audio thread never races on it;
+             * worker_started == 0 causes np_process() to run synchronously. */
             __atomic_store_n(&np->active_lat, NP_LAT, __ATOMIC_RELEASE);
         }
         pthread_mutex_unlock(&np->work_lock);
@@ -560,16 +476,16 @@ fail:
         np->api->ReleaseStatus(st);
     }
     if (np->api) {
-        if (np->mem) { np->api->ReleaseMemoryInfo(np->mem); np->mem = NULL; }
         if (np->sess) { np->api->ReleaseSession(np->sess); np->sess = NULL; }
         if (np->opts) { np->api->ReleaseSessionOptions(np->opts); np->opts = NULL; }
-        if (np->env) { np->api->ReleaseEnv(np->env); np->env = NULL; }
     }
-#ifdef _WIN32
-    if (np->lib) { FreeLibrary((HMODULE)np->lib); np->lib = NULL; }
-#else
-    if (np->lib) { dlclose(np->lib); np->lib = NULL; }
-#endif
+    if (np->ort_held) {
+        n3k0_ort_release();
+        np->ort_held = 0;
+    }
+    np->lib = NULL;
+    np->mem = NULL;
+    np->env = NULL;
     np->api = NULL;
     __atomic_store_n(&np->available, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
@@ -622,16 +538,13 @@ static void np_free(NeuralPolish *np) {
     pthread_mutex_destroy(&np->work_lock);
     pthread_mutex_destroy(&np->load_lock);
     if (np->api) {
-        if (np->mem) np->api->ReleaseMemoryInfo(np->mem);
         if (np->sess) np->api->ReleaseSession(np->sess);
         if (np->opts) np->api->ReleaseSessionOptions(np->opts);
-        if (np->env) np->api->ReleaseEnv(np->env);
     }
-#ifdef _WIN32
-    if (np->lib) FreeLibrary((HMODULE)np->lib);
-#else
-    if (np->lib) dlclose(np->lib);
-#endif
+    if (np->ort_held) {
+        n3k0_ort_release();
+        np->ort_held = 0;
+    }
     np->lib = NULL;
     np->api = NULL;
     np->mem = NULL;
