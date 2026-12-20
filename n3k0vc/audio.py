@@ -390,7 +390,10 @@ context.modules = [
                 self.proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
-                self.proc.wait(timeout=1)
+                try:
+                    self.proc.wait(timeout=1)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
         self.proc = None
         self.mic = ""
 
@@ -409,6 +412,7 @@ class VirtualMic:
                 return True
             self.close()
         if sink_exists(VIRTUAL_SINK):
+            print(f"audio: reusing existing sink '{VIRTUAL_SINK}' (not owned by this instance)", file=sys.stderr)
             return True
         try:
             self.proc = subprocess.Popen(
@@ -443,7 +447,10 @@ class VirtualMic:
                 self.proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
-                self.proc.wait(timeout=1)
+                try:
+                    self.proc.wait(timeout=1)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
         self.proc = None
 
 

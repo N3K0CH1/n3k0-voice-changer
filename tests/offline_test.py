@@ -118,11 +118,11 @@ FLAT = dict(formant=1.0, pitch_mode=0, body=0, eq_pres=0, eq_sib=0, eq_air=0, co
             auto_formant=0, auto_gate=0, auto_level=0, intonation=1.0, warp=0.0, light=0.0,
             breath=0.0, fric=1.0)
 PRESETS = {
-    "light": dict(formant=1.13, pitch_mode=2, target_hz=165, max_st=6, crossover=5000, body=-2, eq_pres=1, eq_sib=0,
+    "light": dict(formant=1.13, pitch_mode=2, target_hz=165, max_st=6, body=-2, eq_pres=1, eq_sib=0,
                   eq_air=1, comp=0.4, intonation=1.15, warp=0.5, light=0.25, breath=0.25, fric=1.0),
-    "medium": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
+    "medium": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, body=-3, eq_pres=1.5,
                    eq_sib=-0.5, eq_air=1.5, comp=0.5, intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.0),
-    "strong": dict(formant=1.25, pitch_mode=2, target_hz=205, max_st=10, crossover=5200, body=-4, eq_pres=2, eq_sib=-1,
+    "strong": dict(formant=1.25, pitch_mode=2, target_hz=205, max_st=10, body=-4, eq_pres=2, eq_sib=-1,
                    eq_air=2, comp=0.55, intonation=1.30, warp=0.5, light=0.35, breath=0.4, fric=1.03),
 }
 

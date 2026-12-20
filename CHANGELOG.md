@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.9.3 (2026-12-20)
+
+Fixes verified findings from an external audit of `v1.9.2` and adds continuous CI testing plus hermetic Python unit tests.
+
+### Fixes (`voicechanger_engine.c`, `n3k0vc/`)
+- **Fixed `restart()` leaking playback and stale live UI state (Medium):** `MainWindow.restart()` now calls `self._stop_playback()` and `self._set_state("stopped")` (matching `stop()`) instead of assigning `self.state = "stopped"` directly.
+- **Closed `ECHO_MIC` gap in `MainWindow.start()` self-capture guard:** refuses `mic == C.ECHO_MIC` on user selection (while intentionally allowing `in_dev = C.ECHO_MIC` internally in `voicechanger_engine.c` when Linux WebRTC echo cancellation is enabled).
+- **Merged `PULSE_PROP` instead of overwriting:** appends `node.dont-reconnect=true` when `PULSE_PROP` is already set.
+- **Removed dead `crossover` field from engine:** deleted unused `Params.crossover` / `apply_param` branch and stale keys in `tests/offline_test.py` and `tests/adaptation_test.py`.
+- **`apply_param()` / `apply_kv()` now reject unknown keys:** prevents `g_dirty` churn on typos and ensures `--set-at` unknown-key `WARN` messages actually fire; added a `WARN` when more than 32 `--set-at` entries are passed.
+- **Kept `auto_level` active on flat singing settings:** `cep_frame()` now keeps voicing detection running when `track_voicing` (`p.auto_level`) is enabled.
+- **Error-handling & teardown resilience:** added warning toast when `_apply_default_mic(True)` cannot read the current default mic; caught `OSError` (not just `FileNotFoundError`) on `pw-record` launch; wrapped post-`kill()` `wait(timeout=1)` in `EchoCancel.close()`, `VirtualMic.close()`, and `_rec_tick()`; logged a notice when `VirtualMic.ensure()` reuses an unowned existing sink; simplified redundant `active &&` in `cep_frame()` and updated stale RubberBand comments.
+
+### CI & Tests
+- Added [`.github/workflows/test.yml`](.github/workflows/test.yml) running strict GCC syntax check, shell `bash -n`, `tests/offline_test.py`, `tests/adaptation_test.py`, and new `tests/unit_test.py` on every push to `main`, PR, and tag.
+- Added [`tests/unit_test.py`](tests/unit_test.py) covering legacy `v2` migration, virtual-device sanitization, `ensure_no_feedback()`, `detach_virtual_clients()`, stuck-process teardown resilience, engine self-capture refusal, `--set-at` warnings, and flat `auto_level` voicing tracking.
+
 ## 1.9.2 (2026-12-20)
 
 Hardens Linux/PipeWire virtual-mic routing against default-mic feedback loops and prevents crashing VRChat (Proton/Wine/Vivox) when closing the app.

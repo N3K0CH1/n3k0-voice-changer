@@ -946,20 +946,23 @@ class MainWindow(QMainWindow):
         try:
             current = audio.default_device("sources")
             virtual_names = {C.VIRTUAL_MIC, C.VIRTUAL_SINK, f"{C.VIRTUAL_SINK}.monitor", C.ECHO_MIC}
-            if enable and current and current not in virtual_names:
-                self.prev_default_source = current
-                self.cfg["prev_default_source"] = current
-                self._save_prev_default_source(current)
-                try:
-                    audio.set_default_source(C.VIRTUAL_MIC)
-                except Exception:
-                    self.prev_default_source = None
-                    self.cfg["prev_default_source"] = ""
-                    self._save_prev_default_source("")
-                    raise
-                real_mic = self._sel(self.in_combo, self.sources) or current
-                audio.ensure_no_feedback(real_mic)
-                QTimer.singleShot(300, lambda m=real_mic: self._guard_no_feedback(m))
+            if enable:
+                if current and current not in virtual_names:
+                    self.prev_default_source = current
+                    self.cfg["prev_default_source"] = current
+                    self._save_prev_default_source(current)
+                    try:
+                        audio.set_default_source(C.VIRTUAL_MIC)
+                    except Exception:
+                        self.prev_default_source = None
+                        self.cfg["prev_default_source"] = ""
+                        self._save_prev_default_source("")
+                        raise
+                    real_mic = self._sel(self.in_combo, self.sources) or current
+                    audio.ensure_no_feedback(real_mic)
+                    QTimer.singleShot(300, lambda m=real_mic: self._guard_no_feedback(m))
+                elif current != C.VIRTUAL_MIC:
+                    self.toast.show_message("Could not read current default mic – keeping it unchanged", T.AMBER)
             elif not enable and self.prev_default_source:
                 if current == C.VIRTUAL_MIC and self.prev_default_source not in virtual_names:
                     audio.set_default_source(self.prev_default_source)
@@ -1011,7 +1014,7 @@ class MainWindow(QMainWindow):
                 self._apply_default_mic(False)
             self._set_state("error", "No microphone selected")
             return
-        if mic in (C.VIRTUAL_MIC, C.VIRTUAL_SINK, f"{C.VIRTUAL_SINK}.monitor") or (
+        if mic in (C.VIRTUAL_MIC, C.VIRTUAL_SINK, f"{C.VIRTUAL_SINK}.monitor", C.ECHO_MIC) or (
             C.IS_WIN and "cable output" in mic.lower()
         ):
             self.echo.close()
@@ -1080,9 +1083,10 @@ class MainWindow(QMainWindow):
         if self.demo:
             return
         self._cancel_recording()
+        self._stop_playback()
         self.engine.stop()
         self._reset_engine_state()
-        self.state = "stopped"
+        self._set_state("stopped")
         self.start()
 
     def _on_ready(self, proc, info: dict) -> None:
@@ -1382,8 +1386,8 @@ class MainWindow(QMainWindow):
                 self.rec_proc = subprocess.Popen(
                     ["pw-record", "--target", C.VIRTUAL_MIC, "--rate", "48000", "--channels", "1", str(path)],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=audio.set_pdeathsig)
-            except FileNotFoundError:
-                self.toast.show_message("pw-record is not installed", T.RED)
+            except OSError as exc:
+                self.toast.show_message(f"Could not start pw-record: {exc}", T.RED)
                 return
         self._prev_recording = self.last_recording
         self.last_recording = path
@@ -1416,7 +1420,10 @@ class MainWindow(QMainWindow):
                 self.rec_proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 self.rec_proc.kill()
-                self.rec_proc.wait(timeout=1)
+                try:
+                    self.rec_proc.wait(timeout=1)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
             self.rec_proc = None
         self._prev_recording = None
         self.rec_btn.setText(f"⏺  Record {C.RECORD_SECONDS} s")

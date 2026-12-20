@@ -1,0 +1,37 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install test dependencies
+        run: pip install -r requirements.txt numpy scipy
+
+      - name: Build engine (strict warnings)
+        run: |
+          gcc -fsyntax-only -O2 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes voicechanger_engine.c
+          ./build.sh
+          bash -n build.sh build_win.sh install.sh install-linux.sh launch.sh
+
+      - name: Run offline DSP, adaptation, and Python unit tests
+        run: |
+          python tests/offline_test.py
+          python tests/adaptation_test.py
+          python tests/unit_test.py

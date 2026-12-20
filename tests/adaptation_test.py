@@ -9,7 +9,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 from offline_test import ENGINE, SR, MALE_VOWELS, glottal, resonate, run  # noqa: E402
 
-MEDIUM = dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
+MEDIUM = dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, body=-3, eq_pres=1.5,
               eq_sib=-0.5, eq_air=1.5, comp=0.5, auto_formant=1, auto_gate=1, auto_level=1,
               intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.0)
 
@@ -87,7 +87,7 @@ print(f"[speaker swap M->F 1 oct] f0_est={isw['f0_est']} Hz timbre={isw['timbre'
 ok &= int(float(isw["sw"])) >= 1 and float(isw["f0_est"]) > 180.0 and float(isw["formant"]) < 1.10
 
 # masculine mode check: female speaker gets lowered pitch + formants; already-male speaker passes near 1.0x / 0 st
-MASC_MEDIUM = dict(voice_mode=1, formant=0.81, pitch_mode=2, target_hz=110, max_st=9, crossover=4400,
+MASC_MEDIUM = dict(voice_mode=1, formant=0.81, pitch_mode=2, target_hz=110, max_st=9,
                    body=3.0, eq_pres=0.5, eq_sib=-1.5, eq_air=-2.0, comp=0.5, auto_formant=1, auto_gate=1,
                    auto_level=1, intonation=0.78, warp=0.5, light=0.35, breath=0.0, fric=0.91)
 _, imf, _, _ = run(speech(205, 1.17), MASC_MEDIUM)

@@ -232,7 +232,6 @@ typedef struct {
     double pitch_st;    /* fixed pitch shift in semitones */
     double target_hz;   /* auto mode: target average speaking pitch */
     double max_st;      /* auto mode: max upward shift */
-    double crossover;   /* band split frequency */
     double body_db;     /* low shelf 180 Hz */
     double pres_db;     /* presence 3 kHz */
     double sib_db;      /* 7 kHz */
@@ -258,7 +257,6 @@ static Params g_p = {
     .pitch_st = 6.0,
     .target_hz = 185.0,
     .max_st = 8.0,
-    .crossover = 5000.0,
     .body_db = -3.0,
     .pres_db = 1.5,
     .sib_db = -0.5,
@@ -292,8 +290,9 @@ static double clampd(double v, double lo, double hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static void apply_param(const char *key, double v) {
-    if (!isfinite(v)) return;
+static int apply_param(const char *key, double v) {
+    if (!isfinite(v)) return 0;
+    int matched = 1;
     pthread_mutex_lock(&g_lock);
     Params *p = &g_p;
     if (!strcmp(key, "voice_mode")) p->voice_mode = (int)clampd(floor(v + 0.5), 0, 1);
@@ -302,7 +301,6 @@ static void apply_param(const char *key, double v) {
     else if (!strcmp(key, "pitch_st")) p->pitch_st = clampd(v, -12.0, 12.0);
     else if (!strcmp(key, "target_hz")) p->target_hz = clampd(v, 80.0, 400.0);
     else if (!strcmp(key, "max_st")) p->max_st = clampd(v, 0.0, 12.0);
-    else if (!strcmp(key, "crossover")) p->crossover = clampd(v, 1500.0, 12000.0);
     else if (!strcmp(key, "body")) p->body_db = clampd(v, -12.0, 6.0);
     else if (!strcmp(key, "eq_pres")) p->pres_db = clampd(v, -12.0, 12.0);
     else if (!strcmp(key, "eq_sib")) p->sib_db = clampd(v, -12.0, 6.0);
@@ -325,8 +323,10 @@ static void apply_param(const char *key, double v) {
     else if (!strcmp(key, "fric")) p->fric = clampd(v, 0.75, 1.25);
     else if (!strcmp(key, "neural_polish")) p->neural_polish = v >= 0.5;
     else if (!strcmp(key, "relearn")) { if (v >= 0.5) g_relearn = 1; }
-    g_dirty = 1;
+    else matched = 0;
+    if (matched) g_dirty = 1;
     pthread_mutex_unlock(&g_lock);
+    return matched;
 }
 
 static int apply_kv(const char *kv) {
@@ -338,8 +338,7 @@ static int apply_kv(const char *kv) {
     char *end = NULL;
     double val = strtod(eq + 1, &end);
     if (end == eq + 1 || *end != '\0' || !isfinite(val)) return -1;
-    apply_param(key, val);
-    return 0;
+    return apply_param(key, val) ? 0 : -1;
 }
 
 static FILE *fopen_utf8(const char *path, const char *mode) {
@@ -1431,7 +1430,7 @@ static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples) {
 /*  - non-uniform (Fant / Peterson-Barney) formant warp: the female /  */
 /*    male formant ratio depends on frequency (F2 of front vowels      */
 /*    moves most, back-vowel F2 least); applied as a residual envelope */
-/*    warp on top of RubberBand's uniform formant scale                */
+/*    warp on top of the speech engine's uniform formant scale        */
 /*  - lighter vocal weight: adaptive H1 emphasis towards a target      */
 /*    H1-H2 (female voices have a stronger fundamental)                */
 /*  - breathiness: envelope-shaped aspiration noise above ~2 kHz,      */
@@ -1501,7 +1500,7 @@ static void fft(Cpx *x, int inverse) {
 }
 
 typedef struct {
-    double formant;   /* uniform ratio already applied by RubberBand */
+    double formant;   /* uniform ratio already applied by PSOLA (or full ratio in CepStage) */
     double warp;      /* 0..1.5 non-uniformity */
     double light;     /* 0..1 */
     double h1_target; /* dB */
@@ -1517,6 +1516,7 @@ typedef struct {
     int use_gci_sync;
     int use_minph;
     double tilt_db_oct; /* glottal spectral tilt (LF Rd-style) coupled to light */
+    int track_voicing;  /* keep cepstral voicing detection active on flat input (e.g. auto_level) */
 } SFCtl;
 
 typedef struct {
@@ -2082,7 +2082,7 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
 
     const int need_shift = (fabs(c->formant - 1.0) > 1e-3) || (c->light > 1e-4) ||
                            (c->breath > 1e-4) || (fabs(c->fric - 1.0) > 1e-3);
-    if (!need_shift && !s->gs_nonzero) {
+    if (!need_shift && !s->gs_nonzero && !c->track_voicing) {
         /* exact bit-transparent identity path when flat */
         s->frames++;
         s->voiced = 0;
@@ -2129,7 +2129,7 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
     s->voicing = vpk;
     s->f0 = s->voiced ? SAMPLE_RATE / qf : 0.0;
     /* classify fricatives over `active` (matching formant-shift guard) so quiet /s/ tails are not warped */
-    s->fricative = active && !(active && vpk > SF_VTHR) && (e_hf / e_tot) > 0.45;
+    s->fricative = active && vpk <= SF_VTHR && (e_hf / e_tot) > 0.45;
     s->frames++;
     if (s->voiced) s->voiced_frames++;
     if (s->fricative) s->fric_frames++;
@@ -3466,6 +3466,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         .use_gci_sync = (e->backend == BK_PSOLA && gci_step > 0.0),
         .use_minph = 1,
         .tilt_db_oct = tilt,
+        .track_voicing = p.auto_level,
     };
     if (e->backend == BK_CEP) {
         cep_process(&e->cep, vbs, vsf, &sc);
@@ -3711,7 +3712,13 @@ int main(int argc, char **argv) {
             }
         } else if (!strcmp(argv[i], "--set-at") && i + 1 < argc) { /* SECONDS:key=value */
             const char *a = argv[++i], *c = strchr(a, ':');
-            if (c && g_n_at < 32) {
+            if (!c) {
+                fprintf(stderr, "WARN ignored invalid --set-at '%s'\n", a);
+                fflush(stderr);
+            } else if (g_n_at >= 32) {
+                fprintf(stderr, "WARN ignoring extra --set-at '%s' (max 32)\n", a);
+                fflush(stderr);
+            } else {
                 g_at[g_n_at].t = atof(a);
                 g_at[g_n_at].kv = c + 1;
                 g_n_at++;
@@ -3966,8 +3973,20 @@ int main(int argc, char **argv) {
         return 2;
     }
     /* Pin PipeWire-Pulse streams so WirePlumber never reroutes Mic Capture onto the virtual mic
-     * when 'Make it the system default mic while live' switches the system default source. */
-    setenv("PULSE_PROP", "node.dont-reconnect=true", 1);
+     * when 'Make it the system default mic while live' switches the system default source.
+     * Preserve any user-supplied PULSE_PROP entries instead of overwriting them.
+     * Note: N3K0_VoiceChanger_AEC is intentionally NOT refused above because the GUI passes it
+     * as --in when Linux WebRTC echo cancellation is enabled. */
+    const char *prev_pp = getenv("PULSE_PROP");
+    if (prev_pp && prev_pp[0]) {
+        if (!strstr(prev_pp, "node.dont-reconnect")) {
+            char merged[1024];
+            snprintf(merged, sizeof(merged), "%s node.dont-reconnect=true", prev_pp);
+            setenv("PULSE_PROP", merged, 1);
+        }
+    } else {
+        setenv("PULSE_PROP", "node.dont-reconnect=true", 1);
+    }
 
     if (load_pulse_simple() != 0) return 1;
 
