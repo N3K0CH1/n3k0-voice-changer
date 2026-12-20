@@ -70,10 +70,10 @@ class MainWindow(QMainWindow):
         self.sinks: list[tuple[str, str]] = []
         self.rec_proc: subprocess.Popen | None = None
         self.rec_win_active = False
+        self._pending_unlinks: list = []
         self.play_proc: subprocess.Popen | None = None
         self.last_recording = None
         self.rec_left = 0
-        self.last_pready = 0.0
         self.last_sw_count = 0
         self._last_rep = 0
         self._awaiting_relearn_epoch: int | None = None
@@ -843,7 +843,6 @@ class MainWindow(QMainWindow):
         self.cfg["timbre_est"] = 0.0
         self.cfg["h12_est"] = None
         self.cfg["profile_conf"] = 0.0
-        self.last_pready = 0.0
         self._calib_end_t = 0.0
         self._awaiting_relearn_epoch = (self._last_rep + 1) if (self.state == "live" and not self.demo) else None
         self.manual_relearn_t = time.monotonic()
@@ -866,7 +865,6 @@ class MainWindow(QMainWindow):
         self.cfg["timbre_est"] = 0.0
         self.cfg["h12_est"] = None
         self.cfg["profile_conf"] = 0.0
-        self.last_pready = 0.0
         self._calib_vbins = 0
         self._awaiting_relearn_epoch = self._last_rep + 1
         self._calib_end_t = time.monotonic() + 4.5
@@ -963,7 +961,10 @@ class MainWindow(QMainWindow):
                     QTimer.singleShot(300, lambda m=real_mic: self._guard_no_feedback(m))
                 elif not current:
                     self.toast.show_message("Could not read current default mic – keeping it unchanged", T.AMBER)
-                elif current != C.VIRTUAL_MIC:
+                elif current == C.VIRTUAL_MIC:
+                    self.toast.show_message(
+                        "Virtual mic is already the system default (no previous mic saved)", T.AMBER)
+                else:
                     self.toast.show_message(f"Default mic is a virtual device ({current}) – keeping it unchanged", T.AMBER)
             elif not enable and self.prev_default_source:
                 if current == C.VIRTUAL_MIC and self.prev_default_source not in virtual_names:
@@ -1076,6 +1077,7 @@ class MainWindow(QMainWindow):
         self._cancel_recording()
         self._stop_playback()
         self.engine.stop()
+        self._flush_pending_unlinks()
         self.echo.close()
         if self.prev_default_source:
             self._apply_default_mic(False)
@@ -1087,6 +1089,7 @@ class MainWindow(QMainWindow):
         self._cancel_recording()
         self._stop_playback()
         self.engine.stop()
+        self._flush_pending_unlinks()
         self._reset_engine_state()
         self._set_state("stopped")
         self.start()
@@ -1124,7 +1127,6 @@ class MainWindow(QMainWindow):
         self._set_state("error", msg)
 
     def _reset_engine_state(self) -> None:
-        self.last_pready = 0.0
         self.last_sw_count = 0
         self._last_rep = 0
         self._awaiting_relearn_epoch = None
@@ -1229,7 +1231,6 @@ class MainWindow(QMainWindow):
         if sw_count > self.last_sw_count and time.monotonic() - self.manual_relearn_t > 3:
             self.toast.show_message("New voice detected – adapting…", T.PINK_HI)
         self.last_sw_count = sw_count
-        self.last_pready = pready
         if self._calib_end_t > 0.0 and not awaiting_reset:
             self._calib_vbins = max(self._calib_vbins, vbins)
             if (pready > 0.5 and self._calib_vbins >= 3) or time.monotonic() >= self._calib_end_t:
@@ -1291,7 +1292,13 @@ class MainWindow(QMainWindow):
         self.p_val.setText(f"{f0e:.0f} Hz" if f0e > 0 else "–")
         self.t_val.setText(f"{tim:.0f} Hz" if tim > 0 else "–")
         if f0e > 0:
-            self.p_word.setText(pitch_word(f0e))
+            pw = pitch_word(f0e)
+            if live and mode == C.PITCH_FIXED:
+                self.p_word.setText(f"{pw} · paused (fixed shift)")
+            elif live and mode == C.PITCH_OFF:
+                self.p_word.setText(f"{pw} · paused (singing mode)")
+            else:
+                self.p_word.setText(pw)
         elif not live:
             self.p_word.setText("not learned yet")
         elif mode == C.PITCH_FIXED:
@@ -1302,7 +1309,12 @@ class MainWindow(QMainWindow):
             self.p_word.setText(f"learning… {pprog:.0%}")
         if tim > 0:
             tw = timbre_word(tim)
-            self.t_word.setText(f"{tw} · {vbins}/4 vowels" if (live and adapt and vbins > 0) else tw)
+            if live and not adapt:
+                self.t_word.setText(f"{tw} · paused (adapt off)")
+            elif live and adapt and vbins > 0:
+                self.t_word.setText(f"{tw} · {vbins}/4 vowels")
+            else:
+                self.t_word.setText(tw)
         elif not live:
             self.t_word.setText("not learned yet")
         elif not adapt:
@@ -1313,8 +1325,12 @@ class MainWindow(QMainWindow):
         self.t_bar.set(tprog)
         if m and live:
             st, fr = m.get("st", 0), m.get("formant", 1)
-            self.a_val.setText(f"{st:+.1f} st")
-            self.applied_lbl.setText(f"pitch shift  ·  timbre {fr:.2f}×")
+            if mode == C.PITCH_OFF:
+                self.a_val.setText("0.0 st")
+                self.applied_lbl.setText(f"timbre {fr:.2f}× (key kept)")
+            else:
+                self.a_val.setText(f"{st:+.1f} st")
+                self.applied_lbl.setText(f"pitch shift  ·  timbre {fr:.2f}×")
         elif live:
             self.a_val.setText("–")
             self.applied_lbl.setText("paused" if (mode != C.PITCH_AUTO and not adapt) else "relearning…")
@@ -1343,11 +1359,33 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
+    def _unlink_with_retry(self, path, retries: int = 1) -> None:
+        if not path:
+            return
+        try:
+            if path.exists():
+                path.unlink()
+            if path in self._pending_unlinks:
+                self._pending_unlinks.remove(path)
+        except OSError:
+            if retries > 0:
+                QTimer.singleShot(400, lambda p=path, r=retries - 1: self._unlink_with_retry(p, r))
+
+    def _flush_pending_unlinks(self) -> None:
+        for path in list(self._pending_unlinks):
+            try:
+                if path.exists():
+                    path.unlink()
+                self._pending_unlinks.remove(path)
+            except OSError:
+                pass
+
     def _cancel_recording(self) -> None:
         self.win_play_timer.stop()
         if not self.rec_proc and not self.rec_win_active and not self.rec_timer.isActive():
             return
         self.rec_timer.stop()
+        was_win_rec = self.rec_win_active
         cancelled_path = self.last_recording if (self.rec_proc or self.rec_win_active) else None
         if self.rec_win_active:
             self.engine.send_line("record_stop")
@@ -1369,6 +1407,10 @@ class MainWindow(QMainWindow):
                     cancelled_path.unlink()
                 except OSError:
                     pass
+        elif was_win_rec and cancelled_path is not None:
+            if cancelled_path not in self._pending_unlinks:
+                self._pending_unlinks.append(cancelled_path)
+            QTimer.singleShot(300, lambda p=cancelled_path: self._unlink_with_retry(p, 1))
         if cancelled_path is not None and hasattr(self, "_prev_recording"):
             self.last_recording = self._prev_recording
             self._prev_recording = None
@@ -1486,6 +1528,9 @@ class MainWindow(QMainWindow):
         except FileNotFoundError:
             self.toast.show_message("pw-play is not installed", T.RED)
             return False
+        except OSError as exc:
+            self.toast.show_message(f"Could not start playback: {exc}", T.RED)
+            return False
 
     def open_folder(self) -> None:
         try:
@@ -1503,6 +1548,8 @@ class MainWindow(QMainWindow):
             subprocess.Popen(["xdg-open", str(C.RECORD_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except FileNotFoundError:
             self.toast.show_message("xdg-open is not installed", T.RED)
+        except OSError as exc:
+            self.toast.show_message(f"Could not open folder: {exc}", T.RED)
 
     # ================================================================== demo (screenshots)
     def _start_demo(self) -> None:
@@ -1584,6 +1631,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         self.engine.stop()
+        self._flush_pending_unlinks()
         self.echo.close()
         if not C.IS_WIN and not self.demo:
             moved = audio.detach_virtual_clients(fallback_mic or "")

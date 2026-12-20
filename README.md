@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v1.9.5-8b5cf6?style=for-the-badge"></a>
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v1.9.6-8b5cf6?style=for-the-badge"></a>
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
   <img alt="engine" src="https://img.shields.io/badge/Pure%20DSP%20%7C%20Hybrid-PSOLA%20%2B%20FlashSR-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
@@ -41,7 +41,7 @@
 |---|---|
 | ♀♂ **Dual modes & dynamic themes** | Switch live between **Feminine** (violet/pink theme) and **Masculine** (steel blue/cyan theme) from the top bar. Each mode remembers its own preset, sliders, and toggles. |
 | 🎚️ **Three strength presets** | **Light**, **Medium**, and **Strong** (`1` `2` `3`), calibrated on real multi-speaker speech (Mini LibriSpeech). |
-| 🎙️ **Natural-sounding PSOLA engine** | Pitch-synchronous **interpolated TD-PSOLA** with 3-tier `1/F` band-limited 8-tap Blackman-sinc resampling, minimum-phase source-filter EQ, soft COLA compensation, and cycle-locked breath — low latency (**≈103 ms** end-to-end). |
+| 🎙️ **Natural-sounding PSOLA engine** | Pitch-synchronous **interpolated TD-PSOLA** with 4-tier `1/F` band-limited 8-tap Blackman-sinc resampling, minimum-phase source-filter EQ, soft COLA compensation, and cycle-locked breath — low latency (**≈103 ms** end-to-end). |
 | ✨ **Optional Neural Polish (FlashSR)** | Toggle on **Hybrid DSP + FlashSR** (bundled `487 KB` Apache-2.0 model + ONNX Runtime `v1.32.0`, zero extra downloads) on a **pipelined background worker thread** to restore crisp `8.2–24 kHz` studio air (+40 ms live, <0.05 ms audio-thread spikes). |
 | 🧠 **Adapts to every speaker** | Learns your average **pitch** (shared Viterbi histogram) and **vocal-tract size** (Aberth-Ehrlich LPC F3/F4 VTL) while you speak, then scales the shift automatically. Deep voices get more, already-matching voices pass through untouched (**0 st / ~1.00×**). |
 | 🔒 **Deterministic Fixed mode** | Turning off *Adapt to my voice* and using *Fixed shift* freezes learned pitch, timbre, vocal weight, and automatic speaker resets so the sound stays strictly constant. |
@@ -57,15 +57,15 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.9.5-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
-| **Windows (portable)** | [`n3k0-voice-changer-1.9.5-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-1.9.6-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) once, run the installer (no admin rights needed). |
+| **Windows (portable)** | [`n3k0-voice-changer-1.9.6-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
 | **Linux (latest tarball)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — always points to the newest release. |
 
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed virtual audio driver) and reboot once if prompted.
    - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
-2. Run **`n3k0-voice-changer-1.9.5-windows-x64-setup.exe`** (no admin rights required).
+2. Run **`n3k0-voice-changer-1.9.6-windows-x64-setup.exe`** (no admin rights required).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
 3. Open **N3K0 Voice Changer**, choose your microphone in **Devices**, and press the power button (or `Space`).
 4. In Discord, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** as your microphone.

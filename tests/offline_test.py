@@ -196,6 +196,20 @@ def main():
     ok &= info["backend"] == "cepstral" and np.isfinite(y).all() and len(lats) >= 2
     ok &= int(info["underflows_dry"]) == 0 and int(info["ps_underflows"]) == 0
 
+    # 3d) soft COLA RMS-energy regression pin (+6 st, F=1.19) and 4th sinc anti-aliasing tier (F=1.40)
+    cola_sets = dict(FLAT, pitch_mode=1, pitch_st=6, formant=1.19, adapt=0, auto_level=0, comp=0, intonation=1.0)
+    yc, infoc, _, _ = run(x, cola_sets)
+    latc = int(infoc["latency_samples"])
+    a_c = x[int(0.5 * SR):int(3.5 * SR)]
+    b_c = yc[int(0.5 * SR) + latc:int(3.5 * SR) + latc]
+    rms_ratio = float(np.sqrt(np.mean(b_c ** 2)) / (np.sqrt(np.mean(a_c ** 2)) + 1e-12))
+    print(f"[COLA +6st F=1.19] rms_out/rms_in={rms_ratio:.3f} (expected 0.74..0.90) ps_underflows={infoc['ps_underflows']}")
+    ok &= 0.74 <= rms_ratio <= 0.90 and int(infoc["ps_underflows"]) == 0
+    y4, info4, _, _ = run(x, dict(cola_sets, formant=1.40))
+    peak4 = float(np.max(np.abs(y4)))
+    print(f"[sinc tier 3 F=1.40] finite={bool(np.isfinite(y4).all())} peak={peak4:.3f} ps_underflows={info4['ps_underflows']}")
+    ok &= bool(np.isfinite(y4).all()) and 0.05 < peak4 <= 10 ** (-0.5 / 20) + 1e-4 and int(info4["ps_underflows"]) == 0
+
     # 4) Gate look-ahead: word onsets must not be clipped
     sets = dict(FLAT, gate=-50)
     y, info, el, _ = run(x, sets)

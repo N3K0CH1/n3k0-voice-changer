@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "1.9.5"
+VERSION = "1.9.6"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):

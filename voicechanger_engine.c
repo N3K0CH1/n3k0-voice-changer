@@ -2444,19 +2444,20 @@ typedef struct {
 } Psola;
 
 /* 8-tap Blackman-windowed sinc interpolation tables (centered at tap index 3 -> i-3..i+4)
- * Tier 0: cutoff 1.0 (full BW for F <= 1.05)
+ * Tier 0: cutoff 1.0    (full BW for F <= 1.05)
  * Tier 1: cutoff 1/1.15 (anti-aliased for 1.05 < F <= 1.22)
- * Tier 2: cutoff 1/1.30 (anti-aliased for F > 1.22) */
+ * Tier 2: cutoff 1/1.30 (anti-aliased for 1.22 < F <= 1.30)
+ * Tier 3: cutoff 1/1.55 (anti-aliased for F > 1.30, up to manual 1.50x) */
 #define SINC_PHASES 1024
 #define SINC_TAPS 8
-static float g_sinc_tab[3][SINC_PHASES][SINC_TAPS];
+static float g_sinc_tab[4][SINC_PHASES][SINC_TAPS];
 static int g_sinc_ready = 0;
 
 static void init_sinc_table(void) {
     if (g_sinc_ready) return;
-    const double divs[3] = {1.0, 1.15, 1.30};
+    const double divs[4] = {1.0, 1.15, 1.30, 1.55};
     const double half = 3.0; /* tap k=3 aligns with x[i] when ps_interp uses base=-3 */
-    for (int t = 0; t < 3; t++) {
+    for (int t = 0; t < 4; t++) {
         double fc = 1.0 / divs[t];
         for (int ph = 0; ph < SINC_PHASES; ph++) {
             double frac = (double)ph / SINC_PHASES;
@@ -2805,9 +2806,12 @@ static void ps_synth(Psola *s, const PsCtl *c) {
             }
         }
         int tier = 0;
-        if (F_eff > 1.22) tier = 2;
+        if (F_eff > 1.30) tier = 3;
+        else if (F_eff > 1.22) tier = 2;
         else if (F_eff > 1.05) tier = 1;
-        /* Soft COLA energy compensation for voiced overlap changes (exact 1.0 for unvoiced) */
+        /* Soft sqrt COLA energy compensation for voiced overlap changes (exact 1.0 for unvoiced):
+         * linear Tout/L normalizes coherent DC sum, whereas sqrt(Tout/L) deliberately balances
+         * broadband RMS loudness across pitch shifts (tuned & benchmarked in v1.7.0). */
         const double g = mk->voiced ? pow(clampd(Tout / L, 0.5, 1.5), 0.5) : 1.0;
         int64_t k0 = (int64_t)ceil(s->ts - L), k1 = (int64_t)floor(s->ts + L);
         if (k0 < s->n_emit) k0 = s->n_emit;

@@ -257,10 +257,10 @@ class Segmented(QWidget):
     def value(self) -> int:
         return self.options[self.index][0]
 
-    def set_value(self, value: int, animate: bool = True) -> None:
+    def set_value(self, value: int, animate: bool = True, emit: bool = False) -> None:
         for i, (v, _l, _t) in enumerate(self.options):
             if v == value:
-                self._select(i, animate, emit=False)
+                self._select(i, animate, emit=emit)
 
     def _select(self, i: int, animate: bool, emit: bool) -> None:
         if animate:

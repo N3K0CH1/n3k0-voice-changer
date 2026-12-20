@@ -36,6 +36,10 @@ class ConfigTests(unittest.TestCase):
                 self.assertNotIn("crossover", cfg)
                 self.assertNotIn("crossover", C.TONE_KEYS)
                 self.assertNotIn("crossover", C.PRESET_KEYS)
+                C.save(cfg)
+                saved = json.loads(p.read_text())
+                self.assertEqual(saved["config_version"], 4)
+                self.assertNotIn("crossover", saved)
             finally:
                 C.CONFIG_PATH = old_p
 
@@ -174,6 +178,182 @@ class EngineCLITests(unittest.TestCase):
             self.assertEqual(kv["backend"], "cepstral")
             self.assertGreater(float(kv["sf_voiced"]), 0.2)
             self.assertNotEqual(float(kv["lvl"]), 0.0)
+
+
+class OffscreenUITests(unittest.TestCase):
+    """Headless Qt UI tests exercising MainWindow(demo=True) with QT_QPA_PLATFORM=offscreen."""
+
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError as exc:
+            raise unittest.SkipTest(f"PySide6 not available: {exc}")
+        cls.QApplication = QApplication
+        cls.app = QApplication.instance() or QApplication(["unit_test"])
+
+    def _make_window(self, td: str):
+        from n3k0vc import theme
+        from n3k0vc.main_window import MainWindow
+        old_cfg_dir, old_cfg_path, old_rec_dir = C.CONFIG_DIR, C.CONFIG_PATH, C.RECORD_DIR
+        C.CONFIG_DIR = Path(td)
+        C.CONFIG_PATH = Path(td) / "config.json"
+        C.RECORD_DIR = Path(td) / "recordings"
+        theme.ACTIVE_MODE = 0
+        win = MainWindow(demo=True)
+        win.demo_timer.stop()
+
+        def cleanup():
+            win.shutdown()
+            win.close()
+            C.CONFIG_DIR, C.CONFIG_PATH, C.RECORD_DIR = old_cfg_dir, old_cfg_path, old_rec_dir
+
+        self.addCleanup(cleanup)
+        return win
+
+    def test_segmented_real_signal_wiring(self):
+        from n3k0vc import theme
+        with tempfile.TemporaryDirectory() as td:
+            win = self._make_window(td)
+            # Exercise Segmented._select(..., emit=True) real signal emission for both mode widgets
+            win.mode.set_value(C.PITCH_FIXED, animate=False, emit=True)
+            self.assertEqual(win.mode.value(), C.PITCH_FIXED)
+            self.assertTrue(win.rows["pitch_st"].isVisibleTo(win))
+            win.mode.set_value(C.PITCH_OFF, animate=False, emit=True)
+            self.assertEqual(win.mode.value(), C.PITCH_OFF)
+            self.assertFalse(win.rows["pitch_st"].isVisibleTo(win))
+            win.mode.set_value(C.PITCH_AUTO, animate=False, emit=True)
+            self.assertEqual(win.mode.value(), C.PITCH_AUTO)
+
+            win.voice_mode_seg.set_value(C.MODE_MASC, animate=False, emit=True)
+            self.assertEqual(theme.ACTIVE_MODE, C.MODE_MASC)
+            self.assertAlmostEqual(win.rows["formant"].value(), 0.81, places=2)
+            win.voice_mode_seg.set_value(C.MODE_FEM, animate=False, emit=True)
+            self.assertEqual(theme.ACTIVE_MODE, C.MODE_FEM)
+
+    def test_voice_profile_labels_all_states(self):
+        with tempfile.TemporaryDirectory() as td:
+            win = self._make_window(td)
+            win.state = "live"
+
+            # 1) Unlearned profile across all 3 pitch modes x 2 adapt states (6 combinations)
+            unlearned = {"f0est": 0.0, "pprog": 0.0, "timbre": 0.0, "tprog": 0.0, "vbins": 0, "st": 3.5, "formant": 1.19}
+            expected_p = {
+                C.PITCH_AUTO: "learning… 0%",
+                C.PITCH_FIXED: "paused (fixed shift)",
+                C.PITCH_OFF: "paused (singing mode)",
+            }
+            for mode_val, p_text in expected_p.items():
+                win.mode.set_value(mode_val, animate=False, emit=True)
+                for adapt_on in (True, False):
+                    win.adapt.toggle.setChecked(adapt_on)
+                    win._update_profile(unlearned)
+                    self.assertEqual(win.p_word.text(), p_text)
+                    self.assertEqual(win.t_word.text(), "learning… 0/4 vowels" if adapt_on else "paused (adapt off)")
+                    if mode_val == C.PITCH_OFF:
+                        self.assertEqual(win.a_val.text(), "0.0 st")
+                        self.assertEqual(win.applied_lbl.text(), "timbre 1.19× (key kept)")
+                        self.assertNotIn("pitch shift", win.applied_lbl.text())
+                    else:
+                        self.assertEqual(win.a_val.text(), "+3.5 st")
+                        self.assertEqual(win.applied_lbl.text(), "pitch shift  ·  timbre 1.19×")
+
+            # 2) Learned profile across all 3 pitch modes x 2 adapt states (6 combinations)
+            from n3k0vc.main_window import pitch_word, timbre_word
+            learned = {"f0est": 115.0, "pprog": 1.0, "timbre": 1240.0, "tprog": 1.0, "vbins": 3, "st": 6.0, "formant": 1.19}
+            pw = pitch_word(115.0)
+            tw = timbre_word(1240.0)
+            expected_p_learned = {
+                C.PITCH_AUTO: pw,
+                C.PITCH_FIXED: f"{pw} · paused (fixed shift)",
+                C.PITCH_OFF: f"{pw} · paused (singing mode)",
+            }
+            for mode_val, p_text in expected_p_learned.items():
+                win.mode.set_value(mode_val, animate=False, emit=True)
+                for adapt_on in (True, False):
+                    win.adapt.toggle.setChecked(adapt_on)
+                    win._update_profile(learned)
+                    self.assertEqual(win.p_word.text(), p_text)
+                    self.assertEqual(
+                        win.t_word.text(),
+                        f"{tw} · 3/4 vowels" if adapt_on else f"{tw} · paused (adapt off)",
+                    )
+
+            # 3) Stopped state shows "not learned yet" or bare learned labels without "paused"
+            win.state = "stopped"
+            win.cfg["f0_est"] = 0.0
+            win.cfg["timbre_est"] = 0.0
+            win._update_profile({})
+            self.assertEqual(win.p_word.text(), "not learned yet")
+            self.assertEqual(win.t_word.text(), "not learned yet")
+            self.assertEqual(win.applied_lbl.text(), "remembered between sessions")
+
+    @unittest.skipIf(C.IS_WIN, "Linux subprocess OSError handling")
+    def test_play_sample_and_open_folder_catch_oserror(self):
+        with tempfile.TemporaryDirectory() as td:
+            win = self._make_window(td)
+            sample = Path(td) / "sample.wav"
+            sample.write_bytes(b"RIFF")
+            win.last_recording = sample
+            with mock.patch("subprocess.Popen", side_effect=PermissionError("exec denied")), \
+                 mock.patch.object(win.toast, "show_message") as toast_mock:
+                self.assertFalse(win.play_sample())
+                self.assertIn("Could not start playback", toast_mock.call_args[0][0])
+                toast_mock.reset_mock()
+                win.open_folder()
+                self.assertIn("Could not open folder", toast_mock.call_args[0][0])
+
+    @unittest.skipIf(C.IS_WIN, "Linux default mic toast")
+    def test_apply_default_mic_warns_when_already_virtual_mic(self):
+        with tempfile.TemporaryDirectory() as td:
+            win = self._make_window(td)
+            win.demo = False
+            with mock.patch.object(audio, "default_device", return_value=C.VIRTUAL_MIC), \
+                 mock.patch.object(win.toast, "show_message") as toast_mock:
+                win._apply_default_mic(True)
+                toast_mock.assert_called_once()
+                self.assertIn("already the system default", toast_mock.call_args[0][0])
+
+    def test_windows_cancelled_recording_delayed_unlink_retry(self):
+        with tempfile.TemporaryDirectory() as td:
+            win = self._make_window(td)
+            rec = Path(td) / "cancelled.wav"
+            rec.write_bytes(b"RIFF")
+            win.last_recording = rec
+            win.rec_win_active = True
+            win._prev_recording = None
+            scheduled = []
+
+            def fake_single_shot(ms, fn):
+                scheduled.append((ms, fn))
+
+            with mock.patch.object(win.engine, "send_line") as send_mock, \
+                 mock.patch("n3k0vc.main_window.QTimer.singleShot", side_effect=fake_single_shot):
+                win._cancel_recording()
+                send_mock.assert_called_once_with("record_stop")
+                self.assertFalse(win.rec_win_active)
+                self.assertEqual(len(scheduled), 1)
+                self.assertEqual(scheduled[0][0], 300)
+
+                # First unlink attempt hits PermissionError (engine still closing handle) -> schedules 400ms retry
+                real_unlink = Path.unlink
+                attempts = [0]
+
+                def flaky_unlink(self_path, *args, **kwargs):
+                    attempts[0] += 1
+                    if attempts[0] == 1:
+                        raise PermissionError("file in use")
+                    return real_unlink(self_path, *args, **kwargs)
+
+                with mock.patch.object(Path, "unlink", flaky_unlink):
+                    scheduled[0][1]()
+                    self.assertTrue(rec.exists())
+                    self.assertEqual(len(scheduled), 2)
+                    self.assertEqual(scheduled[1][0], 400)
+                    scheduled[1][1]()
+                    self.assertFalse(rec.exists())
+                    self.assertNotIn(rec, win._pending_unlinks)
 
 
 if __name__ == "__main__":

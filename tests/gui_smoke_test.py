@@ -65,16 +65,14 @@ def _():
     check(win.preset_cards["Strong"].modified, "preset shows 'edited' after character slider change")
     win.apply_preset("Strong")
     check(not win.preset_cards["Strong"].modified, "preset 'edited' clears on re-apply")
-    win.mode.set_value(C.PITCH_FIXED)
-    win._on_mode(C.PITCH_FIXED)
+    win.mode.set_value(C.PITCH_FIXED, animate=False, emit=True)
     win.bypass_btn.setChecked(True)
 
 
 @at(4200)
 def _():
     win.bypass_btn.setChecked(False)
-    win.mode.set_value(C.PITCH_OFF)
-    win._on_mode(C.PITCH_OFF)
+    win.mode.set_value(C.PITCH_OFF, animate=False, emit=True)
     win.rows["formant"].set_value(1.2, emit=True)
     check(win.preset_cards["Strong"].modified, "preset shows 'edited' after manual change")
     win.adapt.toggle.setChecked(False)
@@ -91,8 +89,7 @@ def _():
     check("ms" in win.lat_lbl.text(), f"latency label follows backend: {win.lat_lbl.text()}")
     win.adapt.toggle.setChecked(True)
     win.autogate.toggle.setChecked(True)
-    win.mode.set_value(C.PITCH_AUTO)
-    win._on_mode(C.PITCH_AUTO)
+    win.mode.set_value(C.PITCH_AUTO, animate=False, emit=True)
     win.apply_preset("Medium")
     win.lowlat.toggle.setChecked(True)  # live restart
 
@@ -105,8 +102,7 @@ def _():
     check(last.get("bk") == 1.0, f"back on PSOLA in auto mode (bk={last.get('bk')})")
     # verify live Feminine -> Masculine -> Feminine switch + instant snap + saved per-mode profile
     win.rows["formant"].set_value(1.07, emit=True)
-    win.voice_mode_seg.set_value(C.MODE_MASC, animate=False)
-    win._on_voice_mode(C.MODE_MASC)
+    win.voice_mode_seg.set_value(C.MODE_MASC, animate=False, emit=True)
     check(theme.ACTIVE_MODE == 1, "masculine theme activated")
     check(abs(win.rows["formant"].value() - 0.81) < 0.01, f"masculine preset loaded ({win.rows['formant'].value()})")
 
@@ -116,8 +112,7 @@ def _():
     last = meters[-1] if meters else {}
     check(abs(last.get("formant", 0) - 0.81) < 0.02,
           f"engine snapped to masculine formant immediately ({last.get('formant')})")
-    win.voice_mode_seg.set_value(C.MODE_FEM, animate=False)
-    win._on_voice_mode(C.MODE_FEM)
+    win.voice_mode_seg.set_value(C.MODE_FEM, animate=False, emit=True)
     check(theme.ACTIVE_MODE == 0, "feminine theme restored")
     check(abs(win.rows["formant"].value() - 1.07) < 0.01,
           f"custom feminine profile preserved ({win.rows['formant'].value()})")

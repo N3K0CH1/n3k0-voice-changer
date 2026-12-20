@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.9.6 (2026-12-20)
+
+Implements the agreed polish, DSP anti-aliasing, Windows recording cleanup, and headless Qt UI test coverage from the `v1.9.5` audit.
+
+### Engine (`voicechanger_engine.c`)
+- **4th anti-aliasing sinc tier (`F > 1.30`):** added cutoff `1/1.55` to the 8-tap Blackman-sinc interpolation table so high manual formant ratios (`1.30–1.50×`) stay band-limited without aliasing.
+- **Documented soft COLA energy compensation:** clarified the `sqrt(Tout/L)` RMS-balancing rationale in code and pinned the `+6 st / 1.19×` RMS ratio with a regression band in `tests/offline_test.py`.
+
+### UI & Platform (`n3k0vc/`)
+- **Voice-profile status polish:** when a saved profile is already loaded and live learning is frozen, append `· paused (fixed shift)` / `· paused (singing mode)` / `· paused (adapt off)`; in `Off · singing` mode, display `0.0 st` and `timbre X.XX× (key kept)` instead of a misleading `pitch shift ·` prefix.
+- **Windows cancelled-recording cleanup:** `_cancel_recording()` now schedules a delayed `unlink()` (300 ms + 400 ms retry on file-in-use) and flushes pending unlinks after `engine.stop()` so cancelled WAV files do not linger on disk.
+- **Resilient error handling & feedback:** caught `OSError` (not just `FileNotFoundError`) in `play_sample()` and `open_folder()`; showed an amber toast in `_apply_default_mic(True)` when the virtual mic is already the system default with no saved previous mic.
+- **Cleanup:** removed write-only `self.last_pready` and added an optional `emit` parameter to `Segmented.set_value()`.
+
+### Tests & CI (`tests/`, `.github/workflows/test.yml`)
+- Added headless offscreen Qt UI tests in `tests/unit_test.py` (`QT_QPA_PLATFORM=offscreen`) covering real `Segmented` signal wiring, all 12 voice-profile label states, `OSError` handling, default-mic toast behavior, Windows delayed-unlink retry, and clean on-disk `v2` config migration.
+- Updated `tests/gui_smoke_test.py` to exercise `Segmented` widgets through their real emit path (`emit=True`).
+- Added soft-COLA RMS regression and `F = 1.40` 4th-tier sinc checks to `tests/offline_test.py` and enabled offscreen Qt tests in CI.
+
 ## 1.9.5 (2026-12-20)
 
 Clarifies the *Your voice profile* status labels when automatic learning is intentionally paused.
