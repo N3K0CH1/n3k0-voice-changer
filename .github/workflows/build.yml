@@ -254,8 +254,8 @@ jobs:
           if ($npPipeErr -notmatch "Neural Polish ready") { throw "Pipelined Neural Polish failed: $npPipeErr" }
           python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_npp.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite pipelined output'"
           $env:QT_QPA_PLATFORM = "offscreen"
-          & "$bundle/N3K0VoiceChanger.exe" --demo --screenshot smoke_tmp/gui.png --delay 800
-          if ($LASTEXITCODE -ne 0) { throw "Frozen GUI --demo smoke test failed with $LASTEXITCODE" }
+          $guiProc = Start-Process -FilePath "$bundle/N3K0VoiceChanger.exe" -ArgumentList "--demo", "--screenshot", "smoke_tmp/gui.png", "--delay", "800" -Wait -PassThru
+          if ($guiProc.ExitCode -ne 0) { throw "Frozen GUI --demo smoke test failed with $($guiProc.ExitCode)" }
           if (-not (Test-Path "smoke_tmp/gui.png") -or (Get-Item "smoke_tmp/gui.png").Length -lt 10000) {
             throw "Frozen GUI screenshot missing or too small"
           }

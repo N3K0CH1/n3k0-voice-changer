@@ -30,7 +30,7 @@ fi
 
 gcc -O2 -Wall -Wextra \
   "${WIN_FLAGS[@]}" \
-  -Ithird_party \
+  -isystem third_party \
   -c voicechanger_engine.c -o voicechanger_engine.o
 
 if [[ "$USE_AEC" == "1" ]]; then

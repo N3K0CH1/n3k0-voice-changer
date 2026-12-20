@@ -22,7 +22,7 @@
 #endif
 #include <pthread.h>
 
-#include "../third_party/ort/onnxruntime_c_api.h"
+#include <ort/onnxruntime_c_api.h>
 
 enum {
     N3K0_EP_AUTO = 0,

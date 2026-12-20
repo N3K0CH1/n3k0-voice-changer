@@ -36,7 +36,7 @@ jobs:
 
       - name: Build engine (strict warnings)
         run: |
-          gcc -fsyntax-only -O2 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror voicechanger_engine.c
+          gcc -fsyntax-only -O2 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party voicechanger_engine.c
           ./build.sh
           bash -n build.sh build_win.sh install.sh install-linux.sh launch.sh
 
