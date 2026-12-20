@@ -212,7 +212,18 @@ def main():
     print(f"[sinc tier 3 F=1.40] finite={bool(np.isfinite(y4).all())} peak={peak4:.3f} ps_underflows={info4['ps_underflows']}")
     ok &= bool(np.isfinite(y4).all()) and 0.05 < peak4 <= 10 ** (-0.5 / 20) + 1e-4 and int(info4["ps_underflows"]) == 0
 
-    # 4) Gate look-ahead: word onsets must not be clipped
+    # 3e) downward-shift Masculine F0 + low-F0 cushion check (exercises bidirectional PSOLA rho < 0.98 + 70 Hz floor)
+    xf_m, of_m = male_speech(dur=6.0, f0=210.0)
+    ym_d, info_md, _, _ = run(xf_m, dict(FLAT, voice_mode=1, pitch_mode=1, pitch_st=-9, formant=0.81,
+                                         warp=0.5, light=0.35, body=3.0, fric=0.91))
+    f_md = median_f0(ym_d, of_m, int(info_md["latency_samples"]))
+    f_m_in = median_f0(xf_m, of_m, 0)
+    print(f"[masc -9st F=0.81] output median F0={f_md:.1f}Hz expected ~{f_m_in*2**(-9/12):.0f} "
+          f"finite={bool(np.isfinite(ym_d).all())} underflows={info_md['underflows_dry']}/{info_md['ps_underflows']}")
+    ok &= (bool(np.isfinite(ym_d).all()) and int(info_md["underflows_dry"]) == 0 and int(info_md["ps_underflows"]) == 0
+           and abs(12 * np.log2(f_md / (f_m_in * 2 ** (-9 / 12)))) < 1.0)
+
+    # 4) Gate look-ahead: word onsets must not be clipped and silence must be attenuated
     sets = dict(FLAT, gate=-50)
     y, info, el, _ = run(x, sets)
     lat = int(info["latency_samples"])
@@ -222,9 +233,10 @@ def main():
         b = y[o + lat:o + lat + int(0.015 * SR)]
         ratios.append(np.sqrt(np.mean(b ** 2)) / (np.sqrt(np.mean(a ** 2)) + 1e-12))
     silence = y[lat + int(0.05 * SR): lat + int(0.25 * SR)]
+    sil_db = float(20 * np.log10(np.sqrt(np.mean(silence ** 2)) + 1e-12))
     print(f"[gate] first-15ms onset level ratio median={np.median(ratios):.2f} min={np.min(ratios):.2f}; "
-          f"silence level={20*np.log10(np.sqrt(np.mean(silence**2))+1e-12):.1f} dBFS (input floor -66)")
-    ok &= np.median(ratios) > 0.7
+          f"silence level={sil_db:.1f} dBFS (input floor -66)")
+    ok &= np.median(ratios) > 0.7 and sil_db < -80.0
 
     # 4b) Gate look-ahead in singing (cepstral) mode + high-F0 soprano stability
     y_cg, info_cg, _, _ = run(x, dict(FLAT, pitch_mode=0, formant=1.19, gate=-50))

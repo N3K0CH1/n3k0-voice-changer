@@ -171,6 +171,7 @@ class PersonaTab(QWidget):
         self._voices: list[Path] = []
         self._last_rvc_state = 0
         self._loaded_key: tuple[str, str, str, str, int] | None = None
+        self._load_in_flight = False
         self._build()
         self.load_from_cfg()
         self.refresh_models()
@@ -422,13 +423,27 @@ class PersonaTab(QWidget):
         v, c, f, i = self.active_paths_tuple()
         return (v, c, f, i, int(self.ep_seg.value()))
 
+    @staticmethod
+    def _has_bad_path_chars(*paths: str) -> bool:
+        return any(("|" in p or "\n" in p or "\r" in p) for p in paths if p)
+
+    def mark_cli_loaded(self) -> None:
+        key = self._current_load_key()
+        if key[0] and key[1]:
+            self._loaded_key = key
+            self._load_in_flight = True
+
     def _request_load_if_needed(self, force: bool = False) -> None:
         key = self._current_load_key()
         v, c, f, i, _ep = key
         if not v or not c:
             return
+        if self._has_bad_path_chars(v, c, f, i):
+            self.toastRequested.emit("Model path cannot contain '|' or newline characters", T.RED, 4500)
+            return
         if force or key != self._loaded_key:
             self._loaded_key = key
+            self._load_in_flight = True
             self.loadRequested.emit(v, c, f, i)
 
     def refresh_models(self) -> None:
@@ -481,6 +496,10 @@ class PersonaTab(QWidget):
             self.enable_row.toggle.blockSignals(False)
             self.cfg["rvc_enable"] = False
             self._loaded_key = None
+            self._load_in_flight = False
+            self.enableChanged.emit(False)
+            self.paramChanged.emit("rvc_enable", 0.0)
+            self.configDirty.emit()
 
         idx_p = self.selected_index_path()
         self.index_lbl.setText(Path(idx_p).name if idx_p else "None (optional)")
@@ -549,6 +568,7 @@ class PersonaTab(QWidget):
         if not live:
             self._last_rvc_state = 0
             self._loaded_key = None
+            self._load_in_flight = False
             self.unload_btn.hide()
             if self.enable_row.toggle.isChecked():
                 self.status_lbl.setText("Status: armed — press Start to run Persona Mode")
@@ -570,6 +590,7 @@ class PersonaTab(QWidget):
             self.status_lbl.setText("Status: loading ONNX Persona models…")
             self.status_lbl.setStyleSheet("color: #fde68a; font-size: 9.5pt;")
         elif rvc_st == 1:
+            self._load_in_flight = False
             sr_txt = f" · {rvc_sr // 1000} kHz" if rvc_sr > 0 else ""
             if rvc_ms > chunk_ms * 0.95:
                 self.status_lbl.setText(
@@ -582,27 +603,34 @@ class PersonaTab(QWidget):
                 self.status_lbl.setText(f"● Active ({ep_name}{sr_txt}) · inference {ms_txt}")
                 self.status_lbl.setStyleSheet("color: #86efac; font-size: 9.5pt; font-weight: 600;")
         elif rvc_st == 2:
+            self._load_in_flight = False
             sr_txt = f", {rvc_sr // 1000} kHz" if rvc_sr > 0 else ""
             self.status_lbl.setText(f"Model loaded ({ep_name}{sr_txt}) · toggle ON above to activate")
             self.status_lbl.setStyleSheet(f"color: {T.MUTED}; font-size: 9pt;")
         elif rvc_st == -1:
+            self._load_in_flight = False
             self._loaded_key = None
             self.status_lbl.setText("⚠ Failed to load model — check that it is a valid RVC v2 (768-d) .onnx file")
             self.status_lbl.setStyleSheet("color: #fca5a5; font-size: 9.5pt;")
             if self._last_rvc_state != -1:
                 self.toastRequested.emit("Failed to load RVC Persona model (verify RVC v2 768-d .onnx)", T.RED, 4500)
         else:
-            self._loaded_key = None
-            if self.enable_row.toggle.isChecked():
-                self.status_lbl.setText("Status: download base models and import a .onnx voice to activate")
-                self.status_lbl.setStyleSheet("color: #fde68a; font-size: 9pt;")
+            if self._load_in_flight and self.enable_row.toggle.isChecked():
+                self.status_lbl.setText("Status: loading ONNX Persona models…")
+                self.status_lbl.setStyleSheet("color: #fde68a; font-size: 9.5pt;")
             else:
-                self.status_lbl.setText("Status: inactive (using Pure DSP)")
-                self.status_lbl.setStyleSheet(f"color: {T.FAINT}; font-size: 9pt;")
+                self._loaded_key = None
+                if self.enable_row.toggle.isChecked():
+                    self.status_lbl.setText("Status: download base models and import a .onnx voice to activate")
+                    self.status_lbl.setStyleSheet("color: #fde68a; font-size: 9pt;")
+                else:
+                    self.status_lbl.setText("Status: inactive (using Pure DSP)")
+                    self.status_lbl.setStyleSheet(f"color: {T.FAINT}; font-size: 9pt;")
         self._last_rvc_state = rvc_st
 
     def _on_unload_clicked(self) -> None:
         self._loaded_key = None
+        self._load_in_flight = False
         self.unload_btn.hide()
         self.unloadRequested.emit()
         self.toastRequested.emit("Unloaded Persona ONNX models from memory", T.TEXT, 2200)
@@ -610,16 +638,18 @@ class PersonaTab(QWidget):
     # ---- Handlers
     def _on_enable_toggled(self, on: bool) -> None:
         if on:
-            voice, vec, _fcpe, _idx = self.active_paths_tuple()
-            if not vec or not voice:
+            voice, vec, fcpe, idx = self.active_paths_tuple()
+            if not vec or not voice or self._has_bad_path_chars(voice, vec, fcpe, idx):
                 self.enable_row.toggle.blockSignals(True)
                 self.enable_row.toggle.setChecked(False)
                 self.enable_row.toggle.sync()
                 self.enable_row.toggle.blockSignals(False)
                 if not vec:
                     self.toastRequested.emit("Download base models (ContentVec + FCPE) first", T.AMBER, 3500)
-                else:
+                elif not voice:
                     self.toastRequested.emit("Import an RVC v2 .onnx Persona voice model first", T.AMBER, 3500)
+                else:
+                    self.toastRequested.emit("Model path cannot contain '|' or newline characters", T.RED, 4500)
                 return
             self._request_load_if_needed(force=False)
         self.enableChanged.emit(on)
@@ -688,6 +718,8 @@ class PersonaTab(QWidget):
         self.dl_bar.hide()
         self.dl_btn.setEnabled(True)
         self.refresh_models()
+        if ok and self.enable_row.toggle.isChecked() and self.base_models_ready():
+            self._request_load_if_needed(force=False)
         self.toastRequested.emit(msg, "#86efac" if ok else T.AMBER, 4000)
 
     def _import_voice(self) -> None:
@@ -697,6 +729,9 @@ class PersonaTab(QWidget):
         if not path_str:
             return
         src = Path(path_str)
+        if self._has_bad_path_chars(src.name):
+            self.toastRequested.emit("Model filename cannot contain '|' or newline characters", T.RED, 4500)
+            return
         try:
             C.RVC_VOICES_DIR.mkdir(parents=True, exist_ok=True)
             dst = C.RVC_VOICES_DIR / src.name
@@ -712,6 +747,7 @@ class PersonaTab(QWidget):
                     if ans != QMessageBox.StandardButton.Yes:
                         return
                 shutil.copy2(src, dst)
+                self._loaded_key = None
             self.cfg["rvc_voice_path"] = str(dst)
             self.refresh_models()
             self.toastRequested.emit(f"Imported Persona voice: {dst.stem}", "#86efac", 3000)
@@ -726,6 +762,9 @@ class PersonaTab(QWidget):
             self, "Select RVC Feature Index (.npy)", str(C.RVC_VOICES_DIR), "NumPy Feature Matrix (*.npy)"
         )
         if not path_str:
+            return
+        if self._has_bad_path_chars(path_str):
+            self.toastRequested.emit("Index path cannot contain '|' or newline characters", T.RED, 4500)
             return
         self.cfg["rvc_index_path"] = path_str
         self.refresh_models()
@@ -755,6 +794,8 @@ class PersonaTab(QWidget):
             self.toastRequested.emit(f"Could not open voices folder: {exc}", T.RED, 3500)
 
     def shutdown(self) -> None:
-        if self.downloader and self.downloader.isRunning():
-            self.downloader.cancel()
-            self.downloader.wait(3000)
+        dl = self.downloader
+        if dl and dl.isRunning():
+            dl.cancel()
+            if not dl.wait(3000):
+                dl.setParent(None)

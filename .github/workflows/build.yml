@@ -59,7 +59,7 @@ jobs:
           mkdir -p smoke_linux
           tar -xzf "n3k0-voice-changer-linux.tar.gz" --strip-components=1 -C smoke_linux
           pushd smoke_linux >/dev/null
-          bash -n build.sh build_win.sh install.sh install-linux.sh launch.sh
+          for s in build.sh install.sh install-linux.sh launch.sh; do bash -n "$s"; done
           ./build.sh
           python3 -m py_compile app.py n3k0vc/*.py
           python3 -c "import math, struct; n=48000; open('in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
@@ -67,6 +67,10 @@ jobs:
           cat np.err
           grep -q "Neural Polish ready" np.err
           python3 -c "import math, struct; d=struct.unpack('<48000f', open('out.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d)"
+          ./voicechanger_engine --offline in.f32 out_p.f32 --set neural_polish=1 --np-pipe 2>npp.err
+          cat npp.err
+          grep -q "Neural Polish ready" npp.err
+          python3 -c "import math, struct; d=struct.unpack('<48000f', open('out_p.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d)"
           popd >/dev/null
           rm -rf smoke_linux
 
@@ -214,6 +218,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $bundle = "dist/N3K0VoiceChanger"
           foreach ($reqDll in @("onnxruntime.dll", "DirectML.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
             if (-not (Test-Path "$bundle/$reqDll")) { throw "Missing bundled DLL: $reqDll" }

@@ -78,7 +78,14 @@ static void *n3k0_load_dll_w(const wchar_t *path) {
     if (!path || !path[0]) return NULL;
     HMODULE h = NULL;
     if (wcschr(path, L'\\') || wcschr(path, L'/')) {
-        h = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        wchar_t full[2048];
+        DWORD n = GetFullPathNameW(path, 2048, full, NULL);
+        if (n > 0 && n < 2048) {
+#ifdef LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+            h = LoadLibraryExW(full, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+#endif
+            if (!h) h = LoadLibraryExW(full, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        }
     }
     if (!h) h = LoadLibraryW(path);
     return (void *)h;
@@ -144,7 +151,7 @@ static OrtStatus *n3k0_ort_create_session_utf8(const OrtApi *api, const OrtEnv *
 
 static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryInfo **mem_out, void **lib_out) {
     pthread_mutex_lock(&g_n3k0_ort_lock);
-    if (g_n3k0_ort_refs > 0 && g_n3k0_ort_api && g_n3k0_ort_env && g_n3k0_ort_mem) {
+    if (g_n3k0_ort_api && g_n3k0_ort_env && g_n3k0_ort_mem) {
         g_n3k0_ort_refs++;
         if (api_out) *api_out = g_n3k0_ort_api;
         if (env_out) *env_out = g_n3k0_ort_env;

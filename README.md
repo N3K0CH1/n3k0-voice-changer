@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v2.0.0-8b5cf6?style=for-the-badge"></a>
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v2.0.1-8b5cf6?style=for-the-badge"></a>
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
   <img alt="engine" src="https://img.shields.io/badge/Pure%20DSP%20%7C%20GPU%20Persona-PSOLA%20%2B%20FlashSR%20%2B%20RVC%20v2-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/UI-Qt%206-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
@@ -59,15 +59,15 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-2.0.0-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) or [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver) once, run the installer (no admin rights needed). Bundles ONNX Runtime **DirectML GPU** support. |
-| **Windows (portable)** | [`n3k0-voice-changer-2.0.0-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-2.0.1-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) or [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver) once, run the installer (no admin rights needed). Bundles ONNX Runtime **DirectML GPU** support. |
+| **Windows (portable)** | [`n3k0-voice-changer-2.0.1-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
 | **Linux (latest tarball)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — always points to the newest release. |
 
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed) or **[Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver)** (open-source), and reboot once if prompted.
    - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
-2. Run **`n3k0-voice-changer-2.0.0-windows-x64-setup.exe`** (no admin rights required).
+2. Run **`n3k0-voice-changer-2.0.1-windows-x64-setup.exe`** (no admin rights required).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
 3. Open **N3K0 Voice Changer**, choose your microphone in **Devices**, and press the power button (or `Space`).
 4. In Discord, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** (or **`Virtual Microphone`**) as your microphone.
@@ -106,7 +106,7 @@ cd n3k0-voice-changer
 > gh release download --repo N3K0CH1/n3k0-voice-changer --pattern n3k0-voice-changer-linux.tar.gz
 > ```
 
-**Linux requirements:** PipeWire (`pipewire`, `pw-loopback`, `pactl`, `pw-record`, `pw-play`), `gcc`, and Python ≥ 3.10 (with `python3-venv` on Debian/Ubuntu, or `uv`). **Zero external DSP libraries required.**
+**Linux requirements:** PipeWire (`pipewire`, `pw-loopback`, `pactl`, `pw-play`), `gcc`, and Python ≥ 3.10 (with `python3-venv` on Debian/Ubuntu, or `uv`). **Zero external DSP libraries required.**
 
 ---
 
@@ -115,17 +115,20 @@ cd n3k0-voice-changer
 ```mermaid
 flowchart LR
     MIC["🎤 Mic"] --> AEC["WebRTC AEC<br/>(optional)"]
-    AEC --> HPF["80 Hz 4th-order HPF"]
+    AEC --> DN["24-band Bark<br/>pre-denoiser<br/>(optional)"]
+    DN --> HPF["80 Hz 4th-order HPF"]
     HPF --> PT["Pitch tracker<br/>(Viterbi histogram)"]
     HPF --> TT["Timbre tracker<br/>(LPC F3/F4 VTL)"]
     HPF --> NF["Noise-floor<br/>tracker"]
-    HPF --> PS["PSOLA speech engine<br/>NCCF + Viterbi pitch<br/>pitch-synchronous grains"]
-    HPF --> CEP["True-Env Cepstral<br/>(singing mode, 0 st)"]
+    HPF --> PS["PSOLA speech engine<br/>16-tap sinc + GCI<br/>bidirectional grains"]
+    HPF --> CEP["True-Env Cepstral<br/>(singing / 0 st bypass)"]
+    HPF --> RVC["Optional Persona tab<br/>RVC v2 ONNX<br/>(DirectML/CUDA/CPU)"]
     PT -- "auto pitch +<br/>contour shaping" --> PS
     TT -- "auto timbre<br/>(♀ 1239 / ♂ 1413 Hz)" --> PS & CEP
     PS --> SF["Source-Filter STFT<br/>Fant warp · H1–H2 weight<br/>breath · fricatives"]
-    SF --> EQ["Tone EQ +<br/>anti-honk / anti-boom"] --> CMP["Soft comp &<br/>leveller"] --> G["Look-ahead<br/>gate"] --> LIM["−0.5 dBFS<br/>limiter"] --> VM["🔊 Virtual mic"]
+    SF --> EQ["Tone EQ +<br/>anti-honk / anti-boom"] --> CMP["Soft comp &<br/>leveller"] --> G["Look-ahead<br/>gate"] --> NP["Optional FlashSR<br/>8.2–24 kHz polish"] --> LIM["−0.5 dBFS<br/>limiter"] --> VM["🔊 Virtual mic"]
     CEP --> EQ
+    RVC --> G
     NF -- "threshold" --> G
 ```
 
@@ -187,7 +190,7 @@ All objective scores use **UTMOS** (naturalness predictor, 1–5) and **ECAPA-TD
 | **Strong** | `0.79×` | `96 Hz` | `−11 st` | `0.70×` | `45%` | `0.88×` | **0.97** | **3.35** |
 | *Original female input* | — | — | — | — | — | — | *0.016* | *4.20* |
 
-**Latency** (DSP + audio I/O, `256`-sample blocks): speech **≈103 ms** (**≈88 ms** in low-latency mode); singing **≈53 ms** (**≈32 ms** in low-latency mode). Echo cancellation adds **≈10 ms**; optional **Neural Polish (FlashSR)** adds **≈40 ms** live (**≈24 ms** offline).
+**Latency** (DSP + audio I/O, `256`-sample blocks): speech **≈98 ms** on Linux / **≈108 ms** on Windows (**≈83 ms** / **≈93 ms** in low-latency mode); singing **≈48 ms** Linux / **≈58 ms** Windows (**≈28 ms** / **≈38 ms** low-latency). Optional pre-denoiser adds **≈5.3 ms** (`0 ms` when off); echo cancellation adds **≈10 ms**; optional **Neural Polish (FlashSR)** adds **≈40 ms** live (**≈24 ms** offline).
 
 ### `v1.8.1` → `v1.9.0` singing-mode upgrade (True-Envelope MinPhase Cepstral vs. RubberBand R3)
 
@@ -222,7 +225,7 @@ All objective scores use **UTMOS** (naturalness predictor, 1–5) and **ECAPA-TD
 | **Feminine Medium (M)** | 3.024 | 2.994 (−0.030) | **+31.8 dB** | **+30.8 dB** | **≈144 ms** (−24 ms) |
 | **Feminine Medium (reference speech)** | 3.286 | 3.250 (−0.036) | +3.0 dB | **+16.6 dB** | **≈144 ms** (−24 ms) |
 
-<sub>Both Linux and Windows release archives bundle `assets/models/flashsr.onnx` and ONNX Runtime `v1.32.0` — no extra download required. Note that `UTMOS` downsamples to 16 kHz, so it does not measure restored 8–24 kHz studio air.</sub>
+<sub>Both Linux and Windows release archives bundle `assets/models/flashsr.onnx` — no extra download required. Linux bundles ONNX Runtime `v1.32.0` CPU (set `N3K0_ORT_LIB` to point to a CUDA / MIGraphX / ROCm `libonnxruntime.so` for Linux GPU Persona acceleration); Windows bundles ONNX Runtime DirectML `v1.24.4` + `DirectML 1.15.4` for out-of-the-box AMD / NVIDIA / Intel GPU acceleration. Note that `UTMOS` downsamples to 16 kHz, so it does not measure restored 8–24 kHz studio air.</sub>
 
 ---
 
@@ -301,6 +304,7 @@ Fixed in <b>v1.4.2+</b>: turning off <i>Adapt to my voice</i> and using <i>Fixed
 .venv/bin/pip install -r requirements-dev.txt   # numpy, scipy
 .venv/bin/python tests/offline_test.py          # alignment, pitch accuracy, gate, limiter, dropouts
 .venv/bin/python tests/adaptation_test.py       # speaker adaptation (feminine & masculine voices)
+QT_QPA_PLATFORM=offscreen .venv/bin/python tests/unit_test.py  # fast hermetic engine, audio, config & Qt UI tests
 .venv/bin/python tests/gui_smoke_test.py        # live end-to-end GUI, mode switch & engine test
 ```
 

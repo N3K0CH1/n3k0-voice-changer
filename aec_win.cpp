@@ -100,7 +100,9 @@ extern "C" void aec_process(AecState *s, float *mono, int n) {
             const float *src[1] = {s->tmp_in};
             float *dst[1] = {s->tmp_out};
             s->apm->set_stream_delay_ms(20);
-            s->apm->ProcessStream(src, sc, sc, dst);
+            if (s->apm->ProcessStream(src, sc, sc, dst) != 0) {
+                std::memcpy(s->tmp_out, s->tmp_in, sizeof(float) * static_cast<size_t>(s->frame));
+            }
             for (int i = 0; i < s->frame; i++) s->cap_out.push(s->tmp_out[i]);
         }
         for (int i = 0; i < n; i++) mono[i] = s->cap_out.pop();

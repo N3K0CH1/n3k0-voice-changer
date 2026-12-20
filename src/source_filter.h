@@ -264,6 +264,15 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
     s->voiced = active && vpk > SF_VTHR;
     s->voicing = vpk;
     s->f0 = s->voiced ? SAMPLE_RATE / qf : 0.0;
+    if (s->voiced && c->use_gci_sync && c->gci_step > 0.0) {
+        /* Avoid N=1024 real-cepstrum quefrency aliasing below 94 Hz (deep masculine voices)
+         * by preferring PSOLA's exact output F0 when below 98 Hz or strongly discrepant. */
+        double ps_f0 = c->gci_step * SAMPLE_RATE / (2.0 * M_PI);
+        if (ps_f0 >= 65.0 && ps_f0 <= 700.0 && (ps_f0 < 98.0 || fabs(log2(s->f0 / ps_f0)) > 0.35)) {
+            s->f0 = ps_f0;
+            qf = SAMPLE_RATE / ps_f0;
+        }
+    }
     s->fricative = active && !s->voiced && (e_hf / e_tot) > 0.45;
     s->frames++;
     if (s->voiced) s->voiced_frames++;

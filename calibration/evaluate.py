@@ -5,7 +5,7 @@ Metrics on converted speech (after a 4 s adaptation window):
   * UTMOS      - neural MOS predictor (naturalness proxy, 1..5)
 These neural models are used for *evaluation only*; the voice changer itself is pure DSP.
 
-Usage: python calibration/evaluate.py [--previews] [--quick]
+Usage: python calibration/evaluate.py [--previews] [--configs NAME] [--json OUT]
 Test set: custom recordings in calibration/recordings/*.mp3 plus Mini LibriSpeech dev-clean-2
 (CC BY 4.0) speakers from ~/.cache/n3k0-calib/LibriSpeech/dev-clean-2 if present.
 """
@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,7 @@ import soundfile as sf
 import torch
 
 ROOT = Path(__file__).resolve().parent.parent
-ENGINE = ROOT / "voicechanger_engine"
+ENGINE = ROOT / ("voicechanger_engine.exe" if sys.platform == "win32" else "voicechanger_engine")
 CACHE = Path.home() / ".cache" / "n3k0-calib"
 SR = 48000
 SKIP_S = 4.0
@@ -50,7 +51,7 @@ def build_testset(max_libri: int = 16, seconds: float = 14.0) -> list[tuple[str,
         items.append((f"custom:{p.stem}", load_any(p)))
     libri = CACHE / "LibriSpeech" / "dev-clean-2"
     if libri.exists():
-        for spk in sorted(libri.iterdir())[:max_libri * 2]:
+        for spk in sorted(p for p in libri.iterdir() if p.is_dir())[:max_libri * 2]:
             files = sorted(spk.rglob("*.flac"))
             chunks, total = [], 0.0
             for f in files:
@@ -59,6 +60,8 @@ def build_testset(max_libri: int = 16, seconds: float = 14.0) -> list[tuple[str,
                 total += len(x) / sr
                 if total >= seconds:
                     break
+            if not chunks:
+                continue
             x = np.concatenate(chunks)
             x = resample(x, 16000, SR)
             x *= 10 ** (-24 / 20) / (np.sqrt(np.mean(x ** 2)) + 1e-9)  # ~-24 dBFS RMS like a mic
@@ -74,7 +77,7 @@ def run_engine(x: np.ndarray, sets: dict) -> np.ndarray:
         for k, v in sets.items():
             cmd += ["--set", f"{k}={v}"]
         r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode != 0:
+        if r.returncode != 0 or "WARN bad --set" in r.stderr:
             raise RuntimeError(r.stderr)
         lat_tok = next((kv.split("=")[1] for kv in r.stderr.split() if kv.startswith("latency_samples=")), None)
         if lat_tok is None:
@@ -131,7 +134,8 @@ def evaluate(configs: dict[str, dict | None], items, judge: Judge, previews: Pat
             rows[name] = (pf, mos)
             if previews is not None and name.startswith("custom:"):
                 previews.mkdir(parents=True, exist_ok=True)
-                sf.write(previews / f"{name[7:]}__{cname}.wav", y / max(1.0, np.max(np.abs(y))), SR, subtype="PCM_16")
+                safe_c = re.sub(r"[^A-Za-z0-9._-]+", "_", cname).strip("_") or "config"
+                sf.write(previews / f"{name[7:]}__{safe_c}.wav", y / max(1.0, np.max(np.abs(y))), SR, subtype="PCM_16")
         results[cname] = rows
     return results
 

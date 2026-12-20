@@ -66,7 +66,7 @@ ablate = {
     "A6 pitch +8 st": dict(_FLAT, pitch_mode=1, pitch_st=8),
     "A7 SF cues only": dict(_FLAT, formant=1.005, **{k: v for k, v in _CH_MED.items() if k != "intonation"}),
     "A8 tone EQ+comp only": dict(_FLAT, **_TONE_MED),
-    "A9 Medium no SF/tone": dict(_FLAT, formant=1.24, pitch_mode=2, target_hz=185, max_st=8, auto_formant=1),
+    "A9 Medium no SF-tone": dict(_FLAT, formant=1.24, pitch_mode=2, target_hz=185, max_st=8, auto_formant=1),
     "A10 Medium full": dict(_FLAT, formant=1.24, pitch_mode=2, target_hz=185, max_st=8, auto_formant=1, **_TONE_MED, **_CH_MED),
     "A11 F1.17+8st (P&B)": dict(_FLAT, formant=1.17, pitch_mode=1, pitch_st=8),
 }
@@ -82,4 +82,20 @@ release12 = {
     "Medium (no character cues)": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, body=-3,
                                        eq_pres=1.5, eq_sib=-0.5, eq_air=1.5, comp=0.5, intonation=1.0, warp=0.0,
                                        light=0.0, breath=0.0, fric=1.0),
+}
+
+# ---- v2.0 presets (Feminine + Masculine, matching n3k0vc/config.py) ----
+release20 = {
+    "Fem Light": dict(voice_mode=0, formant=1.13, pitch_mode=2, target_hz=165, max_st=6, body=-2.0, eq_pres=1.0,
+                      eq_sib=0.0, eq_air=1.0, comp=0.25, intonation=1.15, warp=0.50, light=0.25, breath=0.25, fric=1.00),
+    "Fem Medium": dict(voice_mode=0, formant=1.19, pitch_mode=2, target_hz=185, max_st=8, body=-3.0, eq_pres=1.5,
+                       eq_sib=-0.5, eq_air=1.5, comp=0.28, intonation=1.25, warp=0.50, light=0.30, breath=0.30, fric=1.00),
+    "Fem Strong": dict(voice_mode=0, formant=1.25, pitch_mode=2, target_hz=205, max_st=10, body=-4.0, eq_pres=2.0,
+                       eq_sib=-1.0, eq_air=2.0, comp=0.32, intonation=1.30, warp=0.50, light=0.35, breath=0.40, fric=1.03),
+    "Masc Light": dict(voice_mode=1, formant=0.88, pitch_mode=2, target_hz=130, max_st=7, body=2.0, eq_pres=0.5,
+                       eq_sib=-1.0, eq_air=-1.0, comp=0.28, intonation=0.88, warp=0.50, light=0.25, breath=0.00, fric=0.95),
+    "Masc Medium": dict(voice_mode=1, formant=0.81, pitch_mode=2, target_hz=110, max_st=9, body=3.0, eq_pres=0.5,
+                        eq_sib=-1.5, eq_air=-2.0, comp=0.30, intonation=0.78, warp=0.50, light=0.35, breath=0.00, fric=0.91),
+    "Masc Strong": dict(voice_mode=1, formant=0.79, pitch_mode=2, target_hz=96, max_st=11, body=3.5, eq_pres=0.0,
+                        eq_sib=-2.0, eq_air=-2.5, comp=0.32, intonation=0.70, warp=0.50, light=0.45, breath=0.00, fric=0.88),
 }

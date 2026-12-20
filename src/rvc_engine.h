@@ -182,6 +182,8 @@ typedef struct {
     int ep_active_pub;   /* atomic: N3K0_EP_ACTIVE_* */
     int sr_pub;          /* atomic: 32000/40000/48000 */
     int last_ms_x10;     /* atomic: last active inference time * 10 (0.1 ms) */
+    uint32_t load_gen;   /* atomic: incremented on each completed model load */
+    uint32_t seen_load_gen; /* audio-thread: resets streaming buffers on hot-swap */
     int use_async;       /* 1 = live worker + ctrl threads, 0 = synchronous (--offline) */
 
     /* Persistent async control manager thread (audio thread NEVER calls pthread_join or state_lock) */
@@ -570,6 +572,51 @@ static int rvc_inspect_models(RvcEngine *r) {
         rvc_consume_st(api, st);
     }
 
+    /* 1b. Warmup ContentVec (100 ms = 1600 samples) to verify EP compatibility & resolve dynamic vec_dim */
+    {
+        float dummy_wav[1600];
+        memset(dummy_wav, 0, sizeof(dummy_wav));
+        int64_t sh2[2] = {1, 1600}, sh3[3] = {1, 1, 1600};
+        OrtValue *vin = NULL, *vout = NULL;
+        st = api->CreateTensorWithDataAsOrtValue(
+            r->mem, dummy_wav, sizeof(dummy_wav),
+            r->vec_in_rank == 3 ? sh3 : sh2, (size_t)(r->vec_in_rank == 3 ? 3 : 2),
+            ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &vin);
+        const char *vin_nm[1] = {r->vec_in_name};
+        const char *vout_nm[1] = {r->vec_out_name};
+        if (!st && vin) {
+            st = api->Run(r->vec_sess, NULL, vin_nm, (const OrtValue *const *)&vin, 1, vout_nm, 1, &vout);
+        }
+        int vec_ok = 0;
+        if (!st && vout) {
+            OrtTensorTypeAndShapeInfo *tsi = NULL;
+            OrtStatus *s2 = api->GetTensorTypeAndShape(vout, &tsi);
+            if (!s2 && tsi) {
+                ONNXTensorElementDataType et = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+                size_t nd = 0;
+                if (api->GetTensorElementType(tsi, &et) == NULL && et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
+                    api->GetDimensionsCount(tsi, &nd) == NULL && nd >= 2 && nd <= 4) {
+                    int64_t dims[4] = {0};
+                    if (api->GetDimensions(tsi, dims, nd) == NULL && dims[nd - 1] > 0 && dims[nd - 1] <= RVC_MAX_DIM) {
+                        r->vec_dim = (int)dims[nd - 1];
+                        vec_ok = 1;
+                    }
+                }
+                api->ReleaseTensorTypeAndShapeInfo(tsi);
+            } else {
+                rvc_consume_st(api, s2);
+            }
+        } else if (st) {
+            fprintf(stderr, "WARN ContentVec warmup failed: %s\n", api->GetErrorMessage(st));
+            fflush(stderr);
+            api->ReleaseStatus(st);
+            st = NULL;
+        }
+        if (vin) api->ReleaseValue(vin);
+        if (vout) api->ReleaseValue(vout);
+        if (!vec_ok) return 0;
+    }
+
     /* 2. FCPE optional */
     if (r->fcpe_sess) {
         nm = NULL;
@@ -772,6 +819,54 @@ static int rvc_inspect_models(RvcEngine *r) {
     return ok;
 }
 
+/* Warmup FCPE session (100 ms dummy input) to verify GPU EP compatibility (e.g. DirectML STFT ops) */
+static int rvc_warmup_fcpe(RvcEngine *r) {
+    if (!r->fcpe_sess || !r->api || !r->mem) return 0;
+    const OrtApi *api = r->api;
+    OrtAllocator *alloc = NULL;
+    OrtStatus *st = api->GetAllocatorWithDefaultOptions(&alloc);
+    if (st || !alloc) {
+        rvc_consume_st(api, st);
+        return 0;
+    }
+    char *nm = NULL;
+    if ((st = api->SessionGetInputName(r->fcpe_sess, 0, alloc, &nm)) == NULL && nm) {
+        snprintf(r->fcpe_in_name, sizeof(r->fcpe_in_name), "%s", nm);
+        rvc_alloc_free(api, alloc, nm);
+    } else {
+        rvc_consume_st(api, st);
+        snprintf(r->fcpe_in_name, sizeof(r->fcpe_in_name), "audio");
+    }
+    nm = NULL;
+    if ((st = api->SessionGetOutputName(r->fcpe_sess, 0, alloc, &nm)) == NULL && nm) {
+        snprintf(r->fcpe_out_name, sizeof(r->fcpe_out_name), "%s", nm);
+        rvc_alloc_free(api, alloc, nm);
+    } else {
+        rvc_consume_st(api, st);
+        snprintf(r->fcpe_out_name, sizeof(r->fcpe_out_name), "salience");
+    }
+    float dummy[1600];
+    memset(dummy, 0, sizeof(dummy));
+    int64_t sh[3] = {1, 1600, 1};
+    OrtValue *fin = NULL, *fout = NULL;
+    const char *in_nm[1] = {r->fcpe_in_name};
+    const char *out_nm[1] = {r->fcpe_out_name};
+    st = api->CreateTensorWithDataAsOrtValue(r->mem, dummy, sizeof(dummy), sh, 3,
+                                             ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &fin);
+    if (!st && fin) {
+        st = api->Run(r->fcpe_sess, NULL, in_nm, (const OrtValue *const *)&fin, 1, out_nm, 1, &fout);
+    }
+    int ok = (!st && fout != NULL);
+    if (st) {
+        fprintf(stderr, "WARN FCPE warmup failed: %s\n", api->GetErrorMessage(st));
+        fflush(stderr);
+        api->ReleaseStatus(st);
+    }
+    if (fin) api->ReleaseValue(fin);
+    if (fout) api->ReleaseValue(fout);
+    return ok;
+}
+
 /* Synchronous model load with automatic GPU -> CPU fallback on CreateSession / warmup failure */
 static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *vec_path, const char *fcpe_path,
                               const char *index_path, int ep_pref, int allow_cpu_fallback) {
@@ -813,17 +908,32 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
     if (st) goto fail;
 
     if (fcpe_path && fcpe_path[0] && n3k0_file_exists_utf8(fcpe_path)) {
+        int fcpe_ep_used = N3K0_EP_ACTIVE_CPU;
         st = api->CreateSessionOptions(&r->fcpe_opts);
         if (!st) {
-            n3k0_ort_configure_options(api, r->lib, r->fcpe_opts, ep_pref, 4);
+            fcpe_ep_used = n3k0_ort_configure_options(api, r->lib, r->fcpe_opts, ep_pref, 4);
             st = n3k0_ort_create_session_utf8(api, r->env, fcpe_path, r->fcpe_opts, &r->fcpe_sess);
         }
-        if (st) {
-            fprintf(stderr, "WARN FCPE failed to load (%s), falling back to Viterbi pitch\n",
-                    api->GetErrorMessage(st));
+        int fcpe_ok = (!st && r->fcpe_sess && rvc_warmup_fcpe(r));
+        if (!fcpe_ok && fcpe_ep_used != N3K0_EP_ACTIVE_CPU && ep_pref != N3K0_EP_CPU) {
+            /* Retry lightweight FCPE pitch extractor on CPU (~3 ms) if GPU EP lacks STFT/FFT ops */
+            if (st) { api->ReleaseStatus(st); st = NULL; }
+            if (r->fcpe_sess) { api->ReleaseSession(r->fcpe_sess); r->fcpe_sess = NULL; }
+            if (r->fcpe_opts) { api->ReleaseSessionOptions(r->fcpe_opts); r->fcpe_opts = NULL; }
+            fprintf(stderr, "WARN FCPE GPU session failed — retrying FCPE on CPU\n");
             fflush(stderr);
-            api->ReleaseStatus(st);
-            st = NULL;
+            st = api->CreateSessionOptions(&r->fcpe_opts);
+            if (!st) {
+                n3k0_ort_configure_options(api, r->lib, r->fcpe_opts, N3K0_EP_CPU, 4);
+                st = n3k0_ort_create_session_utf8(api, r->env, fcpe_path, r->fcpe_opts, &r->fcpe_sess);
+            }
+            fcpe_ok = (!st && r->fcpe_sess && rvc_warmup_fcpe(r));
+        }
+        if (!fcpe_ok) {
+            fprintf(stderr, "WARN FCPE failed to load (%s), falling back to Viterbi pitch\n",
+                    st ? api->GetErrorMessage(st) : "warmup failed");
+            fflush(stderr);
+            if (st) { api->ReleaseStatus(st); st = NULL; }
             if (r->fcpe_sess) { api->ReleaseSession(r->fcpe_sess); r->fcpe_sess = NULL; }
             if (r->fcpe_opts) { api->ReleaseSessionOptions(r->fcpe_opts); r->fcpe_opts = NULL; }
         }
@@ -845,6 +955,7 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
     r->warned_run = 0;
     __atomic_store_n(&r->ep_active_pub, r->rvc_ep_active, __ATOMIC_RELEASE);
     __atomic_store_n(&r->sr_pub, r->rvc_sr, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&r->load_gen, 1u, __ATOMIC_ACQ_REL);
     __atomic_store_n(&r->ready, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&r->failed, 0, __ATOMIC_RELEASE);
     fprintf(stderr, "INFO RVC Persona ready (sr=%d Hz, dim=%d, f0=%s, ep=%s, idx=%d)\n",
@@ -1459,7 +1570,7 @@ static void *rvc_worker_loop(void *arg) {
         if (my_gen == r->reset_gen && !r->work_stop) {
             memcpy(r->done_out48, local_out, (size_t)chunk48 * sizeof(float));
             r->done_n48 = chunk48;
-            r->job_ready = 1;
+            __atomic_store_n(&r->job_ready, 1, __ATOMIC_RELEASE);
         }
         pthread_mutex_unlock(&r->work_lock);
     }
@@ -1493,6 +1604,7 @@ static void *rvc_ctrl_loop(void *arg) {
         pthread_mutex_unlock(&r->ctrl_lock);
 
         if (cmd == 1) {
+            __atomic_store_n(&r->loading, 1, __ATOMIC_RELEASE);
             rvc_load_sync(r, v, c, f, idx, ep);
             pthread_mutex_lock(&r->ctrl_lock);
             int more = (r->ctrl_cmd == 1);
@@ -1502,8 +1614,11 @@ static void *rvc_ctrl_loop(void *arg) {
             pthread_mutex_lock(&r->state_lock);
             rvc_release_sessions(r);
             __atomic_store_n(&r->failed, 0, __ATOMIC_RELEASE);
-            __atomic_store_n(&r->loading, 0, __ATOMIC_RELEASE);
             pthread_mutex_unlock(&r->state_lock);
+            pthread_mutex_lock(&r->ctrl_lock);
+            int more = (r->ctrl_cmd == 1);
+            pthread_mutex_unlock(&r->ctrl_lock);
+            if (!more) __atomic_store_n(&r->loading, 0, __ATOMIC_RELEASE);
         }
     }
     return NULL;
@@ -1550,6 +1665,7 @@ static void rvc_init(RvcEngine *r, int use_async) {
 /* Non-blocking async load request (safe to call on realtime audio thread) */
 static void rvc_request_load_async(RvcEngine *r, const char *voice, const char *vec, const char *fcpe,
                                    const char *index, int ep_pref) {
+    __atomic_store_n(&r->ready, 0, __ATOMIC_RELEASE);
     if (!r->ctrl_started) {
         rvc_load_sync(r, voice, vec, fcpe, index, ep_pref);
         return;
@@ -1557,7 +1673,7 @@ static void rvc_request_load_async(RvcEngine *r, const char *voice, const char *
     pthread_mutex_lock(&r->work_lock);
     r->reset_gen++;
     r->job_pending = 0;
-    r->job_ready = 0;
+    __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&r->work_lock);
 
     pthread_mutex_lock(&r->ctrl_lock);
@@ -1578,7 +1694,7 @@ static void rvc_unload_async(RvcEngine *r) {
     __atomic_store_n(&r->ready, 0, __ATOMIC_RELEASE);
     pthread_mutex_lock(&r->work_lock);
     r->job_pending = 0;
-    r->job_ready = 0;
+    __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
     r->reset_gen++;
     pthread_mutex_unlock(&r->work_lock);
 
@@ -1679,6 +1795,13 @@ static int rvc_calc_latency_samples(const RvcEngine *r, int chunk_ms) {
 static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix_out, int n, float cur_viterbi_f0,
                        const RvcCtl *ctl) {
     int ready = __atomic_load_n(&r->ready, __ATOMIC_ACQUIRE);
+    if (ready) {
+        uint32_t lg = __atomic_load_n(&r->load_gen, __ATOMIC_ACQUIRE);
+        if (lg != r->seen_load_gen) {
+            r->seen_load_gen = lg;
+            rvc_reset_stream(r);
+        }
+    }
     int active = (ctl->enable && ready);
     int qms = rvc_quantize_chunk_ms(ctl->chunk_ms);
     r->latency_samples = rvc_calc_latency_samples(r, r->active_chunk_ms);
@@ -1690,6 +1813,23 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
             rvc_reset_stream(r);
         }
         return 0;
+    }
+
+    /* Harvest completed async worker output once per 256-sample block so minor jitter
+     * never turns into a full-chunk dropout or gets overwritten by the next chunk. */
+    if (r->use_async && r->work_started && __atomic_load_n(&r->job_ready, __ATOMIC_ACQUIRE)) {
+        pthread_mutex_lock(&r->work_lock);
+        if (r->job_ready && r->done_n48 > 0) {
+            for (int s = 0; s < r->done_n48; s++) {
+                if (r->out_count < RVC_OUT_CAP) {
+                    r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->done_out48[s];
+                    r->out_count++;
+                }
+            }
+            __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
+            r->primed = 1;
+        }
+        pthread_mutex_unlock(&r->work_lock);
     }
 
     /* Smooth fade-out -> reset -> fade-in on live chunk_ms change (no hard click/cut) */
@@ -1752,7 +1892,7 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                                 r->out_count++;
                             }
                         }
-                        r->job_ready = 0;
+                        __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
                         r->primed = 1;
                     }
                     if (!r->job_pending) {

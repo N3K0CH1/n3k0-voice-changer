@@ -5,6 +5,7 @@ import ctypes
 import json
 import math
 import os
+import queue
 import signal
 import subprocess
 import sys
@@ -102,6 +103,47 @@ def set_pdeathsig() -> None:
             _LIBC_PRCTL(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
         except Exception:
             pass
+
+
+_SPAWN_LOCK = threading.Lock()
+_SPAWN_QUEUE: queue.Queue | None = None
+
+
+def _spawner_loop(q: queue.Queue) -> None:
+    """Persistent process-lifetime thread so Linux PR_SET_PDEATHSIG binds to a thread that never exits early."""
+    while True:
+        cmd, kwargs, box, done = q.get()
+        try:
+            box["proc"] = subprocess.Popen(cmd, **kwargs)
+        except BaseException as exc:
+            box["exc"] = exc
+        finally:
+            done.set()
+
+
+def spawn_daemon_child(cmd: list[str], **kwargs) -> subprocess.Popen:
+    """Spawn a long-lived Linux helper (pw-loopback / pipewire AEC) with PR_SET_PDEATHSIG on a persistent thread.
+
+    On Linux, PR_SET_PDEATHSIG fires when the *spawning OS thread* exits — calling Popen(..., preexec_fn=set_pdeathsig)
+    from a short-lived QThread/AsyncWorker would immediately SIGTERM the child when the worker returns!
+    """
+    if IS_WIN:
+        return subprocess.Popen(cmd, **kwargs)
+    global _SPAWN_QUEUE
+    with _SPAWN_LOCK:
+        if _SPAWN_QUEUE is None:
+            _SPAWN_QUEUE = queue.Queue()
+            t = threading.Thread(target=_spawner_loop, args=(_SPAWN_QUEUE,), daemon=True, name="n3k0-spawner")
+            t.start()
+        q = _SPAWN_QUEUE
+    kwargs = dict(kwargs, preexec_fn=set_pdeathsig)
+    box: dict = {}
+    done = threading.Event()
+    q.put((cmd, kwargs, box, done))
+    done.wait()
+    if "exc" in box:
+        raise box["exc"]
+    return box["proc"]
 
 
 def _popen_kwargs(is_engine: bool = False) -> dict:
@@ -307,6 +349,9 @@ def detach_virtual_clients(fallback_source: str = "") -> int:
     vs_idxs = {s.get("index") for s in sinks if s.get("name") == VIRTUAL_SINK}
     if vs_idxs:
         def_sink = default_device("sinks")
+        if not def_sink or def_sink == VIRTUAL_SINK:
+            real_sinks = list_devices("sinks", force=True)
+            def_sink = real_sinks[0][0] if real_sinks else ""
         if def_sink and def_sink != VIRTUAL_SINK:
             for si in _pactl_list_json("sink-inputs"):
                 if si.get("sink") in vs_idxs and si.get("index") is not None:
@@ -329,6 +374,12 @@ class EchoCancel:
         self.proc: subprocess.Popen | None = None
         self.mic: str = ""
         self._win_active: bool = False
+        self._gen: int = 0
+
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._gen
 
     @property
     def active(self) -> bool:
@@ -338,12 +389,18 @@ class EchoCancel:
             return self.proc is not None and self.proc.poll() is None
 
     def set_win_active(self, on: bool) -> None:
-        self._win_active = bool(on)
+        with self._lock:
+            self._win_active = bool(on)
+            if on:
+                self._gen += 1
 
     def ensure(self, mic_name: str) -> bool:
         if IS_WIN:
+            with self._lock:
+                self._gen += 1
             return True
         with self._lock:
+            self._gen += 1
             if self.proc and self.proc.poll() is None and self.mic == mic_name and source_exists(ECHO_MIC):
                 return True
             self._close_locked()
@@ -393,15 +450,16 @@ context.modules = [
 """
             try:
                 ECHO_CONF_PATH.write_text(cfg, encoding="utf-8")
-                proc = subprocess.Popen(
+                proc = spawn_daemon_child(
                     ["pipewire", "-c", str(ECHO_CONF_PATH)],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=set_pdeathsig)
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
                 self.proc = None
                 return False
             self.proc = proc
             self.mic = mic_name
-            for _ in range(60):
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
                 if source_exists(ECHO_MIC):
                     return True
                 if proc.poll() is not None:
@@ -429,8 +487,10 @@ context.modules = [
                 except (subprocess.TimeoutExpired, OSError):
                     pass
 
-    def close(self) -> None:
+    def close(self, expected_gen: int | None = None) -> None:
         with self._lock:
+            if expected_gen is not None and self._gen != expected_gen:
+                return
             self._close_locked()
 
 
@@ -446,14 +506,14 @@ class VirtualMic:
             return bool(find_vbcable_sink())
         with self._lock:
             if self.proc and self.proc.poll() is None:
-                if sink_exists(VIRTUAL_SINK):
+                if sink_exists(VIRTUAL_SINK) and source_exists(VIRTUAL_MIC):
                     return True
                 self._close_locked()
-            if sink_exists(VIRTUAL_SINK):
+            if sink_exists(VIRTUAL_SINK) and source_exists(VIRTUAL_MIC):
                 print(f"audio: reusing existing sink '{VIRTUAL_SINK}' (not owned by this instance)", file=sys.stderr)
                 return True
             try:
-                proc = subprocess.Popen(
+                proc = spawn_daemon_child(
                     ["pw-loopback", "-n", "N3K0_VoiceChanger",
                      "--capture-props",
                      f'media.class=Audio/Sink node.name={VIRTUAL_SINK} node.description="{VIRTUAL_SINK_DESC}" '
@@ -461,20 +521,20 @@ class VirtualMic:
                      "--playback-props",
                      f'media.class=Audio/Source node.name={VIRTUAL_MIC} node.description="{VIRTUAL_MIC_DESC}" '
                      "audio.position=[FL FR]"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=set_pdeathsig)
-            except FileNotFoundError:
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
                 return False
             self.proc = proc
             deadline = time.monotonic() + 3.0
             while time.monotonic() < deadline:
-                if sink_exists(VIRTUAL_SINK):
+                if sink_exists(VIRTUAL_SINK) and source_exists(VIRTUAL_MIC):
                     return True
                 if proc.poll() is not None:
                     proc.wait(timeout=1)
                     self.proc = None
                     return False
                 time.sleep(0.05)
-            ok = sink_exists(VIRTUAL_SINK)
+            ok = sink_exists(VIRTUAL_SINK) and source_exists(VIRTUAL_MIC)
             if not ok:
                 self._close_locked()
             return ok

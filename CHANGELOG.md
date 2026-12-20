@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.0.1 (2026-12-20)
+
+Comprehensive bug-fix release resolving every verified finding from a three-domain audit of `v2.0.0` across the C/C++ audio engine, Linux/Windows audio routing, Qt GUI, and CI/packaging.
+
+### Critical & High Fixes — Audio Routing & Lifecycle (`n3k0vc/audio.py`, `n3k0vc/main_window.py`)
+- **Fixed Linux virtual mic & PipeWire AEC dying immediately after start (Critical):** `PR_SET_PDEATHSIG` binds to the spawning OS thread, so spawning `pw-loopback` / `pipewire -c echo-cancel.conf` inside short-lived `AsyncWorker` threads caused the kernel to send `SIGTERM` as soon as the worker finished. Routed daemon children through a persistent `spawn_daemon_child()` thread so virtual mic and echo cancellation stay alive for the full app lifetime while still cleaning up on crash.
+- **Fixed Windows `WIN_VIRTUAL_SINKS` false-positive device hiding:** narrowed matching hints (`"cable input"`, `"virtual speaker"`, `"virtual drivers"`, `"virtual audio driver"`) so third-party gaming headsets (Oculus, SteelSeries Sonar) are never hidden or mistaken for the virtual cable.
+- **Fixed `EchoCancel` async close race:** added monotonic generation tokens (`close(expected_gen=...)`) so an in-flight stop/restart teardown can never kill a freshly started `EchoCancel` instance.
+- **Fixed Windows playback stop & auto-reset:** replaced blocking `winsound` playback with stoppable async playback (`SND_NODEFAULT`) plus WAV-duration timer reset; filtered pending delayed-unlinks in `play_sample()` fallback.
+- **Fixed live recording vs. offline file-processing races & orphan files:** disabled live recording while processing an audio file, staged wet/dry WAVs inside a temporary directory before atomic rename, switched simultaneous wet+dry recording to atomic `record_pair <wet>|<dry>`, and removed dead `rec_proc`.
+- **Hardened `shutdown()` & async workers:** serialized `quitting` checks under `_file_proc_lock`, attached Windows Job Object to offline engine runs, closed pending update HTTP responses on exit, and detached uninterruptible downloader/worker threads if `wait()` times out.
+
+### Engine & Neural Fixes (`voicechanger_engine.c`, `src/*.h`, `neural_polish.h`, `aec_win.cpp`)
+- **Fixed `NeuralPolish` stale-state leak across toggles & RVC switches:** added `dirty_state` tracking so `ON -> OFF -> ON` and `DSP -> RVC -> DSP` transitions always clear delayed buffers and discard stale async completions.
+- **Fixed A/B `bypass=1` when FlashSR is enabled:** moved bypass blend after `np_process()` + `np_dry_delay` so bypass outputs 100% unprocessed dry audio.
+- **Fixed RVC streaming harvest, warmup, hot-swap & auto-pitch:** harvested `job_ready` per 256-sample block (preventing jitter dropouts), added ContentVec warmup + FCPE GPU→CPU fallback warmup, fixed `rvc_ctrl_loop` `loading` / `ready` / `load_gen` hot-swap races, initialized RVC before FlashSR in `--offline` mode, unfroze pitch tracking when `rvc_enable && rvc_auto_pitch`, and handled `sw_phase == 1` under full RVC.
+- **Fixed Windows WASAPI underrun cushion & ORT DLL loading:** raised output & monitor ring prefill to 3 blocks (`768` samples), normalized Windows ORT DLL paths via `GetFullPathNameW` + `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`, and fixed `ort_shared.h` `OrtEnv` ref-count re-initialization after a failed load.
+- **Fixed deep-masculine source-filter cepstrum aliasing & denoiser mid-speech seeding:** used PSOLA's exact `gci_step` output F0 below `98 Hz` in `src/source_filter.h`, only seeded `denoise.h` `noise_psd` on ambient frames, fell back to input audio if `aec_win.cpp` `ProcessStream()` returns non-zero, and finalized WAV headers on disk-full write errors.
+
+### UI, Config, Scripts & CI (`n3k0vc/`, `launch.sh`, `.github/workflows/`, `calibration/`, `tests/`)
+- **Fixed Compact mini-mode actual width shrink** (hiding title text, shortening bypass pill, deferring resize after layout activation, persisting `full_width`), `Toggle` Spacebar focus stealing (`NoFocus`), `_import_preset_json()` atomic validation before state mutation, `PersonaTab` CLI-load / disarm signal sync / `|` path guard, audio option toggles preserving unplugged saved devices, and `AutoRefreshComboBox` refresh in `"error"` state.
+- **Hardened `config.py`:** added `_safe_finite_float()` catching huge-int `OverflowError` / `NaN` / `Inf`, rejected `bool` `config_version`, sanitized `mode_profiles` entries on load, and enforced `allow_nan=False` on `save()`.
+- **Fixed scripts, calibration & CI:** prepended user/Homebrew `PATH` dirs and added broken-venv self-healing in `launch.sh`; fixed `bash -n` multi-file invocation in CI workflows, added pipelined FlashSR smoke test on Linux and `$PSNativeCommandUseErrorActionPreference = $true` on Windows; fixed calibration filename sanitization, empty-percentile guards, cross-platform binary paths, and `release20` preset set; expanded `tests/unit_test.py`, `tests/offline_test.py`, `tests/adaptation_test.py`, and `tests/gui_smoke_test.py` with regression coverage for every fix.
+
 ## 2.0.0 (2026-12-20)
 
 Major **v2.0.0** release: modularized C engine with substantial **Pure-DSP quality & noise-resilience upgrades**, an optional **Persona / Neural Mode (RVC v2 ONNX)** in its own dedicated tab with native GPU acceleration (DirectML / CUDA / MIGraphX / ROCm + CPU fallback), non-blocking async UI/UX overhaul, and a full three-domain audit pass across C/C++, Python GUI, and CI/packaging.

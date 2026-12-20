@@ -117,6 +117,36 @@ class ConfigTests(unittest.TestCase):
                         msg=f"{mode_name}.{pname}.{k}={val} does not align with slider step {step}",
                     )
 
+    def test_handles_huge_int_bool_version_and_nan_mode_profiles(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = self._patch_cfg(td)
+            raw = {
+                "config_version": True,
+                "formant": 10 ** 400,
+                "crossover": 10 ** 400,
+                "full_width": 999999,
+                "mode_profiles": {
+                    "0": {"preset": "Medium", "formant": float("nan"), "comp": 10 ** 400, "pitch_mode": True},
+                    "1": {"preset": ["bad"], "formant": 0.83},
+                },
+                "custom_presets": {
+                    "0": {"Big": {"formant": 10 ** 400, "body": -2.0}},
+                },
+            }
+            p.write_text(json.dumps(raw, allow_nan=True), encoding="utf-8")
+            cfg = C.load()
+            self.assertEqual(cfg["config_version"], 5)
+            self.assertEqual(cfg["full_width"], 4096)
+            self.assertNotIn("formant", cfg["mode_profiles"]["0"])
+            self.assertNotIn("comp", cfg["mode_profiles"]["0"])
+            self.assertNotIn("pitch_mode", cfg["mode_profiles"]["0"])
+            self.assertNotIn("preset", cfg["mode_profiles"]["1"])
+            self.assertAlmostEqual(cfg["mode_profiles"]["1"]["formant"], 0.83, places=4)
+            self.assertIn("Big", cfg["custom_presets"]["0"])
+            C.save(cfg)
+            reloaded = json.loads(p.read_text(encoding="utf-8"))
+            self.assertEqual(reloaded["config_version"], 5)
+
 
 class AudioHelperTests(unittest.TestCase):
     @unittest.skipIf(C.IS_WIN, "Linux PipeWire helper")
@@ -225,6 +255,85 @@ class AudioHelperTests(unittest.TestCase):
             self.assertFalse(audio.is_own_virtual_mic("USB Mic"))
             self.assertEqual(audio.list_devices("sources"), [("USB Mic", "USB Mic")])
             self.assertEqual(audio.list_devices("sinks"), [("Speakers (Realtek)", "Speakers")])
+
+    def test_win_virtual_driver_does_not_match_headsets(self):
+        fake_headsets = {
+            "sinks": [
+                ("Headphones (Oculus Virtual Audio Device)", "Oculus"),
+                ("SteelSeries Sonar - Gaming (SteelSeries Sonar Virtual Audio Device)", "Sonar Gaming"),
+                ("Virtual Speaker (Virtual Audio Driver)", "Virtual Speaker"),
+            ],
+            "sources": [
+                ("Headset Microphone (Oculus Virtual Audio Device)", "Oculus Mic"),
+                ("SteelSeries Sonar - Microphone (SteelSeries Sonar Virtual Audio Device)", "Sonar Mic"),
+                ("Virtual Mic Driver (Virtual Audio Driver)", "Virtual Mic Driver"),
+            ],
+        }
+        with mock.patch.object(audio, "IS_WIN", True), \
+             mock.patch.object(audio, "_win_raw_devices", return_value=fake_headsets):
+            self.assertEqual(audio.find_vbcable_sink(), "Virtual Speaker (Virtual Audio Driver)")
+            self.assertIn("Virtual Microphone", audio.virtual_mic_display_name())
+            self.assertTrue(audio.is_own_virtual_mic("Virtual Mic Driver (Virtual Audio Driver)"))
+            self.assertFalse(audio.is_own_virtual_mic("Headset Microphone (Oculus Virtual Audio Device)"))
+            self.assertFalse(audio.is_own_virtual_mic("SteelSeries Sonar - Microphone (SteelSeries Sonar Virtual Audio Device)"))
+            sink_names = [n for n, _d in audio.list_devices("sinks")]
+            src_names = [n for n, _d in audio.list_devices("sources")]
+            self.assertIn("Headphones (Oculus Virtual Audio Device)", sink_names)
+            self.assertIn("SteelSeries Sonar - Gaming (SteelSeries Sonar Virtual Audio Device)", sink_names)
+            self.assertNotIn("Virtual Speaker (Virtual Audio Driver)", sink_names)
+            self.assertIn("Headset Microphone (Oculus Virtual Audio Device)", src_names)
+            self.assertNotIn("Virtual Mic Driver (Virtual Audio Driver)", src_names)
+
+    def test_echo_cancel_close_respects_generation(self):
+        ec = audio.EchoCancel()
+
+        class FakeProc:
+            def __init__(self):
+                self.terminated = False
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                self.terminated = True
+
+            def wait(self, timeout=None):
+                return 0
+
+        old_gen = ec.generation
+        ec._gen = old_gen + 1
+        live_proc = FakeProc()
+        ec.proc = live_proc
+        ec.close(expected_gen=old_gen)
+        self.assertIs(ec.proc, live_proc)
+        self.assertFalse(live_proc.terminated)
+        ec.close(expected_gen=ec.generation)
+        self.assertIsNone(ec.proc)
+        self.assertTrue(live_proc.terminated)
+
+    @unittest.skipIf(C.IS_WIN, "Linux PR_SET_PDEATHSIG spawner thread test")
+    def test_spawn_daemon_child_survives_spawner_thread_exit(self):
+        import threading
+        import time
+        holder = []
+
+        def worker():
+            holder.append(audio.spawn_daemon_child(
+                [sys.executable, "-c", "import time; time.sleep(5)"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ))
+
+        t = threading.Thread(target=worker)
+        t.start()
+        t.join(timeout=3.0)
+        self.assertEqual(len(holder), 1)
+        proc = holder[0]
+        try:
+            time.sleep(0.25)
+            self.assertIsNone(proc.poll(), "child spawned via spawn_daemon_child died when worker thread exited!")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=3.0)
 
 
 class EngineCLITests(unittest.TestCase):
@@ -340,6 +449,46 @@ class EngineCLITests(unittest.TestCase):
             kv1 = dict(tok.split("=", 1) for tok in r1.stderr.split() if "=" in tok)
             self.assertEqual(kv0["backend"], "psola")
             self.assertEqual(kv1["backend"], "cepstral")
+
+    def test_bypass_returns_unprocessed_dry_audio(self):
+        SR = 48000
+        rng = np.random.default_rng(42)
+        t = np.arange(SR * 2) / SR
+        # Broadband noise + high-band tone (above 80 Hz HPF phase transition; sensitive to FlashSR HF edits)
+        x = (0.10 * rng.standard_normal(len(t)) + 0.08 * np.sin(2 * np.pi * 10000 * t)).astype(np.float32)
+        with tempfile.TemporaryDirectory() as td:
+            fi, fo = os.path.join(td, "in.f32"), os.path.join(td, "out.f32")
+            x.tofile(fi)
+            r = subprocess.run([
+                str(ENGINE), "--offline", fi, fo,
+                "--set", "pitch_mode=1", "--set", "pitch_st=7.0", "--set", "formant=1.25",
+                "--set", "gate=-90", "--set", "auto_gate=0", "--set", "auto_level=0",
+                "--set", "bypass=1",
+            ], capture_output=True, text=True, check=True)
+            kv = dict(tok.split("=", 1) for tok in r.stderr.split() if "=" in tok)
+            lat = int(kv["latency_samples"])
+            y = np.fromfile(fo, dtype=np.float32)
+            a = x[SR // 2:3 * SR // 2]
+            b = y[SR // 2 + lat:3 * SR // 2 + lat]
+            corr = float(np.corrcoef(a, b)[0, 1])
+            self.assertGreater(corr, 0.985, f"bypass=1 output deviated from dry input (corr={corr:.4f})")
+
+            # If ONNX Runtime is present locally, also verify bypass=1 with neural_polish=1 stays 100% dry
+            has_ort = any((ROOT / "ort").glob("libonnxruntime.so*")) or (ROOT / "onnxruntime.dll").exists()
+            if has_ort:
+                fo_np = os.path.join(td, "out_np.f32")
+                r2 = subprocess.run([
+                    str(ENGINE), "--offline", fi, fo_np,
+                    "--set", "pitch_mode=1", "--set", "pitch_st=7.0", "--set", "formant=1.25",
+                    "--set", "gate=-90", "--set", "auto_gate=0", "--set", "auto_level=0",
+                    "--set", "neural_polish=1", "--set", "bypass=1",
+                ], capture_output=True, text=True, check=True)
+                kv2 = dict(tok.split("=", 1) for tok in r2.stderr.split() if "=" in tok)
+                lat2 = int(kv2["latency_samples"])
+                y2 = np.fromfile(fo_np, dtype=np.float32)
+                b2 = y2[SR // 2 + lat2:3 * SR // 2 + lat2]
+                corr2 = float(np.corrcoef(a, b2)[0, 1])
+                self.assertGreater(corr2, 0.985, f"bypass=1 + neural_polish=1 deviated from dry input (corr={corr2:.4f})")
 
 
 class OffscreenUITests(unittest.TestCase):
@@ -578,13 +727,23 @@ class OffscreenUITests(unittest.TestCase):
         self.assertAlmostEqual(win.res_bar.timbre, 1320.0)
         self.assertAlmostEqual(win.res_bar.f1, 520.0)
 
-        # Compact mini-mode hides/restores right column and shrinks voice mode labels
+        # Compact mini-mode hides/restores right column, shrinks minimum width, and persists full_width
+        win.resize(1320, 820)
         win.compact_btn.setChecked(True)
+        self.app.processEvents()
         self.assertFalse(win.right_widget.isVisibleTo(win))
+        self.assertFalse(win.title_lbl.isVisibleTo(win))
         self.assertEqual(win.voice_mode_seg.options[0][1], "♀")
+        self.assertLessEqual(win.minimumSizeHint().width(), 470)
+        self.assertLessEqual(win.width(), 470)
         win.compact_btn.setChecked(False)
+        self.app.processEvents()
         self.assertTrue(win.right_widget.isVisibleTo(win))
+        self.assertTrue(win.title_lbl.isVisibleTo(win))
         self.assertEqual(win.voice_mode_seg.options[0][1], "♀ Feminine")
+        self.assertEqual(win.width(), 1320)
+        win.save_config()
+        self.assertEqual(win.cfg["full_width"], 1320)
 
     def test_persona_tab_missing_model_resets_enable(self):
         win = self._make_window()
@@ -597,11 +756,49 @@ class OffscreenUITests(unittest.TestCase):
         win.persona_tab.enable_row.toggle.blockSignals(True)
         win.persona_tab.enable_row.toggle.setChecked(True)
         win.persona_tab.enable_row.toggle.blockSignals(False)
-        # Delete the saved voice while another voice still exists -> must disarm Persona instead of silently switching
+        # Delete the saved voice while another voice still exists -> must disarm Persona and notify engine/window
+        emitted_enable = []
+        emitted_params = []
+        win.persona_tab.enableChanged.connect(emitted_enable.append)
+        win.persona_tab.paramChanged.connect(lambda k, v: emitted_params.append((k, v)))
         v1.unlink()
         win.persona_tab.refresh_models()
         self.assertFalse(win.persona_tab.enable_row.toggle.isChecked())
         self.assertFalse(win.cfg["rvc_enable"])
+        self.assertEqual(emitted_enable, [False])
+        self.assertIn(("rvc_enable", 0.0), emitted_params)
+
+        # Voice path containing '|' delimiter must be refused before enabling Persona
+        bad_v = C.RVC_VOICES_DIR / "bad|voice.onnx"
+        if not C.IS_WIN:
+            bad_v.write_bytes(b"0" * 16)
+            (C.RVC_MODELS_DIR / C.RVC_VEC_FILENAME).write_bytes(b"0" * 16)
+            win.persona_tab.refresh_models()
+            idx = win.persona_tab.voice_combo.findData(str(bad_v))
+            self.assertGreaterEqual(idx, 0)
+            win.persona_tab.voice_combo.setCurrentIndex(idx)
+            with mock.patch.object(win.toast, "show_message") as toast_mock:
+                win.persona_tab.enable_row.toggle.setChecked(True)
+                self.assertFalse(win.persona_tab.enable_row.toggle.isChecked())
+                toast_mock.assert_called()
+
+    def test_import_preset_json_invalid_params_does_not_mutate_state(self):
+        from n3k0vc import theme
+        win = self._make_window()
+        bad_json = C.CONFIG_DIR / "bad_preset.json"
+        bad_json.write_text(json.dumps({
+            "voice_mode": C.MODE_MASC,
+            "pitch_mode": C.PITCH_FIXED,
+            "auto_formant": False,
+            "params": {"formant": "not_a_number"},
+        }), encoding="utf-8")
+        with mock.patch("PySide6.QtWidgets.QFileDialog.getOpenFileName", return_value=(str(bad_json), "JSON")), \
+             mock.patch.object(win.toast, "show_message") as toast_mock:
+            win._import_preset_json()
+            toast_mock.assert_called_once()
+        self.assertEqual(theme.ACTIVE_MODE, C.MODE_FEM)
+        self.assertEqual(win.mode.value(), C.PITCH_AUTO)
+        self.assertTrue(win.adapt.toggle.isChecked())
 
     def test_custom_presets_and_json_import_export(self):
         from n3k0vc import theme

@@ -451,8 +451,61 @@ static void wav_stop_rec(WavRec *w) {
 }
 
 static void wav_stop_all(void) {
-    wav_stop_rec(&g_wav_wet);
-    wav_stop_rec(&g_wav_dry);
+    /* Lock both recorders together so wet/dry captures stop on the exact same audio block */
+    pthread_mutex_lock(&g_wav_wet.lock);
+    pthread_mutex_lock(&g_wav_dry.lock);
+    FILE *fp_w = g_wav_wet.fp;
+    uint32_t bytes_w = g_wav_wet.data_bytes;
+    g_wav_wet.fp = NULL;
+    g_wav_wet.data_bytes = 0;
+    __atomic_store_n(&g_wav_wet.active, 0, __ATOMIC_RELEASE);
+    FILE *fp_d = g_wav_dry.fp;
+    uint32_t bytes_d = g_wav_dry.data_bytes;
+    g_wav_dry.fp = NULL;
+    g_wav_dry.data_bytes = 0;
+    __atomic_store_n(&g_wav_dry.active, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_wav_dry.lock);
+    pthread_mutex_unlock(&g_wav_wet.lock);
+    if (fp_w) {
+        fseek(fp_w, 0, SEEK_SET);
+        wav_write_header(fp_w, bytes_w);
+        fclose(fp_w);
+    }
+    if (fp_d) {
+        fseek(fp_d, 0, SEEK_SET);
+        wav_write_header(fp_d, bytes_d);
+        fclose(fp_d);
+    }
+}
+
+static void wav_start_pair(const char *wet_path, const char *dry_path) {
+    wav_stop_all();
+    FILE *fp_w = (wet_path && wet_path[0]) ? fopen_utf8(wet_path, "wb") : NULL;
+    FILE *fp_d = (dry_path && dry_path[0]) ? fopen_utf8(dry_path, "wb") : NULL;
+    if (wet_path && wet_path[0] && !fp_w) {
+        fprintf(stderr, "WARN cannot open recording file: %s\n", wet_path);
+        fflush(stderr);
+    }
+    if (dry_path && dry_path[0] && !fp_d) {
+        fprintf(stderr, "WARN cannot open dry recording file: %s\n", dry_path);
+        fflush(stderr);
+    }
+    if (fp_w) wav_write_header(fp_w, 0);
+    if (fp_d) wav_write_header(fp_d, 0);
+    pthread_mutex_lock(&g_wav_wet.lock);
+    pthread_mutex_lock(&g_wav_dry.lock);
+    if (fp_w) {
+        g_wav_wet.fp = fp_w;
+        g_wav_wet.data_bytes = 0;
+        __atomic_store_n(&g_wav_wet.active, 1, __ATOMIC_RELEASE);
+    }
+    if (fp_d) {
+        g_wav_dry.fp = fp_d;
+        g_wav_dry.data_bytes = 0;
+        __atomic_store_n(&g_wav_dry.active, 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&g_wav_dry.lock);
+    pthread_mutex_unlock(&g_wav_wet.lock);
 }
 
 static void wav_start_rec(WavRec *w, const char *path) {
@@ -484,6 +537,7 @@ static void wav_write_rec(WavRec *w, const float *mono, int n) {
     if (n <= 0) return;
     if (n > BLOCK_SIZE) n = BLOCK_SIZE;
     FILE *failed_fp = NULL;
+    uint32_t failed_bytes = 0;
     pthread_mutex_lock(&w->lock);
     if (w->fp) {
         if ((uint64_t)w->data_bytes + (uint64_t)n * sizeof(int16_t) > (uint64_t)(UINT32_MAX - 36)) {
@@ -503,13 +557,18 @@ static void wav_write_rec(WavRec *w, const float *mono, int n) {
             fprintf(stderr, "WARN recording write failed (disk full?)\n");
             fflush(stderr);
             failed_fp = w->fp;
+            failed_bytes = w->data_bytes;
             w->fp = NULL;
             w->data_bytes = 0;
             __atomic_store_n(&w->active, 0, __ATOMIC_RELEASE);
         }
     }
     pthread_mutex_unlock(&w->lock);
-    if (failed_fp) fclose(failed_fp);
+    if (failed_fp) {
+        fseek(failed_fp, 0, SEEK_SET);
+        wav_write_header(failed_fp, failed_bytes);
+        fclose(failed_fp);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -597,6 +656,7 @@ static void win_out_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
 static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     (void)dev;
     (void)in;
+    static int mon_primed = 0;
     float *o = (float *)out;
     int enabled;
     float gain;
@@ -605,6 +665,7 @@ static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     gain = (float)pow(10.0, g_p.mon_gain_db / 20.0);
     pthread_mutex_unlock(&g_lock);
     if (!enabled) {
+        mon_primed = 0;
         memset(o, 0, frames * 2 * sizeof(float));
         pthread_mutex_lock(&g_mon.lock);
         g_mon.count = 0;
@@ -612,6 +673,14 @@ static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
         return;
     }
     pthread_mutex_lock(&g_mon.lock);
+    if (!mon_primed) {
+        if (g_mon.count < BLOCK_SIZE * 3) {
+            pthread_mutex_unlock(&g_mon.lock);
+            memset(o, 0, frames * 2 * sizeof(float));
+            return;
+        }
+        mon_primed = 1;
+    }
     if (g_mon.count > 2048) {
         unsigned drop = g_mon.count - 1024;
         g_mon.rpos = (g_mon.rpos + drop) % MON_RING_CAP;
@@ -877,6 +946,16 @@ static void handle_line(char *line) {
     }
     if (!strcmp(line, "record_stop")) {
         wav_stop_all();
+        return;
+    }
+    if (!strncmp(line, "record_pair ", 12) && line[12] != '\0') {
+        char *bar = strchr(line + 12, '|');
+        if (bar) {
+            *bar = '\0';
+            wav_start_pair(line + 12, bar + 1);
+        } else {
+            wav_start_pair(line + 12, "");
+        }
         return;
     }
     if (!strncmp(line, "record_dry ", 11) && line[11] != '\0') {
@@ -1247,11 +1326,6 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     e->byp = p.bypass ? 1.0 : 0.0;
     e->lo_blend = (fabs(e->cur_st) < 0.01 && fabs(e->formant_cur - 1.0) < 0.003) ? 0.0 : 1.0;
     e->applied_st = e->cur_st;
-    np_init_struct(&e->np, SAMPLE_RATE, (!g_offline || g_np_force_pipe));
-    if (p.neural_polish && np_load(&e->np)) {
-        e->np.mix = 1.0;
-        e->np.prime_left = 0;
-    }
     rvc_init(&e->rvc, !g_offline);
     pthread_mutex_lock(&g_lock);
     int init_rvc_cmd = g_rvc_cmd;
@@ -1265,19 +1339,30 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
         g_rvc_cmd = 0;
     }
     pthread_mutex_unlock(&g_lock);
+    int offline_rvc_active = 0;
     if (init_rvc_cmd == 1) {
         if (!iv[0] || !ic[0]) {
             fprintf(stderr, "WARN --rvc-voice requires --rvc-vec (skipping RVC Persona load)\n");
             fflush(stderr);
         } else if (g_offline) {
             if (rvc_load_sync(&e->rvc, iv, ic, ifc, iidx, iep)) {
-                e->rvc.mix = p.rvc_enable ? 1.0 : 0.0;
                 e->rvc.active_chunk_ms = rvc_quantize_chunk_ms(p.rvc_chunk_ms);
                 e->rvc.latency_samples = rvc_calc_latency_samples(&e->rvc, p.rvc_chunk_ms);
+                e->rvc.seen_load_gen = __atomic_load_n(&e->rvc.load_gen, __ATOMIC_ACQUIRE);
+                if (p.rvc_enable) {
+                    e->rvc.mix = 1.0;
+                    e->rvc.primed = 1;
+                    offline_rvc_active = 1;
+                }
             }
         } else {
             rvc_request_load_async(&e->rvc, iv, ic, ifc, iidx, iep);
         }
+    }
+    np_init_struct(&e->np, SAMPLE_RATE, (!g_offline || g_np_force_pipe));
+    if (p.neural_polish && !offline_rvc_active && np_load(&e->np)) {
+        e->np.mix = 1.0;
+        e->np.prime_left = 0;
     }
     return 0;
 }
@@ -1290,11 +1375,22 @@ static void engine_free(Engine *e) {
 /* in: mono block, out: mono block */
 static void engine_process(Engine *e, const float *in, float *out) {
     Params p;
-    int dirty;
+    int dirty, relearn, rvc_cmd;
+    char rv_v[1024], rv_c[1024], rv_f[1024], rv_i[1024];
     pthread_mutex_lock(&g_lock);
     p = g_p;
     dirty = g_dirty;
     g_dirty = 0;
+    relearn = g_relearn;
+    g_relearn = 0;
+    rvc_cmd = g_rvc_cmd;
+    if (rvc_cmd == 1) {
+        snprintf(rv_v, sizeof(rv_v), "%s", g_rvc_voice);
+        snprintf(rv_c, sizeof(rv_c), "%s", g_rvc_vec);
+        snprintf(rv_f, sizeof(rv_f), "%s", g_rvc_fcpe);
+        snprintf(rv_i, sizeof(rv_i), "%s", g_rvc_index);
+    }
+    g_rvc_cmd = 0;
     pthread_mutex_unlock(&g_lock);
     if (p.voice_mode != e->last_voice_mode) {
         e->last_voice_mode = p.voice_mode;
@@ -1310,20 +1406,6 @@ static void engine_process(Engine *e, const float *in, float *out) {
         engine_update_filters(e, &p);
     }
     if (dirty) engine_update_filters(e, &p);
-
-    pthread_mutex_lock(&g_lock);
-    int relearn = g_relearn;
-    g_relearn = 0;
-    int rvc_cmd = g_rvc_cmd;
-    char rv_v[1024], rv_c[1024], rv_f[1024], rv_i[1024];
-    if (rvc_cmd == 1) {
-        snprintf(rv_v, sizeof(rv_v), "%s", g_rvc_voice);
-        snprintf(rv_c, sizeof(rv_c), "%s", g_rvc_vec);
-        snprintf(rv_f, sizeof(rv_f), "%s", g_rvc_fcpe);
-        snprintf(rv_i, sizeof(rv_i), "%s", g_rvc_index);
-    }
-    g_rvc_cmd = 0;
-    pthread_mutex_unlock(&g_lock);
     if (rvc_cmd == 1) {
         rvc_request_load_async(&e->rvc, rv_v, rv_c, rv_f, rv_i, p.rvc_ep);
     } else if (rvc_cmd == 2) {
@@ -1578,7 +1660,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
     const double snr_min_rms = (e->nf_n >= 94)
                                    ? fmax(pow(10.0, (e->noise_db + 18.0) / 20.0), 0.0025)
                                    : fmax(open_thr * 0.8, 0.0025);
-    const int pt_freeze = (p.pitch_mode != PITCH_AUTO);
+    const int pt_freeze = (p.pitch_mode != PITCH_AUTO) && !(p.rvc_enable && p.rvc_auto_pitch);
     int block_qok = 0;
     double block_f0 = 0.0;
     int64_t block_idx = -1;
@@ -1800,6 +1882,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
     /* pass 2: tone, dynamics, mix, limiter */
     unsigned rvc_dlat = (unsigned)(e->rvc.latency_samples > 0 ? e->rvc.latency_samples : 1);
     if (rvc_dlat >= RVC_OUT_CAP - BLOCK_SIZE) rvc_dlat = RVC_OUT_CAP - BLOCK_SIZE - 1;
+    double byp_arr[BLOCK_SIZE];
     for (int i = 0; i < BLOCK_SIZE; i++) {
         double dry = dryb[i];
         double gate = gateb[i];
@@ -1807,6 +1890,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->sm_makeup += 0.002 * (tgt_mk - e->sm_makeup);
         e->sm_wet += 0.002 * (p.wet - e->sm_wet);
         e->byp += 0.002 * ((p.bypass ? 1.0 : 0.0) - e->byp);
+        byp_arr[i] = e->byp;
 
         double y_rvc = 0.0, rdry = dry;
         if (rvc_running) {
@@ -1814,13 +1898,14 @@ static void engine_process(Engine *e, const float *in, float *out) {
             rdry = (double)e->rvc_dry_ring[ridx];
             double rv = (double)rvcout[i] * e->sm_makeup;
             y_rvc = e->sm_wet * rv + (1.0 - e->sm_wet) * rdry;
-            y_rvc = (1.0 - e->byp) * y_rvc + e->byp * rdry;
         }
 
         if (full_rvc) {
             e->dry_aligned[i] = (float)rdry;
             y = y_rvc;
-            if (e->sw_phase == 2) {
+            if (e->sw_phase == 1) {
+                e->sw_gain = 0.0;
+            } else if (e->sw_phase == 2) {
                 e->sw_gain = 0.0;
                 if (--e->sw_hold <= 0) {
                     e->sw_gain = 1.0;
@@ -1864,7 +1949,6 @@ static void engine_process(Engine *e, const float *in, float *out) {
             v *= e->lvl_sm;
             double y_dsp = e->sm_wet * v + (1.0 - e->sm_wet) * dry;
             y_dsp *= gate;
-            y_dsp = (1.0 - e->byp) * y_dsp + e->byp * dry;
 
             /* backend switch: fade out, hold silence while the new path settles, fade in */
             if (e->sw_phase == 1) {
@@ -1893,7 +1977,8 @@ static void engine_process(Engine *e, const float *in, float *out) {
     }
     int np_en_blk = (rvc_running && e->rvc.mix >= 0.5) ? 0 : p.neural_polish;
     np_process(&e->np, out, BLOCK_SIZE, np_en_blk, p.voice_mode);
-    /* Keep dry_aligned time-synced with FlashSR Neural Polish latency when active */
+    /* Keep dry_aligned time-synced with FlashSR Neural Polish latency when active,
+     * and apply A/B bypass AFTER Neural Polish so bypass=1 outputs 100% unprocessed dry audio. */
     {
         int np_dlen = __atomic_load_n(&e->np.active_lat, __ATOMIC_ACQUIRE);
         if (np_dlen < 1) np_dlen = 1;
@@ -1905,6 +1990,10 @@ static void engine_process(Engine *e, const float *in, float *out) {
             e->np_dry_delay[e->np_dry_pos] = d_in;
             if (++e->np_dry_pos >= np_dlen) e->np_dry_pos = 0;
             if (np_active) e->dry_aligned[i] = d_del;
+            double b = byp_arr[i];
+            if (b > 1e-6) {
+                out[i] = (float)((1.0 - b) * (double)out[i] + b * (double)e->dry_aligned[i]);
+            }
         }
     }
     for (int i = 0; i < BLOCK_SIZE; i++) {
@@ -2279,12 +2368,12 @@ int main(int argc, char **argv) {
 #endif
     }
 
-    /* Prefill 2 blocks (512 samples) so WASAPI 480-frame shared-mode callbacks vs 256-sample blocks
-     * never suffer periodic beat-frequency underruns on startup. */
+    /* Prefill 3 blocks (768 samples, matching io_blocks=3.0) so WASAPI 480-frame shared-mode
+     * callbacks vs 256-sample blocks never hit a startup underrun or 0-margin 80 ms beat edge. */
     {
-        float zeros[BLOCK_SIZE * 2];
+        float zeros[BLOCK_SIZE * 3];
         memset(zeros, 0, sizeof(zeros));
-        wring_push(&g_out_ring, zeros, BLOCK_SIZE * 2, 3072);
+        wring_push(&g_out_ring, zeros, BLOCK_SIZE * 3, 3072);
     }
     if (ma_device_start(&dev_in) != MA_SUCCESS || ma_device_start(&dev_out) != MA_SUCCESS) {
         fprintf(stderr, "ERROR failed to start audio streams\n");

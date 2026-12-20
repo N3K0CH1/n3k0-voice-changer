@@ -121,6 +121,7 @@ typedef struct {
     int delay_pos;
     float gpeak;
     double mix;            /* smooth 0..1 bypass crossfade */
+    int dirty_state;       /* 1 if streaming buffers/worker have been used since last reset */
     int warned_missing;
 } NeuralPolish;
 
@@ -569,7 +570,8 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
     int avail = tried && __atomic_load_n(&np->available, __ATOMIC_ACQUIRE);
     int active = enable && avail;
     if (!active && np->mix <= 1e-6) {
-        if (np->mix != 0.0 || np->prime_left != 0) {
+        if (np->dirty_state || np->mix != 0.0 || np->prime_left != 0) {
+            np->dirty_state = 0;
             np->mix = 0.0;
             np->prime_left = 0;
             memset(np->aa_hist, 0, sizeof(np->aa_hist));
@@ -602,6 +604,7 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
         return;
     }
     /* Keep 0-8 kHz 100% pure DSP (zero dip inside 16 kHz band!); Fem keeps slightly more real sibilance. */
+    np->dirty_state = 1;
     np_set_xover(np, voice_mode == 1 ? 8200.0 : 9200.0);
     const int dlen = __atomic_load_n(&np->active_lat, __ATOMIC_ACQUIRE);
     if (active && np->mix == 0.0 && np->prime_left == 0) {

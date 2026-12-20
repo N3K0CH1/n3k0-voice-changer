@@ -45,6 +45,7 @@ for label, f0, fs in [("male 105 Hz", 105, 1.0), ("deep male 90 Hz", 90, 0.92), 
     print(f"[{label}] timbre est={info['timbre']} Hz (true vowel-set GM {expected_gm(fs):.0f})  "
           f"f0_est={info['f0_est']}  shift={info['shift_st']} st  formant={info['formant']}  "
           f"noise={info['noise']} dB gate_thr={info['gthr']} dB level={info['lvl']} dB")
+    ok &= bool(np.isfinite(y).all()) and int(info["underflows_dry"]) == 0 and int(info["ps_underflows"]) == 0
 
 # ratio check: female/male timbre estimate (synthetic 3-formant vowels lack F4, so allow +-0.08)
 ym, im, _, _ = run(speech(105, 1.0), MEDIUM)
@@ -88,14 +89,17 @@ ok &= int(float(isw["sw"])) >= 1 and float(isw["f0_est"]) > 180.0 and float(isw[
 
 # masculine mode check: female speaker gets lowered pitch + formants; already-male speaker passes near 1.0x / 0 st
 MASC_MEDIUM = dict(voice_mode=1, formant=0.81, pitch_mode=2, target_hz=110, max_st=9,
-                   body=3.0, eq_pres=0.5, eq_sib=-1.5, eq_air=-2.0, comp=0.28, auto_formant=1, auto_gate=1,
+                   body=3.0, eq_pres=0.5, eq_sib=-1.5, eq_air=-2.0, comp=0.30, auto_formant=1, auto_gate=1,
                    auto_level=1, intonation=0.78, warp=0.5, light=0.35, breath=0.0, fric=0.91)
-_, imf, _, _ = run(speech(205, 1.17), MASC_MEDIUM)
-_, imm, _, _ = run(speech(105, 1.0), MASC_MEDIUM)
+ymf, imf, _, _ = run(speech(205, 1.17), MASC_MEDIUM)
+ymm, imm, _, _ = run(speech(105, 1.0), MASC_MEDIUM)
 print(f"[masc female 205 Hz] shift={imf['shift_st']} st formant={imf['formant']} h1boost={imf['h1boost']}")
 print(f"[masc male 105 Hz]   shift={imm['shift_st']} st formant={imm['formant']} h1boost={imm['h1boost']}")
 ok &= float(imf["shift_st"]) < -6.0 and float(imf["formant"]) < 0.86
 ok &= float(imm["shift_st"]) > -0.5 and float(imm["formant"]) > float(imf["formant"]) + 0.08
+ok &= bool(np.isfinite(ymf).all()) and bool(np.isfinite(ymm).all())
+ok &= (int(imf["underflows_dry"]) == 0 and int(imf["ps_underflows"]) == 0
+       and int(imm["underflows_dry"]) == 0 and int(imm["ps_underflows"]) == 0)
 
 stem = os.environ.get("N3K0_TEST_STEM", "")
 if stem and os.path.exists(stem) and shutil.which("ffmpeg"):

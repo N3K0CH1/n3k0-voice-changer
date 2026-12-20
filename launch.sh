@@ -5,6 +5,14 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
+# Desktop launchers often inherit a minimal PATH without user/Homebrew tool dirs (e.g. uv).
+for d in "$HOME/.local/bin" "$HOME/.cargo/bin" "/home/linuxbrew/.linuxbrew/bin"; do
+  if [[ -d "$d" && ":$PATH:" != *":$d:"* ]]; then
+    PATH="$d:$PATH"
+  fi
+done
+export PATH
+
 for tool in pw-loopback pactl; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "Missing required tool: $tool" >&2
@@ -35,16 +43,19 @@ VENV=".venv"
 if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -c "import PySide6" >/dev/null 2>&1; then
   echo "Setting up the Python environment (first run only)…"
   if command -v uv >/dev/null 2>&1; then
-    if [[ ! -x "$VENV/bin/python" ]]; then
+    if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -V >/dev/null 2>&1; then
       uv venv --quiet --clear --python 3.12 "$VENV" 2>/dev/null || uv venv --quiet --clear "$VENV"
     fi
-    uv pip install --quiet --python "$VENV/bin/python" -r requirements.txt
+    if ! uv pip install --quiet --python "$VENV/bin/python" -r requirements.txt; then
+      uv venv --quiet --clear --python 3.12 "$VENV" 2>/dev/null || uv venv --quiet --clear "$VENV"
+      uv pip install --quiet --python "$VENV/bin/python" -r requirements.txt
+    fi
   else
     if ! command -v python3 >/dev/null 2>&1; then
       echo "Missing required tool: python3 (or uv)" >&2
       exit 1
     fi
-    if [[ ! -x "$VENV/bin/pip" ]]; then
+    if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -V >/dev/null 2>&1 || ! "$VENV/bin/pip" --version >/dev/null 2>&1; then
       python3 -m venv --clear "$VENV"
     else
       python3 -m venv "$VENV"

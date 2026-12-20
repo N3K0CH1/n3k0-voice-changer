@@ -38,7 +38,7 @@ jobs:
         run: |
           gcc -fsyntax-only -O2 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party voicechanger_engine.c
           ./build.sh
-          bash -n build.sh build_win.sh install.sh install-linux.sh launch.sh
+          for s in build.sh build_win.sh install.sh install-linux.sh launch.sh; do bash -n "$s"; done
 
       - name: Run offline DSP, adaptation, and Python unit tests
         run: |

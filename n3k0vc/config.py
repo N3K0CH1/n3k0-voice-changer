@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -60,8 +60,9 @@ VBCABLE_HINT = "CABLE Input"
 WIN_VIRTUAL_SINKS: tuple[tuple[str, str, str], ...] = (
     # (playback hint, capture counterpart hint, user-facing virtual mic label)
     ("cable input", "cable output", "CABLE Output (VB-Audio Virtual Cable)"),
-    ("virtual audio", "virtual microphone", "Virtual Microphone (Virtual Audio Driver)"),
     ("virtual speaker", "virtual microphone", "Virtual Microphone (Virtual Audio Driver)"),
+    ("virtual drivers", "virtual microphone", "Virtual Microphone (Virtual Audio Driver)"),
+    ("virtual audio driver", "virtual mic driver", "Virtual Mic Driver (Virtual Audio Driver)"),
 )
 ECHO_MIC = "N3K0_VoiceChanger_AEC"
 ECHO_MIC_DESC = "N3K0 Echo-Cancelled Mic (internal - do not select)"
@@ -200,6 +201,7 @@ DEFAULTS: dict = {
     "tray": True,
     "close_to_tray": False,
     "compact_mode": False,
+    "full_width": 1320,
     "global_hotkeys": False,
     "rvc_enable": False,
     "rvc_voice_path": "",
@@ -225,6 +227,16 @@ DEFAULTS: dict = {
 }
 
 
+def _safe_finite_float(v: object) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        fv = float(v)
+    except (OverflowError, ValueError, TypeError):
+        return None
+    return fv if math.isfinite(fv) else None
+
+
 def load() -> dict:
     cfg = dict(DEFAULTS)
     cfg["mode_profiles"] = {}
@@ -236,10 +248,14 @@ def load() -> dict:
             data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 raw_data = data
-                try:
-                    old_ver = int(data.get("config_version", 1))
-                except (TypeError, ValueError):
+                raw_ver = data.get("config_version", 1)
+                if isinstance(raw_ver, bool):
                     old_ver = 1
+                else:
+                    try:
+                        old_ver = int(raw_ver)
+                    except (TypeError, ValueError, OverflowError):
+                        old_ver = 1
                 for k, v in data.items():
                     if k not in DEFAULTS:
                         continue
@@ -247,24 +263,17 @@ def load() -> dict:
                     if k == "h12_est":
                         if v is None:
                             cfg[k] = None
-                        elif not isinstance(v, bool) and isinstance(v, (int, float)):
-                            try:
-                                fv = float(v)
-                                if math.isfinite(fv):
-                                    cfg[k] = float(max(-25.0, min(35.0, fv)))
-                            except OverflowError:
-                                pass
+                        else:
+                            fv = _safe_finite_float(v)
+                            if fv is not None:
+                                cfg[k] = float(max(-25.0, min(35.0, fv)))
                     elif isinstance(dv, bool):
                         if isinstance(v, bool):
                             cfg[k] = v
                     elif isinstance(dv, float):
-                        if not isinstance(v, bool) and isinstance(v, (int, float)):
-                            try:
-                                fv = float(v)
-                                if math.isfinite(fv):
-                                    cfg[k] = fv
-                            except OverflowError:
-                                pass
+                        fv = _safe_finite_float(v)
+                        if fv is not None:
+                            cfg[k] = fv
                     elif type(v) is type(dv):
                         cfg[k] = v
         except Exception as exc:  # corrupt file -> defaults
@@ -297,9 +306,8 @@ def load() -> dict:
         sig_keys = ("formant", "target_hz", "pitch_st", "max_st", "crossover",
                     "body", "eq_pres", "eq_sib", "eq_air", "comp")
         p = cfg["preset"]
-        raw_xo = raw_data.get("crossover", 5000.0)
-        xo = float(raw_xo) if (isinstance(raw_xo, (int, float)) and not isinstance(raw_xo, bool)
-                               and math.isfinite(float(raw_xo))) else 5000.0
+        xo_f = _safe_finite_float(raw_data.get("crossover", 5000.0))
+        xo = 5000.0 if xo_f is None else xo_f
         cur_sig = tuple(xo if k == "crossover" else float(cfg[k]) for k in sig_keys)
         if any(all(abs(a - b) < 1e-4 for a, b in zip(cur_sig, s)) for s in old_sigs[p]):
             for k in PRESET_KEYS:
@@ -327,10 +335,9 @@ def load() -> dict:
                 if mstr in ("0", "1") and isinstance(mp, dict):
                     mv = int(mstr)
                     mpn = mp.get("preset")
-                    mcomp = mp.get("comp")
+                    mcomp = _safe_finite_float(mp.get("comp"))
                     if (isinstance(mpn, str) and mpn in old_comp[mv] and
-                            isinstance(mcomp, (int, float)) and not isinstance(mcomp, bool) and
-                            abs(float(mcomp) - old_comp[mv][mpn]) < 1e-4):
+                            mcomp is not None and abs(mcomp - old_comp[mv][mpn]) < 1e-4):
                         mp["comp"] = presets_for(mv)[mpn]["comp"]
         cfg["config_version"] = 5
     cfg["f0_est"] = float(max(0.0, min(550.0, float(cfg["f0_est"]))))
@@ -343,6 +350,7 @@ def load() -> dict:
     cfg["rvc_chunk_ms"] = int(min((80, 120, 160, 240), key=lambda x: abs(x - int(cfg["rvc_chunk_ms"]))))
     cfg["rvc_ep"] = int(cfg["rvc_ep"]) if int(cfg["rvc_ep"]) in (0, 1, 2) else 0
     cfg["rvc_sid"] = int(max(0, min(63, int(cfg["rvc_sid"]))))
+    cfg["full_width"] = int(max(960, min(4096, int(cfg["full_width"]))))
     for k, (_t, lo, hi, *_rest) in PARAMS.items():
         cfg[k] = float(min(hi, max(lo, float(cfg[k]))))
     if cfg["pitch_mode"] not in (PITCH_OFF, PITCH_FIXED, PITCH_AUTO):
@@ -351,6 +359,30 @@ def load() -> dict:
         cfg["voice_mode"] = MODE_FEM
     if not isinstance(cfg.get("mode_profiles"), dict):
         cfg["mode_profiles"] = {}
+    else:
+        clean_mp: dict[str, dict] = {}
+        for mkey, mp in cfg["mode_profiles"].items():
+            if mkey not in ("0", "1") or not isinstance(mp, dict):
+                continue
+            entry: dict = {}
+            mv = int(mkey)
+            mpn = mp.get("preset")
+            if isinstance(mpn, str) and mpn in presets_for(mv):
+                entry["preset"] = mpn
+            mpm = mp.get("pitch_mode")
+            if type(mpm) is int and mpm in (PITCH_OFF, PITCH_FIXED, PITCH_AUTO):
+                entry["pitch_mode"] = mpm
+            for bkey in ("auto_formant", "auto_cep"):
+                if isinstance(mp.get(bkey), bool):
+                    entry[bkey] = mp[bkey]
+            for k in PRESET_KEYS:
+                fv = _safe_finite_float(mp.get(k))
+                if fv is not None:
+                    _t, lo, hi, *_r = PARAMS[k]
+                    entry[k] = float(min(hi, max(lo, fv)))
+            if entry:
+                clean_mp[mkey] = entry
+        cfg["mode_profiles"] = clean_mp
     if not isinstance(cfg.get("custom_presets"), dict):
         cfg["custom_presets"] = {}
     else:
@@ -366,10 +398,10 @@ def load() -> dict:
                 vals: dict[str, float] = {}
                 valid_cnt = 0
                 for k in PRESET_KEYS:
-                    raw_v = pvals.get(k)
-                    if isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool) and math.isfinite(float(raw_v)):
+                    fv = _safe_finite_float(pvals.get(k))
+                    if fv is not None:
                         _t, lo, hi, *_r = PARAMS[k]
-                        vals[k] = float(min(hi, max(lo, float(raw_v))))
+                        vals[k] = float(min(hi, max(lo, fv)))
                         valid_cnt += 1
                     else:
                         vals[k] = float(mode_def[k])
@@ -385,7 +417,7 @@ def save(cfg: dict) -> None:
     tmp = CONFIG_PATH.with_suffix(".tmp")
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps(cfg, indent=2, allow_nan=False), encoding="utf-8")
         tmp.replace(CONFIG_PATH)
     except Exception as exc:
         try:

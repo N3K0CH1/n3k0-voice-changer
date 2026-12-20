@@ -139,7 +139,13 @@ static void dn_process(Denoiser *d, float *buf, int n, double strength) {
     d->active = 1;
 
     memmove(d->hist, d->hist + DN_HOP, sizeof(double) * (DN_N - DN_HOP));
-    for (int i = 0; i < DN_HOP; i++) d->hist[DN_N - DN_HOP + i] = isfinite(buf[i]) ? (double)buf[i] : 0.0;
+    double hop_sq = 0.0;
+    for (int i = 0; i < DN_HOP; i++) {
+        double v = isfinite(buf[i]) ? (double)buf[i] : 0.0;
+        d->hist[DN_N - DN_HOP + i] = v;
+        hop_sq += v * v;
+    }
+    double hop_rms = sqrt(hop_sq / (double)DN_HOP);
 
     DnCpx X[DN_N];
     for (int i = 0; i < DN_N; i++) {
@@ -163,8 +169,10 @@ static void dn_process(Denoiser *d, float *buf, int n, double strength) {
         }
         double p = psum / (double)(cnt > 0 ? cnt : 1);
         if (d->frames <= 8) {
+            /* Only seed noise floor on ambient/quiet frames so live toggle-ON mid-speech never ducks vocals */
+            double seed_p = (hop_rms < 0.04) ? fmax(p, 1e-12) : fmin(p, 1e-6);
             double a = 1.0 / d->frames;
-            d->noise_psd[b] = (1.0 - a) * d->noise_psd[b] + a * fmax(p, 1e-12);
+            d->noise_psd[b] = (1.0 - a) * d->noise_psd[b] + a * seed_p;
         }
         double npsd = fmax(d->noise_psd[b], 1e-14);
         double gamma = p / npsd;

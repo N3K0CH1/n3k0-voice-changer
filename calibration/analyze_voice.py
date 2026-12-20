@@ -10,7 +10,7 @@ import parselmouth
 from parselmouth.praat import call
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ENGINE = os.path.join(ROOT, "voicechanger_engine")
+ENGINE = os.path.join(ROOT, "voicechanger_engine.exe" if sys.platform == "win32" else "voicechanger_engine")
 SR = 48000
 
 

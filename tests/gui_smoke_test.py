@@ -10,13 +10,15 @@ _TMP_CFG = tempfile.mkdtemp(prefix="n3k0cfg-")
 atexit.register(shutil.rmtree, _TMP_CFG, True)
 os.environ["XDG_CONFIG_HOME"] = _TMP_CFG
 os.environ["XDG_DATA_HOME"] = _TMP_CFG
+if sys.platform == "win32":
+    os.environ["APPDATA"] = _TMP_CFG
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from n3k0vc import config as C  # noqa: E402
+from n3k0vc import audio, config as C  # noqa: E402
 from n3k0vc import theme  # noqa: E402
 
 app = QApplication(sys.argv)
@@ -55,6 +57,10 @@ def _():
 @at(3500)
 def _():
     check(win.state == "live", f"engine live (state={win.state}, detail={win.status_detail.text()})")
+    if not C.IS_WIN:
+        check(win.vmic.proc is None or win.vmic.proc.poll() is None,
+              f"virtual mic process alive (rc={win.vmic.proc.poll() if win.vmic.proc else 'none'})")
+        check(audio.source_exists(C.VIRTUAL_MIC), "virtual mic source registered in PipeWire")
     check(len(meters) > 20, f"telemetry flowing ({len(meters)} meter lines)")
     last = meters[-1] if meters else {}
     check(last.get("bk") == 1.0, f"speech mode runs the PSOLA backend (bk={last.get('bk')})")
