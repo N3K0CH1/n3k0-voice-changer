@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.9.5 (2026-12-20)
+
+Clarifies the *Your voice profile* status labels when automatic learning is intentionally paused.
+
+### UI (`n3k0vc/main_window.py`)
+- Show **`paused (fixed shift)`** / **`paused (singing mode)`** instead of `learning… 0%` when pitch learning is frozen (`PITCH_FIXED` / `PITCH_OFF`).
+- Show **`paused (adapt off)`** instead of `learning… 0/4 vowels` when timbre learning is frozen (`auto_formant` off), and hide the live `vbins/4 vowels` suffix when `adapt` is off.
+- Show **`paused`** instead of `relearning…` if both trackers are paused on a reset before the next meter frame.
+
 ## 1.9.4 (2026-12-20)
 
 Clears the remaining low-severity findings and nits from the `v1.9.3` re-verification audit.

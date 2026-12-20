@@ -1286,14 +1286,29 @@ class MainWindow(QMainWindow):
             f0e, pprog = float(self.cfg["f0_est"]), 1.0 if self.cfg["f0_est"] else 0.0
             tim = float(self.cfg["timbre_est"])
             tprog = (float(self.cfg.get("profile_conf", 0.0)) or 0.6) if tim > 0 else 0.0
+        mode = self.mode.value()
+        adapt = self.adapt.toggle.isChecked()
         self.p_val.setText(f"{f0e:.0f} Hz" if f0e > 0 else "–")
         self.t_val.setText(f"{tim:.0f} Hz" if tim > 0 else "–")
-        self.p_word.setText(pitch_word(f0e) if f0e > 0 else (f"learning… {pprog:.0%}" if live else "not learned yet"))
+        if f0e > 0:
+            self.p_word.setText(pitch_word(f0e))
+        elif not live:
+            self.p_word.setText("not learned yet")
+        elif mode == C.PITCH_FIXED:
+            self.p_word.setText("paused (fixed shift)")
+        elif mode == C.PITCH_OFF:
+            self.p_word.setText("paused (singing mode)")
+        else:
+            self.p_word.setText(f"learning… {pprog:.0%}")
         if tim > 0:
             tw = timbre_word(tim)
-            self.t_word.setText(f"{tw} · {vbins}/4 vowels" if (live and vbins > 0) else tw)
+            self.t_word.setText(f"{tw} · {vbins}/4 vowels" if (live and adapt and vbins > 0) else tw)
+        elif not live:
+            self.t_word.setText("not learned yet")
+        elif not adapt:
+            self.t_word.setText("paused (adapt off)")
         else:
-            self.t_word.setText(f"learning… {vbins}/4 vowels" if live else "not learned yet")
+            self.t_word.setText(f"learning… {vbins}/4 vowels")
         self.p_bar.set(pprog)
         self.t_bar.set(tprog)
         if m and live:
@@ -1302,7 +1317,7 @@ class MainWindow(QMainWindow):
             self.applied_lbl.setText(f"pitch shift  ·  timbre {fr:.2f}×")
         elif live:
             self.a_val.setText("–")
-            self.applied_lbl.setText("relearning…")
+            self.applied_lbl.setText("paused" if (mode != C.PITCH_AUTO and not adapt) else "relearning…")
         else:
             self.a_val.setText("–")
             self.applied_lbl.setText("remembered between sessions")
