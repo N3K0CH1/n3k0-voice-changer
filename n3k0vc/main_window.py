@@ -961,8 +961,10 @@ class MainWindow(QMainWindow):
                     real_mic = self._sel(self.in_combo, self.sources) or current
                     audio.ensure_no_feedback(real_mic)
                     QTimer.singleShot(300, lambda m=real_mic: self._guard_no_feedback(m))
-                elif current != C.VIRTUAL_MIC:
+                elif not current:
                     self.toast.show_message("Could not read current default mic – keeping it unchanged", T.AMBER)
+                elif current != C.VIRTUAL_MIC:
+                    self.toast.show_message(f"Default mic is a virtual device ({current}) – keeping it unchanged", T.AMBER)
             elif not enable and self.prev_default_source:
                 if current == C.VIRTUAL_MIC and self.prev_default_source not in virtual_names:
                     audio.set_default_source(self.prev_default_source)

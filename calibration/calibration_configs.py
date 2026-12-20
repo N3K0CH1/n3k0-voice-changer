@@ -53,7 +53,7 @@ release = {
 
 # ---- "processed sound" ablation (Dec 18) ----
 _FLAT = dict(formant=1.0, pitch_mode=0, pitch_st=0, body=0, eq_pres=0, eq_sib=0, eq_air=0, comp=0, auto_formant=0,
-             intonation=1.0, warp=0.0, light=0.0, breath=0.0, fric=1.0, crossover=5000)
+             intonation=1.0, warp=0.0, light=0.0, breath=0.0, fric=1.0)
 _TONE_MED = dict(body=-3, eq_pres=1.5, eq_sib=-0.5, eq_air=1.5, comp=0.5)
 _CH_MED = dict(intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.10)
 ablate = {
@@ -73,13 +73,13 @@ ablate = {
 
 # ---- v1.2 presets (PSOLA speech engine) ----
 release12 = {
-    "Light": dict(formant=1.13, pitch_mode=2, target_hz=165, max_st=6, crossover=5000, body=-2, eq_pres=1, eq_sib=0,
+    "Light": dict(formant=1.13, pitch_mode=2, target_hz=165, max_st=6, body=-2, eq_pres=1, eq_sib=0,
                   eq_air=1, comp=0.4, intonation=1.15, warp=0.5, light=0.25, breath=0.25, fric=1.0),
-    "Medium": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
+    "Medium": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, body=-3, eq_pres=1.5,
                    eq_sib=-0.5, eq_air=1.5, comp=0.5, intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.0),
-    "Strong": dict(formant=1.25, pitch_mode=2, target_hz=205, max_st=10, crossover=5200, body=-4, eq_pres=2,
+    "Strong": dict(formant=1.25, pitch_mode=2, target_hz=205, max_st=10, body=-4, eq_pres=2,
                    eq_sib=-1, eq_air=2, comp=0.55, intonation=1.30, warp=0.5, light=0.35, breath=0.4, fric=1.03),
-    "Medium (no character cues)": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, crossover=5000, body=-3,
+    "Medium (no character cues)": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, body=-3,
                                        eq_pres=1.5, eq_sib=-0.5, eq_air=1.5, comp=0.5, intonation=1.0, warp=0.0,
                                        light=0.0, breath=0.0, fric=1.0),
 }

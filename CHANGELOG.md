@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.4 (2026-12-20)
+
+Clears the remaining low-severity findings and nits from the `v1.9.3` re-verification audit.
+
+### Cleanup & fixes
+- **Removed last leftover `crossover` senders:** deleted `crossover=` from `calibration/calibration_configs.py` and `calibration/evaluate.py` so calibration runs no longer emit `WARN bad --set`.
+- **Dropped vacuous `underflows_a` / `underflows_b` metrics:** removed hard-coded `0u, 0u` fields from `voicechanger_engine.c`'s offline `DONE` line and updated `tests/offline_test.py` (keeping the real `underflows_dry` and `ps_underflows` checks).
+- **Hardened calibration scripts:** checked `returncode` and surfaced `stderr` in `calibration/calibrate_timbre.py`; guarded missing `latency_samples=` in `calibration/evaluate.py`; skipped unvoiced/silent recordings cleanly instead of emitting `NaN` JSON in `calibration/analyze_voice.py`.
+- **Tests & minor nits:** allowed overriding the optional real-stem path in `tests/adaptation_test.py` via `N3K0_TEST_STEM`; dynamically allocated merged `PULSE_PROP` in `voicechanger_engine.c` (no 1024-byte truncation); split the `_apply_default_mic(True)` amber toast wording for empty vs. virtual current default mic in `n3k0vc/main_window.py`.
+
 ## 1.9.3 (2026-12-20)
 
 Fixes verified findings from an external audit of `v1.9.2` and adds continuous CI testing plus hermetic Python unit tests.

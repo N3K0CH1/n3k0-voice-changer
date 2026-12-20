@@ -97,8 +97,8 @@ print(f"[masc male 105 Hz]   shift={imm['shift_st']} st formant={imm['formant']}
 ok &= float(imf["shift_st"]) < -6.0 and float(imf["formant"]) < 0.86
 ok &= float(imm["shift_st"]) > -0.5 and float(imm["formant"]) > float(imf["formant"]) + 0.08
 
-stem = ""
-if os.path.exists(stem) and shutil.which("ffmpeg"):
+stem = os.environ.get("N3K0_TEST_STEM", "")
+if stem and os.path.exists(stem) and shutil.which("ffmpeg"):
     raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", stem, "-ac", "1", "-ar", "48000", "-f", "f32le", "-"],
                          capture_output=True, check=True).stdout
     x = np.frombuffer(raw, np.float32)[:SR * 40]

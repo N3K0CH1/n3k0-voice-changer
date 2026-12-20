@@ -147,9 +147,8 @@ def main():
             resp = [10 * np.log10(B[(f >= lo) & (f < hi)].sum() / A[(f >= lo) & (f < hi)].sum()) for lo, hi in bands]
             print(f"[transparency {label} ll={ll}] backend={info['backend']} latency={info['latency_ms']}ms "
                   f"(~{float(info['latency_ms']) + 16:.0f} ms end-to-end) corr={c:.3f} band gains dB={np.round(resp, 2)} "
-                  f"underflows={info['underflows_a']}/{info['underflows_b']}/{info['ps_underflows']}")
-            ok &= (int(info["underflows_a"]) == 0 and int(info["underflows_b"]) == 0
-                   and int(info["underflows_dry"]) == 0 and int(info["ps_underflows"]) == 0
+                  f"underflows={info['underflows_dry']}/{info['ps_underflows']}")
+            ok &= (int(info["underflows_dry"]) == 0 and int(info["ps_underflows"]) == 0
                    and max(abs(r) for r in resp) < 1.5)
             ok &= float(info["latency_ms"]) + 16.0 <= 150.0  # DSP + PA I/O stays within 150 ms budget
             if label.startswith("singing"):
@@ -165,9 +164,9 @@ def main():
         rt = el / (len(x) / SR)
         print(f"[{name}] backend={info['backend']} f0_est={info['f0_est']}Hz shift={info['shift_st']}st  "
               f"output median F0={f0_out:.1f}Hz (target {sets['target_hz']}) "
-              f"underflows={info['underflows_a']}/{info['underflows_b']}/{info['ps_underflows']} "
+              f"underflows={info['underflows_dry']}/{info['ps_underflows']} "
               f"CPU={100*rt:.1f}% peak={20*np.log10(np.max(np.abs(y))+1e-9):.1f}dBFS")
-        ok &= int(info["underflows_a"]) == 0 and int(info["underflows_b"]) == 0 and int(info["ps_underflows"]) == 0
+        ok &= int(info["underflows_dry"]) == 0 and int(info["ps_underflows"]) == 0
         ok &= info["backend"] == "psola"
         ok &= abs(12 * np.log2(f0_out / sets["target_hz"])) < 1.0  # output pitch within 1 st of the target
         ok &= np.max(np.abs(y)) <= 10 ** (-0.5 / 20) + 1e-4
@@ -193,10 +192,9 @@ def main():
                              extra=("--set-at", "2:pitch_mode=0", "--set-at", "4.5:pitch_mode=2", "--set-at", "6.5:pitch_mode=0"))
     lats = sorted({kv.split("=")[1] for line in meters.splitlines() for kv in line.split() if kv.startswith("lat=")})
     print(f"[backend switching] final backend={info['backend']} final_latency={info['final_latency']} "
-          f"latencies seen={lats} nan={bool(np.isnan(y).any())} underflows={info['underflows_a']}/{info['underflows_b']}")
+          f"latencies seen={lats} nan={bool(np.isnan(y).any())} underflows={info['underflows_dry']}/{info['ps_underflows']}")
     ok &= info["backend"] == "cepstral" and np.isfinite(y).all() and len(lats) >= 2
-    ok &= (int(info["underflows_a"]) == 0 and int(info["underflows_b"]) == 0
-           and int(info["underflows_dry"]) == 0 and int(info["ps_underflows"]) == 0)
+    ok &= int(info["underflows_dry"]) == 0 and int(info["ps_underflows"]) == 0
 
     # 4) Gate look-ahead: word onsets must not be clipped
     sets = dict(FLAT, gate=-50)

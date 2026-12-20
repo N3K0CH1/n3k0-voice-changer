@@ -17,6 +17,8 @@ for name, x in build_testset():
         fi = os.path.join(td, "i.f32")
         x.tofile(fi)
         r = subprocess.run([str(ENGINE), "--offline", fi, os.path.join(td, "o.f32")], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise SystemExit(f"Engine failed on {name} (rc={r.returncode}):\n{r.stderr.strip()}")
     done = dict(kv.split("=") for l in r.stderr.splitlines() if l.startswith("DONE") for kv in l.split()[1:])
     pf = labels.get(name, [None])[0]
     rows.append((name, float(done["timbre"]), float(done["f0_est"]), pf))

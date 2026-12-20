@@ -76,7 +76,10 @@ def run_engine(x: np.ndarray, sets: dict) -> np.ndarray:
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(r.stderr)
-        lat = int(next(kv.split("=")[1] for kv in r.stderr.split() if kv.startswith("latency_samples=")))
+        lat_tok = next((kv.split("=")[1] for kv in r.stderr.split() if kv.startswith("latency_samples=")), None)
+        if lat_tok is None:
+            raise RuntimeError(f"Missing latency_samples in engine output:\n{r.stderr}")
+        lat = int(lat_tok)
         y = np.fromfile(fo, dtype=np.float32)
     return y[lat:lat + len(x)]
 
@@ -103,11 +106,11 @@ BASE_OFF = dict(intonation=1.0, warp=0.0, light=0.0, breath=0.0, fric=1.0)
 
 def preset(name: str, **over) -> dict:
     p = {
-        "light": dict(formant=1.08, pitch_mode=2, target_hz=155, max_st=6, crossover=5000, body=-2, eq_pres=1,
+        "light": dict(formant=1.08, pitch_mode=2, target_hz=155, max_st=6, body=-2, eq_pres=1,
                       eq_sib=0, eq_air=1, comp=0.4),
-        "medium": dict(formant=1.13, pitch_mode=2, target_hz=180, max_st=8, crossover=5000, body=-3, eq_pres=1.5,
+        "medium": dict(formant=1.13, pitch_mode=2, target_hz=180, max_st=8, body=-3, eq_pres=1.5,
                        eq_sib=-0.5, eq_air=1.5, comp=0.5),
-        "strong": dict(formant=1.17, pitch_mode=2, target_hz=205, max_st=10, crossover=5200, body=-4, eq_pres=2,
+        "strong": dict(formant=1.17, pitch_mode=2, target_hz=205, max_st=10, body=-4, eq_pres=2,
                        eq_sib=-1, eq_air=2, comp=0.55),
     }[name].copy()
     p.update(over)

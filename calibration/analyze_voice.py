@@ -27,6 +27,8 @@ def profile(x, label=""):
     t_p = pitch.xs()
     v = f0 > 0
     f0v = f0[v]
+    if len(f0v) == 0:
+        return None
     st = 12 * np.log2(f0v / np.median(f0v))
     fmt = snd.to_formant_burg(time_step=0.01, max_number_of_formants=5, maximum_formant=5000 if np.median(f0v) < 160 else 5500)
     F = {1: [], 2: [], 3: []}
@@ -35,6 +37,8 @@ def profile(x, label=""):
         if all(np.isfinite(vals)):
             for k, val in zip((1, 2, 3), vals):
                 F[k].append(val)
+    if not F[1]:
+        return None
     F1, F2, F3 = (np.median(F[k]) for k in (1, 2, 3))
     gm_frames = np.exp(np.mean(np.log(np.array([F[1], F[2], F[3]])), axis=0))
     # H1-H2 on voiced frames
@@ -85,6 +89,9 @@ if __name__ == "__main__":
     for p in paths:
         x = load(p)
         prof = profile(x, os.path.basename(p))
+        if prof is None:
+            print(f"Skipping {os.path.basename(p)}: no voiced frames with valid formants", file=sys.stderr)
+            continue
         prof["engine"] = engine_estimates(x)
         results.append(prof)
         print(json.dumps(prof, indent=1))

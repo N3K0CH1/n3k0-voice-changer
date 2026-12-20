@@ -3650,10 +3650,10 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
         if (++blocks % 94 == 0) engine_meter(&e, stdout);
     }
     fprintf(stderr,
-            "DONE underflows_a=%u underflows_b=%u underflows_dry=%u f0_est=%.1f shift_st=%.2f timbre=%.0f "
+            "DONE underflows_dry=%u f0_est=%.1f shift_st=%.2f timbre=%.0f "
             "formant=%.3f noise=%.1f gthr=%.1f lvl=%.1f sf_voiced=%.3f sf_fric=%.3f h12=%.1f h1boost=%.1f "
             "ps_underflows=%u ps_voiced=%.3f backend=%s ps_lat=%d final_latency=%u vbins=%d sw=%d\n",
-            0u, 0u, e.dry.underflows, e.pt.ready ? pow(2.0, e.pt.est_log2) : 0.0,
+            e.dry.underflows, e.pt.ready ? pow(2.0, e.pt.est_log2) : 0.0,
             e.cur_st, e.tt.ready ? pow(2.0, e.tt.est_log2) : 0.0, e.formant_cur, e.noise_db, e.gate_thr_db,
             e.lvl_gain_db,
             e.backend == BK_CEP ? (double)e.cep.voiced_frames / (e.cep.frames + 1)
@@ -3980,9 +3980,13 @@ int main(int argc, char **argv) {
     const char *prev_pp = getenv("PULSE_PROP");
     if (prev_pp && prev_pp[0]) {
         if (!strstr(prev_pp, "node.dont-reconnect")) {
-            char merged[1024];
-            snprintf(merged, sizeof(merged), "%s node.dont-reconnect=true", prev_pp);
-            setenv("PULSE_PROP", merged, 1);
+            size_t cap = strlen(prev_pp) + 32;
+            char *merged = (char *)malloc(cap);
+            if (merged) {
+                snprintf(merged, cap, "%s node.dont-reconnect=true", prev_pp);
+                setenv("PULSE_PROP", merged, 1);
+                free(merged);
+            }
         }
     } else {
         setenv("PULSE_PROP", "node.dont-reconnect=true", 1);
