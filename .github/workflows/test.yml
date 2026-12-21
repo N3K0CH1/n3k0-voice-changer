@@ -31,14 +31,15 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libxkbcommon0 libdbus-1-3 libgl1
+          sudo apt-get install -y --no-install-recommends libegl1 libxkbcommon0 libdbus-1-3 libgl1 cmake
           pip install -r requirements.txt numpy scipy
 
-      - name: Build engine & CLAP plugin (strict warnings)
+      - name: Build engine, CMake library, & CLAP plugin (strict warnings)
         run: |
           gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party voicechanger_engine.c
           ./build.sh
           gcc -O3 -fPIC -shared -Wall -Wextra -Werror -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o N3K0VoiceChanger.clap
+          cmake -B build_cmake && cmake --build build_cmake -j && rm -rf build_cmake
           test -f assets/models/flashsr.onnx
           test -f assets/models/gtcrn_simple.onnx
           test -f assets/models/swiftf0.onnx
@@ -68,13 +69,15 @@ jobs:
             mingw-w64-ucrt-x86_64-abseil-cpp
             mingw-w64-ucrt-x86_64-webrtc-audio-processing-1
 
-      - name: Build voicechanger_engine.exe (strict warnings + AEC)
+      - name: Build voicechanger_engine.exe & CLAP plugin (strict warnings + AEC)
         shell: msys2 {0}
         env:
           REQUIRE_AEC: "1"
         run: |
           gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -isystem third_party voicechanger_engine.c
           ./build_win.sh
+          gcc -O3 -shared -Wall -Wextra -Werror -DWIN32_LEAN_AND_MEAN -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -lm -o N3K0VoiceChanger.clap
+          rm -f N3K0VoiceChanger.clap
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5

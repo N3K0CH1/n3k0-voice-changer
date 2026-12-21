@@ -165,7 +165,7 @@ class ConfigTests(unittest.TestCase):
             self.assertNotIn("input_device", restored)
 
     def test_design_tokens_wcag_aa_contrast(self):
-        from n3k0vc.design_tokens import THEMES, contrast_ratio
+        from n3k0vc.design_tokens import THEMES, contrast_ratio, resolve_palette
         for name, pal in THEMES.items():
             ratio = contrast_ratio(pal.text, pal.card_bg, under=pal.bg_bottom)
             self.assertGreaterEqual(ratio, 7.0, f"Theme {name} primary text contrast {ratio:.2f} < 7.0")
@@ -173,6 +173,16 @@ class ConfigTests(unittest.TestCase):
             self.assertGreaterEqual(m_ratio, 4.4, f"Theme {name} muted text contrast {m_ratio:.2f} < 4.4")
             s_ratio = contrast_ratio(pal.text, pal.surface)
             self.assertGreaterEqual(s_ratio, 7.0, f"Theme {name} surface text contrast {s_ratio:.2f} < 7.0")
+            # Active accent buttons/pills must maintain WCAG AA (AAA for High Contrast) on both gradient stops
+            min_on = 6.5 if name.startswith("high_contrast") else 4.5
+            a1 = contrast_ratio(pal.on_accent, pal.accent)
+            a2 = contrast_ratio(pal.on_accent, pal.accent2)
+            self.assertGreaterEqual(a1, min_on, f"Theme {name} on_accent/accent contrast {a1:.2f} < {min_on}")
+            self.assertGreaterEqual(a2, min_on, f"Theme {name} on_accent/accent2 contrast {a2:.2f} < {min_on}")
+        # Custom light accent must switch on_accent to dark ink automatically
+        bright_custom = resolve_palette("custom", 0, custom_fem="#fde047")
+        self.assertEqual(bright_custom.on_accent, "#000000")
+        self.assertGreaterEqual(contrast_ratio(bright_custom.on_accent, bright_custom.accent), 10.0)
 
     def test_sanitize_corrupt_coach_history_and_share_code_zip_bomb(self):
         import base64
@@ -182,13 +192,22 @@ class ConfigTests(unittest.TestCase):
                 {"date": "2026-12-20", "in_zone_pct": "bad", "avg_f0": float("nan"), "seconds": -5},
                 {"date": "2026-12-21", "in_zone_pct": 82.5, "avg_f0": 205.0, "seconds": 45},
                 "not-a-dict",
-            ]
+            ],
+            "app_profiles": {
+                "Discord": "Strong",
+                "VRChat": float("nan"),
+                "": "Medium",
+                "OBS": ["not", "str"],
+            },
         })
         self.assertEqual(len(cfg["coach_history"]), 2)
         self.assertEqual(cfg["coach_history"][0]["in_zone_pct"], 0.0)
         self.assertEqual(cfg["coach_history"][0]["avg_f0"], 0.0)
         self.assertEqual(cfg["coach_history"][0]["seconds"], 0)
         self.assertAlmostEqual(cfg["coach_history"][1]["in_zone_pct"], 82.5)
+        self.assertEqual(cfg["app_profiles"], {"Discord": "Strong"})
+        # Config with sanitized app_profiles must serialize cleanly with allow_nan=False
+        json.dumps(cfg, allow_nan=False)
         # Highly compressible >64 KB payload must be rejected by decode_share_code
         bomb = zlib.compress(b'{"params": "' + b"A" * 120_000 + b'"}', 9)
         bomb_code = "n3k0://preset/" + base64.urlsafe_b64encode(bomb).decode("ascii").rstrip("=")
@@ -590,6 +609,7 @@ class EngineCLITests(unittest.TestCase):
                     "--set", "gate=-90", "--set", "auto_gate=0", "--set", "auto_level=0",
                     "--set", "neural_polish=1", "--set", "bypass=1",
                 ], capture_output=True, text=True, check=True)
+                self.assertIn("Neural Polish ready", r2.stderr)
                 kv2 = dict(tok.split("=", 1) for tok in r2.stderr.split() if "=" in tok)
                 lat2 = int(kv2["latency_samples"])
                 y2 = np.fromfile(fo_np, dtype=np.float32)
@@ -621,32 +641,94 @@ class EngineCLITests(unittest.TestCase):
                     "--set", "eq_sib=0", "--set", "eq_air=0", "--set", "comp=0", "--set", "auto_gate=0",
                     "--set", "gate=-90", "--set", "auto_level=0", "--set", "light=0", "--set", "breath=0", "--set", "warp=0",
                 ]
-                subprocess.run([str(ENGINE), "--offline", fi, fo0, *base, "--set", "denoise=0"],
-                               capture_output=True, text=True, check=True)
+                r0 = subprocess.run([str(ENGINE), "--offline", fi, fo0, *base, "--set", "denoise=0"],
+                                    capture_output=True, text=True, check=True)
                 r1 = subprocess.run([str(ENGINE), "--offline", fi, fo1, *base,
                                      "--set", "denoise=1.0", "--set", "denoise_mode=1"],
                                     capture_output=True, text=True, check=True)
+                self.assertIn("Neural Denoiser ready", r1.stderr)
                 self.assertIn("DONE ", r1.stderr)
+                kv0 = dict(tok.split("=", 1) for tok in r0.stderr.split() if "=" in tok)
+                kv1 = dict(tok.split("=", 1) for tok in r1.stderr.split() if "=" in tok)
+                self.assertEqual(int(kv1["latency_samples"]) - int(kv0["latency_samples"]), 1304)
                 y0 = np.fromfile(fo0, dtype=np.float32)[SR // 2:]
                 y1 = np.fromfile(fo1, dtype=np.float32)[SR // 2:]
                 self.assertTrue(np.all(np.isfinite(y1)))
                 self.assertLess(float(np.sqrt(np.mean(y1 ** 2))), float(np.sqrt(np.mean(y0 ** 2))) * 0.45)
 
+    @unittest.skipIf(C.IS_WIN, "Linux gcc native FAISS C parser test")
     def test_faiss_index_parser_handles_synthetic_flat_binary(self):
-        # Verify synthetic FAISS IxF2 binary file passes engine offline startup without crashing
+        import shutil
         import struct
+        if not shutil.which("gcc"):
+            self.skipTest("gcc not installed")
         with tempfile.TemporaryDirectory() as td:
-            idx_p = Path(td) / "test.index"
-            # IxF2 header: magic (4B) + d=768 (4B) + ntotal=4 (8B) + dummy1 (8B) + dummy2 (8B) + is_trained (1B) + metric (4B) + nfloats (8B) + floats
-            d, ntot = 768, 4
-            hdr = b"IxF2" + struct.pack("<iqQQBiQ", d, ntot, 0, 0, 1, 1, d * ntot)
-            idx_p.write_bytes(hdr + struct.pack(f"<{d * ntot}f", *([0.1] * (d * ntot))))
-            # Compile-time check via src/rvc_engine.h parser invariants
-            src = (ROOT / "src" / "rvc_engine.h").read_text(encoding="utf-8")
-            self.assertIn("IxF2", src)
-            self.assertIn("IxFI", src)
-            self.assertIn("IwFl", src)
-            self.assertTrue(idx_p.exists() and idx_p.stat().st_size > 12000)
+            d = 768
+            # 1) Valid IndexFlatL2 (IxF2), 4 rows
+            p_f2 = Path(td) / "flat_l2.index"
+            rows_f2 = [float(i + 1) * 0.25 for i in range(4) for _ in range(d)]
+            p_f2.write_bytes(b"IxF2" + struct.pack("<iqQQBiQ", d, 4, 0, 0, 1, 1, d * 4) +
+                             struct.pack(f"<{d * 4}f", *rows_f2))
+            # 2) Valid IndexFlatIP (IxFI), 2 rows
+            p_fi = Path(td) / "flat_ip.index"
+            rows_fi = [0.5] * (d * 2)
+            p_fi.write_bytes(b"IxFI" + struct.pack("<iqQQBiQ", d, 2, 0, 0, 1, 0, d * 2) +
+                             struct.pack(f"<{d * 2}f", *rows_fi))
+            # 3) Valid IndexIVFFlat (IwFl) with 2 coarse centroids + full ilar (sizes [2, 1] -> 3 rows)
+            p_ivf = Path(td) / "ivf_flat.index"
+            nlist = 2
+            coarse = b"IxF2" + struct.pack("<iqQQBiQ", d, nlist, 0, 0, 1, 1, d * nlist) + struct.pack(f"<{d * nlist}f", *([0.0] * (d * nlist)))
+            direct_map = struct.pack("<BQ", 0, 0)
+            ilar_hdr = b"ilar" + struct.pack("<qq", nlist, d * 4) + b"full" + struct.pack("<QQQ", nlist, 2, 1)
+            list0 = struct.pack(f"<{d * 2}f", *([1.25] * d + [2.5] * d)) + struct.pack("<2q", 10, 11)
+            list1 = struct.pack(f"<{d}f", *([3.75] * d)) + struct.pack("<q", 12)
+            ivf_hdr = b"IwFl" + struct.pack("<iqQQBiqq", d, 3, 0, 0, 1, 1, nlist, 1)
+            p_ivf.write_bytes(ivf_hdr + coarse + direct_map + ilar_hdr + list0 + list1)
+            # 4) Truncated/malformed IxF2 and IwFl (must return 0 cleanly, never crash)
+            p_bad1 = Path(td) / "bad_trunc.index"
+            p_bad1.write_bytes(b"IxF2" + struct.pack("<iqQQBiQ", d, 4, 0, 0, 1, 1, d * 4) + b"\x00" * 64)
+            p_bad2 = Path(td) / "bad_magic.index"
+            p_bad2.write_bytes(b"XXXX" + b"\x00" * 128)
+
+            harness_c = Path(td) / "faiss_test.c"
+            harness_bin = Path(td) / "faiss_test"
+            harness_c.write_text(f"""
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "{(ROOT / "src" / "rvc_engine.h").as_posix()}"
+
+static int run_one(const char *p, int expect_ok, int expect_rows, float expect_v0) {{
+    FILE *fp = fopen(p, "rb");
+    assert(fp != NULL);
+    float *raw = NULL;
+    int rows = 0;
+    int ok = rvc_load_faiss_index(fp, 768, &raw, &rows);
+    fclose(fp);
+    if (ok != expect_ok) {{ fprintf(stderr, "%s: ok=%d expect=%d\\n", p, ok, expect_ok); free(raw); return 1; }}
+    if (ok) {{
+        if (rows != expect_rows) {{ fprintf(stderr, "%s: rows=%d expect=%d\\n", p, rows, expect_rows); free(raw); return 2; }}
+        if (fabsf(raw[0] - expect_v0) > 1e-5f) {{ fprintf(stderr, "%s: v0=%f expect=%f\\n", p, raw[0], expect_v0); free(raw); return 3; }}
+        free(raw);
+    }}
+    return 0;
+}}
+
+int main(void) {{
+    assert(run_one("{p_f2.as_posix()}", 1, 4, 0.25f) == 0);
+    assert(run_one("{p_fi.as_posix()}", 1, 2, 0.50f) == 0);
+    assert(run_one("{p_ivf.as_posix()}", 1, 3, 1.25f) == 0);
+    assert(run_one("{p_bad1.as_posix()}", 0, 0, 0.0f) == 0);
+    assert(run_one("{p_bad2.as_posix()}", 0, 0, 0.0f) == 0);
+    return 0;
+}}
+""", encoding="utf-8")
+            subprocess.run([
+                "gcc", "-O2", "-isystem", str(ROOT / "third_party"),
+                str(harness_c), "-lm", "-ldl", "-lpthread", "-o", str(harness_bin),
+            ], check=True, capture_output=True, text=True)
+            subprocess.run([str(harness_bin)], check=True, capture_output=True, text=True)
 
 
 class OffscreenUITests(unittest.TestCase):
@@ -1102,9 +1184,99 @@ class OffscreenUITests(unittest.TestCase):
         self.assertEqual((col.red(), col.green(), col.blue()), (255, 128, 64))
         self.assertAlmostEqual(col.alpha(), 128, delta=2)
 
+    def test_v301_regressions_ui_ipc_and_cli(self):
+        from PySide6.QtCore import QEventLoop, QTimer
+        from n3k0vc import theme
+        from n3k0vc.integrations import LocalIPCServer, send_ipc_command
+
+        win = self._make_window()
+        # 1) Theme stylesheet covers dialogs, MiniHUD, IconBtn, and disabled Value pills
+        qss = theme.stylesheet((C.ASSETS / "chevron.svg").as_posix())
+        for sel in ("QDialog, QMessageBox, QInputDialog", "#MiniHUD", "QPushButton#IconBtn", "#Value:disabled"):
+            self.assertIn(sel, qss)
+
+        # 2) Compact Mode shrinks cleanly even when toggled while viewing Voice Studio (workspace 1)
+        win.resize(1320, 820)
+        win.switch_workspace(1)
+        self.app.processEvents()
+        win.compact_btn.setChecked(True)
+        self.app.processEvents()
+        self.assertEqual(win.ws_stack.currentIndex(), 0)
+        self.assertLessEqual(win.minimumSizeHint().width(), 470)
+        self.assertLessEqual(win.width(), 470)
+        win.compact_btn.setChecked(False)
+        self.app.processEvents()
+
+        # 3) Coach workspace refuses to start when engine is stopped (emits toast, stays inactive)
+        win._set_state("stopped")
+        with mock.patch.object(win.toast, "show_message") as toast_mock:
+            win.coach_ws._toggle_session()
+            self.assertFalse(win.coach_ws._active)
+            toast_mock.assert_called_once()
+
+        # 4) Take History click while recording must NOT overwrite active recording paths
+        orig_rec = C.RECORD_DIR / "prev.wav"
+        win.last_recording = orig_rec
+        win.rec_win_active = True
+        win._on_take_selected(str(C.RECORD_DIR / "other.wav"), "")
+        self.assertEqual(win.last_recording, orig_rec)
+        win.rec_win_active = False
+
+        # 5) LocalIPCServer + send_ipc_command + bin/n3k0vc-ctl (--help & live socket roundtrip)
+        sock_name = f"n3k0-ut-{os.getpid()}"
+        old_env = os.environ.get("N3K0_IPC_NAME")
+        os.environ["N3K0_IPC_NAME"] = sock_name
+        received: list[str] = []
+        srv = LocalIPCServer(lambda: {"state": "live", "version": C.VERSION}, win)
+        srv.commandReceived.connect(received.append)
+        try:
+            self.assertTrue(srv.start(), "LocalIPCServer failed to start")
+            # Run send_ipc_command in background thread while event loop pumps LocalIPCServer
+            res_holder: list[str | None] = []
+            loop = QEventLoop()
+
+            def _cli_probe():
+                r_help = subprocess.run([sys.executable, str(ROOT / "bin" / "n3k0vc-ctl"), "--help"],
+                                        capture_output=True, text=True, check=True)
+                assert "n3k0vc-ctl status" in r_help.stdout
+                if not C.IS_WIN:
+                    # On POSIX, n3k0vc-ctl speaks AF_UNIX using stdlib only (no PySide6 needed!)
+                    sys_py = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
+                    r_st = subprocess.run([sys_py, str(ROOT / "bin" / "n3k0vc-ctl"), "status"],
+                                          capture_output=True, text=True, timeout=3)
+                    r_cmd = subprocess.run([sys_py, str(ROOT / "bin" / "n3k0vc-ctl"), "bypass", "on"],
+                                           capture_output=True, text=True, timeout=3)
+                    res_holder.extend([r_st.stdout.strip(), r_cmd.stdout.strip()])
+                else:
+                    res_holder.append(send_ipc_command("status", timeout_ms=1000))
+                    res_holder.append(send_ipc_command("bypass on", timeout_ms=1000))
+
+            import threading
+            t = threading.Thread(target=_cli_probe, daemon=True)
+            t.start()
+            poll = QTimer()
+            poll.setInterval(20)
+            poll.timeout.connect(lambda: loop.quit() if not t.is_alive() else None)
+            poll.start()
+            QTimer.singleShot(4000, loop.quit)
+            loop.exec()
+            poll.stop()
+            t.join(timeout=1.0)
+            self.app.processEvents()
+            self.assertEqual(len(res_holder), 2)
+            st_obj = json.loads(res_holder[0] or "{}")
+            self.assertEqual(st_obj.get("version"), C.VERSION)
+            self.assertIn('"ok":true', res_holder[1] or "")
+            self.assertIn("bypass on", received)
+        finally:
+            srv.stop()
+            if old_env is None:
+                os.environ.pop("N3K0_IPC_NAME", None)
+            else:
+                os.environ["N3K0_IPC_NAME"] = old_env
+
     @unittest.skipIf(C.IS_WIN, "Linux gcc CLAP plugin smoke test")
     def test_clap_plugin_compiles_and_exports_entry(self):
-        import ctypes
         import shutil
         if not shutil.which("gcc"):
             self.skipTest("gcc not installed")
@@ -1116,12 +1288,167 @@ class OffscreenUITests(unittest.TestCase):
                 str(ROOT / "src" / "n3k0_dsp.c"), str(ROOT / "plugins" / "clap" / "n3k0_clap.c"),
                 "-ldl", "-lm", "-lpthread", "-o", str(out_so),
             ], check=True, capture_output=True, text=True)
-            lib = ctypes.CDLL(str(out_so))
-            entry_addr = ctypes.c_void_p.in_dll(lib, "clap_entry")
-            self.assertIsNotNone(entry_addr)
-            # First 3 uint32_t fields of clap_plugin_entry_t are clap_version (1, 2, 0)
-            ver = (ctypes.c_uint32 * 3).in_dll(lib, "clap_entry")
-            self.assertEqual((ver[0], ver[1], ver[2]), (1, 2, 0))
+            # Compile and execute a real CLAP 1.2 ABI host harness verifying params, flags, latency, process, reset
+            host_c = Path(td) / "clap_host_test.c"
+            host_bin = Path(td) / "clap_host_test"
+            host_c.write_text(f"""
+#include <assert.h>
+#include <dlfcn.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef uint32_t clap_id;
+typedef struct {{ uint32_t major, minor, revision; }} clap_version_t;
+typedef struct clap_plugin_descriptor {{
+    clap_version_t clap_version;
+    const char *id, *name, *vendor, *url, *manual_url, *support_url, *version, *description;
+    const char *const *features;
+}} clap_plugin_descriptor_t;
+typedef struct clap_host {{
+    clap_version_t clap_version;
+    void *host_data;
+    const char *name, *vendor, *url, *version;
+    const void *(*get_extension)(const struct clap_host *, const char *);
+    void (*request_restart)(const struct clap_host *);
+    void (*request_process)(const struct clap_host *);
+    void (*request_callback)(const struct clap_host *);
+}} clap_host_t;
+typedef struct {{ uint32_t size, time; uint16_t space_id, type; uint32_t flags; }} clap_event_header_t;
+typedef struct {{
+    clap_event_header_t header; clap_id param_id; void *cookie;
+    int32_t note_id; int16_t port_index, channel, key; double value;
+}} clap_event_param_value_t;
+typedef struct clap_input_events {{
+    void *ctx;
+    uint32_t (*size)(const struct clap_input_events *);
+    const clap_event_header_t *(*get)(const struct clap_input_events *, uint32_t);
+}} clap_input_events_t;
+typedef struct {{ float **data32; double **data64; uint32_t channel_count, latency; uint64_t constant_mask; }} clap_audio_buffer_t;
+typedef struct {{
+    int64_t steady_time; uint32_t frames_count; const void *transport;
+    const clap_audio_buffer_t *audio_inputs; clap_audio_buffer_t *audio_outputs;
+    uint32_t audio_inputs_count, audio_outputs_count;
+    const clap_input_events_t *in_events; const void *out_events;
+}} clap_process_t;
+typedef struct clap_plugin {{
+    const clap_plugin_descriptor_t *desc; void *plugin_data;
+    bool (*init)(const struct clap_plugin *);
+    void (*destroy)(const struct clap_plugin *);
+    bool (*activate)(const struct clap_plugin *, double, uint32_t, uint32_t);
+    void (*deactivate)(const struct clap_plugin *);
+    bool (*start_processing)(const struct clap_plugin *);
+    void (*stop_processing)(const struct clap_plugin *);
+    void (*reset)(const struct clap_plugin *);
+    int32_t (*process)(const struct clap_plugin *, const clap_process_t *);
+    const void *(*get_extension)(const struct clap_plugin *, const char *);
+    void (*on_main_thread)(const struct clap_plugin *);
+}} clap_plugin_t;
+typedef struct {{ uint32_t (*get)(const clap_plugin_t *); }} clap_plugin_latency_t;
+typedef struct {{ void (*changed)(const clap_host_t *); }} clap_host_latency_t;
+typedef struct {{
+    clap_id id; uint32_t flags; void *cookie; char name[256]; char module[1024];
+    double min_value, max_value, default_value;
+}} clap_param_info_t;
+typedef struct {{
+    uint32_t (*count)(const clap_plugin_t *);
+    bool (*get_info)(const clap_plugin_t *, uint32_t, clap_param_info_t *);
+    bool (*get_value)(const clap_plugin_t *, clap_id, double *);
+    bool (*value_to_text)(const clap_plugin_t *, clap_id, double, char *, uint32_t);
+    bool (*text_to_value)(const clap_plugin_t *, clap_id, const char *, double *);
+    void (*flush)(const clap_plugin_t *, const clap_input_events_t *, const void *);
+}} clap_plugin_params_t;
+typedef struct clap_plugin_factory {{
+    uint32_t (*get_plugin_count)(const struct clap_plugin_factory *);
+    const clap_plugin_descriptor_t *(*get_plugin_descriptor)(const struct clap_plugin_factory *, uint32_t);
+    const clap_plugin_t *(*create_plugin)(const struct clap_plugin_factory *, const clap_host_t *, const char *);
+}} clap_plugin_factory_t;
+typedef struct {{
+    clap_version_t clap_version;
+    bool (*init)(const char *); void (*deinit)(void); const void *(*get_factory)(const char *);
+}} clap_plugin_entry_t;
+
+static int g_cb_req = 0, g_lat_changed = 0;
+static void h_lat_changed(const clap_host_t *h) {{ (void)h; g_lat_changed++; }}
+static const clap_host_latency_t kHLat = {{ h_lat_changed }};
+static const void *h_ext(const clap_host_t *h, const char *id) {{
+    (void)h; return strcmp(id, "clap.latency") == 0 ? (const void *)&kHLat : NULL;
+}}
+static void h_noop(const clap_host_t *h) {{ (void)h; }}
+static void h_cb(const clap_host_t *h) {{ (void)h; g_cb_req++; }}
+
+static clap_event_param_value_t g_ev;
+static uint32_t ev_size(const clap_input_events_t *l) {{ (void)l; return 1; }}
+static const clap_event_header_t *ev_get(const clap_input_events_t *l, uint32_t i) {{ (void)l; (void)i; return &g_ev.header; }}
+
+int main(void) {{
+    void *dl = dlopen("{out_so.as_posix()}", RTLD_NOW);
+    assert(dl != NULL);
+    const clap_plugin_entry_t *e = (const clap_plugin_entry_t *)dlsym(dl, "clap_entry");
+    assert(e && e->clap_version.major == 1 && e->clap_version.minor == 2);
+    assert(e->init("{out_so.as_posix()}"));
+    const clap_plugin_factory_t *f = (const clap_plugin_factory_t *)e->get_factory("clap.plugin-factory");
+    assert(f && f->get_plugin_count(f) == 1);
+    const clap_plugin_descriptor_t *d = f->get_plugin_descriptor(f, 0);
+    assert(d && strcmp(d->version, "{C.VERSION}") == 0);
+
+    clap_host_t host = {{{{1,2,0}}, NULL, "test", "n3k0", "", "1.0", h_ext, h_noop, h_noop, h_cb}};
+    const clap_plugin_t *p = f->create_plugin(f, &host, d->id);
+    assert(p && p->init(p));
+    assert(!p->activate(p, 44100.0, 64, 1024)); /* non-48k rejected */
+    assert(p->activate(p, 48000.0, 64, 1024));
+
+    const clap_plugin_params_t *par = (const clap_plugin_params_t *)p->get_extension(p, "clap.params");
+    const clap_plugin_latency_t *lat = (const clap_plugin_latency_t *)p->get_extension(p, "clap.latency");
+    assert(par && lat);
+    uint32_t lat0 = lat->get(p);
+    assert(lat0 > 256u); /* exact latency ready immediately after activate */
+    uint32_t npar = par->count(p);
+    assert(npar == 8u);
+    for (uint32_t i = 0; i < npar; i++) {{
+        clap_param_info_t info;
+        assert(par->get_info(p, i, &info));
+        assert((info.flags & (1u << 5)) != 0); /* CLAP_PARAM_IS_AUTOMATABLE */
+        assert((info.flags & (1u << 2)) == 0); /* NOT CLAP_PARAM_IS_HIDDEN! */
+        if (i == 7) assert((info.flags & (1u << 4)) != 0); /* CLAP_PARAM_IS_BYPASS */
+    }}
+
+    /* Process 2048 frames of 200 Hz tone, then switch pitch_mode=0 (Cepstral) and verify latency callback */
+    float inL[512], inR[512], outL[512], outR[512];
+    float *inP[2] = {{inL, inR}}, *outP[2] = {{outL, outR}};
+    clap_audio_buffer_t ib = {{inP, NULL, 2, 0, 0}}, ob = {{outP, NULL, 2, 0, 0}};
+    assert(p->start_processing(p));
+    for (int blk = 0; blk < 4; blk++) {{
+        for (int i = 0; i < 512; i++) {{
+            float s = 0.2f * sinf(2.0f * 3.14159265f * 200.0f * (float)(blk * 512 + i) / 48000.0f);
+            inL[i] = inR[i] = s;
+        }}
+        clap_input_events_t evs = {{NULL, ev_size, ev_get}};
+        g_ev.header = (clap_event_header_t){{sizeof(g_ev), 0, 0, 5, 0}};
+        g_ev.param_id = 1; /* P_PITCH_MODE */
+        g_ev.value = 0.0;  /* Cepstral */
+        clap_process_t pr = {{0, 512, NULL, &ib, &ob, 1, 1, blk == 2 ? &evs : NULL, NULL}};
+        assert(p->process(p, &pr) == 1);
+        for (int i = 0; i < 512; i++) assert(isfinite(outL[i]) && isfinite(outR[i]));
+    }}
+    assert(g_cb_req > 0);
+    p->on_main_thread(p);
+    assert(g_lat_changed > 0);
+    assert(lat->get(p) != lat0);
+    p->reset(p);
+    p->stop_processing(p);
+    p->deactivate(p);
+    p->destroy(p);
+    e->deinit();
+    dlclose(dl);
+    return 0;
+}}
+""", encoding="utf-8")
+            subprocess.run(["gcc", "-O2", str(host_c), "-ldl", "-lm", "-o", str(host_bin)],
+                           check=True, capture_output=True, text=True)
+            subprocess.run([str(host_bin)], check=True, capture_output=True, text=True)
 
 
 if __name__ == "__main__":

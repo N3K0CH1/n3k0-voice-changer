@@ -5,12 +5,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APPDIR="$ROOT/build/AppDir"
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/n3k0" "$APPDIR/usr/lib/clap"
+mkdir -p "$APPDIR/usr/share/n3k0" "$APPDIR/usr/lib/clap"
 
 cd "$ROOT"
 ./build.sh
 gcc -O3 -fPIC -shared -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o "$APPDIR/usr/lib/clap/N3K0VoiceChanger.clap"
-cp -a app.py voicechanger_engine n3k0vc assets bin requirements.txt "$APPDIR/usr/share/n3k0/"
+cp -a app.py voicechanger_engine n3k0vc assets bin requirements.txt LICENSE "$APPDIR/usr/share/n3k0/"
 find "$APPDIR/usr/share/n3k0" -type d -name '__pycache__' -exec rm -rf {} +
 if [[ -d ort ]]; then
   cp -a ort "$APPDIR/usr/share/n3k0/"
@@ -33,12 +33,17 @@ EOF
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash
 HERE="$(dirname "$(readlink -f "$0")")"
+if ! python3 -c "import PySide6.QtWidgets, PySide6.QtSvg, PySide6.QtNetwork" >/dev/null 2>&1; then
+  echo "N3K0 Voice Changer requires host Python 3 + PySide6 (pip install PySide6)." >&2
+  exit 1
+fi
 exec python3 "$HERE/usr/share/n3k0/app.py" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
 
+ARCH="${ARCH:-$(uname -m)}"
 if command -v appimagetool >/dev/null 2>&1; then
-  ARCH=x86_64 appimagetool "$APPDIR" "$ROOT/build/N3K0VoiceChanger-x86_64.AppImage"
+  ARCH="$ARCH" appimagetool "$APPDIR" "$ROOT/build/N3K0VoiceChanger-${ARCH}.AppImage"
 else
   echo "AppDir staged at $APPDIR (install appimagetool to pack .AppImage)"
 fi

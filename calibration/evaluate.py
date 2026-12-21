@@ -95,29 +95,16 @@ class Judge:
 
     @torch.no_grad()
     def score(self, x48: np.ndarray) -> tuple[float, float]:
-        x = x48[int(SKIP_S * SR):]
+        skip = int(SKIP_S * SR)
+        x = x48[skip:] if len(x48) > skip + SR // 4 else x48
+        if len(x) == 0:
+            raise ValueError("Audio clip is empty after trim")
         x16 = resample(x, SR, 16000)
         t = torch.from_numpy(x16)[None].float()
         logits = self.gender(t)
         pf = torch.softmax(logits, dim=1)[0, 1].item()
         mos = float(self.mos(t, 16000).item())
         return pf, mos
-
-
-BASE_OFF = dict(intonation=1.0, warp=0.0, light=0.0, breath=0.0, fric=1.0)
-
-
-def preset(name: str, **over) -> dict:
-    p = {
-        "light": dict(formant=1.08, pitch_mode=2, target_hz=155, max_st=6, body=-2, eq_pres=1,
-                      eq_sib=0, eq_air=1, comp=0.4),
-        "medium": dict(formant=1.13, pitch_mode=2, target_hz=180, max_st=8, body=-3, eq_pres=1.5,
-                       eq_sib=-0.5, eq_air=1.5, comp=0.5),
-        "strong": dict(formant=1.17, pitch_mode=2, target_hz=205, max_st=10, body=-4, eq_pres=2,
-                       eq_sib=-1, eq_air=2, comp=0.55),
-    }[name].copy()
-    p.update(over)
-    return p
 
 
 def evaluate(configs: dict[str, dict | None], items, judge: Judge, previews: Path | None = None) -> dict:

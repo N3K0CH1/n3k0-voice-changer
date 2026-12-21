@@ -10,6 +10,7 @@ _TMP_CFG = tempfile.mkdtemp(prefix="n3k0cfg-")
 atexit.register(shutil.rmtree, _TMP_CFG, True)
 os.environ["XDG_CONFIG_HOME"] = _TMP_CFG
 os.environ["XDG_DATA_HOME"] = _TMP_CFG
+os.environ["N3K0_IPC_NAME"] = f"n3k0-smoke-{os.getpid()}"
 if sys.platform == "win32":
     os.environ["APPDATA"] = _TMP_CFG
 # Pre-seed first_run_done so the modal first-run setup wizard never blocks automated smoke runs
@@ -77,8 +78,8 @@ def _():
     last = meters[-1] if meters else {}
     check(last.get("bk") == 1.0, f"speech mode runs the PSOLA backend (bk={last.get('bk')})")
     check(all(k in last for k in ("f0", "formant", "timbre", "gthr", "lvl", "ct", "h1", "vbins", "sw", "h12", "conf", "rep", "np",
-                                   "f1", "f2", "dn", "rvc", "rvc_ms", "rvc_ep", "rvc_sr")),
-          "telemetry has adaptation, character, formant, denoiser, and RVC keys")
+                                   "f1", "f2", "dn", "dnm", "dng", "gr", "rvc", "rvc_ms", "rvc_ep", "rvc_sr")),
+          "telemetry has adaptation, character, formant, denoiser, GR, and RVC keys")
     check(all(k in win.rows for k in C.CHARACTER_KEYS), "character tab sliders exist")
     win.apply_preset("Strong")
     win.rows["breath"].set_value(0.55, emit=True)

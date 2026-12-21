@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(n3k0_voice_changer VERSION 3.0.0 LANGUAGES C)
+project(n3k0_voice_changer VERSION 3.0.1 LANGUAGES C)
 
 option(N3K0_BUILD_LIB "Build reentrant libn3k0dsp static library" ON)
 option(N3K0_BUILD_CLAP "Build N3K0 Voice Changer CLAP audio plugin" ON)
@@ -8,14 +8,18 @@ option(N3K0_MARCH_V2 "Target x86-64-v2 (SSE4.2 / POPCNT)" OFF)
 set(CMAKE_C_STANDARD 11)
 find_package(Threads REQUIRED)
 
+if(MSVC)
+    message(FATAL_ERROR
+        "MSVC is not supported (N3K0 uses POSIX pthreads and GCC/Clang __atomic builtins). "
+        "On Windows, build with MSYS2 UCRT64 (MinGW-w64 GCC) via -G \"MinGW Makefiles\" or ./build_win.sh.")
+endif()
+
 set(N3K0_COMMON_FLAGS "")
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     set(N3K0_COMMON_FLAGS -O3 -ftree-vectorize -Wall -Wextra)
     if(N3K0_MARCH_V2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         list(APPEND N3K0_COMMON_FLAGS -march=x86-64-v2)
     endif()
-elseif(MSVC)
-    set(N3K0_COMMON_FLAGS /O2 /W3)
 endif()
 
 # 1. Standalone realtime DSP engine executable

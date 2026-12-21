@@ -1,7 +1,7 @@
 """Workspace 6 — Devices, Appearance, Hotkeys, Integrations & System Diagnostics."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QApplication, QColorDialog, QComboBox, QGridLayout, QHBoxLayout, QPushButton,
                                QScrollArea, QSpinBox, QVBoxLayout, QWidget)
@@ -10,6 +10,16 @@ from .. import config as C
 from .. import theme as T
 from ..design_tokens import THEME_CHOICES
 from ..widgets import AutoRefreshComboBox, Card, ParamRow, ToggleRow, label
+
+
+class _NoUnfocusedWheel(QObject):
+    """Prevents mouse-wheel scrolling inside a QScrollArea from mutating unfocused combos/spinboxes."""
+
+    def eventFilter(self, obj, ev) -> bool:  # type: ignore[override]
+        if ev.type() == QEvent.Type.Wheel and isinstance(obj, QWidget) and not obj.hasFocus():
+            ev.ignore()
+            return True
+        return False
 
 
 class SystemWorkspace(QWidget):
@@ -57,6 +67,7 @@ class SystemWorkspace(QWidget):
         self.in_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         dg.addWidget(self.in_combo, 0, 1)
         self.refresh_btn = QPushButton("↻")
+        self.refresh_btn.setObjectName("IconBtn")
         self.refresh_btn.setFixedWidth(34)
         self.refresh_btn.setToolTip("Refresh audio devices")
         dg.addWidget(self.refresh_btn, 0, 2)
@@ -161,7 +172,7 @@ class SystemWorkspace(QWidget):
                                     bool(self.cfg["close_to_tray"]))
         self.hotkey_toggle = ToggleRow(
             "Global hotkeys",
-            "Ctrl+Alt+B (Bypass) · M (Monitor) · U (Mute) · P (Persona) · 1/2/3 (Presets) · G (Fem/Masc).",
+            "Ctrl+Alt+Space (Start/Stop) · B (Bypass) · M (Monitor) · U (Mute) · P (Persona) · 1/2/3 · G (Fem/Masc).",
             bool(self.cfg.get("global_hotkeys", False)),
         )
         for w in (self.autostart, self.tray_toggle, self.close_tray, self.hotkey_toggle):
@@ -184,6 +195,7 @@ class SystemWorkspace(QWidget):
         self.osc_port.setRange(1024, 65535)
         self.osc_port.setValue(int(self.cfg.get("osc_port", 9001)))
         self.osc_port.setFixedWidth(82)
+        self.osc_port.setKeyboardTracking(False)
         self.osc_toggle.toggle.toggled.connect(lambda on: self.oscToggled.emit(on, self.osc_port.value()))
         self.osc_port.valueChanged.connect(lambda p: self.oscToggled.emit(self.osc_toggle.toggle.isChecked(), int(p)))
         orow.addWidget(self.osc_toggle, 1)
@@ -197,6 +209,7 @@ class SystemWorkspace(QWidget):
         self.api_port.setRange(1024, 65535)
         self.api_port.setValue(int(self.cfg.get("ws_port", 18730)))
         self.api_port.setFixedWidth(82)
+        self.api_port.setKeyboardTracking(False)
         self.api_toggle.toggle.toggled.connect(lambda on: self.apiToggled.emit(on, self.api_port.value()))
         self.api_port.valueChanged.connect(lambda p: self.apiToggled.emit(self.api_toggle.toggle.isChecked(), int(p)))
         arow.addWidget(self.api_toggle, 1)
@@ -235,6 +248,10 @@ class SystemWorkspace(QWidget):
         grid.addWidget(int_card, 1, 1)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
+        self._wheel_guard = _NoUnfocusedWheel(self)
+        for ctrl in (self.in_combo, self.mon_combo, self.theme_combo, self.osc_port, self.api_port):
+            ctrl.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            ctrl.installEventFilter(self._wheel_guard)
 
     def _pick_accent(self, voice_mode: int) -> None:
         key = "custom_accent_masc" if voice_mode == 1 else "custom_accent_fem"

@@ -34,11 +34,14 @@ class CoachWorkspace(QWidget):
 
     bypassRequested = Signal(bool)
     historyUpdated = Signal()
+    toastRequested = Signal(str, str, int)
 
     def __init__(self, cfg: dict, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.cfg = cfg
         self._active = False
+        self._engine_live = False
+        self._coach_forced_bypass = False
         self._t0 = 0.0
         self._voiced_ticks = 0
         self._in_zone_ticks = 0
@@ -148,6 +151,9 @@ class CoachWorkspace(QWidget):
         if self._active:
             self._finish_session()
         else:
+            if not self._engine_live:
+                self.toastRequested.emit("Press Start first to begin a Voice Coach session", T.AMBER, 2800)
+                return
             self._active = True
             self._t0 = time.monotonic()
             self._voiced_ticks = 0
@@ -155,6 +161,10 @@ class CoachWorkspace(QWidget):
             self._f0_sum = 0.0
             self._vtl_sum = 0.0
             self._vtl_n = 0
+            self.score_lbl.setText("In target zone: —")
+            self.avg_f0_lbl.setText("Session avg pitch: —")
+            self.avg_vtl_lbl.setText("Resonance (VTL): —")
+            self.dur_lbl.setText("00:00")
             self.pitch_graph.clear()
             self.vowel_space.clear()
             self.pitch_graph.set_live(True)
@@ -162,7 +172,8 @@ class CoachWorkspace(QWidget):
             self.start_btn.setObjectName("Danger")
             self.start_btn.style().unpolish(self.start_btn)
             self.start_btn.style().polish(self.start_btn)
-            if self.auto_byp.toggle.isChecked():
+            self._coach_forced_bypass = self.auto_byp.toggle.isChecked()
+            if self._coach_forced_bypass:
                 self.bypassRequested.emit(True)
             self._timer.start()
 
@@ -174,7 +185,8 @@ class CoachWorkspace(QWidget):
         self.start_btn.setObjectName("Primary")
         self.start_btn.style().unpolish(self.start_btn)
         self.start_btn.style().polish(self.start_btn)
-        if self.auto_byp.toggle.isChecked():
+        if self._coach_forced_bypass:
+            self._coach_forced_bypass = False
             self.bypassRequested.emit(False)
         if self._voiced_ticks >= 5:
             pct = 100.0 * self._in_zone_ticks / max(1, self._voiced_ticks)
@@ -213,6 +225,7 @@ class CoachWorkspace(QWidget):
         self.hist_lbl.setText("\n".join(lines) if lines else "Complete a practice session to track your pitch & resonance progress.")
 
     def feed_telemetry(self, m: dict, live: bool) -> None:
+        self._engine_live = bool(live)
         if not live:
             self.pitch_graph.set_live(False)
             if self._active:

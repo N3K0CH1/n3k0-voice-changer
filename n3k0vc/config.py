@@ -10,7 +10,7 @@ import zlib
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -181,7 +181,7 @@ CHARACTER_KEYS = ["intonation", "warp", "light", "breath", "fric", "hnm"]
 DYNAMIC_KEYS = ["comp", "max_st", "gate", "denoise", "input_gain", "makeup", "wet"]
 
 DEFAULT_HOTKEYS: dict[str, str] = {
-    "toggle_live": "Ctrl+Alt+V",
+    "toggle_live": "Ctrl+Alt+Space",
     "bypass": "Ctrl+Alt+B",
     "monitor": "Ctrl+Alt+M",
     "mode": "Ctrl+Alt+G",
@@ -548,6 +548,12 @@ def sanitize(data: dict | None) -> dict:
 
     if not isinstance(cfg.get("app_profiles"), dict):
         cfg["app_profiles"] = {}
+    else:
+        clean_ap: dict[str, str] = {}
+        for k, v in list(cfg["app_profiles"].items())[:200]:
+            if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip():
+                clean_ap[k.strip()[:120]] = v.strip()[:60]
+        cfg["app_profiles"] = clean_ap
     if not isinstance(cfg.get("coach_history"), list):
         cfg["coach_history"] = []
     else:

@@ -1,4 +1,7 @@
-# Note: Flathub builds should layer io.qt.PySide.BaseApp or a python3-pyside6 module on top of org.kde.Platform.
+# WIP manifest template: Flathub/Flatpak builds must additionally layer:
+#   - io.qt.PySide.BaseApp (or a python3-pyside6 module) on top of org.kde.Platform
+#   - pipewire-utils (pw-loopback / pw-play) and pulseaudio-utils (pactl) inside the sandbox
+#   - optional onnxruntime shared library for GTCRN, FlashSR, and RVC v2 Persona mode
 app-id: com.n3k0.VoiceChanger
 runtime: org.kde.Platform
 runtime-version: '6.8'
@@ -25,6 +28,7 @@ modules:
       - cp -a app.py voicechanger_engine n3k0vc assets bin /app/share/n3k0-voice-changer/
       - find /app/share/n3k0-voice-changer -type d -name '__pycache__' -exec rm -rf {} +
       - install -Dm755 N3K0VoiceChanger.clap /app/lib/clap/N3K0VoiceChanger.clap
+      - install -Dm644 LICENSE /app/share/licenses/com.n3k0.VoiceChanger/LICENSE
       - install -Dm644 assets/icon.svg /app/share/icons/hicolor/scalable/apps/com.n3k0.VoiceChanger.svg
       - |
         cat <<'EOF' > /app/share/applications/com.n3k0.VoiceChanger.desktop
@@ -36,7 +40,7 @@ modules:
         Icon=com.n3k0.VoiceChanger
         Categories=AudioVideo;Audio;
         Terminal=false
-        StartupWMClass=n3k0-voice-changer
+        StartupWMClass=com.n3k0.VoiceChanger
         EOF
       - |
         cat <<'EOF' > /app/bin/n3k0-voice-changer
@@ -44,6 +48,7 @@ modules:
         exec python3 /app/share/n3k0-voice-changer/app.py "$@"
         EOF
         chmod +x /app/bin/n3k0-voice-changer
+      - ln -sf /app/share/n3k0-voice-changer/bin/n3k0vc-ctl /app/bin/n3k0vc-ctl
     sources:
       - type: dir
         path: ../..

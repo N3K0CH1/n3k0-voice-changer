@@ -267,6 +267,7 @@ class PersonaTab(QWidget):
         self.folder_btn.clicked.connect(self._open_voices_folder)
         vbtns.addWidget(self.folder_btn)
         self.reload_btn = QPushButton("↻")
+        self.reload_btn.setObjectName("IconBtn")
         self.reload_btn.setFixedWidth(34)
         self.reload_btn.setToolTip("Rescan Persona voices folder")
         self.reload_btn.clicked.connect(self.refresh_models)
@@ -414,6 +415,8 @@ class PersonaTab(QWidget):
             if not u.isLocalFile():
                 continue
             src = Path(u.toLocalFile())
+            if not src.is_file():
+                continue
             suf = src.suffix.lower()
             if "|" in src.name:
                 self.toastRequested.emit(f"Skipped '{src.name}': filename cannot contain '|'", T.AMBER, 3500)
@@ -625,23 +628,28 @@ class PersonaTab(QWidget):
         self.voice2_combo.blockSignals(False)
         self.rvc_rows["rvc_morph"].setEnabled(bool(self.current_voice2_path()))
 
-        if saved and (not saved_p or not saved_p.is_file()):
+        cur_vp = self.current_voice_path()
+        missing_saved = bool(saved and (not saved_p or not saved_p.is_file()))
+        if missing_saved:
             self.cfg["rvc_voice_path"] = ""
-            if self.enable_row.toggle.isChecked():
-                self.enable_row.toggle.blockSignals(True)
-                self.enable_row.toggle.setChecked(False)
-                self.enable_row.toggle.sync()
-                self.enable_row.toggle.blockSignals(False)
-                self.cfg["rvc_enable"] = False
-                self._loaded_key = None
-                self._load_in_flight = False
-                self.paramChanged.emit("rvc_enable", 0.0)
-                self.enableChanged.emit(False)
-                self.unloadRequested.emit()
-                self.configDirty.emit()
-                self.toastRequested.emit("Saved Persona model file was not found — switched back to Pure DSP", T.AMBER, 4500)
         elif not self.cfg.get("rvc_voice_path") and voices:
             self.cfg["rvc_voice_path"] = str(voices[0])
+            cur_vp = str(voices[0])
+        prereqs_ok = has_vec and bool(cur_vp) and Path(cur_vp).is_file()
+        if (missing_saved or not prereqs_ok) and (self.enable_row.toggle.isChecked() or self.cfg.get("rvc_enable")):
+            self.enable_row.toggle.blockSignals(True)
+            self.enable_row.toggle.setChecked(False)
+            self.enable_row.toggle.sync()
+            self.enable_row.toggle.blockSignals(False)
+            self.cfg["rvc_enable"] = False
+            self._loaded_key = None
+            self._load_in_flight = False
+            self.paramChanged.emit("rvc_enable", 0.0)
+            self.enableChanged.emit(False)
+            self.unloadRequested.emit()
+            self.configDirty.emit()
+            if missing_saved:
+                self.toastRequested.emit("Saved Persona model file was not found — switched back to Pure DSP", T.AMBER, 4500)
         self._update_index_label()
         self._rebuild_cards()
 
@@ -766,6 +774,12 @@ class PersonaTab(QWidget):
 
     def _on_voice2_selected(self) -> None:
         v2 = self.current_voice2_path()
+        if any(ch in v2 for ch in ("|", "\n", "\r")):
+            self.toastRequested.emit("Morph voice path cannot contain '|' or newline characters", T.AMBER, 3500)
+            self.voice2_combo.blockSignals(True)
+            self.voice2_combo.setCurrentIndex(0)
+            self.voice2_combo.blockSignals(False)
+            v2 = ""
         self.cfg["rvc_voice2_path"] = v2
         self.rvc_rows["rvc_morph"].setEnabled(bool(v2))
         self.configDirty.emit()
@@ -834,6 +848,7 @@ class PersonaTab(QWidget):
         self.cfg["rvc_auto_pitch"] = bool(on)
         self.rvc_rows["rvc_pitch_st"].setEnabled(not on)
         self.rvc_rows["rvc_target_hz"].setEnabled(on)
+        self._refresh_auto_pitch_desc()
         self.paramChanged.emit("rvc_auto_pitch", 1.0 if on else 0.0)
         self.paramChanged.emit("rvc_target_hz", float(self.cfg.get("rvc_target_hz", 185.0)))
         self._save_current_persona_profile()
@@ -841,9 +856,23 @@ class PersonaTab(QWidget):
 
     def _on_param(self, key: str, val: float) -> None:
         self.cfg[key] = float(val)
+        if key == "rvc_target_hz":
+            self._refresh_auto_pitch_desc()
         self.paramChanged.emit(key, float(val))
         self._save_current_persona_profile()
         self.configDirty.emit()
+
+    def _refresh_auto_pitch_desc(self) -> None:
+        if not self.auto_pitch.desc_lbl:
+            return
+        if self.cfg.get("rvc_auto_pitch"):
+            self.auto_pitch.desc_lbl.setText(
+                f"Automatically shifts your learned pitch to ≈{self.rvc_rows['rvc_target_hz'].value():.0f} Hz."
+            )
+        else:
+            self.auto_pitch.desc_lbl.setText(
+                "Automatically shifts your learned voice pitch to the Target Pitch below."
+            )
 
     def _on_param_reset(self, key: str) -> None:
         v = float(C.DEFAULTS[key])
@@ -905,6 +934,11 @@ class PersonaTab(QWidget):
         if vp and vc:
             self._loaded_key = (vp, vc, fp, ip, v2, int(self.cfg.get("rvc_ep", 0)))
             self._load_in_flight = True
+
+    def reset_load_failed(self, msg: str = "Status: Persona load rejected — using Pure DSP") -> None:
+        self._loaded_key = None
+        self._load_in_flight = False
+        self._set_status_obj(msg, "Faint")
 
     def reset_engine_state(self) -> None:
         self._engine_live = False

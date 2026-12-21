@@ -1,5 +1,37 @@
 # Changelog
 
+## 3.0.1 (2026-12-21)
+
+Comprehensive bug-fix & polish release resolving every verified finding from a three-domain adversarial audit of `v3.0.0` across C/C++ DSP/RVC/CLAP, Python Qt Studio UI & integrations, and packaging/scripts/CI.
+
+### C/C++ DSP Engine, RVC v2, `libn3k0dsp` & CLAP 1.2 Plugin
+- **Fixed CLAP 1.2 parameter visibility bit (`plugins/clap/n3k0_clap.c`):** `CLAP_PARAM_IS_AUTOMATABLE` was `1u << 2` (`CLAP_PARAM_IS_HIDDEN` in CLAP 1.2!), hiding all 8 plugin parameters in spec-compliant DAWs. Corrected to `1u << 5` and added `CLAP_PARAM_IS_BYPASS (1u << 4)` to `P_BYPASS`.
+- **Fixed CLAP cross-thread parameter & latency sync (`plugins/clap/n3k0_clap.c`, `src/n3k0_dsp.c`):** stored parameter values via lock-free atomic IEEE-754 `uint64_t`, applied parameters *before* `n3k0_dsp_reset()` during `activate()` so `clap.latency` is exact immediately, notified hosts dynamically via `request_callback()` → `on_main_thread()` → `clap_host_latency->changed()`, and added a lock-free seqlock (`tel_seq` + atomic `pub_lat`) in `libn3k0dsp`.
+- **Made `n3k0_dsp_reset()` truly RT-safe & lean (`src/n3k0_dsp.c`, `voicechanger_engine.c`):** replaced full engine teardown/re-init with an allocation-free, thread-free in-place `engine_reset_dsp()` preserving parameters/smoothers, skipped unused RVC background threads under `N3K0_ENGINE_AS_LIB` (saving 2 threads + ~1 MB RAM per plugin instance), and fixed `n3k0_calc_lat_locked()` to keep denoiser latency accounted when RVC is active.
+- **Fixed RVC live async priming, Voice B validation & `OrtStatus*` leaks (`src/rvc_engine.h`):** aligned live 1-chunk pipeline priming (`prime_wait48 = chunk48`) to `rvc_calc_latency_samples()` to eliminate guaranteed silence-to-speech onset underruns; added feature-dim verification, warmup inference, GPU→CPU fallback, and runtime error auto-disable for Dual-Voice Morph `voice2`; fixed 4 `OrtStatus*` leaks on error paths.
+- **Fixed Windows WASAPI `WinRing` overflow cap & atomic GTCRN reads (`voicechanger_engine.c`):** raised `max_keep` on `g_in_ring`/`g_aec_ref`/`g_out_ring` to `6144` so overrun recovery logic is reachable, and converted non-atomic `gtcrn.available` reads to `__atomic_load_n(..., __ATOMIC_ACQUIRE)`.
+- **Hardened `CMakeLists.txt`:** bumped to `3.0.1` and replaced an uncompilable MSVC branch with an explicit diagnostic guiding Windows builds to MSYS2/MinGW-w64.
+
+### Python Studio UI, Workspaces, Theme Contrast & Integrations
+- **Fixed `bin/n3k0vc-ctl` zero-dependency CLI & Windows bundling:** on POSIX, `n3k0vc-ctl` now speaks `AF_UNIX` directly using Python's stdlib (`--help` works before imports, zero `PySide6` required, sub-millisecond latency); on Windows, `n3k0vc.spec` now bundles `n3k0vc-ctl.exe` (`console=True`) right beside `N3K0VoiceChanger.exe`; `install.sh` symlinks `~/.local/bin/n3k0vc-ctl`.
+- **Fixed WCAG AA/AAA accent contrast & dark dialog styling (`n3k0vc/design_tokens.py`, `n3k0vc/theme.py`, `n3k0vc/widgets.py`, `n3k0vc/charts.py`):**
+  - Added semantic `on_accent` token (`#000000` on High-Contrast AAA achieving 6.86:1–9.32:1, luminance-adaptive on Custom) and deepened primary accent gradient stops across Midnight, OLED, Abyss, and Daylight so every built-in theme passes WCAG AA (`>= 4.5:1`) across the full gradient.
+  - Styled `QDialog`, `QMessageBox`, `QInputDialog` (`p.bg_top`), solid `#MiniHUD`, `#Value:disabled`, and compact `#IconBtn`/`#Hud*` buttons (eliminating icon clipping on Undo/Redo/Delete/Refresh/HUD buttons).
+  - Added crisp accent borders to Daylight light-mode chart markers and proportional box sizing + elision on `SignalChainStrip` so all 8 stage labels fit cleanly without clipping.
+- **Fixed waveform scrubbing, recording races & workspace edge cases (`n3k0vc/main_window.py`, `n3k0vc/workspaces/`, `n3k0vc/rvc_tab.py`):**
+  - Connected `WaveformPlayer.seekRequested` to real click-to-seek playback (stdlib `wave` temp slice with automatic cleanup on stop/end).
+  - Isolated active recording paths (`_active_rec_path`) from Take History clicks so browsing takes mid-recording never loses recorded WAVs; guarded offline file runner in demo mode.
+  - Fixed Compact Mode shrinking cleanly from any workspace, fixed `PitchGraph` target drag routing in Persona Auto-Pitch, fixed `.n3k0profile` restore applying live HTTP/OSC/tray/hotkeys/HUD/engine options cleanly, fixed hotplug reconnect retries on preparation failures, and prevented `CoachWorkspace` from starting while stopped.
+  - Fixed `PersonaTab` drag-and-drop directory guard, disarming when ContentVec/voice prerequisites vanish, `|` delimiter check on Voice B, and live Auto-Pitch description updates.
+- **Hardened IPC, OBS Overlay & Config (`n3k0vc/integrations.py`, `n3k0vc/config.py`):** per-user IPC server name (`N3K0_IPC_NAME` override for isolated tests), Windows named-pipe short-read drain loop, OBS `/overlay` muted & disconnected indicators, aligned default `Ctrl+Alt+Space` global hotkey, and `app_profiles` string-only sanitization preventing `NaN` save crashes.
+
+### Packaging, Scripts, Calibration & Automated Tests
+- **Fixed packaging metadata & manifests (`packaging/`, `launch.sh`, `installer/n3k0vc.iss`):** corrected `GPL-3.0-or-later` license across AUR `PKGBUILD`, WinGet, and Scoop; bumped all manifests & Inno Setup to `3.0.1`; updated `PKGBUILD` to use Arch's system `onnxruntime` optdepend; added `LICENSE` + `n3k0vc-ctl` symlinks and runtime checks to Flatpak & AppImage templates; added explicit `die` guards and full `PySide6` module verification in `launch.sh`.
+- **Upgraded CI & Test Suites (`.github/workflows/`, `tests/`, `calibration/`):**
+  - Linux CI now verifies `CMakeLists.txt` build; Windows CI compiles `N3K0VoiceChanger.clap` with `-Werror` and smoke-tests bundled `n3k0vc-ctl.exe --help`; release logs emit SHA-256 checksums for all artifacts.
+  - Replaced hollow FAISS check with a real compiled C harness testing `rvc_load_faiss_index()` on valid `IxF2`/`IxFI`/`IwFl` and truncated/corrupt binaries; upgraded CLAP test to a full C host exercising `activate`, `clap.params` flags, `clap.latency`, `process()`, dynamic latency callback, and `reset()`; asserted real `"Neural Denoiser ready"` (+1304 samples) & `"Neural Polish ready"` execution; added UI/IPC/CLI/WCAG regression tests (46 unit tests + offline + adaptation + live PipeWire smoke tests).
+  - Broke circular import in `calibration/calibration_configs.py`, added v3.0 `release30` preset set, and guarded missing `recordings` dir / short clips.
+
 ## 3.0.0 (2026-12-21)
 
 The largest update in N3K0 Voice Changer history — a complete **6-Workspace Studio UI overhaul**, **HNM-PSOLA v2 + SIMD Split-Radix FFT**, **bundled GTCRN Neural Studio Denoiser**, **RVC v2 Persona upgrades (bundled SwiftF0, native FAISS `.index`, Dual-Voice Morph)**, **Voice Coach**, **Test & Audition Lab**, **OBS / VRChat OSC / CLI integrations**, and a **native CLAP 1.2 DAW plugin**, hardened by a comprehensive three-domain audit across C/C++, Python Qt UI, and packaging/CI.

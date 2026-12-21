@@ -379,7 +379,7 @@ class Segmented(QWidget):
         for i, (_v, text, _t) in enumerate(self.options):
             cell = QRectF(r.left() + i * w, r.top(), w, r.height())
             active = i == self.index
-            p.setPen(QColor("#ffffff") if active else QColor(pal.text if i == self.hover else pal.muted))
+            p.setPen(QColor(pal.on_accent) if active else QColor(pal.text if i == self.hover else pal.muted))
             p.setFont(T.font(9.2, QFont.Weight.DemiBold if active else QFont.Weight.Medium))
             p.drawText(cell, Qt.AlignmentFlag.AlignCenter, text)
 
@@ -433,7 +433,7 @@ class Toggle(QAbstractButton):
             p.drawPath(track)
         d = r.height() - 6
         x = r.left() + 3 + self._pos * (r.width() - d - 6)
-        p.setPen(Qt.PenStyle.NoPen)
+        p.setPen(QPen(T.qc(pal.text, 0.28), 1.0) if pal.is_light else Qt.PenStyle.NoPen)
         p.setBrush(QColor("#ffffff") if self.isEnabled() else QColor(pal.faint))
         p.drawEllipse(QRectF(x, r.top() + 3, d, d))
 
@@ -710,7 +710,7 @@ class ParamRow(QWidget):
 
     def setEnabled(self, on: bool) -> None:  # type: ignore[override]
         super().setEnabled(on)
-        self.val.setStyleSheet("" if on else f"color: {T.FAINT};")
+        self.val.setEnabled(on)
 
 
 # --------------------------------------------------------------------------- Pro LevelMeter v2
@@ -960,7 +960,7 @@ class MiniHUDWindow(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedSize(360, 74)
+        self.setFixedSize(376, 74)
         self._drag_off: QPoint | None = None
         self._spark: deque[float] = deque(maxlen=40)
         self._live = False
@@ -969,11 +969,11 @@ class MiniHUDWindow(QWidget):
 
     def _build(self) -> None:
         outer = QFrame(self)
-        outer.setObjectName("Card")
-        outer.setGeometry(0, 0, 360, 74)
+        outer.setObjectName("MiniHUD")
+        outer.setGeometry(0, 0, 376, 74)
         lay = QHBoxLayout(outer)
         lay.setContentsMargins(10, 8, 10, 8)
-        lay.setSpacing(6)
+        lay.setSpacing(5)
 
         self.dot = QLabel("●")
         self.dot.setFixedWidth(14)
@@ -992,7 +992,7 @@ class MiniHUDWindow(QWidget):
         for idx, pname in enumerate(("Light", "Medium", "Strong"), 1):
             b = QPushButton(str(idx))
             b.setFixedSize(26, 28)
-            b.setObjectName("AccentChip")
+            b.setObjectName("HudAccent")
             b.setCheckable(True)
             b.setToolTip(f"Preset {pname}")
             b.clicked.connect(lambda _c, n=pname: self.presetRequested.emit(n))
@@ -1000,33 +1000,39 @@ class MiniHUDWindow(QWidget):
             self.p_btns[pname] = b
 
         self.byp_btn = QPushButton("A/B")
-        self.byp_btn.setFixedSize(38, 28)
-        self.byp_btn.setObjectName("Chip")
+        self.byp_btn.setFixedSize(40, 28)
+        self.byp_btn.setObjectName("HudChip")
         self.byp_btn.setCheckable(True)
         self.byp_btn.setToolTip("Toggle A/B Bypass")
         self.byp_btn.clicked.connect(self.bypassToggled.emit)
         lay.addWidget(self.byp_btn)
 
         self.mon_btn = QPushButton("Mon")
-        self.mon_btn.setFixedSize(40, 28)
-        self.mon_btn.setObjectName("AccentChip")
+        self.mon_btn.setFixedSize(42, 28)
+        self.mon_btn.setObjectName("HudAccent")
         self.mon_btn.setCheckable(True)
         self.mon_btn.setToolTip("Toggle Hear Myself")
         self.mon_btn.clicked.connect(self.monitorToggled.emit)
         lay.addWidget(self.mon_btn)
 
         self.exp_btn = QPushButton("⤢")
-        self.exp_btn.setFixedSize(26, 28)
+        self.exp_btn.setFixedSize(28, 28)
+        self.exp_btn.setObjectName("HudBtn")
         self.exp_btn.setToolTip("Show full N3K0 Studio window")
         self.exp_btn.clicked.connect(self.openMainRequested.emit)
         lay.addWidget(self.exp_btn)
 
     def sync_state(self, live: bool, mode_str: str, preset: str, bypass: bool, mon: bool,
-                   f0_out: float, lat_ms: float) -> None:
+                   f0_out: float, lat_ms: float, muted: bool = False) -> None:
         self._live = live
-        col = T.AMBER if bypass else (T.GREEN if live else T.MUTED)
+        col = T.RED if muted else (T.AMBER if bypass else (T.GREEN if live else T.MUTED))
         self.dot.setStyleSheet(f"color: {col}; font-size: 12pt;")
-        self.status_lbl.setText(f"{mode_str} · {lat_ms:.0f} ms" if live else "Stopped")
+        if not live:
+            self.status_lbl.setText("Stopped")
+        elif muted:
+            self.status_lbl.setText("Muted")
+        else:
+            self.status_lbl.setText(f"{mode_str} · {lat_ms:.0f} ms")
         self.pitch_lbl.setText(f"{f0_out:.0f} Hz" if f0_out > 0 else "— Hz")
         for n, b in self.p_btns.items():
             b.blockSignals(True)

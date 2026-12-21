@@ -1,15 +1,17 @@
 PackageIdentifier: N3K0CH1.N3K0VoiceChanger
-PackageVersion: 3.0.0
+PackageVersion: 3.0.1
 PackageLocale: en-US
 Publisher: N3K0CH1
 PublisherUrl: https://github.com/N3K0CH1
 PackageName: N3K0 Voice Changer
 PackageUrl: https://github.com/N3K0CH1/n3k0-voice-changer
-License: MIT
+License: GPL-3.0-or-later
+LicenseUrl: https://github.com/N3K0CH1/n3k0-voice-changer/blob/main/LICENSE
 ShortDescription: Real-time voice feminization and masculinization studio with HNM-PSOLA, GTCRN neural denoiser, FlashSR, and optional RVC v2 Persona mode.
 InstallerType: inno
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/N3K0CH1/n3k0-voice-changer/releases/download/v3.0.0/n3k0-voice-changer-3.0.0-windows-x64-setup.exe
+    InstallerUrl: https://github.com/N3K0CH1/n3k0-voice-changer/releases/download/v3.0.1/n3k0-voice-changer-3.0.1-windows-x64-setup.exe
+    # Fill InstallerSha256 from the v3.0.1 GitHub Actions Build Release log before submitting to winget-pkgs.
 ManifestType: singleton
 ManifestVersion: 1.6.0

@@ -275,6 +275,8 @@ typedef struct {
     int active_chunk_ms;
     int pending_chunk_ms; /* smooth fade-out -> reset -> fade-in on live chunk_ms change */
     int primed;
+    int prime_started;
+    int prime_wait48;    /* async 1-chunk pipeline margin before draining out_ring */
     double mix;          /* smooth 0..1 enable crossfade */
     double underrun_env; /* 0..1 soft 4 ms fade on rare underrun/recovery */
     float last_rv;
@@ -882,16 +884,24 @@ static int rvc_inspect_models(RvcEngine *r) {
             if (!s2 && tsi) {
                 ONNXTensorElementDataType et = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
                 size_t nd = 0;
-                if (api->GetTensorElementType(tsi, &et) == NULL &&
+                OrtStatus *s_et = api->GetTensorElementType(tsi, &et);
+                OrtStatus *s_nd = (!s_et && (et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16))
+                                      ? api->GetDimensionsCount(tsi, &nd)
+                                      : NULL;
+                if (!s_et && !s_nd &&
                     (et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) &&
-                    api->GetDimensionsCount(tsi, &nd) == NULL && nd >= 2 && nd <= 4) {
+                    nd >= 2 && nd <= 4) {
                     int64_t dims[4] = {0};
-                    if (api->GetDimensions(tsi, dims, nd) == NULL && dims[nd - 1] > 0 && dims[nd - 1] <= RVC_MAX_DIM) {
+                    OrtStatus *s_dm = api->GetDimensions(tsi, dims, nd);
+                    if (!s_dm && dims[nd - 1] > 0 && dims[nd - 1] <= RVC_MAX_DIM) {
                         r->vec_dim = (int)dims[nd - 1];
                         r->vec_out_is_f16 = (et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16);
                         vec_ok = 1;
                     }
+                    rvc_consume_st(api, s_dm);
                 }
+                rvc_consume_st(api, s_nd);
+                rvc_consume_st(api, s_et);
                 api->ReleaseTensorTypeAndShapeInfo(tsi);
             } else {
                 rvc_consume_st(api, s2);
@@ -1216,6 +1226,7 @@ static int rvc_inspect_voice2(RvcEngine *r) {
         return 0;
     }
     char first_in[64] = {0};
+    int phone_idx = -1;
     for (size_t i = 0; i < nin; i++) {
         char *nm = NULL;
         if ((st = api->SessionGetInputName(r->rvc2_sess, i, alloc, &nm)) != NULL || !nm) {
@@ -1223,7 +1234,7 @@ static int rvc_inspect_voice2(RvcEngine *r) {
             continue;
         }
         if (i == 0) snprintf(first_in, sizeof(first_in), "%s", nm);
-        if (rvc_str_ieq(nm, "phone") || rvc_str_ieq(nm, "feats")) snprintf(r->rvc2_in_phone, sizeof(r->rvc2_in_phone), "%s", nm);
+        if (rvc_str_ieq(nm, "phone") || rvc_str_ieq(nm, "feats")) { snprintf(r->rvc2_in_phone, sizeof(r->rvc2_in_phone), "%s", nm); phone_idx = (int)i; }
         else if (rvc_str_ieq(nm, "phone_lengths") || rvc_str_ieq(nm, "p_len") || rvc_str_ieq(nm, "lengths")) snprintf(r->rvc2_in_plen, sizeof(r->rvc2_in_plen), "%s", nm);
         else if (rvc_str_ieq(nm, "pitch") || rvc_str_ieq(nm, "pitch_coarse")) { snprintf(r->rvc2_in_pitch, sizeof(r->rvc2_in_pitch), "%s", nm); r->rvc2_has_f0 = 1; }
         else if (rvc_str_ieq(nm, "pitchf") || rvc_str_ieq(nm, "nsff0")) { snprintf(r->rvc2_in_pitchf, sizeof(r->rvc2_in_pitchf), "%s", nm); r->rvc2_has_f0 = 1; }
@@ -1259,6 +1270,37 @@ static int rvc_inspect_voice2(RvcEngine *r) {
         !rvc_str_ieq(first_in, r->rvc2_in_pitchf) && !rvc_str_ieq(first_in, r->rvc2_in_ds) &&
         !rvc_str_ieq(first_in, r->rvc2_in_rnd)) {
         snprintf(r->rvc2_in_phone, sizeof(r->rvc2_in_phone), "%s", first_in);
+        phone_idx = 0;
+    }
+    /* Verify feature dim of voice2 matches ContentVec vec_dim */
+    if (phone_idx >= 0) {
+        OrtTypeInfo *ti = NULL;
+        OrtStatus *s1 = api->SessionGetInputTypeInfo(r->rvc2_sess, (size_t)phone_idx, &ti);
+        int dim_ok = 1;
+        if (!s1 && ti) {
+            const OrtTensorTypeAndShapeInfo *tsi = NULL;
+            OrtStatus *s2 = api->CastTypeInfoToTensorInfo(ti, &tsi);
+            if (!s2 && tsi) {
+                size_t nd = 0;
+                OrtStatus *s3 = api->GetDimensionsCount(tsi, &nd);
+                if (!s3 && nd == 3) {
+                    int64_t dims[3] = {0};
+                    OrtStatus *s4 = api->GetDimensions(tsi, dims, 3);
+                    if (!s4 && dims[2] > 0 && dims[2] != r->vec_dim) {
+                        fprintf(stderr, "WARN RVC morph voice2 feature dim mismatch (expected %d, got %lld)\n",
+                                r->vec_dim, (long long)dims[2]);
+                        fflush(stderr);
+                        dim_ok = 0;
+                    }
+                    rvc_consume_st(api, s4);
+                }
+                rvc_consume_st(api, s3);
+            }
+            rvc_consume_st(api, s2);
+            api->ReleaseTypeInfo(ti);
+        }
+        rvc_consume_st(api, s1);
+        if (!dim_ok) return 0;
     }
     char *onm = NULL;
     if ((st = api->SessionGetOutputName(r->rvc2_sess, 0, alloc, &onm)) == NULL && onm) {
@@ -1269,7 +1311,67 @@ static int rvc_inspect_voice2(RvcEngine *r) {
         snprintf(r->rvc2_out_audio, sizeof(r->rvc2_out_audio), "audio");
     }
     if (!r->rvc2_in_phone[0] || !r->rvc2_in_plen[0] || !r->rvc2_in_ds[0]) return 0;
-    r->rvc2_sr = r->rvc_sr; /* updated accurately on first run from out_n / T */
+
+    /* Run lightweight warmup inference to validate GPU EP support and detect native sample rate */
+    const int Tw = 8;
+    float *w_ph = (float *)calloc((size_t)(Tw * r->vec_dim), sizeof(float));
+    float *w_rn = r->rvc2_has_rnd ? (float *)calloc((size_t)(r->rvc2_rnd_ch * Tw), sizeof(float)) : NULL;
+    int64_t w_plen = Tw, w_ds = 0;
+    int64_t w_pc[8] = {100, 100, 100, 100, 100, 100, 100, 100};
+    float w_pf[8] = {200.f, 200.f, 200.f, 200.f, 200.f, 200.f, 200.f, 200.f};
+    if (!w_ph || (r->rvc2_has_rnd && !w_rn)) { free(w_ph); free(w_rn); return 0; }
+    OrtValue *ins[6] = {NULL};
+    const char *inms[6] = {NULL};
+    int ni = 0;
+    int64_t sh_ph[3] = {1, Tw, r->vec_dim}, sh_1[1] = {1}, sh_p[2] = {1, Tw};
+    OrtStatus *ws = api->CreateTensorWithDataAsOrtValue(
+        r->mem, w_ph, (size_t)(Tw * r->vec_dim) * sizeof(float), sh_ph, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ins[ni]);
+    inms[ni++] = r->rvc2_in_phone;
+    if (!ws) {
+        ws = api->CreateTensorWithDataAsOrtValue(
+            r->mem, &w_plen, sizeof(w_plen), sh_1, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &ins[ni]);
+        inms[ni++] = r->rvc2_in_plen;
+    }
+    if (!ws && r->rvc2_has_f0 && r->rvc2_in_pitch[0]) {
+        ws = api->CreateTensorWithDataAsOrtValue(
+            r->mem, w_pc, sizeof(w_pc), sh_p, 2, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &ins[ni]);
+        inms[ni++] = r->rvc2_in_pitch;
+    }
+    if (!ws && r->rvc2_has_f0 && r->rvc2_in_pitchf[0]) {
+        ws = api->CreateTensorWithDataAsOrtValue(
+            r->mem, w_pf, sizeof(w_pf), sh_p, 2, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ins[ni]);
+        inms[ni++] = r->rvc2_in_pitchf;
+    }
+    if (!ws) {
+        ws = api->CreateTensorWithDataAsOrtValue(
+            r->mem, &w_ds, sizeof(w_ds), sh_1, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &ins[ni]);
+        inms[ni++] = r->rvc2_in_ds;
+    }
+    if (!ws && r->rvc2_has_rnd && r->rvc2_in_rnd[0]) {
+        int64_t sh_r[3] = {1, r->rvc2_rnd_ch, Tw};
+        ws = api->CreateTensorWithDataAsOrtValue(
+            r->mem, w_rn, (size_t)(r->rvc2_rnd_ch * Tw) * sizeof(float), sh_r, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ins[ni]);
+        inms[ni++] = r->rvc2_in_rnd;
+    }
+    OrtValue *wout = NULL;
+    const char *onms[1] = {r->rvc2_out_audio};
+    if (!ws) ws = api->Run(r->rvc2_sess, NULL, inms, (const OrtValue *const *)ins, (size_t)ni, onms, 1, &wout);
+    int warm_ok = 0;
+    if (!ws && wout) {
+        int wf16 = 0;
+        size_t wn = rvc_validate_audio_tensor(api, wout, &wf16);
+        if (wn >= 1024) {
+            double spf = (double)wn / (double)Tw;
+            r->rvc2_sr = (spf >= 440.0) ? 48000 : ((spf >= 360.0) ? 40000 : 32000);
+            warm_ok = 1;
+        }
+    }
+    rvc_consume_st(api, ws);
+    for (int i = 0; i < ni; i++) if (ins[i]) api->ReleaseValue(ins[i]);
+    if (wout) api->ReleaseValue(wout);
+    free(w_ph);
+    free(w_rn);
+    if (!warm_ok) return 0;
     r->has_rvc2 = 1;
     return 1;
 }
@@ -1362,17 +1464,36 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
         rvc_load_npy_index(r, index_path, r->vec_dim);
     }
 
-    /* Optional secondary voice generator for real-time dual-voice Persona morphing */
+    /* Optional secondary voice generator for real-time dual-voice Persona morphing (with GPU -> CPU fallback) */
     if (voice2_path && voice2_path[0] && n3k0_file_exists_utf8(voice2_path)) {
+        int ep2 = N3K0_EP_ACTIVE_CPU;
         OrtStatus *s2 = api->CreateSessionOptions(&r->rvc2_opts);
         if (!s2) {
-            n3k0_ort_configure_options(api, r->lib, r->rvc2_opts, ep_pref, 6);
+            ep2 = n3k0_ort_configure_options(api, r->lib, r->rvc2_opts, ep_pref, 6);
             s2 = n3k0_ort_create_session_utf8(api, r->env, voice2_path, r->rvc2_opts, &r->rvc2_sess);
         }
-        if (!s2 && r->rvc2_sess && rvc_inspect_voice2(r)) {
-            fprintf(stderr, "INFO RVC secondary morph voice ready (%s)\n", voice2_path);
+        int v2_ok = (!s2 && r->rvc2_sess && rvc_inspect_voice2(r));
+        if (!v2_ok && ep2 != N3K0_EP_ACTIVE_CPU && ep_pref != N3K0_EP_CPU) {
+            rvc_consume_st(api, s2);
+            s2 = NULL;
+            if (r->rvc2_sess) { api->ReleaseSession(r->rvc2_sess); r->rvc2_sess = NULL; }
+            if (r->rvc2_opts) { api->ReleaseSessionOptions(r->rvc2_opts); r->rvc2_opts = NULL; }
+            fprintf(stderr, "WARN RVC morph voice2 GPU warmup failed — retrying on CPU\n");
+            fflush(stderr);
+            s2 = api->CreateSessionOptions(&r->rvc2_opts);
+            if (!s2) {
+                n3k0_ort_configure_options(api, r->lib, r->rvc2_opts, N3K0_EP_CPU, 6);
+                s2 = n3k0_ort_create_session_utf8(api, r->env, voice2_path, r->rvc2_opts, &r->rvc2_sess);
+            }
+            v2_ok = (!s2 && r->rvc2_sess && rvc_inspect_voice2(r));
+        }
+        if (v2_ok) {
+            fprintf(stderr, "INFO RVC secondary morph voice ready (%s, sr=%d Hz)\n", voice2_path, r->rvc2_sr);
             fflush(stderr);
         } else {
+            fprintf(stderr, "WARN RVC secondary morph voice failed to load (%s)\n",
+                    s2 ? api->GetErrorMessage(s2) : "incompatible or warmup failed");
+            fflush(stderr);
             rvc_consume_st(api, s2);
             if (r->rvc2_sess) { api->ReleaseSession(r->rvc2_sess); r->rvc2_sess = NULL; }
             if (r->rvc2_opts) { api->ReleaseSessionOptions(r->rvc2_opts); r->rvc2_opts = NULL; }
@@ -2024,7 +2145,8 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
             int o2_f16 = 0;
             size_t o2_n = rvc_validate_audio_tensor(api, out2, &o2_f16);
             float *y2 = NULL, *y2_conv = NULL;
-            if (o2_n >= 1024 && api->GetTensorMutableData(out2, (void **)&y2) == NULL && y2) {
+            OrtStatus *s_d2 = (o2_n >= 1024) ? api->GetTensorMutableData(out2, (void **)&y2) : NULL;
+            if (o2_n >= 1024 && !s_d2 && y2) {
                 double spf2 = (double)o2_n / (double)T;
                 r->rvc2_sr = (spf2 >= 440.0) ? 48000 : ((spf2 >= 360.0) ? 40000 : 32000);
                 if (o2_f16) {
@@ -2059,7 +2181,18 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
                     }
                 }
                 free(y2_conv);
+            } else {
+                fprintf(stderr, "WARN RVC morph voice2 output invalid (%s) — disabling morph voice\n",
+                        s_d2 ? api->GetErrorMessage(s_d2) : "unexpected shape");
+                fflush(stderr);
+                r->has_rvc2 = 0;
             }
+            rvc_consume_st(api, s_d2);
+        } else {
+            fprintf(stderr, "WARN RVC morph voice2 inference failed (%s) — disabling morph voice\n",
+                    s2 ? api->GetErrorMessage(s2) : "no output");
+            fflush(stderr);
+            r->has_rvc2 = 0;
         }
         rvc_consume_st(api, s2);
         for (int i = 0; i < ni2; i++) if (in2_vals[i]) api->ReleaseValue(in2_vals[i]);
@@ -2422,6 +2555,8 @@ static void rvc_reset_stream(RvcEngine *r) {
     r->out_rpos = 0;
     r->out_count = 0;
     r->primed = 0;
+    r->prime_started = 0;
+    r->prime_wait48 = 0;
     r->underrun_env = 1.0;
     r->last_rv = 0.0f;
     if (r->use_async && r->work_started) {
@@ -2484,7 +2619,7 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                 }
             }
             __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
-            r->primed = 1;
+            if (r->prime_wait48 <= 0) r->primed = 1;
         }
         pthread_mutex_unlock(&r->work_lock);
     }
@@ -2550,7 +2685,7 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                             }
                         }
                         __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
-                        r->primed = 1;
+                        if (r->prime_wait48 <= 0) r->primed = 1;
                     }
                     if (!r->job_pending) {
                         memcpy(r->job_in16, r->hist16, (size_t)win16 * sizeof(float));
@@ -2559,6 +2694,12 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                         r->job_chunk_ms = use_ms;
                         r->job_ctl = *ctl;
                         r->job_pending = 1;
+                        if (!r->prime_started) {
+                            /* Hold 1 full chunk margin before draining out_ring so latency is exact
+                             * 2 * chunk48 + right48 and silence->speech onset never underruns. */
+                            r->prime_started = 1;
+                            r->prime_wait48 = chunk48;
+                        }
                         pthread_cond_signal(&r->work_cv);
                     }
                     pthread_mutex_unlock(&r->work_lock);
@@ -2585,7 +2726,11 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
             r->out_count -= drop;
         }
         float rv = 0.0f;
-        if (r->out_count > 0) {
+        if (r->prime_wait48 > 0) {
+            r->prime_wait48--;
+            if (r->prime_wait48 == 0 && r->out_count > 0) r->primed = 1;
+        } else if (r->out_count > 0) {
+            if (!r->primed) r->primed = 1;
             rv = r->out_ring[r->out_rpos];
             r->out_rpos = (r->out_rpos + 1) & RVC_OUT_MASK;
             r->out_count--;

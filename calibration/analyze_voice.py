@@ -82,9 +82,17 @@ def engine_estimates(x, sets=None):
 
 
 if __name__ == "__main__":
-    paths = sys.argv[1:] or sorted(os.path.join(ROOT, "calibration", "recordings", f)
-                                   for f in os.listdir(os.path.join(ROOT, "calibration", "recordings"))
-                                   if f.endswith(".mp3"))
+    if sys.argv[1:]:
+        paths = sys.argv[1:]
+    else:
+        rec_dir = os.path.join(ROOT, "calibration", "recordings")
+        if not os.path.isdir(rec_dir):
+            print(f"No recordings found: {rec_dir} does not exist. Pass audio paths as CLI arguments.", file=sys.stderr)
+            sys.exit(1)
+        paths = sorted(os.path.join(rec_dir, f) for f in os.listdir(rec_dir) if f.endswith(".mp3"))
+        if not paths:
+            print(f"No .mp3 files found in {rec_dir}. Pass audio paths as CLI arguments.", file=sys.stderr)
+            sys.exit(1)
     results = []
     for p in paths:
         x = load(p)

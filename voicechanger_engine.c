@@ -252,6 +252,7 @@ typedef struct {
     double rvc_morph;     /* 0.0..1.0 optional dual-voice Persona morph blend */
 } Params;
 
+#ifndef N3K0_ENGINE_AS_LIB
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_rvc_cmd = 0; /* 0=none, 1=load, 2=unload */
 static char g_rvc_voice[1024];
@@ -259,6 +260,7 @@ static char g_rvc_voice2[1024];
 static char g_rvc_vec[1024];
 static char g_rvc_fcpe[1024];
 static char g_rvc_index[1024];
+#endif
 static Params g_p = {
     .voice_mode = MODE_FEM,
     .formant = 1.19,
@@ -307,9 +309,9 @@ static Params g_p = {
 #ifndef N3K0_ENGINE_AS_LIB
 static int g_dirty = 1;
 static int g_relearn = 0;
+static int g_np_force_pipe = 0;
 #endif
 static int g_offline = 0;
-static int g_np_force_pipe = 0;
 static volatile sig_atomic_t g_running = 1;
 
 static double clampd(double v, double lo, double hi) {
@@ -797,7 +799,7 @@ static void win_cap_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     (void)dev;
     (void)out;
     if (!in || frames == 0) return;
-    wring_push_wake(&g_in_ring, (const float *)in, (unsigned)frames, BLOCK_SIZE * 12);
+    wring_push_wake(&g_in_ring, (const float *)in, (unsigned)frames, 6144);
 }
 
 #ifdef N3K0_HAVE_AEC
@@ -805,7 +807,7 @@ static void win_loop_cb(ma_device *dev, void *out, const void *in, ma_uint32 fra
     (void)dev;
     (void)out;
     if (!in || frames == 0) return;
-    wring_push(&g_aec_ref, (const float *)in, (unsigned)frames, BLOCK_SIZE * 12);
+    wring_push(&g_aec_ref, (const float *)in, (unsigned)frames, 6144);
 }
 #endif
 
@@ -1562,6 +1564,7 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     e->byp = p.bypass ? 1.0 : 0.0;
     e->lo_blend = (fabs(e->cur_st) < 0.01 && fabs(e->formant_cur - 1.0) < 0.003) ? 0.0 : 1.0;
     e->applied_st = e->cur_st;
+#ifndef N3K0_ENGINE_AS_LIB
     rvc_init(&e->rvc, !g_offline);
     pthread_mutex_lock(&g_lock);
     int init_rvc_cmd = g_rvc_cmd;
@@ -1601,11 +1604,107 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
         e->np.mix = 1.0;
         e->np.prime_left = 0;
     }
+#else
+    (void)rvc_init;
+    (void)rvc_free;
+    np_init_struct(&e->np, SAMPLE_RATE, 0);
+#endif
     return 0;
 }
 
+#ifdef N3K0_ENGINE_AS_LIB
+/* Allocation-free, thread-free RT-safe in-place DSP reset (for CLAP plug_reset / libn3k0dsp) */
+static void engine_reset_dsp(Engine *e, const Params *p) {
+    memset(&e->dry, 0, sizeof(e->dry));
+    memset(&e->flags, 0, sizeof(e->flags));
+    pt_init(&e->pt, 0.0, NAN);
+    tt_init(&e->tt, 0.0, NAN);
+    e->tt_tick = 0;
+    e->pt_last_com = 0;
+    e->prev_ps_f0 = 0.0;
+    e->pt_voiced_streak = 0;
+    e->spk_cusum = 0.0;
+    e->spk_xfade = 0;
+    e->formant_cur = formant_target(e, p);
+    memset(e->nf_hist, 0, sizeof(e->nf_hist));
+    e->nf_pos = e->nf_n = e->nf_tick = e->nf_sub = 0;
+    e->nf_pair_sq = 0.0;
+    e->noise_db = -70.0;
+    e->gate_thr_db = p->gate_db;
+    e->lvl_db = 0.0;
+    e->lvl_gain_db = 0.0;
+    e->lvl_sm = 1.0;
+    e->lvl_acc = 0.0;
+    e->lvl_n = 0;
+    e->det_env = 0.0;
+    e->det_open = 0;
+    e->win_sum = 0;
+    e->hold = 0;
+    e->gate_gain = 0.0;
+    e->comp_env = 0.0;
+    e->comp_gr_db = 0.0;
+    e->was_ready = 0;
+    e->fast_slew = 0;
+    e->contour_st = 0.0;
+    e->cur_st = (p->pitch_mode == PITCH_OFF) ? 0.0 : target_shift_st(e, p);
+    if (p->pitch_mode == PITCH_AUTO && !e->pt.ready) e->cur_st = 0.0;
+
+    dn_init(&e->dn);
+    e->dn.active = (p->denoise > 0.001) ? 1 : 0;
+    sf_init(&e->sf);
+    cep_init(&e->cep, e->low_latency);
+    deesser_init(&e->deess, SAMPLE_RATE);
+    kw_init(&e->kw, SAMPLE_RATE);
+    lim_init(&e->lim);
+    n3k0_spec_init(&e->spec);
+    svf_set_highpass(&e->comp_sc_hpf, 120.0, 0.7071, SAMPLE_RATE);
+    e->hpf_mode = -1;
+    double h12_start = (p->voice_mode == MODE_MASC) ? 6.0 : 10.0;
+    e->sf.h12_ema = h12_start;
+    e->cep.h12_ema = h12_start;
+    e->last_voice_mode = p->voice_mode;
+
+    ps_init(&e->ps, e->low_latency);
+    e->backend = (p->pitch_mode == PITCH_OFF) ? BK_CEP : BK_PSOLA;
+    e->cep_auto_active = 0;
+    e->cep_auto_cnt = 0;
+    e->lat_active = (e->backend == BK_CEP) ? 0 : (unsigned)e->ps.lat;
+    e->dl_len = (e->backend == BK_CEP) ? e->cep.lat : SF_LAT;
+    e->dl_pos = 0;
+    memset(e->dl_dry, 0, sizeof(e->dl_dry));
+    memset(e->dl_gate, 0, sizeof(e->dl_gate));
+    memset(e->dn_dry_ring, 0, sizeof(e->dn_dry_ring));
+    e->dn_dry_pos = 0;
+    memset(e->np_dry_delay, 0, sizeof(e->np_dry_delay));
+    e->np_dry_pos = 0;
+    memset(e->dry_aligned, 0, sizeof(e->dry_aligned));
+    for (unsigned i = 0; i < e->lat_active; i++) {
+        fifo_push(&e->dry, 0.0f);
+        e->flags.d[(e->flags.head + e->flags.count) & FIFO_MASK] = 0;
+        e->flags.count++;
+    }
+    e->latency = e->lat_active + (unsigned)e->dl_len;
+    e->sw_phase = 0;
+    e->sw_hold = 0;
+    e->sw_gain = 1.0;
+    e->sm_mute = p->mute ? 0.0 : 1.0;
+    e->sm_in = pow(10.0, p->input_gain_db / 20.0);
+    e->sm_makeup = pow(10.0, p->makeup_db / 20.0);
+    e->sm_wet = p->wet;
+    e->byp = p->bypass ? 1.0 : 0.0;
+    e->lo_blend = (fabs(e->cur_st) < 0.01 && fabs(e->formant_cur - 1.0) < 0.003) ? 0.0 : 1.0;
+    e->applied_st = e->cur_st;
+    e->applied_formant = e->formant_cur;
+    e->m_in_sq = e->m_in_peak = e->m_out_sq = e->m_peak = 0.0;
+    e->m_blocks = 0;
+    engine_update_filters(e, p);
+}
+#endif
+
 static void engine_free(Engine *e) {
+#ifndef N3K0_ENGINE_AS_LIB
     rvc_free(&e->rvc);
+#endif
     np_free(&e->np);
     gtcrn_free(&e->gtcrn);
 #ifdef N3K0_ENGINE_AS_LIB
@@ -2356,7 +2455,7 @@ static void engine_meter(Engine *e, FILE *fp) {
     double dn_lat_ms = 0.0;
     double dn_att_db = 0.0;
     if (dn_s > 0.001) {
-        if (dn_mode == 1 && e->gtcrn.available) {
+        if (dn_mode == 1 && __atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE)) {
             dn_lat_ms = 1000.0 * GT_LAT / SAMPLE_RATE;
             dn_att_db = e->gtcrn.last_att_db;
         } else {
@@ -2785,7 +2884,7 @@ int main(int argc, char **argv) {
         (void)ref;
 #endif
         engine_process(&e, in, out);
-        wring_push(&g_out_ring, out, BLOCK_SIZE, 3584);
+        wring_push(&g_out_ring, out, BLOCK_SIZE, 6144);
         int mon_on;
         pthread_mutex_lock(&g_lock);
         mon_on = g_p.mon_enable;
@@ -2895,8 +2994,9 @@ int main(int argc, char **argv) {
                              : 0.0;
     double dn_ready_ms = 0.0;
     if (dn_init > 0.001) {
-        dn_ready_ms = (dn_mode_init == 1 && e.gtcrn.available) ? (1000.0 * GT_LAT / SAMPLE_RATE)
-                                                               : (1000.0 * DN_HOP / SAMPLE_RATE);
+        dn_ready_ms = (dn_mode_init == 1 && __atomic_load_n(&e.gtcrn.available, __ATOMIC_ACQUIRE))
+                          ? (1000.0 * GT_LAT / SAMPLE_RATE)
+                          : (1000.0 * DN_HOP / SAMPLE_RATE);
     }
     double io_b = low_latency ? 1.5 : 2.0;
     double lat_ms = 1000.0 * (e.latency + io_b * BLOCK_SIZE) / SAMPLE_RATE + e.extra_lat_ms + np_ready_ms + dn_ready_ms;

@@ -661,6 +661,7 @@ class VowelSpaceWidget(QWidget):
             last_pt = self._pt(active[-1][1], active[-1][2], r)
             p.setBrush(T.qc(pal.accent2, 0.32))
             p.drawEllipse(last_pt, 10, 10)
+            p.setPen(QPen(QColor(pal.accent2_hi), 1.5) if pal.is_light else Qt.PenStyle.NoPen)
             p.setBrush(QColor("#ffffff"))
             p.drawEllipse(last_pt, 4.5, 4.5)
         else:
@@ -722,6 +723,7 @@ class VocalWeightMeter(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(T.qc(pal.accent2, 0.35))
         p.drawEllipse(QPointF(mx, bar.center().y()), 7.5, 7.5)
+        p.setPen(QPen(QColor(pal.accent2_hi), 1.5) if pal.is_light else Qt.PenStyle.NoPen)
         p.setBrush(QColor("#ffffff"))
         p.drawEllipse(QPointF(mx, bar.center().y()), 4.2, 4.2)
 
@@ -808,11 +810,16 @@ class SignalChainStrip(QWidget):
         pal = T.PALETTE
         n = len(self.stages)
         gap = 5.0
-        w = max(56.0, (self.width() - 6.0 - gap * (n - 1)) / n)
+        avail = max(240.0, self.width() - 6.0 - gap * (n - 1))
+        weights = [max(5.4, float(max(len(st["label"]), len(st["sub"]))) + 1.4) for st in self.stages]
+        w_sum = sum(weights) or 1.0
         h = self.height() - 8.0
         self._rects = []
+        cur_x = 3.0
         for i, st in enumerate(self.stages):
-            x = 3.0 + i * (w + gap)
+            w = avail * (weights[i] / w_sum)
+            x = cur_x
+            cur_x += w + gap
             rc = QRectF(x, 4.0, w, h)
             self._rects.append(rc)
             if i > 0:
@@ -840,17 +847,19 @@ class SignalChainStrip(QWidget):
             led_col = QColor(pal.green) if st["active"] else T.qc(pal.muted, 0.45)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(led_col)
-            p.drawEllipse(QPointF(rc.left() + 7.5, rc.top() + 14), 2.6, 2.6)
+            p.drawEllipse(QPointF(rc.left() + 6.5, rc.top() + 14), 2.5, 2.5)
 
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(QColor(pal.text if st["active"] else pal.muted))
-            p.setFont(T.font(7.2, QFont.Weight.Bold))
-            p.drawText(QRectF(rc.left() + 12.5, rc.top() + 5, rc.width() - 14.0, 18),
-                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, st["label"])
+            p.setFont(T.font(7.0, QFont.Weight.Bold))
+            lbl_rect = QRectF(rc.left() + 11.5, rc.top() + 5, max(8.0, rc.width() - 13.5), 18)
+            lbl_txt = p.fontMetrics().elidedText(st["label"], Qt.TextElideMode.ElideRight, int(lbl_rect.width()) + 1)
+            p.drawText(lbl_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, lbl_txt)
             p.setPen(QColor(pal.accent_hi if st["active"] else pal.faint))
-            p.setFont(T.mono_font(7.0))
-            p.drawText(QRectF(rc.left() + 6.5, rc.top() + 24, rc.width() - 8.0, 16),
-                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, st["sub"])
+            p.setFont(T.mono_font(6.8))
+            sub_rect = QRectF(rc.left() + 5.5, rc.top() + 24, max(8.0, rc.width() - 8.0), 16)
+            sub_txt = p.fontMetrics().elidedText(st["sub"], Qt.TextElideMode.ElideRight, int(sub_rect.width()) + 1)
+            p.drawText(sub_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, sub_txt)
 
 
 # --------------------------------------------------------------------------- Waveform Scrubber (Test Lab)
@@ -987,6 +996,7 @@ class ResonanceBar(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(T.qc(pal.accent2_hi, 0.38))
             p.drawEllipse(QPointF(mx, bar.center().y()), 7.5, 7.5)
+            p.setPen(QPen(QColor(pal.accent2_hi), 1.5) if pal.is_light else Qt.PenStyle.NoPen)
             p.setBrush(QColor("#ffffff"))
             p.drawEllipse(QPointF(mx, bar.center().y()), 4.5, 4.5)
         p.setFont(T.font(8.0))

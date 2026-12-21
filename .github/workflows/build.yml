@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v3.0.0)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v3.0.1)"
         required: false
         type: string
 
@@ -52,6 +52,7 @@ jobs:
           tar -czf "n3k0-voice-changer-linux.tar.gz" "$STAGE"
           rm -rf "$STAGE" ort_dl
           ls -lh "n3k0-voice-changer-linux.tar.gz"
+          sha256sum "n3k0-voice-changer-linux.tar.gz"
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
 
       - name: Smoke test Linux tarball (extract, compile, FlashSR offline)
@@ -64,6 +65,7 @@ jobs:
           for s in build.sh install.sh install-linux.sh launch.sh packaging/appimage/build_appimage.sh; do bash -n "$s"; done
           ./build.sh
           python3 -m py_compile app.py n3k0vc/*.py n3k0vc/workspaces/*.py bin/n3k0vc-ctl
+          python3 bin/n3k0vc-ctl --help | grep -q "n3k0vc-ctl status"
           python3 -c "import math, struct; n=48000; open('in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
           ./voicechanger_engine --offline in.f32 out_gt.f32 --set denoise=0.85 --set denoise_mode=1 2>gt.err
           cat gt.err
@@ -273,6 +275,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "--offline --np-pipe failed with $LASTEXITCODE" }
           if ($npPipeErr -notmatch "Neural Polish ready") { throw "Pipelined Neural Polish failed: $npPipeErr" }
           python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_npp.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite pipelined output'"
+          $ctlHelp = & "$bundle/n3k0vc-ctl.exe" --help | Out-String
+          if ($LASTEXITCODE -ne 0 -or $ctlHelp -notmatch "n3k0vc-ctl status") { throw "n3k0vc-ctl.exe --help failed: $ctlHelp" }
           $env:QT_QPA_PLATFORM = "offscreen"
           $guiProc = Start-Process -FilePath "$bundle/N3K0VoiceChanger.exe" -ArgumentList "--demo", "--screenshot", "smoke_tmp/gui.png", "--delay", "800" -Wait -PassThru
           if ($guiProc.ExitCode -ne 0) { throw "Frozen GUI --demo smoke test failed with $($guiProc.ExitCode)" }
@@ -289,6 +293,7 @@ jobs:
           Compress-Archive -Path "dist/N3K0VoiceChanger/*" -DestinationPath $zip -Force
           echo "ZIP_NAME=$zip" >> $env:GITHUB_ENV
           Get-Item $zip | Select-Object Name, Length
+          Get-FileHash $zip -Algorithm SHA256 | Format-List
 
       - name: Build Windows installer (.exe) with Inno Setup
         shell: pwsh
@@ -311,6 +316,7 @@ jobs:
           echo "SETUP_PATH=$setup" >> $env:GITHUB_ENV
           echo "SETUP_NAME=$(Split-Path $setup -Leaf)" >> $env:GITHUB_ENV
           Get-Item $setup | Select-Object Name, Length
+          Get-FileHash $setup -Algorithm SHA256 | Format-List
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4

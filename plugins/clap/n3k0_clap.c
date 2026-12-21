@@ -142,9 +142,14 @@ typedef struct {
     uint32_t (*get)(const clap_plugin_t *plugin);
 } clap_plugin_latency_t;
 
-/* Extension: clap.params */
+typedef struct {
+    void (*changed)(const clap_host_t *host);
+} clap_host_latency_t;
+
+/* Extension: clap.params (CLAP 1.2 ABI bit flags) */
 #define CLAP_PARAM_IS_STEPPED (1u << 0)
-#define CLAP_PARAM_IS_AUTOMATABLE (1u << 2)
+#define CLAP_PARAM_IS_BYPASS (1u << 4)
+#define CLAP_PARAM_IS_AUTOMATABLE (1u << 5)
 typedef struct {
     clap_id id;
     uint32_t flags;
@@ -207,18 +212,33 @@ static const ParamSpec kParams[P_COUNT] = {
     {P_PITCH_ST,   "pitch_st",   "Fixed Pitch Shift (st)", -12.0, 12.0, 6.0, CLAP_PARAM_IS_AUTOMATABLE},
     {P_DENOISE,    "denoise",    "Pre-Denoiser", 0.0, 1.0, 0.0, CLAP_PARAM_IS_AUTOMATABLE},
     {P_WET,        "wet",        "Effect Mix", 0.0, 1.0, 1.0, CLAP_PARAM_IS_AUTOMATABLE},
-    {P_BYPASS,     "bypass",     "A/B Bypass", 0.0, 1.0, 0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
+    {P_BYPASS,     "bypass",     "A/B Bypass", 0.0, 1.0, 0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_BYPASS | CLAP_PARAM_IS_AUTOMATABLE},
 };
 
 typedef struct {
     clap_plugin_t plugin;
     const clap_host_t *host;
     N3k0Dsp *dsp;
-    double pvals[P_COUNT];
+    uint64_t pvals_bits[P_COUNT]; /* atomic IEEE-754 double bits (lock-free audio<->main sync) */
+    uint32_t reported_lat;        /* atomic reported latency (samples) */
+    int lat_dirty;                /* atomic flag requesting host_latency->changed on main thread */
     float in_fifo[256];
     float out_fifo[256];
     int fill;
 } N3k0ClapInst;
+
+static inline double clap_load_f64(const uint64_t *slot) {
+    uint64_t bits = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    double v;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+static inline void clap_store_f64(uint64_t *slot, double v) {
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    __atomic_store_n(slot, bits, __ATOMIC_RELEASE);
+}
 
 static const char *const kFeatures[] = {"audio-effect", "pitch-shifter", "voice", "mono", "stereo", NULL};
 
@@ -230,7 +250,7 @@ static const clap_plugin_descriptor_t kDesc = {
     .url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .manual_url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .support_url = "https://github.com/N3K0CH1/n3k0-voice-changer/issues",
-    .version = "3.0.0",
+    .version = "3.0.1",
     .description = "Real-time adaptive voice feminization & masculinization DSP plugin",
     .features = kFeatures,
 };
@@ -241,7 +261,7 @@ static void clap_apply_event(N3k0ClapInst *inst, const clap_event_header_t *hdr)
     if (ev->param_id >= P_COUNT || !isfinite(ev->value)) return;
     const ParamSpec *sp = &kParams[ev->param_id];
     double v = ev->value < sp->lo ? sp->lo : (ev->value > sp->hi ? sp->hi : ev->value);
-    inst->pvals[ev->param_id] = v;
+    clap_store_f64(&inst->pvals_bits[ev->param_id], v);
     if (inst->dsp) n3k0_dsp_set_param(inst->dsp, sp->key, v);
 }
 
@@ -262,7 +282,9 @@ static const clap_plugin_audio_ports_t kAudioPorts = {ap_count, ap_get};
 
 static uint32_t lat_get(const clap_plugin_t *p) {
     const N3k0ClapInst *inst = (const N3k0ClapInst *)p->plugin_data;
-    return (inst && inst->dsp) ? (256u + n3k0_dsp_get_latency_samples(inst->dsp)) : 4096u;
+    if (!inst) return 4096u;
+    uint32_t lat = __atomic_load_n(&inst->reported_lat, __ATOMIC_ACQUIRE);
+    return lat > 0u ? lat : 4096u;
 }
 static const clap_plugin_latency_t kLatency = {lat_get};
 
@@ -282,7 +304,7 @@ static bool par_info(const clap_plugin_t *p, uint32_t idx, clap_param_info_t *in
 static bool par_get_val(const clap_plugin_t *p, clap_id id, double *out_v) {
     const N3k0ClapInst *inst = (const N3k0ClapInst *)p->plugin_data;
     if (!inst || id >= P_COUNT || !out_v) return false;
-    *out_v = inst->pvals[id];
+    *out_v = clap_load_f64(&inst->pvals_bits[id]);
     return true;
 }
 static bool par_v2t(const clap_plugin_t *p, clap_id id, double v, char *buf, uint32_t cap) {
@@ -322,9 +344,12 @@ static bool plug_activate(const clap_plugin_t *p, double sr, uint32_t min_f, uin
     N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
     if (!inst || fabs(sr - 48000.0) > 1.0) return false; /* N3K0 DSP operates natively at 48 kHz */
     if (!inst->dsp) inst->dsp = n3k0_dsp_create(0);
-    else n3k0_dsp_reset(inst->dsp);
     if (!inst->dsp) return false;
-    for (int i = 0; i < P_COUNT; i++) n3k0_dsp_set_param(inst->dsp, kParams[i].key, inst->pvals[i]);
+    for (int i = 0; i < P_COUNT; i++) n3k0_dsp_set_param(inst->dsp, kParams[i].key, clap_load_f64(&inst->pvals_bits[i]));
+    /* Reset after setting all params so backend, latency, smoothers & dn.active match immediately! */
+    n3k0_dsp_reset(inst->dsp);
+    __atomic_store_n(&inst->reported_lat, 256u + n3k0_dsp_get_latency_samples(inst->dsp), __ATOMIC_RELEASE);
+    __atomic_store_n(&inst->lat_dirty, 0, __ATOMIC_RELEASE);
     inst->fill = 0;
     memset(inst->in_fifo, 0, sizeof(inst->in_fifo));
     memset(inst->out_fifo, 0, sizeof(inst->out_fifo));
@@ -367,6 +392,14 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
         if (inst->fill >= 256) {
             n3k0_dsp_process_block(inst->dsp, inst->in_fifo, inst->out_fifo);
             inst->fill = 0;
+            uint32_t new_lat = 256u + n3k0_dsp_get_latency_samples(inst->dsp);
+            if (new_lat != __atomic_load_n(&inst->reported_lat, __ATOMIC_RELAXED)) {
+                __atomic_store_n(&inst->reported_lat, new_lat, __ATOMIC_RELEASE);
+                if (!__atomic_exchange_n(&inst->lat_dirty, 1, __ATOMIC_ACQ_REL) &&
+                    inst->host && inst->host->request_callback) {
+                    inst->host->request_callback(inst->host);
+                }
+            }
         }
         out0[i] = y;
         if (out1) out1[i] = y;
@@ -381,7 +414,14 @@ static const void *plug_ext(const clap_plugin_t *p, const char *id) {
     if (strcmp(id, "clap.params") == 0) return &kParamsExt;
     return NULL;
 }
-static void plug_main(const clap_plugin_t *p) { (void)p; }
+static void plug_main(const clap_plugin_t *p) {
+    N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
+    if (!inst || !inst->host || !inst->host->get_extension) return;
+    if (__atomic_exchange_n(&inst->lat_dirty, 0, __ATOMIC_ACQ_REL)) {
+        const clap_host_latency_t *hl = (const clap_host_latency_t *)inst->host->get_extension(inst->host, "clap.latency");
+        if (hl && hl->changed) hl->changed(inst->host);
+    }
+}
 
 static uint32_t fac_count(const clap_plugin_factory_t *f) { (void)f; return 1; }
 static const clap_plugin_descriptor_t *fac_desc(const clap_plugin_factory_t *f, uint32_t i) {
@@ -394,7 +434,8 @@ static const clap_plugin_t *fac_create(const clap_plugin_factory_t *f, const cla
     N3k0ClapInst *inst = (N3k0ClapInst *)calloc(1, sizeof(N3k0ClapInst));
     if (!inst) return NULL;
     inst->host = host;
-    for (int i = 0; i < P_COUNT; i++) inst->pvals[i] = kParams[i].def;
+    for (int i = 0; i < P_COUNT; i++) clap_store_f64(&inst->pvals_bits[i], kParams[i].def);
+    __atomic_store_n(&inst->reported_lat, 4096u, __ATOMIC_RELEASE);
     inst->plugin.desc = &kDesc;
     inst->plugin.plugin_data = inst;
     inst->plugin.init = plug_init;

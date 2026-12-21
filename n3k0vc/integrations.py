@@ -5,8 +5,10 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import socket
 import struct
 import threading
@@ -16,7 +18,20 @@ from typing import Callable
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-IPC_SERVER_NAME = "n3k0-voice-changer-v3-ipc"
+
+def ipc_server_name() -> str:
+    override = os.environ.get("N3K0_IPC_NAME", "").strip()
+    if override:
+        return override
+    if hasattr(os, "getuid"):
+        tag = str(os.getuid())
+    else:
+        user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+        tag = hashlib.sha256(user.encode("utf-8", errors="ignore")).hexdigest()[:12]
+    return f"n3k0-voice-changer-v3-ipc-{tag}"
+
+
+IPC_SERVER_NAME = ipc_server_name()
 
 
 # --------------------------------------------------------------------------- Single-Instance Local IPC
@@ -33,8 +48,9 @@ class LocalIPCServer(QObject):
         self._server.newConnection.connect(self._on_conn)
 
     def start(self) -> bool:
-        QLocalServer.removeServer(IPC_SERVER_NAME)
-        return self._server.listen(IPC_SERVER_NAME)
+        name = ipc_server_name()
+        QLocalServer.removeServer(name)
+        return self._server.listen(name)
 
     def stop(self) -> None:
         self._server.close()
@@ -48,10 +64,12 @@ class LocalIPCServer(QObject):
             done = [False]
             idle = QTimer(sock)
             idle.setSingleShot(True)
-            idle.timeout.connect(sock.disconnectFromServer)
+            idle.timeout.connect(lambda s=sock: s.disconnectFromServer())
             idle.start(1500)
             sock.readyRead.connect(lambda s=sock, b=buf, d=done, tm=idle: self._handle_socket(s, b, d, tm))
             sock.disconnected.connect(sock.deleteLater)
+            if sock.bytesAvailable() > 0:
+                self._handle_socket(sock, buf, done, idle)
 
     def _handle_socket(self, sock: QLocalSocket, buf: bytearray, done: list[bool], idle: QTimer) -> None:
         if done[0]:
@@ -87,19 +105,25 @@ class LocalIPCServer(QObject):
 def send_ipc_command(cmd: str, timeout_ms: int = 800) -> str | None:
     """Send a single-line command to an already-running N3K0 instance; return response or None."""
     sock = QLocalSocket()
-    sock.connectToServer(IPC_SERVER_NAME)
+    sock.connectToServer(ipc_server_name())
     if not sock.waitForConnected(timeout_ms):
         return None
     sock.write((cmd.strip() + "\n").encode("utf-8"))
     sock.flush()
     sock.waitForBytesWritten(timeout_ms)
     buf = bytearray()
-    while sock.waitForReadyRead(timeout_ms):
-        chunk = bytes(sock.readAll())
-        if not chunk:
-            break
-        buf.extend(chunk)
-        if b"\n" in buf or len(buf) > 65536:
+    # Drain any bytes buffered before/after waitForReadyRead (prevents Windows named-pipe short-read race)
+    while len(buf) < 65536:
+        if sock.bytesAvailable() > 0:
+            chunk = bytes(sock.readAll())
+            if chunk:
+                buf.extend(chunk)
+                if b"\n" in buf:
+                    break
+                continue
+        if not sock.waitForReadyRead(timeout_ms):
+            if sock.bytesAvailable() > 0:
+                buf.extend(bytes(sock.readAll()))
             break
     sock.disconnectFromServer()
     return buf.decode("utf-8", errors="replace").strip()
@@ -114,16 +138,17 @@ body{margin:0;background:transparent;font-family:Inter,system-ui,sans-serif;colo
 background:rgba(15,17,28,0.82);border:1px solid rgba(255,255,255,0.14);backdrop-filter:blur(10px)}
 .dot{width:11px;height:11px;border-radius:50%;background:#22c55e;box-shadow:0 0 10px #22c55e}
 .dot.off{background:#64748b;box-shadow:none}.dot.byp{background:#f59e0b;box-shadow:0 0 10px #f59e0b}
+.dot.mute{background:#ef4444;box-shadow:0 0 10px #ef4444}
 .title{font-weight:700;font-size:15px}.sub{font-family:monospace;font-size:13px;color:#b49bff}
 </style></head><body>
 <div class="pill"><div id="d" class="dot off"></div><div><div id="t" class="title">N3K0 Voice Changer</div>
 <div id="s" class="sub">Connecting…</div></div></div>
 <script>
-async function poll(){try{const r=await fetch('/status');const j=await r.json();
-const d=document.getElementById('d');d.className='dot '+(j.bypass?'byp':(j.live?'':'off'));
+async function poll(){try{const r=await fetch('/status');if(!r.ok)throw new Error();const j=await r.json();
+const d=document.getElementById('d');d.className='dot '+(j.muted?'mute':(j.bypass?'byp':(j.live?'':'off')));
 document.getElementById('t').textContent=(j.mode||'Feminine')+' · '+(j.preset||'Medium')+(j.persona?' (Persona)':'');
-document.getElementById('s').textContent=j.live?((j.f0_out>0?Math.round(j.f0_out)+' Hz':'silent')+' · '+Math.round(j.lat_ms||0)+' ms'):'Stopped';
-}catch(e){}}setInterval(poll,250);poll();
+document.getElementById('s').textContent=j.muted?'Muted':(j.live?((j.f0_out>0?Math.round(j.f0_out)+' Hz':'silent')+' · '+Math.round(j.lat_ms||0)+' ms'):'Stopped');
+}catch(e){document.getElementById('d').className='dot off';document.getElementById('s').textContent='Disconnected';}}setInterval(poll,250);poll();
 </script></body></html>"""
 
 

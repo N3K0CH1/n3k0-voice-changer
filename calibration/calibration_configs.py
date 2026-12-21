@@ -1,5 +1,19 @@
 """Configuration sets for calibration/evaluate.py."""
-from evaluate import BASE_OFF, preset
+
+BASE_OFF = dict(intonation=1.0, warp=0.0, light=0.0, breath=0.0, fric=1.0)
+
+
+def preset(name: str, **over) -> dict:
+    p = {
+        "light": dict(formant=1.13, pitch_mode=2, target_hz=165, max_st=6, body=-2.0, eq_pres=1.0,
+                      eq_sib=0.0, eq_air=1.0, comp=0.25),
+        "medium": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, body=-3.0, eq_pres=1.5,
+                       eq_sib=-0.5, eq_air=1.5, comp=0.28),
+        "strong": dict(formant=1.25, pitch_mode=2, target_hz=205, max_st=10, body=-4.0, eq_pres=2.0,
+                       eq_sib=-1.0, eq_air=2.0, comp=0.32),
+    }[name].copy()
+    p.update(over)
+    return p
 
 NEW = dict(intonation=1.25, warp=1.0, light=0.6, breath=0.35, fric=1.08)
 
@@ -98,4 +112,14 @@ release20 = {
                         eq_sib=-1.5, eq_air=-2.0, comp=0.30, intonation=0.78, warp=0.50, light=0.35, breath=0.00, fric=0.91),
     "Masc Strong": dict(voice_mode=1, formant=0.79, pitch_mode=2, target_hz=96, max_st=11, body=3.5, eq_pres=0.0,
                         eq_sib=-2.0, eq_air=-2.5, comp=0.32, intonation=0.70, warp=0.50, light=0.45, breath=0.00, fric=0.88),
+}
+
+# ---- v3.0 presets (HNM-PSOLA + GTCRN neural denoiser + FlashSR neural polish) ----
+release30 = {
+    "Fem Medium (Pure DSP)": dict(release20["Fem Medium"], denoise=0.0, denoise_mode=0, neural_polish=0),
+    "Fem Medium + GTCRN": dict(release20["Fem Medium"], denoise=0.75, denoise_mode=1, neural_polish=0),
+    "Fem Medium + FlashSR": dict(release20["Fem Medium"], denoise=0.0, denoise_mode=0, neural_polish=1),
+    "Fem Strong + FlashSR": dict(release20["Fem Strong"], denoise=0.0, denoise_mode=0, neural_polish=1),
+    "Masc Medium (Pure DSP)": dict(release20["Masc Medium"], denoise=0.0, denoise_mode=0, neural_polish=0),
+    "Masc Medium + GTCRN": dict(release20["Masc Medium"], denoise=0.75, denoise_mode=1, neural_polish=0),
 }

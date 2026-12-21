@@ -155,6 +155,7 @@ def stylesheet(chevron: str = "") -> str:
     return f"""
 * {{ font-family: "{FONT_FAMILY}"; color: {p.text}; }}
 QMainWindow, #Root {{ background: transparent; }}
+QDialog, QMessageBox, QInputDialog {{ background: {p.bg_top}; color: {p.text}; }}
 QToolTip {{
     background: {p.popup}; color: {p.text}; border: 1px solid {p.card_border};
     padding: 6px 10px; border-radius: 8px; font-size: 9.5pt;
@@ -176,6 +177,11 @@ QToolTip {{
     border: {card_bd_w} solid {p.card_border};
     border-radius: 16px;
 }}
+#MiniHUD {{
+    background: {p.popup};
+    border: {card_bd_w} solid {p.card_border};
+    border-radius: 16px;
+}}
 #SubCard {{
     background: {p.surface};
     border: 1px solid {p.card_border};
@@ -193,6 +199,7 @@ QToolTip {{
     color: {p.accent_hi}; font-weight: 700; font-size: 9.8pt;
     font-family: "{MONO_FAMILY}";
 }}
+#Value:disabled {{ color: {p.faint}; }}
 #Mono {{ font-family: "{MONO_FAMILY}"; }}
 #MonoMuted {{ font-family: "{MONO_FAMILY}"; color: {p.muted}; font-size: 9pt; }}
 #BigValue {{ font-size: 16.5pt; font-weight: 700; font-family: "{MONO_FAMILY}"; }}
@@ -223,32 +230,52 @@ QPushButton:focus {{ border: {focus_bd}; }}
 QPushButton:disabled {{ color: {p.faint}; }}
 QPushButton::menu-indicator {{ image: none; width: 0px; }}
 QPushButton#Primary {{
-    border: none; font-weight: 700; color: #ffffff;
+    border: none; font-weight: 700; color: {p.on_accent};
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p.accent}, stop:1 {p.accent2});
 }}
 QPushButton#Primary:hover {{
+    color: {p.on_accent};
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p.accent_hi}, stop:1 {p.accent2_hi});
 }}
 QPushButton#Primary:disabled {{
     background: {p.surface}; color: {p.faint}; border: 1px solid {p.card_border};
+}}
+QPushButton#IconBtn {{
+    padding: 0px 4px; border-radius: 8px; font-size: 9.4pt; font-weight: 600;
+}}
+QPushButton#HudBtn {{
+    padding: 0px 4px; border-radius: 9px; font-size: 8.6pt; font-weight: 600;
+}}
+QPushButton#HudChip {{
+    padding: 0px 4px; border-radius: 9px; font-size: 8.6pt; font-weight: 600;
+}}
+QPushButton#HudChip:checked {{
+    background: {chip_chk_bg}; border: 1px solid {chip_chk_bd}; color: {chip_chk_fg};
+}}
+QPushButton#HudAccent {{
+    padding: 0px 4px; border-radius: 9px; font-size: 8.6pt; font-weight: 600;
+}}
+QPushButton#HudAccent:checked {{
+    border: 1px solid {p.accent_hi}; color: {p.on_accent}; font-weight: 700;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p.accent}, stop:1 {p.accent2});
 }}
 QPushButton#Danger {{
     background: rgba(239,68,68,0.16); border: 1px solid rgba(239,68,68,0.45);
     color: {"#b91c1c" if p.is_light else "#fecaca"};
 }}
 QPushButton#Danger:hover {{ background: rgba(239,68,68,0.26); border: 1px solid rgba(239,68,68,0.70); }}
-QPushButton#Chip {{ border-radius: 11px; padding: 5px 11px; font-size: 9.2pt; font-weight: 600; }}
+QPushButton#Chip {{ border-radius: 11px; padding: 5px 10px; font-size: 9.2pt; font-weight: 600; }}
 QPushButton#Chip:checked {{
     background: {chip_chk_bg}; border: 1px solid {chip_chk_bd}; color: {chip_chk_fg};
 }}
-QPushButton#MuteChip {{ border-radius: 11px; padding: 5px 11px; font-size: 9.2pt; font-weight: 600; }}
+QPushButton#MuteChip {{ border-radius: 11px; padding: 5px 10px; font-size: 9.2pt; font-weight: 600; }}
 QPushButton#MuteChip:checked {{
     background: rgba(239,68,68,0.22); border: 1px solid rgba(239,68,68,0.75);
     color: {"#991b1b" if p.is_light else "#fecaca"};
 }}
-QPushButton#AccentChip {{ border-radius: 11px; padding: 5px 11px; font-size: 9.2pt; font-weight: 600; }}
+QPushButton#AccentChip {{ border-radius: 11px; padding: 5px 10px; font-size: 9.2pt; font-weight: 600; }}
 QPushButton#AccentChip:checked {{
-    border: 1px solid {p.accent_hi}; color: #ffffff; font-weight: 700;
+    border: 1px solid {p.accent_hi}; color: {p.on_accent}; font-weight: 700;
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p.accent}, stop:1 {p.accent2});
 }}
 QPushButton#NavBtn, QToolButton#NavBtn {{
@@ -278,7 +305,7 @@ QComboBox::drop-down {{ border: none; width: 24px; }}
 QComboBox::down-arrow {{ image: url("{chevron}"); width: 14px; height: 14px; margin-right: 8px; }}
 QComboBox QAbstractItemView {{
     background: {p.popup}; border: 1px solid {p.card_border}; border-radius: 8px; padding: 4px;
-    selection-background-color: {p.accent}; selection-color: #ffffff; outline: none;
+    selection-background-color: {p.accent}; selection-color: {p.on_accent}; outline: none;
 }}
 QSpinBox {{
     background: {p.surface}; border: 1px solid {p.card_border}; border-radius: 9px;
@@ -314,5 +341,5 @@ QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QMenu {{ background: {p.popup}; border: 1px solid {p.card_border}; padding: 6px; border-radius: 10px; }}
 QMenu::item {{ padding: 6px 16px; border-radius: 6px; }}
-QMenu::item:selected {{ background: {p.accent}; color: #ffffff; }}
+QMenu::item:selected {{ background: {p.accent}; color: {p.on_accent}; }}
 """

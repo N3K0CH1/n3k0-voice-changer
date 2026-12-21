@@ -51,27 +51,27 @@ if [[ "$need_build" == "1" ]]; then
 fi
 
 VENV=".venv"
-if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -c "import PySide6" >/dev/null 2>&1; then
+if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -c "import PySide6.QtWidgets, PySide6.QtSvg, PySide6.QtNetwork" >/dev/null 2>&1; then
   echo "Setting up the Python environment (first run only)…"
   if command -v uv >/dev/null 2>&1; then
     if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -V >/dev/null 2>&1; then
-      uv venv --quiet --clear --python 3.12 "$VENV" 2>/dev/null || uv venv --quiet --clear "$VENV"
+      uv venv --quiet --clear --python 3.12 "$VENV" 2>/dev/null || uv venv --quiet --clear "$VENV" || die "Failed to create Python virtual environment with uv."
     fi
     if ! uv pip install --quiet --python "$VENV/bin/python" -r requirements.txt; then
-      uv venv --quiet --clear --python 3.12 "$VENV" 2>/dev/null || uv venv --quiet --clear "$VENV"
-      uv pip install --quiet --python "$VENV/bin/python" -r requirements.txt
+      uv venv --quiet --clear --python 3.12 "$VENV" 2>/dev/null || uv venv --quiet --clear "$VENV" || die "Failed to recreate Python virtual environment with uv."
+      uv pip install --quiet --python "$VENV/bin/python" -r requirements.txt || die "Failed to install PySide6 dependencies. Check your internet connection and retry."
     fi
   else
     if ! command -v python3 >/dev/null 2>&1; then
       die "Missing required tool: python3 (or uv)."
     fi
     if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -V >/dev/null 2>&1 || ! "$VENV/bin/pip" --version >/dev/null 2>&1; then
-      python3 -m venv --clear "$VENV"
+      python3 -m venv --clear "$VENV" || die "Failed to create Python virtual environment. Ensure python3-venv is installed."
     else
-      python3 -m venv "$VENV"
+      python3 -m venv "$VENV" || die "Failed to update Python virtual environment."
     fi
-    "$VENV/bin/pip" install --quiet --upgrade pip
-    "$VENV/bin/pip" install --quiet -r requirements.txt
+    "$VENV/bin/pip" install --quiet --upgrade pip || die "Failed to upgrade pip inside $VENV."
+    "$VENV/bin/pip" install --quiet -r requirements.txt || die "Failed to install PySide6 dependencies. Check your internet connection and retry."
   fi
 fi
 

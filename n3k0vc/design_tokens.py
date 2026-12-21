@@ -53,6 +53,7 @@ class ThemePalette:
     accent2: str       # primary gradient end (formerly PINK)
     accent2_hi: str    # bright secondary (formerly PINK_HI)
     accent_text: str   # high-contrast tint over accent
+    on_accent: str     # foreground text drawn directly atop accent gradients (#ffffff or #000000)
     input_col: str     # input waveform / mic color (formerly CYAN)
     input_hi: str      # input peak / highlight
     # Status tokens
@@ -107,8 +108,8 @@ THEMES: dict[str, ThemePalette] = {
         surface="#1c2032", surface_hi="#262b42", well="#10131f", track="#2b3048",
         popup="#1e2236", pressed="#313752",
         text="#f1f3fa", muted="#a4acc4", faint="#848da8",
-        accent="#8b5cf6", accent_hi="#b49bff", accent2="#ec4899", accent2_hi="#f472b6",
-        accent_text="#f0e4ff", input_col="#38bdf8", input_hi="#60a5fa",
+        accent="#7c3aed", accent_hi="#b49bff", accent2="#db2777", accent2_hi="#f472b6",
+        accent_text="#f0e4ff", on_accent="#ffffff", input_col="#38bdf8", input_hi="#60a5fa",
         green="#22c55e", amber="#f59e0b", red="#ef4444",
         chart_grid="rgba(255,255,255,0.07)", male_band="#38bdf8", female_band="#ec4899", target_line="#fde68a",
     ),
@@ -121,8 +122,8 @@ THEMES: dict[str, ThemePalette] = {
         surface="#152233", surface_hi="#1e3047", well="#0c1522", track="#23364f",
         popup="#172538", pressed="#273c57",
         text="#eef4fc", muted="#9cb0c9", faint="#7e94b0",
-        accent="#2563eb", accent_hi="#60a5fa", accent2="#06b6d4", accent2_hi="#22d3ee",
-        accent_text="#cfe9ff", input_col="#f59e0b", input_hi="#fb923c",
+        accent="#2563eb", accent_hi="#60a5fa", accent2="#0369a1", accent2_hi="#22d3ee",
+        accent_text="#cfe9ff", on_accent="#ffffff", input_col="#f59e0b", input_hi="#fb923c",
         green="#22c55e", amber="#f59e0b", red="#ef4444",
         chart_grid="rgba(255,255,255,0.07)", male_band="#38bdf8", female_band="#ec4899", target_line="#fde68a",
     ),
@@ -136,7 +137,7 @@ THEMES: dict[str, ThemePalette] = {
         popup="#ffffff", pressed="#d6ddeb",
         text="#111827", muted="#4b5563", faint="#5c6678",
         accent="#7c3aed", accent_hi="#6d28d9", accent2="#db2777", accent2_hi="#be185d",
-        accent_text="#ffffff", input_col="#0284c7", input_hi="#0369a1",
+        accent_text="#ffffff", on_accent="#ffffff", input_col="#0284c7", input_hi="#0369a1",
         green="#15803d", amber="#b45309", red="#dc2626",
         chart_grid="rgba(15,23,42,0.08)", male_band="#0284c7", female_band="#db2777", target_line="#b45309",
     ),
@@ -149,8 +150,8 @@ THEMES: dict[str, ThemePalette] = {
         surface="#12141f", surface_hi="#1b1e2e", well="#06070c", track="#24283c",
         popup="#131522", pressed="#25293e",
         text="#f5f7ff", muted="#a8b0c8", faint="#8892ad",
-        accent="#8b5cf6", accent_hi="#b49bff", accent2="#ec4899", accent2_hi="#f472b6",
-        accent_text="#f2e7ff", input_col="#38bdf8", input_hi="#60a5fa",
+        accent="#7c3aed", accent_hi="#b49bff", accent2="#db2777", accent2_hi="#f472b6",
+        accent_text="#f2e7ff", on_accent="#ffffff", input_col="#38bdf8", input_hi="#60a5fa",
         green="#22c55e", amber="#f59e0b", red="#ef4444",
         chart_grid="rgba(255,255,255,0.08)", male_band="#38bdf8", female_band="#ec4899", target_line="#fde68a",
     ),
@@ -165,7 +166,7 @@ THEMES: dict[str, ThemePalette] = {
         text="#ffffff", muted="#e2e8f0", faint="#cbd5e1",
         # Okabe-Ito color-blind-safe high-contrast hues
         accent="#cc79a7", accent_hi="#f0a6d0", accent2="#e69f00", accent2_hi="#ffbe3b",
-        accent_text="#ffffff", input_col="#56b4e9", input_hi="#8cd0f7",
+        accent_text="#ffffff", on_accent="#000000", input_col="#56b4e9", input_hi="#8cd0f7",
         green="#00d26a", amber="#ffbe3b", red="#ff5c5c",
         chart_grid="rgba(255,255,255,0.22)", male_band="#56b4e9", female_band="#cc79a7", target_line="#f0e442",
     ),
@@ -180,6 +181,7 @@ def build_custom_palette(voice_mode: int, fem_hex: str, masc_hex: str) -> ThemeP
     accent_hi = _shift_hsl(primary, dl=0.14)
     accent2 = _shift_hsl(primary, dh=0.10, ds=0.05)
     accent2_hi = _shift_hsl(accent2, dl=0.12)
+    on_acc = "#000000" if contrast_ratio("#000000", primary) > contrast_ratio("#ffffff", primary) else "#ffffff"
     return ThemePalette(
         name="custom", label="Custom Accent", is_light=False, high_contrast=False,
         bg_top=base.bg_top, bg_bottom=base.bg_bottom, rail_bg=base.rail_bg, topbar_bg=base.topbar_bg,
@@ -188,7 +190,7 @@ def build_custom_palette(voice_mode: int, fem_hex: str, masc_hex: str) -> ThemeP
         popup=base.popup, pressed=base.pressed,
         text=base.text, muted=base.muted, faint=base.faint,
         accent=primary, accent_hi=accent_hi, accent2=accent2, accent2_hi=accent2_hi,
-        accent_text="#ffffff", input_col=base.input_col, input_hi=base.input_hi,
+        accent_text="#ffffff", on_accent=on_acc, input_col=base.input_col, input_hi=base.input_hi,
         green=base.green, amber=base.amber, red=base.red,
         chart_grid=base.chart_grid, male_band=base.male_band, female_band=base.female_band,
         target_line=base.target_line,
@@ -205,7 +207,7 @@ def resolve_palette(theme_name: str, voice_mode: int,
         if mode == 1:
             return ThemePalette(
                 **{**p.__dict__, "accent": "#1d4ed8", "accent_hi": "#1e40af",
-                   "accent2": "#0891b2", "accent2_hi": "#0e7490",
+                   "accent2": "#0369a1", "accent2_hi": "#0e7490", "on_accent": "#ffffff",
                    "input_col": "#d97706", "input_hi": "#b45309"}
             )
         return p
@@ -214,7 +216,7 @@ def resolve_palette(theme_name: str, voice_mode: int,
         if mode == 1:
             return ThemePalette(
                 **{**p.__dict__, "accent": "#2563eb", "accent_hi": "#60a5fa",
-                   "accent2": "#06b6d4", "accent2_hi": "#22d3ee",
+                   "accent2": "#0369a1", "accent2_hi": "#22d3ee", "on_accent": "#ffffff",
                    "accent_text": "#cfe9ff", "input_col": "#f59e0b", "input_hi": "#fb923c"}
             )
         return p

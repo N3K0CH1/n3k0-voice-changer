@@ -362,9 +362,11 @@ class CalibrationDialog(QDialog):
         self.p_bar.set(pprog)
         self.p_lbl.setText(f"{int(round(pprog * 100))}%")
         for i, b in enumerate(self.v_badges):
-            b.setObjectName("LiveBadge" if i < vbins else "Badge")
-            b.style().unpolish(b)
-            b.style().polish(b)
+            want = "LiveBadge" if i < vbins else "Badge"
+            if b.objectName() != want:
+                b.setObjectName(want)
+                b.style().unpolish(b)
+                b.style().polish(b)
         if float(m.get("f0est", 0.0)) > 0:
             self._f0 = float(m["f0est"])
         if float(m.get("timbre", 0.0)) > 0:

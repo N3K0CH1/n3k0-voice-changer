@@ -34,10 +34,39 @@ exe = EXE(
     console=False,
     icon="assets/icon.ico",
 )
+ctl_a = Analysis(
+    ["bin/n3k0vc-ctl"],
+    pathex=["."],
+    binaries=[],
+    datas=[],
+    hiddenimports=["PySide6.QtCore", "PySide6.QtNetwork", "n3k0vc.integrations"],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["tkinter", "matplotlib", "numpy", "scipy"],
+    noarchive=False,
+)
+ctl_pyz = PYZ(ctl_a.pure)
+ctl_exe = EXE(
+    ctl_pyz,
+    ctl_a.scripts,
+    [],
+    exclude_binaries=True,
+    name="n3k0vc-ctl",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=True,
+)
+
 coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
+    ctl_exe,
+    ctl_a.binaries,
+    ctl_a.datas,
     strip=False,
     upx=False,
     name="N3K0VoiceChanger",
