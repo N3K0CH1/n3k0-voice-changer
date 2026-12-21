@@ -1,0 +1,281 @@
+/* ------------------------------------------------------------------ */
+/* Lock-Free Self-Healing SPSC Audio Ring Buffer (v3.0.2)              */
+/*                                                                     */
+/* Shared by Linux (Native PipeWire + PulseAudio Async) and Windows    */
+/* (WASAPI) live I/O streams so latency can NEVER ratchet or stick     */
+/* after CPU/GPU load spikes:                                          */
+/*  - Capture consumer: silence-opportunistic tightening + immediate   */
+/*    4 ms Hann-crossfade overrun splice on stalls.                    */
+/*  - Playback / Monitor consumer:                                     */
+/*      Tier 1: pitch-imperceptible ASRC (+/-0.2%) for crystal drift.  */
+/*      Tier 2: silence-opportunistic instant snap (-45 dBFS) or       */
+/*              6 ms Hann-crossfade splice on sustained stall backlog. */
+/*      Underruns: soft 4 ms fade-out / fade-in (zero hard clicks).    */
+/* ------------------------------------------------------------------ */
+#ifndef N3K0_RT_RING_H
+#define N3K0_RT_RING_H
+
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
+#define RT_RING_CAP 16384u
+#define RT_RING_MASK (RT_RING_CAP - 1u)
+#define RT_XFADE_MAX 288u /* 6 ms @ 48 kHz */
+
+typedef struct {
+    float buf[RT_RING_CAP];
+    uint32_t rpos;       /* atomic consumer cursor */
+    uint32_t wpos;       /* atomic producer cursor */
+    uint32_t recoveries; /* atomic overrun/backlog recovery counter */
+    uint32_t underruns;  /* atomic underrun counter */
+    /* Consumer-only state (touched exclusively by consumer thread) */
+    double asrc_frac;
+    double asrc_ratio;
+    float asrc_prev;
+    double fill_ema;
+    unsigned excess_blocks;
+    float last_out;
+    double underrun_env;
+    float xf_old[RT_XFADE_MAX];
+    unsigned xf_pos;
+    unsigned xf_len;
+} RtRing;
+
+static inline void rt_ring_reset(RtRing *r, double target_fill) {
+    __atomic_store_n(&r->rpos, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&r->wpos, 0u, __ATOMIC_RELEASE);
+    r->asrc_frac = 0.0;
+    r->asrc_ratio = 1.0;
+    r->asrc_prev = 0.0f;
+    r->fill_ema = target_fill;
+    r->excess_blocks = 0;
+    r->last_out = 0.0f;
+    r->underrun_env = 1.0;
+    r->xf_pos = 0;
+    r->xf_len = 0;
+}
+
+static inline void rt_ring_init(RtRing *r, double target_fill) {
+    memset(r, 0, sizeof(*r));
+    rt_ring_reset(r, target_fill);
+}
+
+static inline unsigned rt_ring_count(const RtRing *r) {
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
+    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_ACQUIRE);
+    return (unsigned)(wp - rp);
+}
+
+static inline unsigned rt_ring_push(RtRing *r, const float *src, unsigned n, unsigned max_keep) {
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_RELAXED);
+    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_ACQUIRE);
+    unsigned avail = (unsigned)(wp - rp);
+    unsigned cap = (max_keep > 0u && max_keep < RT_RING_CAP) ? max_keep : (RT_RING_CAP - 1u);
+    if (avail >= cap) return 0u;
+    unsigned allow = cap - avail;
+    if (n > allow) n = allow;
+    for (unsigned i = 0; i < n; i++) r->buf[(wp + i) & RT_RING_MASK] = src[i];
+    __atomic_store_n(&r->wpos, wp + n, __ATOMIC_RELEASE);
+    return n;
+}
+
+static inline void rt_ring_push_zeros(RtRing *r, unsigned n, unsigned max_keep) {
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_RELAXED);
+    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_ACQUIRE);
+    unsigned avail = (unsigned)(wp - rp);
+    unsigned cap = (max_keep > 0u && max_keep < RT_RING_CAP) ? max_keep : (RT_RING_CAP - 1u);
+    if (avail >= cap) return;
+    unsigned allow = cap - avail;
+    if (n > allow) n = allow;
+    for (unsigned i = 0; i < n; i++) r->buf[(wp + i) & RT_RING_MASK] = 0.0f;
+    __atomic_store_n(&r->wpos, wp + n, __ATOMIC_RELEASE);
+}
+
+static inline double rt_ring_peek_rms(const RtRing *r, uint32_t rp, unsigned avail, unsigned win) {
+    unsigned k = avail < win ? avail : win;
+    if (k == 0u) return 0.0;
+    double sq = 0.0;
+    for (unsigned i = 0; i < k; i++) {
+        double v = (double)r->buf[(rp + i) & RT_RING_MASK];
+        sq += v * v;
+    }
+    return sqrt(sq / (double)k);
+}
+
+/* Capture-side consumer pop: immediately sheds post-stall backlog while keeping speech click-free.
+ *  - target_fill: steady-state samples to leave in ring after a trim (e.g. 256 or 480)
+ *  - high_water:  immediate crossfade-splice threshold (e.g. target_fill + 768)
+ *  - is_silent:   1 if noise gate is currently closed (enables 100% inaudible opportunistic trim) */
+static inline unsigned rt_ring_pop_cap(RtRing *r, float *dst, unsigned n, unsigned target_fill, unsigned high_water,
+                                       int is_silent) {
+    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_RELAXED);
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
+    unsigned avail = (unsigned)(wp - rp);
+    if (target_fill < n) target_fill = n;
+    if (high_water < target_fill + n) high_water = target_fill + n;
+
+    if (avail > high_water) {
+        /* Severe backlog from CPU stall: drop stale samples down to target_fill with 4 ms splice */
+        unsigned drop = avail - target_fill;
+        if (is_silent || rt_ring_peek_rms(r, rp, avail, n) < 0.0056) {
+            r->xf_pos = r->xf_len = 0;
+        } else {
+            unsigned xlen = 192u; /* 4 ms @ 48 kHz */
+            if (xlen > avail) xlen = avail;
+            if (xlen > RT_XFADE_MAX) xlen = RT_XFADE_MAX;
+            for (unsigned i = 0; i < xlen; i++) r->xf_old[i] = r->buf[(rp + i) & RT_RING_MASK];
+            r->xf_len = xlen;
+            r->xf_pos = 0;
+        }
+        rp += drop;
+        avail -= drop;
+        r->fill_ema = (double)avail;
+        __atomic_fetch_add(&r->recoveries, 1u, __ATOMIC_RELAXED);
+    } else if (is_silent && avail > target_fill + n) {
+        /* Silence-opportunistic tightening: snap straight to target_fill with zero audible artifact */
+        unsigned drop = avail - target_fill;
+        rp += drop;
+        avail -= drop;
+        r->fill_ema = (double)avail;
+    }
+
+    unsigned got = avail < n ? avail : n;
+    for (unsigned i = 0; i < got; i++) {
+        float v = r->buf[(rp + i) & RT_RING_MASK];
+        if (r->xf_pos < r->xf_len) {
+            float t = (float)(r->xf_pos + 1u) / (float)(r->xf_len + 1u);
+            float w = 0.5f - 0.5f * cosf(3.14159265f * t);
+            v = (1.0f - w) * r->xf_old[r->xf_pos] + w * v;
+            r->xf_pos++;
+        }
+        dst[i] = v;
+    }
+    __atomic_store_n(&r->rpos, rp + got, __ATOMIC_RELEASE);
+    r->fill_ema += 0.05 * ((double)(avail - got) - r->fill_ema);
+    return got;
+}
+
+/* Simple bounded pop (for AEC render reference ring). */
+static inline unsigned rt_ring_pop_raw(RtRing *r, float *dst, unsigned n, unsigned max_avail, unsigned trim_to) {
+    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_RELAXED);
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
+    unsigned avail = (unsigned)(wp - rp);
+    if (avail > max_avail && max_avail > trim_to) {
+        unsigned drop = avail - trim_to;
+        rp += drop;
+        avail -= drop;
+    }
+    unsigned got = avail < n ? avail : n;
+    for (unsigned i = 0; i < got; i++) dst[i] = r->buf[(rp + i) & RT_RING_MASK];
+    __atomic_store_n(&r->rpos, rp + got, __ATOMIC_RELEASE);
+    return got;
+}
+
+/* Playback / Monitor consumer pop:
+ *  - Tier 1: Smooth ASRC (+/-0.2%) tracks crystal clock drift seamlessly.
+ *  - Tier 2: Fast recovery after load spikes:
+ *      * Silence-opportunistic instant snap when avail > target + soft_excess for ~150 ms & RMS < -45 dBFS.
+ *      * 6 ms Hann-crossfade splice when speaking continuously & avail > target + hard_excess for ~150 ms
+ *        (or immediately if avail > target + 2560).
+ *  - Underruns: soft 4 ms fade-out / fade-in (eliminates clicks when CPU freezes). */
+static inline unsigned rt_ring_pop_play(RtRing *r, float *dst, unsigned n, double target_fill, unsigned soft_excess,
+                                        unsigned hard_excess) {
+    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_RELAXED);
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
+    unsigned avail = (unsigned)(wp - rp);
+    unsigned tgt_u = (unsigned)(target_fill > (double)n ? target_fill : (double)n);
+
+    if (avail > tgt_u + soft_excess) {
+        if (r->excess_blocks < 10000u) r->excess_blocks++;
+    } else {
+        r->excess_blocks = 0;
+    }
+
+    int immediate_splice = (avail > tgt_u + 2560u);
+    int sustained = (r->excess_blocks >= 28u); /* ~150 ms at 256-sample blocks */
+    if (immediate_splice || sustained) {
+        int quiet = (rt_ring_peek_rms(r, rp, avail, n > 256u ? n : 256u) < 0.0056);
+        if (quiet || immediate_splice || avail > tgt_u + hard_excess) {
+            unsigned drop = avail - tgt_u;
+            if (quiet) {
+                r->xf_pos = r->xf_len = 0;
+            } else {
+                unsigned xlen = RT_XFADE_MAX; /* 6 ms smooth Hann splice */
+                if (xlen > avail) xlen = avail;
+                for (unsigned i = 0; i < xlen; i++) r->xf_old[i] = r->buf[(rp + i) & RT_RING_MASK];
+                r->xf_len = xlen;
+                r->xf_pos = 0;
+            }
+            rp += drop;
+            avail -= drop;
+            r->asrc_frac = 0.0;
+            r->asrc_ratio = 1.0;
+            r->fill_ema = target_fill;
+            r->excess_blocks = 0;
+            __atomic_fetch_add(&r->recoveries, 1u, __ATOMIC_RELAXED);
+        }
+    }
+
+    unsigned produced = 0;
+    if (avail >= 2u) {
+        r->fill_ema += 0.02 * ((double)avail - r->fill_ema);
+        double err = (r->fill_ema - target_fill) / 1024.0;
+        double step = 1.0 + (err * 0.0020 < -0.0020 ? -0.0020 : (err * 0.0020 > 0.0020 ? 0.0020 : err * 0.0020));
+        r->asrc_ratio += 0.05 * (step - r->asrc_ratio);
+
+        while (produced < n) {
+            unsigned adv = (unsigned)r->asrc_frac;
+            if (adv >= avail) break;
+            if (adv > 0u) {
+                r->asrc_prev = r->buf[(rp + adv - 1u) & RT_RING_MASK];
+                rp += adv;
+                avail -= adv;
+                r->asrc_frac -= (double)adv;
+            }
+            if (avail == 0u) break;
+            float cur = r->buf[rp & RT_RING_MASK];
+            float frac = (float)r->asrc_frac;
+            float y = r->asrc_prev + frac * (cur - r->asrc_prev);
+            r->asrc_frac += r->asrc_ratio;
+
+            if (r->xf_pos < r->xf_len) {
+                float t = (float)(r->xf_pos + 1u) / (float)(r->xf_len + 1u);
+                float w = 0.5f - 0.5f * cosf(3.14159265f * t);
+                y = (1.0f - w) * r->xf_old[r->xf_pos] + w * y;
+                r->xf_pos++;
+            }
+            if (r->underrun_env < 1.0) {
+                r->underrun_env += 1.0 / 192.0;
+                if (r->underrun_env > 1.0) r->underrun_env = 1.0;
+                y = (float)((double)y * r->underrun_env);
+            }
+            r->last_out = y;
+            dst[produced++] = y;
+        }
+    } else if (avail == 1u && n > 0u) {
+        float y = r->buf[rp & RT_RING_MASK];
+        rp += 1u;
+        avail = 0u;
+        r->last_out = y;
+        dst[produced++] = y;
+    }
+
+    __atomic_store_n(&r->rpos, rp, __ATOMIC_RELEASE);
+
+    if (produced < n) {
+        __atomic_fetch_add(&r->underruns, 1u, __ATOMIC_RELAXED);
+        for (unsigned i = produced; i < n; i++) {
+            if (r->underrun_env > 0.0) {
+                r->underrun_env -= 1.0 / 192.0;
+                if (r->underrun_env < 0.0) r->underrun_env = 0.0;
+                dst[i] = (float)((double)r->last_out * r->underrun_env);
+            } else {
+                dst[i] = 0.0f;
+            }
+        }
+    }
+    return produced;
+}
+
+#endif /* N3K0_RT_RING_H */

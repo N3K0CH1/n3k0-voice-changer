@@ -83,65 +83,19 @@
 #include "neural_polish.h"
 #include "src/rvc_engine.h"
 #include "src/gtcrn_denoise.h"
+#ifndef N3K0_ENGINE_AS_LIB
+#include "src/rt_ring.h"
+#ifndef _WIN32
+#include "src/linux_audio.h"
+#endif
+#endif
 
 #define SAMPLE_RATE 48000
 #define BLOCK_SIZE 256
 #define FIFO_CAP 32768 /* power of two */
 #define FIFO_MASK (FIFO_CAP - 1)
-#define MON_RING_CAP 16384
 #define SF_VTHR 0.07         /* source-filter stage: cepstral peak (nepers) for "voiced" */
 #define GATE_LOOKAHEAD 480   /* 10 ms */
-
-#if !defined(_WIN32) && !defined(N3K0_ENGINE_AS_LIB)
-/* ------------------------------------------------------------------ */
-/* Minimal ABI for libpulse-simple.so.0 (no -devel headers required)   */
-/* ------------------------------------------------------------------ */
-typedef enum { PA_STREAM_PLAYBACK = 1, PA_STREAM_RECORD = 2 } pa_stream_direction_t;
-typedef enum { PA_SAMPLE_FLOAT32LE = 5 } pa_sample_format_t;
-typedef struct {
-    pa_sample_format_t format;
-    uint32_t rate;
-    uint8_t channels;
-} pa_sample_spec;
-typedef struct {
-    uint32_t maxlength, tlength, prebuf, minreq, fragsize;
-} pa_buffer_attr;
-typedef struct pa_simple pa_simple;
-typedef pa_simple *(*fn_pa_simple_new)(const char *, const char *, pa_stream_direction_t, const char *,
-                                       const char *, const pa_sample_spec *, const void *,
-                                       const pa_buffer_attr *, int *);
-typedef int (*fn_pa_simple_read)(pa_simple *, void *, size_t, int *);
-typedef int (*fn_pa_simple_write)(pa_simple *, const void *, size_t, int *);
-typedef void (*fn_pa_simple_free)(pa_simple *);
-typedef const char *(*fn_pa_strerror)(int);
-
-static fn_pa_simple_new p_pa_simple_new;
-static fn_pa_simple_read p_pa_simple_read;
-static fn_pa_simple_write p_pa_simple_write;
-static fn_pa_simple_free p_pa_simple_free;
-static fn_pa_strerror p_pa_strerror;
-
-static const char *pa_err(int e) { return p_pa_strerror ? p_pa_strerror(e) : "error"; }
-
-static int load_pulse_simple(void) {
-    void *h = dlopen("libpulse-simple.so.0", RTLD_NOW);
-    if (!h) {
-        fprintf(stderr, "ERROR dlopen libpulse-simple.so.0 failed: %s\n", dlerror());
-        return -1;
-    }
-    p_pa_simple_new = (fn_pa_simple_new)dlsym(h, "pa_simple_new");
-    p_pa_simple_read = (fn_pa_simple_read)dlsym(h, "pa_simple_read");
-    p_pa_simple_write = (fn_pa_simple_write)dlsym(h, "pa_simple_write");
-    p_pa_simple_free = (fn_pa_simple_free)dlsym(h, "pa_simple_free");
-    void *h2 = dlopen("libpulse.so.0", RTLD_NOW);
-    if (h2) p_pa_strerror = (fn_pa_strerror)dlsym(h2, "pa_strerror");
-    if (!p_pa_simple_new || !p_pa_simple_read || !p_pa_simple_write || !p_pa_simple_free) {
-        fprintf(stderr, "ERROR failed to resolve libpulse-simple symbols\n");
-        return -1;
-    }
-    return 0;
-}
-#endif /* !_WIN32 && !N3K0_ENGINE_AS_LIB */
 
 /* ------------------------------------------------------------------ */
 /* Biquads (RBJ cookbook, double precision, TDF-II)                    */
@@ -686,120 +640,38 @@ static void wav_write_rec(WavRec *w, const float *mono, int n) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Monitor (hear yourself) ring + platform audio I/O                   */
+/* Platform audio I/O rings, MMCSS (Windows) & wakeup                  */
 /* ------------------------------------------------------------------ */
-static struct {
-    float buf[MON_RING_CAP];
-    unsigned rpos, count;
-    pthread_mutex_t lock;
-    pthread_cond_t cond;
-    char dev[256];
-} g_mon = {.lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
-
 #ifdef _WIN32
-/* Lock-free atomic SPSC ring for Windows WASAPI callbacks (Win32 auto-reset Event prevents lost wakeups!) */
-#define WIN_RING_MASK (MON_RING_CAP - 1)
-typedef struct {
-    float buf[MON_RING_CAP];
-    uint32_t rpos; /* atomic consumer cursor */
-    uint32_t wpos; /* atomic producer cursor */
-    HANDLE wake_ev;
-    double asrc_frac;
-    double asrc_ratio;
-    float asrc_prev;
-    double fill_ema;
-} WinRing;
-
-static WinRing g_in_ring = {.asrc_ratio = 1.0, .fill_ema = 768.0};
-static WinRing g_out_ring = {.asrc_ratio = 1.0, .fill_ema = 768.0};
+static RtRing g_in_ring;
+static RtRing g_out_ring;
+static RtRing g_mon_ring;
+static HANDLE g_in_wake_ev = NULL;
+static int g_win_mon_enabled = 0;        /* atomic */
+static uint32_t g_win_mon_gain_bits = 0; /* atomic IEEE-754 float bits */
 #ifdef N3K0_HAVE_AEC
-static WinRing g_aec_ref = {.asrc_ratio = 1.0, .fill_ema = 512.0};
+static RtRing g_aec_ref;
 #endif
 
-static inline unsigned wring_count(const WinRing *r) {
-    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
-    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_ACQUIRE);
-    return (unsigned)(wp - rp);
+static inline float win_load_f32(const uint32_t *slot) {
+    uint32_t b = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    float v;
+    memcpy(&v, &b, sizeof(v));
+    return v;
 }
 
-static void wring_push(WinRing *r, const float *src, unsigned n, unsigned max_keep) {
-    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_RELAXED);
-    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_ACQUIRE);
-    unsigned avail = (unsigned)(wp - rp);
-    unsigned cap = (max_keep > 0 && max_keep < MON_RING_CAP) ? max_keep : (MON_RING_CAP - 1);
-    if (avail >= cap) return;
-    unsigned allow = cap - avail;
-    if (n > allow) n = allow;
-    for (unsigned i = 0; i < n; i++) r->buf[(wp + i) & WIN_RING_MASK] = src[i];
-    __atomic_store_n(&r->wpos, wp + n, __ATOMIC_RELEASE);
-}
-
-static void wring_push_wake(WinRing *r, const float *src, unsigned n, unsigned max_keep) {
-    wring_push(r, src, n, max_keep);
-    if (r->wake_ev && wring_count(r) >= BLOCK_SIZE) SetEvent(r->wake_ev);
-}
-
-static unsigned wring_pop_nb(WinRing *r, float *dst, unsigned n) {
-    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_RELAXED);
-    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
-    unsigned avail = (unsigned)(wp - rp);
-    if (avail > 3072) {
-        unsigned drop = avail - 1024;
-        rp += drop;
-        avail -= drop;
-    }
-    unsigned got = avail < n ? avail : n;
-    for (unsigned i = 0; i < got; i++) dst[i] = r->buf[(rp + i) & WIN_RING_MASK];
-    __atomic_store_n(&r->rpos, rp + got, __ATOMIC_RELEASE);
-    return got;
-}
-
-/* Smooth ASRC drift-compensated pop for WASAPI playback (eliminates clock-skew drops/clicks) */
-static unsigned wring_pop_asrc(WinRing *r, float *dst, unsigned n, double target_fill) {
-    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_RELAXED);
-    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
-    unsigned avail = (unsigned)(wp - rp);
-    if (avail > 3584) {
-        unsigned drop = avail - (unsigned)target_fill;
-        rp += drop;
-        avail -= drop;
-        r->asrc_frac = 0.0;
-    }
-    if (avail < 2) {
-        for (unsigned i = 0; i < avail; i++) dst[i] = r->buf[(rp + i) & WIN_RING_MASK];
-        __atomic_store_n(&r->rpos, rp + avail, __ATOMIC_RELEASE);
-        return avail;
-    }
-    r->fill_ema += 0.02 * ((double)avail - r->fill_ema);
-    double err = (r->fill_ema - target_fill) / 1024.0;
-    double step = 1.0 + clampd(err * 0.0020, -0.0020, 0.0020);
-    r->asrc_ratio += 0.05 * (step - r->asrc_ratio);
-
-    unsigned produced = 0;
-    while (produced < n) {
-        unsigned adv = (unsigned)r->asrc_frac;
-        if (adv >= avail) break;
-        if (adv > 0) {
-            r->asrc_prev = r->buf[(rp + adv - 1) & WIN_RING_MASK];
-            rp += adv;
-            avail -= adv;
-            r->asrc_frac -= (double)adv;
-        }
-        if (avail == 0) break;
-        float cur = r->buf[rp & WIN_RING_MASK];
-        float frac = (float)r->asrc_frac;
-        dst[produced++] = r->asrc_prev + frac * (cur - r->asrc_prev);
-        r->asrc_frac += r->asrc_ratio;
-    }
-    __atomic_store_n(&r->rpos, rp, __ATOMIC_RELEASE);
-    return produced;
+static inline void win_store_f32(uint32_t *slot, float v) {
+    uint32_t b;
+    memcpy(&b, &v, sizeof(v));
+    __atomic_store_n(slot, b, __ATOMIC_RELEASE);
 }
 
 static void win_cap_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     (void)dev;
     (void)out;
     if (!in || frames == 0) return;
-    wring_push_wake(&g_in_ring, (const float *)in, (unsigned)frames, 6144);
+    rt_ring_push(&g_in_ring, (const float *)in, (unsigned)frames, 6144u);
+    if (g_in_wake_ev && rt_ring_count(&g_in_ring) >= BLOCK_SIZE) SetEvent(g_in_wake_ev);
 }
 
 #ifdef N3K0_HAVE_AEC
@@ -807,7 +679,7 @@ static void win_loop_cb(ma_device *dev, void *out, const void *in, ma_uint32 fra
     (void)dev;
     (void)out;
     if (!in || frames == 0) return;
-    wring_push(&g_aec_ref, (const float *)in, (unsigned)frames, 6144);
+    rt_ring_push(&g_aec_ref, (const float *)in, (unsigned)frames, 6144u);
 }
 #endif
 
@@ -820,9 +692,8 @@ static void win_out_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     while (done < frames) {
         ma_uint32 chunk = frames - done;
         if (chunk > BLOCK_SIZE) chunk = BLOCK_SIZE;
-        unsigned got = wring_pop_asrc(&g_out_ring, tmp, chunk, (double)(BLOCK_SIZE * 3));
-        for (unsigned i = 0; i < got; i++) o[2 * (done + i)] = o[2 * (done + i) + 1] = tmp[i];
-        for (ma_uint32 i = got; i < chunk; i++) o[2 * (done + i)] = o[2 * (done + i) + 1] = 0.0f;
+        rt_ring_pop_play(&g_out_ring, tmp, chunk, (double)(BLOCK_SIZE * 3), 512u, 1024u);
+        for (unsigned i = 0; i < chunk; i++) o[2 * (done + i)] = o[2 * (done + i) + 1] = tmp[i];
         done += chunk;
     }
 }
@@ -830,46 +701,52 @@ static void win_out_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
 static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     (void)dev;
     (void)in;
-    static int mon_primed = 0;
     float *o = (float *)out;
-    int enabled;
-    float gain;
-    pthread_mutex_lock(&g_lock);
-    enabled = g_p.mon_enable;
-    gain = (float)pow(10.0, g_p.mon_gain_db / 20.0);
-    pthread_mutex_unlock(&g_lock);
-    if (!enabled) {
-        mon_primed = 0;
-        memset(o, 0, frames * 2 * sizeof(float));
-        pthread_mutex_lock(&g_mon.lock);
-        g_mon.count = 0;
-        pthread_mutex_unlock(&g_mon.lock);
+    if (!__atomic_load_n(&g_win_mon_enabled, __ATOMIC_ACQUIRE)) {
+        memset(o, 0, (size_t)frames * 2 * sizeof(float));
         return;
     }
-    pthread_mutex_lock(&g_mon.lock);
-    if (!mon_primed) {
-        if (g_mon.count < BLOCK_SIZE * 3) {
-            pthread_mutex_unlock(&g_mon.lock);
-            memset(o, 0, frames * 2 * sizeof(float));
-            return;
+    float gain = win_load_f32(&g_win_mon_gain_bits);
+    float tmp[BLOCK_SIZE];
+    ma_uint32 done = 0;
+    while (done < frames) {
+        ma_uint32 chunk = frames - done;
+        if (chunk > BLOCK_SIZE) chunk = BLOCK_SIZE;
+        rt_ring_pop_play(&g_mon_ring, tmp, chunk, (double)(BLOCK_SIZE * 3), 512u, 1024u);
+        for (unsigned i = 0; i < chunk; i++) {
+            float v = tmp[i] * gain;
+            o[2 * (done + i)] = v;
+            o[2 * (done + i) + 1] = v;
         }
-        mon_primed = 1;
+        done += chunk;
     }
-    if (g_mon.count > 2048) {
-        unsigned drop = g_mon.count - 1024;
-        g_mon.rpos = (g_mon.rpos + drop) % MON_RING_CAP;
-        g_mon.count -= drop;
+}
+
+/* Boost Windows DSP processing thread to MMCSS "Pro Audio" so games never starve it */
+typedef HANDLE(WINAPI *fn_av_set_mm)(LPCWSTR, LPDWORD);
+typedef BOOL(WINAPI *fn_av_revert_mm)(HANDLE);
+typedef struct {
+    HMODULE mod;
+    HANDLE task;
+    fn_av_revert_mm revert;
+} WinMmcss;
+
+static void win_mmcss_begin(WinMmcss *m) {
+    memset(m, 0, sizeof(*m));
+    m->mod = LoadLibraryW(L"avrt.dll");
+    if (!m->mod) return;
+    fn_av_set_mm set_fn = (fn_av_set_mm)(void *)GetProcAddress(m->mod, "AvSetMmThreadCharacteristicsW");
+    m->revert = (fn_av_revert_mm)(void *)GetProcAddress(m->mod, "AvRevertMmThreadCharacteristics");
+    if (set_fn) {
+        DWORD idx = 0;
+        m->task = set_fn(L"Pro Audio", &idx);
     }
-    unsigned got = g_mon.count < frames ? g_mon.count : frames;
-    for (unsigned i = 0; i < got; i++) {
-        float v = g_mon.buf[(g_mon.rpos + i) % MON_RING_CAP] * gain;
-        o[2 * i] = v;
-        o[2 * i + 1] = v;
-    }
-    g_mon.rpos = (g_mon.rpos + got) % MON_RING_CAP;
-    g_mon.count -= got;
-    pthread_mutex_unlock(&g_mon.lock);
-    for (ma_uint32 i = got; i < frames; i++) o[2 * i] = o[2 * i + 1] = 0.0f;
+}
+
+static void win_mmcss_end(WinMmcss *m) {
+    if (m->task && m->revert) m->revert(m->task);
+    if (m->mod) FreeLibrary(m->mod);
+    memset(m, 0, sizeof(*m));
 }
 
 static void print_json_str(FILE *fp, const char *s) {
@@ -968,113 +845,31 @@ static void win_utf8_argv(int *argc_out, char ***argv_out) {
 }
 #endif /* _WIN32 */
 
+#ifndef _WIN32
+static LinuxAudio *g_la_active = NULL;
+#endif
+
 static void wake_all(void) {
-    pthread_mutex_lock(&g_mon.lock);
-    pthread_cond_broadcast(&g_mon.cond);
-    pthread_mutex_unlock(&g_mon.lock);
 #ifdef _WIN32
-    if (g_in_ring.wake_ev) SetEvent(g_in_ring.wake_ev);
+    if (g_in_wake_ev) SetEvent(g_in_wake_ev);
+#else
+    LinuxAudio *la = __atomic_load_n(&g_la_active, __ATOMIC_ACQUIRE);
+    if (la) linux_audio_wake(la);
 #endif
 }
 
 static void handle_sig(int sig) {
     (void)sig;
     g_running = 0;
-}
-
-static void mon_push(const float *mono, int n) {
-    pthread_mutex_lock(&g_mon.lock);
-    for (int i = 0; i < n; i++) {
-        if (g_mon.count >= MON_RING_CAP) break;
-        g_mon.buf[(g_mon.rpos + g_mon.count) % MON_RING_CAP] = mono[i];
-        g_mon.count++;
-    }
-    pthread_cond_signal(&g_mon.cond);
-    pthread_mutex_unlock(&g_mon.lock);
-}
-
 #ifndef _WIN32
-static void *monitor_thread(void *arg) {
-    (void)arg;
-    pa_simple *mon = NULL;
-    const pa_sample_spec ss = {PA_SAMPLE_FLOAT32LE, SAMPLE_RATE, 2};
-    const pa_buffer_attr attr = {(uint32_t)-1, BLOCK_SIZE * 2 * sizeof(float) * 3, (uint32_t)-1, (uint32_t)-1,
-                                 (uint32_t)-1};
-    float tmp[BLOCK_SIZE * 2];
-    int open_failures = 0;
-
-    while (g_running) {
-        pthread_mutex_lock(&g_lock);
-        int enabled = g_p.mon_enable;
-        float gain = (float)pow(10.0, g_p.mon_gain_db / 20.0);
-        pthread_mutex_unlock(&g_lock);
-
-        if (!enabled || g_mon.dev[0] == '\0') {
-            if (mon) {
-                p_pa_simple_free(mon);
-                mon = NULL;
-            }
-            pthread_mutex_lock(&g_mon.lock);
-            g_mon.count = 0;
-            pthread_mutex_unlock(&g_mon.lock);
-            usleep(20000);
-            continue;
-        }
-        if (!mon) {
-            int err = 0;
-            mon = p_pa_simple_new(NULL, "N3K0 Voice Changer", PA_STREAM_PLAYBACK, g_mon.dev, "Voice Monitor", &ss,
-                                  NULL, &attr, &err);
-            if (!mon) {
-                if (++open_failures == 1) fprintf(stderr, "WARN monitor device unavailable: %s\n", pa_err(err));
-                usleep(500000);
-                continue;
-            }
-            open_failures = 0;
-            pthread_mutex_lock(&g_mon.lock);
-            g_mon.count = 0;
-            pthread_mutex_unlock(&g_mon.lock);
-        }
-
-        pthread_mutex_lock(&g_mon.lock);
-        while (g_running && g_mon.count < BLOCK_SIZE) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += 50000000L;
-            if (ts.tv_nsec >= 1000000000L) {
-                ts.tv_sec++;
-                ts.tv_nsec -= 1000000000L;
-            }
-            if (pthread_cond_timedwait(&g_mon.cond, &g_mon.lock, &ts) == ETIMEDOUT) break;
-        }
-        if (!g_running || g_mon.count < BLOCK_SIZE) {
-            pthread_mutex_unlock(&g_mon.lock);
-            continue;
-        }
-        /* bound monitor latency: clock drift between devices must not accumulate */
-        if (g_mon.count > 2048) {
-            unsigned drop = g_mon.count - 1024;
-            g_mon.rpos = (g_mon.rpos + drop) % MON_RING_CAP;
-            g_mon.count -= drop;
-        }
-        for (int i = 0; i < BLOCK_SIZE; i++) {
-            float v = g_mon.buf[(g_mon.rpos + i) % MON_RING_CAP] * gain;
-            tmp[2 * i] = v;
-            tmp[2 * i + 1] = v;
-        }
-        g_mon.rpos = (g_mon.rpos + BLOCK_SIZE) % MON_RING_CAP;
-        g_mon.count -= BLOCK_SIZE;
-        pthread_mutex_unlock(&g_mon.lock);
-
-        int err = 0;
-        if (p_pa_simple_write(mon, tmp, sizeof(tmp), &err) < 0) {
-            p_pa_simple_free(mon);
-            mon = NULL;
-        }
+    LinuxAudio *la = __atomic_load_n(&g_la_active, __ATOMIC_RELAXED);
+    if (la && la->wake_fd >= 0) {
+        uint64_t one = 1;
+        ssize_t r = write(la->wake_fd, &one, sizeof(one));
+        (void)r;
     }
-    if (mon) p_pa_simple_free(mon);
-    return NULL;
+#endif
 }
-#endif /* !_WIN32 */
 
 /* ------------------------------------------------------------------ */
 /* Control thread (stdin). Uses raw read() on POSIX so buffered lines  */
@@ -1313,6 +1108,8 @@ typedef struct {
     int pt_voiced_streak;
     int relearn_epoch;
     double extra_lat_ms;
+    double io_lat_samples; /* live measured I/O ring fill (0 = static estimate) */
+    uint32_t io_xruns;     /* cumulative overrun recoveries + underruns */
     double spk_cusum;
     int spk_sw_count;
     int spk_xfade;
@@ -2474,22 +2271,24 @@ static void engine_meter(Engine *e, FILE *fp) {
     double rvc_ms = 0.1 * (double)__atomic_load_n(&e->rvc.last_ms_x10, __ATOMIC_ACQUIRE);
     int rvc_ep = __atomic_load_n(&e->rvc.ep_active_pub, __ATOMIC_ACQUIRE);
     int rvc_sr = __atomic_load_n(&e->rvc.sr_pub, __ATOMIC_ACQUIRE);
-    double io_blocks =
+    double io_samples = (e->io_lat_samples > 0.0) ? e->io_lat_samples
+                                                  : (
 #ifdef _WIN32
-        3.0;
+                                                        3.0
 #else
-        e->low_latency ? 1.5 : 2.0;
+                                                        (e->low_latency ? 1.5 : 2.0)
 #endif
+                                                        * (double)BLOCK_SIZE);
     double total_lat_ms = (rvc_st == 1 && e->rvc.latency_samples > 0)
-                              ? (1000.0 * ((double)e->rvc.latency_samples + io_blocks * BLOCK_SIZE) / SAMPLE_RATE +
+                              ? (1000.0 * ((double)e->rvc.latency_samples + io_samples) / SAMPLE_RATE +
                                  e->extra_lat_ms + dn_lat_ms)
-                              : (1000.0 * ((double)e->latency + io_blocks * BLOCK_SIZE) / SAMPLE_RATE +
+                              : (1000.0 * ((double)e->latency + io_samples) / SAMPLE_RATE +
                                  e->extra_lat_ms + np_lat_ms + dn_lat_ms);
     fprintf(fp,
             "METER in=%.1f inpk=%.1f out=%.1f peak=%.1f gate=%.2f f0=%.1f f0est=%.1f st=%.2f pready=%d pprog=%.2f "
             "formant=%.3f timbre=%.0f tprog=%.2f gthr=%.1f noise=%.1f lvl=%.1f ct=%.2f h1=%.1f lat=%.0f bk=%d "
             "vbins=%d sw=%d h12=%.1f conf=%.2f rep=%d np=%d f1=%.0f f2=%.0f dn=%.2f dnm=%d dng=%.1f gr=%.1f "
-            "rvc=%d rvc_ms=%.1f rvc_ep=%d rvc_sr=%d\n",
+            "rvc=%d rvc_ms=%.1f rvc_ep=%d rvc_sr=%d xrun=%u\n",
             10.0 * log10(e->m_in_sq / n + 1e-12), 20.0 * log10(e->m_in_peak + 1e-9),
             10.0 * log10(e->m_out_sq / n + 1e-12),
             20.0 * log10(e->m_peak + 1e-9), e->gate_gain, (double)e->ps.last_f0,
@@ -2505,7 +2304,7 @@ static void engine_meter(Engine *e, FILE *fp) {
                       ? -1
                       : 0,
             e->tt.last_f1, e->tt.last_f2, dn_s, dn_mode, dn_att_db, e->comp_gr_db,
-            rvc_st, rvc_ms, rvc_ep, rvc_sr);
+            rvc_st, rvc_ms, rvc_ep, rvc_sr, e->io_xruns);
     if (spec_en) {
         fprintf(fp, "SPEC pre=");
         for (int b = 0; b < N3K0_SPEC_BANDS; b++)
@@ -2685,11 +2484,12 @@ int main(int argc, char **argv) {
                 argv[0]);
         return 1;
     }
-    if (mon_dev) snprintf(g_mon.dev, sizeof(g_mon.dev), "%s", mon_dev);
 
 #ifdef _WIN32
     signal(SIGINT, handle_sig);
     signal(SIGTERM, handle_sig);
+    WinMmcss mmcss;
+    win_mmcss_begin(&mmcss);
 
     ma_context ctx;
     ma_backend backends[] = {ma_backend_wasapi};
@@ -2802,14 +2602,17 @@ int main(int argc, char **argv) {
 #endif
     }
 
-    g_in_ring.wake_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
-    /* Prefill 3 blocks (768 samples, matching io_blocks=3.0) so WASAPI 480-frame shared-mode
-     * callbacks vs 256-sample blocks never hit a startup underrun or 0-margin 80 ms beat edge. */
-    {
-        float zeros[BLOCK_SIZE * 3];
-        memset(zeros, 0, sizeof(zeros));
-        wring_push(&g_out_ring, zeros, BLOCK_SIZE * 3, 3072);
-    }
+    g_in_wake_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    rt_ring_init(&g_in_ring, 512.0);
+    rt_ring_init(&g_out_ring, (double)(BLOCK_SIZE * 3));
+    rt_ring_init(&g_mon_ring, (double)(BLOCK_SIZE * 3));
+#ifdef N3K0_HAVE_AEC
+    rt_ring_init(&g_aec_ref, 512.0);
+#endif
+    /* Prefill 3 blocks (768 samples) so WASAPI 480-frame shared-mode callbacks vs 256-sample
+     * blocks never hit a startup underrun or 0-margin 80 ms beat edge. */
+    rt_ring_push_zeros(&g_out_ring, BLOCK_SIZE * 3, 6144u);
+    rt_ring_push_zeros(&g_mon_ring, BLOCK_SIZE * 3, 6144u);
     if (ma_device_start(&dev_in) != MA_SUCCESS || ma_device_start(&dev_out) != MA_SUCCESS) {
         fprintf(stderr, "ERROR failed to start audio streams\n");
         if (has_loop) ma_device_uninit(&dev_loop);
@@ -2863,33 +2666,55 @@ int main(int argc, char **argv) {
     int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
 
     float in[BLOCK_SIZE], out[BLOCK_SIZE], ref[BLOCK_SIZE];
+    double win_io_ema = (double)(BLOCK_SIZE * 3);
+    int prev_mon_on = 0;
     while (g_running) {
-        if (wring_count(&g_in_ring) < BLOCK_SIZE) {
-            if (g_in_ring.wake_ev) WaitForSingleObject(g_in_ring.wake_ev, 50);
+        if (rt_ring_count(&g_in_ring) < BLOCK_SIZE) {
+            if (g_in_wake_ev) WaitForSingleObject(g_in_wake_ev, 50);
             else Sleep(2);
         }
-        if (!g_running || wring_count(&g_in_ring) < BLOCK_SIZE) continue;
-        if (wring_pop_nb(&g_in_ring, in, BLOCK_SIZE) < BLOCK_SIZE) continue;
+        if (!g_running || rt_ring_count(&g_in_ring) < BLOCK_SIZE) continue;
+        if (rt_ring_pop_cap(&g_in_ring, in, BLOCK_SIZE, 512u, 1280u, e.gate_gain < 0.05) < BLOCK_SIZE) continue;
 
 #ifdef N3K0_HAVE_AEC
         if (aec && has_loop) {
-            int est_ms = (int)((wring_count(&g_in_ring) + wring_count(&g_aec_ref)) * 1000 / SAMPLE_RATE) + 16;
+            int est_ms = (int)((rt_ring_count(&g_in_ring) + rt_ring_count(&g_aec_ref)) * 1000 / SAMPLE_RATE) + 16;
             aec_set_delay_ms(aec, est_ms);
             unsigned rn;
             int aec_iters = 0;
-            while (aec_iters++ < 8 && (rn = wring_pop_nb(&g_aec_ref, ref, BLOCK_SIZE)) > 0) aec_render(aec, ref, (int)rn);
+            while (aec_iters++ < 8 && (rn = rt_ring_pop_raw(&g_aec_ref, ref, BLOCK_SIZE, 2048u, 512u)) > 0)
+                aec_render(aec, ref, (int)rn);
             aec_process(aec, in, BLOCK_SIZE);
         }
 #else
         (void)ref;
 #endif
         engine_process(&e, in, out);
-        wring_push(&g_out_ring, out, BLOCK_SIZE, 6144);
+        rt_ring_push(&g_out_ring, out, BLOCK_SIZE, 6144u);
         int mon_on;
+        float mon_gain;
         pthread_mutex_lock(&g_lock);
         mon_on = g_p.mon_enable;
+        mon_gain = (float)pow(10.0, g_p.mon_gain_db / 20.0);
         pthread_mutex_unlock(&g_lock);
-        if (mon_on && has_mon) mon_push(out, BLOCK_SIZE);
+        win_store_f32(&g_win_mon_gain_bits, mon_gain);
+        if (mon_on && has_mon) {
+            if (!prev_mon_on) {
+                rt_ring_reset(&g_mon_ring, (double)(BLOCK_SIZE * 3));
+                rt_ring_push_zeros(&g_mon_ring, BLOCK_SIZE * 3, 6144u);
+            }
+            __atomic_store_n(&g_win_mon_enabled, 1, __ATOMIC_RELEASE);
+            rt_ring_push(&g_mon_ring, out, BLOCK_SIZE, 6144u);
+        } else {
+            __atomic_store_n(&g_win_mon_enabled, 0, __ATOMIC_RELEASE);
+        }
+        prev_mon_on = (mon_on && has_mon);
+        double cur_fill = (double)(rt_ring_count(&g_in_ring) + rt_ring_count(&g_out_ring));
+        win_io_ema += 0.04 * (cur_fill - win_io_ema);
+        e.io_lat_samples = win_io_ema;
+        e.io_xruns = __atomic_load_n(&g_in_ring.recoveries, __ATOMIC_RELAXED) +
+                     __atomic_load_n(&g_out_ring.recoveries, __ATOMIC_RELAXED) +
+                     __atomic_load_n(&g_out_ring.underruns, __ATOMIC_RELAXED);
         wav_write_rec(&g_wav_wet, out, BLOCK_SIZE);
         wav_write_rec(&g_wav_dry, e.dry_aligned, BLOCK_SIZE);
         engine_meter(&e, stdout);
@@ -2906,10 +2731,11 @@ int main(int argc, char **argv) {
     if (has_mon) ma_device_uninit(&dev_mon);
     ma_device_uninit(&dev_out);
     ma_device_uninit(&dev_in);
-    if (g_in_ring.wake_ev) { CloseHandle(g_in_ring.wake_ev); g_in_ring.wake_ev = NULL; }
+    if (g_in_wake_ev) { CloseHandle(g_in_wake_ev); g_in_wake_ev = NULL; }
     engine_free(&e);
     if (g_f0dump) { fclose(g_f0dump); g_f0dump = NULL; }
     ma_context_uninit(&ctx);
+    win_mmcss_end(&mmcss);
     return 0;
 #else
 #ifdef __linux__
@@ -2927,11 +2753,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "ERROR refusing to capture own virtual device '%s' (would cause feedback loop)\n", in_dev);
         return 2;
     }
-    /* Pin PipeWire-Pulse streams so WirePlumber never reroutes Mic Capture onto the virtual mic
-     * when 'Make it the system default mic while live' switches the system default source.
-     * Preserve any user-supplied PULSE_PROP entries instead of overwriting them.
-     * Note: N3K0_VoiceChanger_AEC is intentionally NOT refused above because the GUI passes it
-     * as --in when Linux WebRTC echo cancellation is enabled. */
+    /* Pin PipeWire-Pulse fallback streams so WirePlumber never reroutes Mic Capture onto the virtual mic */
     const char *prev_pp = getenv("PULSE_PROP");
     if (prev_pp && prev_pp[0]) {
         if (!strstr(prev_pp, "node.dont-reconnect")) {
@@ -2946,44 +2768,26 @@ int main(int argc, char **argv) {
     } else {
         setenv("PULSE_PROP", "node.dont-reconnect=true", 1);
     }
-    /* Request low-latency PipeWire quantum (128 samples = 2.67 ms in low-latency, 256 std) */
     if (!getenv("PIPEWIRE_LATENCY")) setenv("PIPEWIRE_LATENCY", low_latency ? "128/48000" : "256/48000", 0);
 
-    if (load_pulse_simple() != 0) return 1;
+    /* Elevate DSP thread via RTKit (nice -15, zero root required) so heavy PC load doesn't starve audio */
+    n3k0_linux_boost_dsp_thread();
 
-    const pa_sample_spec ss_in = {PA_SAMPLE_FLOAT32LE, SAMPLE_RATE, 1};
-    const pa_sample_spec ss_out = {PA_SAMPLE_FLOAT32LE, SAMPLE_RATE, 2};
-    const pa_buffer_attr rec_attr = {(uint32_t)-1, (uint32_t)-1, (uint32_t)-1, (uint32_t)-1,
-                                     BLOCK_SIZE * sizeof(float)};
-    const pa_buffer_attr play_attr = {(uint32_t)-1, BLOCK_SIZE * 2 * sizeof(float) * 2, (uint32_t)-1, (uint32_t)-1,
-                                      (uint32_t)-1};
-    int err = 0;
-    /* mono capture: PipeWire downmixes the mic properly (a stereo mic with one dead
-     * channel no longer loses 6 dB, and true stereo mics are summed by the server) */
-    pa_simple *pa_in =
-        p_pa_simple_new(NULL, "N3K0 Voice Changer", PA_STREAM_RECORD, in_dev, "Mic Capture", &ss_in, NULL, &rec_attr, &err);
-    if (!pa_in) {
-        fprintf(stderr, "ERROR cannot open microphone '%s': %s\n", in_dev, pa_err(err));
-        return 2;
-    }
-    pa_simple *pa_out = p_pa_simple_new(NULL, "N3K0 Voice Changer", PA_STREAM_PLAYBACK, out_dev, "Processed Voice",
-                                        &ss_out, NULL, &play_attr, &err);
-    if (!pa_out) {
-        fprintf(stderr, "ERROR cannot open virtual output '%s': %s\n", out_dev, pa_err(err));
-        p_pa_simple_free(pa_in);
-        return 3;
-    }
+    static LinuxAudio la;
+    int la_rc = linux_audio_open(&la, in_dev, out_dev, mon_dev, low_latency, echo_cancel);
+    if (la_rc != 0) return la_rc;
+    __atomic_store_n(&g_la_active, &la, __ATOMIC_RELEASE);
 
     static Engine e;
     if (engine_init(&e, low_latency, f0_init, timbre_init, h12_init, conf_init) != 0) {
         fprintf(stderr, "ERROR cannot initialise DSP engine\n");
-        p_pa_simple_free(pa_in);
-        p_pa_simple_free(pa_out);
+        __atomic_store_n(&g_la_active, NULL, __ATOMIC_RELEASE);
+        linux_audio_close(&la);
         return 4;
     }
-    if (echo_cancel) e.extra_lat_ms = 10.0; /* Phase 0 B8: include Linux PipeWire WebRTC AEC latency */
+    if (echo_cancel) e.extra_lat_ms = 10.0;
+    e.io_lat_samples = linux_audio_io_lat_samples(&la);
 
-    /* end-to-end estimate: DSP + capture fragment + playback target */
     pthread_mutex_lock(&g_lock);
     int np_init_en = g_p.neural_polish;
     double dn_init = g_p.denoise;
@@ -2998,39 +2802,37 @@ int main(int argc, char **argv) {
                           ? (1000.0 * GT_LAT / SAMPLE_RATE)
                           : (1000.0 * DN_HOP / SAMPLE_RATE);
     }
-    double io_b = low_latency ? 1.5 : 2.0;
-    double lat_ms = 1000.0 * (e.latency + io_b * BLOCK_SIZE) / SAMPLE_RATE + e.extra_lat_ms + np_ready_ms + dn_ready_ms;
-    fprintf(stderr, "READY latency_ms=%.0f mode=%s\n", lat_ms, low_latency ? "short" : "standard");
+    double lat_ms = 1000.0 * ((double)e.latency + e.io_lat_samples) / SAMPLE_RATE + e.extra_lat_ms + np_ready_ms + dn_ready_ms;
+    fprintf(stderr, "READY latency_ms=%.0f mode=%s backend=%s\n", lat_ms, low_latency ? "short" : "standard",
+            la.backend == LA_PIPEWIRE ? "pipewire" : "pulse-async");
     fflush(stderr);
 
-    pthread_t th_in, th_mon;
+    pthread_t th_in;
     int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
-    int th_mon_ok = (pthread_create(&th_mon, NULL, monitor_thread, NULL) == 0);
 
-    float in[BLOCK_SIZE], out[BLOCK_SIZE], st[BLOCK_SIZE * 2];
+    float in[BLOCK_SIZE], out[BLOCK_SIZE];
     int rc = 0;
     while (g_running) {
-        if (p_pa_simple_read(pa_in, in, sizeof(in), &err) < 0) {
-            if (g_running) {
-                fprintf(stderr, "ERROR microphone read failed: %s\n", pa_err(err));
-                rc = 5;
+        int wrc = linux_audio_wait_block(&la, in, e.gate_gain < 0.05, &g_running);
+        if (wrc != 0) {
+            if (wrc < 0 && g_running) {
+                fprintf(stderr, "ERROR %s\n",
+                        wrc == -5 ? "microphone disconnected or read failed"
+                                  : "virtual output disconnected or write failed");
+                rc = -wrc;
             }
             break;
         }
         engine_process(&e, in, out);
-        for (int i = 0; i < BLOCK_SIZE; i++) st[2 * i] = st[2 * i + 1] = out[i];
-        if (p_pa_simple_write(pa_out, st, sizeof(st), &err) < 0) {
-            if (g_running) {
-                fprintf(stderr, "ERROR virtual output write failed: %s\n", pa_err(err));
-                rc = 6;
-            }
-            break;
-        }
         int mon_on;
+        float mon_gain;
         pthread_mutex_lock(&g_lock);
         mon_on = g_p.mon_enable;
+        mon_gain = (float)pow(10.0, g_p.mon_gain_db / 20.0);
         pthread_mutex_unlock(&g_lock);
-        if (mon_on && g_mon.dev[0]) mon_push(out, BLOCK_SIZE);
+        linux_audio_push_out(&la, out, mon_on, mon_gain);
+        e.io_lat_samples = linux_audio_io_lat_samples(&la);
+        e.io_xruns = linux_audio_xruns(&la);
         wav_write_rec(&g_wav_wet, out, BLOCK_SIZE);
         wav_write_rec(&g_wav_dry, e.dry_aligned, BLOCK_SIZE);
         engine_meter(&e, stdout);
@@ -3038,13 +2840,12 @@ int main(int argc, char **argv) {
 
     g_running = 0;
     wake_all();
-    if (th_mon_ok) pthread_join(th_mon, NULL);
     if (th_in_ok) pthread_join(th_in, NULL);
     wav_shutdown_threads();
     engine_free(&e);
     if (g_f0dump) { fclose(g_f0dump); g_f0dump = NULL; }
-    p_pa_simple_free(pa_in);
-    p_pa_simple_free(pa_out);
+    __atomic_store_n(&g_la_active, NULL, __ATOMIC_RELEASE);
+    linux_audio_close(&la);
     return rc;
 #endif
 }

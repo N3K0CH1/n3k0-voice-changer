@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(n3k0_voice_changer VERSION 3.0.1 LANGUAGES C)
+project(n3k0_voice_changer VERSION 3.0.2 LANGUAGES C)
 
 option(N3K0_BUILD_LIB "Build reentrant libn3k0dsp static library" ON)
 option(N3K0_BUILD_CLAP "Build N3K0 Voice Changer CLAP audio plugin" ON)

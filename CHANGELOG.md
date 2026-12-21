@@ -1,5 +1,28 @@
 # Changelog
 
+## 3.0.2 (2026-12-22)
+
+Eliminates permanent audio latency drift after high PC load spikes on Linux (and hardens Windows WASAPI & RVC Persona recovery) with a zero-dependency native PipeWire backend, RTKit/MMCSS thread priority elevation, and unified self-healing lock-free audio rings.
+
+### Root Cause Fixed
+- Previously on Linux, blocking `libpulse-simple` (`pa_simple_read` / `pa_simple_write`) with default `maxlength = -1` allowed `pipewire-pulse` to accumulate hundreds of milliseconds of capture backlog during CPU/GPU stalls *and* permanently inflate playback `tlength` on underruns. Once PC load dropped, the 1:1 read/write loop ran at exact real-time (`48 kHz = 48 kHz`), trapping the accumulated delay forever (`6 ms → 346 ms → 777 ms+`).
+
+### Native PipeWire, RTKit, Self-Healing Rings & Windows/RVC Upgrades
+- **Native `libpipewire-0.3` Linux Audio Backend (`src/linux_audio.h`, `voicechanger_engine.c`):**
+  - Dynamically loads `libpipewire-0.3.so.0` via `dlopen` (zero `-devel` headers; `./build.sh` remains `gcc`-only) running capture, virtual output, and on-demand monitor streams inside PipeWire's real-time `SCHED_RR`/`SCHED_FIFO` audio graph (`PW_STREAM_FLAG_RT_PROCESS`, zero-copy `memfd`, bypassing `pipewire-pulse` completely).
+  - Sets `node.dont-reconnect = true` and `node.dont-fallback = true` so missing or unplugged devices never silently redirect capture or output, adapts dynamically to live PipeWire graph quanta, and wakes the DSP thread lock-free via `eventfd`.
+  - Automatically falls back to an **async `libpulse.so.0` (`pa_threaded_mainloop` + `pa_stream`)** backend on non-PipeWire systems, draining capture packets into bounded rings and automatically shrinking server-inflated `tlength` via `pa_stream_set_buffer_attr()`.
+- **Real-Time / High-Priority DSP Scheduling (`src/linux_audio.h`, `voicechanger_engine.c`):**
+  - **Linux:** Elevates the DSP processing thread to **`nice -15`** via D-Bus `org.freedesktop.RealtimeKit1.MakeThreadHighPriority` (`dlopen("libdbus-1.so.3")`, zero root privileges required) so games and shader compiles don't starve voice processing.
+  - **Windows:** Boosts the WASAPI DSP loop thread to **MMCSS `"Pro Audio"`** via `avrt.dll` (`AvSetMmThreadCharacteristicsW`).
+- **Unified Self-Healing Lock-Free SPSC Rings (`src/rt_ring.h`, `voicechanger_engine.c`):**
+  - Shared across Linux (PipeWire + PulseAudio Async) and Windows (WASAPI capture, playback, AEC ref, and now 100% lock-free WASAPI monitor callback!).
+  - Capture consumer sheds post-stall backlog immediately (inaudible silence-opportunistic tightening when gate closed; 4 ms Hann crossfade splice mid-speech).
+  - Playback & Monitor consumers combine pitch-imperceptible ASRC (`±0.2%`) for crystal drift with instant silence-opportunistic snapping (`< -45 dBFS`) or 6 ms Hann crossfade splicing on sustained post-stall excess, plus soft 4 ms fade-out/in on underruns.
+- **RVC v2 Persona Sticky-Latency Trim (`src/rvc_engine.h`):** Trims excess `r->out_ring` backlog back to `chunk48` (instant in silence or 6 ms Hann splice mid-speech) if 2 consecutive chunks finish above `chunk48 + 512`, preventing `+160–240 ms` sticky drift after GPU/CPU spikes.
+- **Honest Live Measured Latency & `xrun` Telemetry (`voicechanger_engine.c`):** `METER lat=` now incorporates live smoothed I/O ring fill instead of a static constant and reports cumulative `xrun=` recoveries/underruns.
+- **Verification (`tests/unit_test.py`, `tests/gui_smoke_test.py`):** Added a native C `RtRing` stall-recovery regression harness verifying capture/playback recovery, silence snap, Hann splice clicklessness, and underrun fade; verified 0 ms latency drift after 400 ms + 600 ms live stalls on both Native PipeWire and PulseAudio Async.
+
 ## 3.0.1 (2026-12-21)
 
 Comprehensive bug-fix & polish release resolving every verified finding from a three-domain adversarial audit of `v3.0.0` across C/C++ DSP/RVC/CLAP, Python Qt Studio UI & integrations, and packaging/scripts/CI.

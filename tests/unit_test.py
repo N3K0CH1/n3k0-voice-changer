@@ -730,6 +730,88 @@ int main(void) {{
             ], check=True, capture_output=True, text=True)
             subprocess.run([str(harness_bin)], check=True, capture_output=True, text=True)
 
+    @unittest.skipIf(C.IS_WIN, "Linux gcc RtRing stall-recovery C harness")
+    def test_rt_ring_self_healing_stall_recovery(self):
+        import shutil
+        if not shutil.which("gcc"):
+            self.skipTest("gcc not installed")
+        with tempfile.TemporaryDirectory() as td:
+            c_path = Path(td) / "ring_test.c"
+            bin_path = Path(td) / "ring_test"
+            c_path.write_text(f"""
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include "{(ROOT / "src" / "rt_ring.h").as_posix()}"
+
+int main(void) {{
+    /* 1) Capture stall recovery: push 3000 samples (62.5 ms) of 220 Hz sine wave, pop 256 -> snaps back to target */
+    RtRing cap;
+    rt_ring_init(&cap, 256.0);
+    float src[3000], dst[256];
+    for (int i = 0; i < 3000; i++) src[i] = 0.25f * sinf(2.0f * 3.14159265f * 220.0f * (float)i / 48000.0f);
+    assert(rt_ring_push(&cap, src, 3000u, 6144u) == 3000u);
+    assert(rt_ring_pop_cap(&cap, dst, 256u, 256u, 1024u, 0) == 256u);
+    assert(rt_ring_count(&cap) <= 256u);
+    assert(cap.recoveries == 1u);
+    for (int i = 0; i < 256; i++) assert(isfinite(dst[i]) && fabsf(dst[i]) <= 0.30f);
+
+    /* 2) Capture silence-opportunistic tightening: 640 samples queued while gate closed -> drops straight to 256 */
+    rt_ring_reset(&cap, 256.0);
+    float zeros[640] = {{0}};
+    rt_ring_push(&cap, zeros, 640u, 6144u);
+    assert(rt_ring_pop_cap(&cap, dst, 256u, 256u, 1024u, 1) == 256u);
+    assert(rt_ring_count(&cap) == 0u);
+
+    /* 3) Playback Tier-2 silence-opportunistic snap: sustain > target+512 for 30 blocks -> snaps immediately */
+    RtRing play;
+    rt_ring_init(&play, 512.0);
+    float quiet[256] = {{0}};
+    rt_ring_push_zeros(&play, 1280u, 6144u); /* +768 excess */
+    for (int b = 0; b < 32; b++) {{
+        rt_ring_push(&play, quiet, 256u, 6144u);
+        rt_ring_pop_play(&play, dst, 256u, 512.0, 512u, 1024u);
+    }}
+    assert(play.recoveries >= 1u);
+    assert(rt_ring_count(&play) <= 768u);
+
+    /* 4) Playback Tier-2 continuous-speech 6 ms Hann crossfade splice: excess > target+1024 snaps click-free */
+    rt_ring_reset(&play, 512.0);
+    rt_ring_push(&play, src, 2304u, 6144u); /* +1792 excess of active sine speech */
+    float prev = 0.0f;
+    float max_jump = 0.0f;
+    for (int b = 0; b < 36; b++) {{
+        rt_ring_push(&play, src + ((b * 256) % 2400), 256u, 6144u);
+        rt_ring_pop_play(&play, dst, 256u, 512.0, 512u, 1024u);
+        for (int i = 0; i < 256; i++) {{
+            assert(isfinite(dst[i]));
+            if (b > 2) {{
+                float dj = fabsf(dst[i] - prev);
+                if (dj > max_jump) max_jump = dj;
+            }}
+            prev = dst[i];
+        }}
+    }}
+    assert(play.recoveries >= 1u);
+    assert(rt_ring_count(&play) <= 768u);
+    assert(max_jump < 0.25f); /* smooth Hann splice, no hard step click */
+
+    /* 5) Playback underrun soft fade-out (never hard-clicks to 0) */
+    rt_ring_reset(&play, 512.0);
+    float dc[256];
+    for (int i = 0; i < 256; i++) dc[i] = 0.5f;
+    rt_ring_push(&play, dc, 256u, 6144u);
+    rt_ring_pop_play(&play, dst, 256u, 512.0, 512u, 1024u);
+    rt_ring_pop_play(&play, dst, 256u, 512.0, 512u, 1024u); /* underrun! */
+    assert(play.underruns >= 1u);
+    assert(dst[0] > 0.45f && dst[255] == 0.0f); /* smooth ramp down over 192 samples */
+    return 0;
+}}
+""", encoding="utf-8")
+            subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", str(c_path), "-lm", "-o", str(bin_path)],
+                           check=True, capture_output=True, text=True)
+            subprocess.run([str(bin_path)], check=True, capture_output=True, text=True)
+
 
 class OffscreenUITests(unittest.TestCase):
     """Headless Qt UI tests exercising MainWindow(demo=True) with QT_QPA_PLATFORM=offscreen."""

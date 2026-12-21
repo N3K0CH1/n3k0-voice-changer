@@ -280,6 +280,10 @@ typedef struct {
     double mix;          /* smooth 0..1 enable crossfade */
     double underrun_env; /* 0..1 soft 4 ms fade on rare underrun/recovery */
     float last_rv;
+    int excess_chunks;   /* consecutive chunks with out_count > chunk48 + 512 */
+    float splice_old[288]; /* 6 ms Hann crossfade splice buffer for sticky-latency recovery */
+    int splice_pos;
+    int splice_len;
     int latency_samples; /* reported total latency in 48 kHz samples */
 } RvcEngine;
 
@@ -2559,6 +2563,9 @@ static void rvc_reset_stream(RvcEngine *r) {
     r->prime_wait48 = 0;
     r->underrun_env = 1.0;
     r->last_rv = 0.0f;
+    r->excess_chunks = 0;
+    r->splice_pos = 0;
+    r->splice_len = 0;
     if (r->use_async && r->work_started) {
         pthread_mutex_lock(&r->work_lock);
         r->job_pending = 0;
@@ -2716,14 +2723,36 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                 }
                 memmove(r->hist16, r->hist16 + chunk16, (size_t)(win16 - chunk16) * sizeof(float));
                 r->hop_fill16 = 0;
+                if (r->primed) {
+                    if (r->out_count > (unsigned)(chunk48 + 512)) r->excess_chunks++;
+                    else r->excess_chunks = 0;
+                }
             }
         }
         if (++r->aa_pos >= RVC_FIR_LEN) r->aa_pos = 0;
 
-        if (r->out_count > (unsigned)(chunk48 * 2 + 1024)) {
+        if (r->out_count > (unsigned)(chunk48 * 2 + 1024) ||
+            (r->excess_chunks >= 2 && r->out_count > (unsigned)(chunk48 + 512))) {
             unsigned drop = r->out_count - (unsigned)chunk48;
+            /* Check RMS of upcoming 256 samples: instant inaudible snap in silence, 6 ms Hann splice in speech */
+            double sq = 0.0;
+            unsigned k = r->out_count < 256u ? r->out_count : 256u;
+            for (unsigned j = 0; j < k; j++) {
+                double s = (double)r->out_ring[(r->out_rpos + j) & RVC_OUT_MASK];
+                sq += s * s;
+            }
+            if (k > 0u && sqrt(sq / (double)k) >= 0.0056) {
+                int xlen = r->out_count < 288u ? (int)r->out_count : 288;
+                for (int j = 0; j < xlen; j++)
+                    r->splice_old[j] = r->out_ring[(r->out_rpos + (unsigned)j) & RVC_OUT_MASK];
+                r->splice_len = xlen;
+                r->splice_pos = 0;
+            } else {
+                r->splice_pos = r->splice_len = 0;
+            }
             r->out_rpos = (r->out_rpos + drop) & RVC_OUT_MASK;
             r->out_count -= drop;
+            r->excess_chunks = 0;
         }
         float rv = 0.0f;
         if (r->prime_wait48 > 0) {
@@ -2734,6 +2763,12 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
             rv = r->out_ring[r->out_rpos];
             r->out_rpos = (r->out_rpos + 1) & RVC_OUT_MASK;
             r->out_count--;
+            if (r->splice_pos < r->splice_len) {
+                float t = (float)(r->splice_pos + 1) / (float)(r->splice_len + 1);
+                float w = 0.5f - 0.5f * cosf(3.14159265f * t);
+                rv = (1.0f - w) * r->splice_old[r->splice_pos] + w * rv;
+                r->splice_pos++;
+            }
             r->last_rv = rv;
             /* Soft 4 ms fade-in after any underrun */
             if (r->underrun_env < 1.0) {
