@@ -287,6 +287,30 @@ def _pactl_list_json(kind: str) -> list[dict]:
         return []
 
 
+def list_connected_apps() -> list[str]:
+    """Return names of external apps currently capturing from N3K0's virtual microphone (Linux PipeWire/Pulse)."""
+    if IS_WIN:
+        return []
+    sources = _pactl_list_json("sources")
+    vm_idxs = {s.get("index") for s in sources if s.get("name") == VIRTUAL_MIC}
+    if not vm_idxs:
+        return []
+    apps: list[str] = []
+    seen: set[str] = set()
+    for so in _pactl_list_json("source-outputs"):
+        if so.get("source") not in vm_idxs:
+            continue
+        props = so.get("properties") or {}
+        name = (props.get("application.name") or props.get("node.name") or "").strip()
+        if not name or name == "N3K0 Voice Changer":
+            continue
+        low = name.lower()
+        if low not in seen:
+            seen.add(low)
+            apps.append(name[:28])
+    return apps
+
+
 def ensure_no_feedback(real_mic: str) -> int:
     """Move any of our own capture streams off VIRTUAL_MIC / VIRTUAL_SINK.monitor onto real_mic."""
     if IS_WIN or not real_mic or real_mic in (VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC):
@@ -562,6 +586,7 @@ class Engine(QObject):
 
     ready = Signal(object, dict)
     meter = Signal(object, dict)
+    spectrum = Signal(object, list, list)
     warning = Signal(object, str)
     error = Signal(object, str)
     exited = Signal(object, int)
@@ -608,14 +633,29 @@ class Engine(QObject):
                         except ValueError:
                             pass
                     self._safe_emit(self.meter, proc, vals)
+                elif line.startswith("SPEC "):
+                    pre_l: list[float] = []
+                    post_l: list[float] = []
+                    try:
+                        for tok in line.split()[1:]:
+                            if tok.startswith("pre="):
+                                pre_l = [float(x) for x in tok[4:].split(",") if x]
+                            elif tok.startswith("post="):
+                                post_l = [float(x) for x in tok[5:].split(",") if x]
+                    except ValueError:
+                        pre_l, post_l = [], []
+                    if (len(pre_l) == 32 and len(post_l) == 32
+                            and all(math.isfinite(x) for x in pre_l)
+                            and all(math.isfinite(x) for x in post_l)):
+                        self._safe_emit(self.spectrum, proc, pre_l, post_l)
         finally:
             try:
                 proc.stdout.close()
             except OSError:
                 pass
-        rc = proc.wait()
-        t_err.join(timeout=1.0)  # deliver error text before the exit notification
-        self._safe_emit(self.exited, proc, rc)
+            rc = proc.wait()
+            t_err.join(timeout=1.0)  # deliver error text before the exit notification
+            self._safe_emit(self.exited, proc, rc)
 
     def _read_err(self, proc: subprocess.Popen) -> None:
         assert proc.stderr is not None
@@ -643,6 +683,13 @@ class Engine(QObject):
 
     def send(self, key: str, value: float) -> None:
         self.send_line(f"set {key} {value:.6f}")
+
+    def send_batch(self, pairs: dict[str, float]) -> None:
+        if not pairs:
+            return
+        body = ";".join(f"{k}={v:.6f}" for k, v in pairs.items() if math.isfinite(v))
+        if body:
+            self.send_line(f"batch {body}")
 
     def send_line(self, line: str) -> None:
         if "\n" in line or "\r" in line:

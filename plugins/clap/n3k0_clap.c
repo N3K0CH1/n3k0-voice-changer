@@ -1,0 +1,425 @@
+/* ------------------------------------------------------------------ */
+/* N3K0 Voice Changer — Zero-Dependency CLAP 1.2 Audio Plugin         */
+/*                                                                     */
+/* Full CLAP 1.2 ABI with mandatory extensions:                       */
+/*  - clap.audio-ports  (1 main stereo/mono input + 1 main output)    */
+/*  - clap.latency      (exact 256 + DSP latency compensation)        */
+/*  - clap.params       (automatable Formant, Pitch Mode, Target Hz,  */
+/*                       Pitch Shift, Voice Mode, Denoise, Dry/Wet)   */
+/* ------------------------------------------------------------------ */
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../src/n3k0_dsp.h"
+
+#ifdef _WIN32
+#define CLAP_EXPORT __declspec(dllexport)
+#else
+#define CLAP_EXPORT __attribute__((visibility("default")))
+#endif
+
+/* Minimal ABI-compatible CLAP 1.2.0 structs (MIT) — zero external SDK required */
+typedef uint32_t clap_id;
+typedef struct { uint32_t major, minor, revision; } clap_version_t;
+#define CLAP_VERSION_INIT {1, 2, 0}
+
+typedef struct clap_plugin_descriptor {
+    clap_version_t clap_version;
+    const char *id;
+    const char *name;
+    const char *vendor;
+    const char *url;
+    const char *manual_url;
+    const char *support_url;
+    const char *version;
+    const char *description;
+    const char *const *features;
+} clap_plugin_descriptor_t;
+
+typedef struct clap_host {
+    clap_version_t clap_version;
+    void *host_data;
+    const char *name, *vendor, *url, *version;
+    const void *(*get_extension)(const struct clap_host *host, const char *extension_id);
+    void (*request_restart)(const struct clap_host *host);
+    void (*request_process)(const struct clap_host *host);
+    void (*request_callback)(const struct clap_host *host);
+} clap_host_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t time;
+    uint16_t space_id;
+    uint16_t type;
+    uint32_t flags;
+} clap_event_header_t;
+
+typedef struct {
+    clap_event_header_t header;
+    clap_id param_id;
+    void *cookie;
+    int32_t note_id;
+    int16_t port_index;
+    int16_t channel;
+    int16_t key;
+    double value;
+} clap_event_param_value_t;
+
+#define CLAP_CORE_EVENT_SPACE_ID 0
+#define CLAP_EVENT_PARAM_VALUE 5
+
+typedef struct clap_input_events {
+    void *ctx;
+    uint32_t (*size)(const struct clap_input_events *list);
+    const clap_event_header_t *(*get)(const struct clap_input_events *list, uint32_t index);
+} clap_input_events_t;
+
+typedef struct clap_output_events {
+    void *ctx;
+    bool (*try_push)(const struct clap_output_events *list, const clap_event_header_t *event);
+} clap_output_events_t;
+
+typedef struct {
+    float **data32;
+    double **data64;
+    uint32_t channel_count;
+    uint32_t latency;
+    uint64_t constant_mask;
+} clap_audio_buffer_t;
+
+typedef struct {
+    int64_t steady_time;
+    uint32_t frames_count;
+    const void *transport;
+    const clap_audio_buffer_t *audio_inputs;
+    clap_audio_buffer_t *audio_outputs;
+    uint32_t audio_inputs_count;
+    uint32_t audio_outputs_count;
+    const clap_input_events_t *in_events;
+    const clap_output_events_t *out_events;
+} clap_process_t;
+
+typedef int32_t clap_process_status;
+#define CLAP_PROCESS_CONTINUE 1
+
+typedef struct clap_plugin {
+    const clap_plugin_descriptor_t *desc;
+    void *plugin_data;
+    bool (*init)(const struct clap_plugin *plugin);
+    void (*destroy)(const struct clap_plugin *plugin);
+    bool (*activate)(const struct clap_plugin *plugin, double sr, uint32_t min_f, uint32_t max_f);
+    void (*deactivate)(const struct clap_plugin *plugin);
+    bool (*start_processing)(const struct clap_plugin *plugin);
+    void (*stop_processing)(const struct clap_plugin *plugin);
+    void (*reset)(const struct clap_plugin *plugin);
+    clap_process_status (*process)(const struct clap_plugin *plugin, const clap_process_t *process);
+    const void *(*get_extension)(const struct clap_plugin *plugin, const char *id);
+    void (*on_main_thread)(const struct clap_plugin *plugin);
+} clap_plugin_t;
+
+/* Extension: clap.audio-ports */
+#define CLAP_AUDIO_PORT_IS_MAIN (1u << 0)
+typedef struct {
+    clap_id id;
+    char name[256];
+    uint32_t flags;
+    uint32_t channel_count;
+    const char *port_type;
+    clap_id in_place_pair;
+} clap_audio_port_info_t;
+
+typedef struct {
+    uint32_t (*count)(const clap_plugin_t *plugin, bool is_input);
+    bool (*get)(const clap_plugin_t *plugin, uint32_t index, bool is_input, clap_audio_port_info_t *info);
+} clap_plugin_audio_ports_t;
+
+/* Extension: clap.latency */
+typedef struct {
+    uint32_t (*get)(const clap_plugin_t *plugin);
+} clap_plugin_latency_t;
+
+/* Extension: clap.params */
+#define CLAP_PARAM_IS_STEPPED (1u << 0)
+#define CLAP_PARAM_IS_AUTOMATABLE (1u << 2)
+typedef struct {
+    clap_id id;
+    uint32_t flags;
+    void *cookie;
+    char name[256];
+    char module[1024];
+    double min_value;
+    double max_value;
+    double default_value;
+} clap_param_info_t;
+
+typedef struct {
+    uint32_t (*count)(const clap_plugin_t *plugin);
+    bool (*get_info)(const clap_plugin_t *plugin, uint32_t param_index, clap_param_info_t *param_info);
+    bool (*get_value)(const clap_plugin_t *plugin, clap_id param_id, double *out_value);
+    bool (*value_to_text)(const clap_plugin_t *plugin, clap_id param_id, double value, char *out_buf, uint32_t cap);
+    bool (*text_to_value)(const clap_plugin_t *plugin, clap_id param_id, const char *text, double *out_value);
+    void (*flush)(const clap_plugin_t *plugin, const clap_input_events_t *in, const clap_output_events_t *out);
+} clap_plugin_params_t;
+
+typedef struct clap_plugin_factory {
+    uint32_t (*get_plugin_count)(const struct clap_plugin_factory *factory);
+    const clap_plugin_descriptor_t *(*get_plugin_descriptor)(const struct clap_plugin_factory *factory, uint32_t idx);
+    const clap_plugin_t *(*create_plugin)(const struct clap_plugin_factory *factory, const clap_host_t *host,
+                                          const char *plugin_id);
+} clap_plugin_factory_t;
+
+typedef struct clap_plugin_entry {
+    clap_version_t clap_version;
+    bool (*init)(const char *plugin_path);
+    void (*deinit)(void);
+    const void *(*get_factory)(const char *factory_id);
+} clap_plugin_entry_t;
+
+enum {
+    P_VOICE_MODE = 0,
+    P_PITCH_MODE,
+    P_FORMANT,
+    P_TARGET_HZ,
+    P_PITCH_ST,
+    P_DENOISE,
+    P_WET,
+    P_BYPASS,
+    P_COUNT
+};
+
+typedef struct {
+    clap_id id;
+    const char *key;
+    const char *name;
+    double lo, hi, def;
+    uint32_t flags;
+} ParamSpec;
+
+static const ParamSpec kParams[P_COUNT] = {
+    {P_VOICE_MODE, "voice_mode", "Voice Mode (0=Fem, 1=Masc)", 0.0, 1.0, 0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
+    {P_PITCH_MODE, "pitch_mode", "Pitch Mode (0=Sing, 1=Fix, 2=Auto)", 0.0, 2.0, 2.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
+    {P_FORMANT,    "formant",    "Timbre / Formant Ratio", 0.75, 1.40, 1.19, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_TARGET_HZ,  "target_hz",  "Target Pitch (Hz)", 85.0, 260.0, 185.0, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_PITCH_ST,   "pitch_st",   "Fixed Pitch Shift (st)", -12.0, 12.0, 6.0, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_DENOISE,    "denoise",    "Pre-Denoiser", 0.0, 1.0, 0.0, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_WET,        "wet",        "Effect Mix", 0.0, 1.0, 1.0, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_BYPASS,     "bypass",     "A/B Bypass", 0.0, 1.0, 0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
+};
+
+typedef struct {
+    clap_plugin_t plugin;
+    const clap_host_t *host;
+    N3k0Dsp *dsp;
+    double pvals[P_COUNT];
+    float in_fifo[256];
+    float out_fifo[256];
+    int fill;
+} N3k0ClapInst;
+
+static const char *const kFeatures[] = {"audio-effect", "pitch-shifter", "voice", "mono", "stereo", NULL};
+
+static const clap_plugin_descriptor_t kDesc = {
+    .clap_version = CLAP_VERSION_INIT,
+    .id = "com.n3k0.voice-changer",
+    .name = "N3K0 Voice Changer",
+    .vendor = "N3K0CH1",
+    .url = "https://github.com/N3K0CH1/n3k0-voice-changer",
+    .manual_url = "https://github.com/N3K0CH1/n3k0-voice-changer",
+    .support_url = "https://github.com/N3K0CH1/n3k0-voice-changer/issues",
+    .version = "3.0.0",
+    .description = "Real-time adaptive voice feminization & masculinization DSP plugin",
+    .features = kFeatures,
+};
+
+static void clap_apply_event(N3k0ClapInst *inst, const clap_event_header_t *hdr) {
+    if (!hdr || hdr->space_id != CLAP_CORE_EVENT_SPACE_ID || hdr->type != CLAP_EVENT_PARAM_VALUE) return;
+    const clap_event_param_value_t *ev = (const clap_event_param_value_t *)hdr;
+    if (ev->param_id >= P_COUNT || !isfinite(ev->value)) return;
+    const ParamSpec *sp = &kParams[ev->param_id];
+    double v = ev->value < sp->lo ? sp->lo : (ev->value > sp->hi ? sp->hi : ev->value);
+    inst->pvals[ev->param_id] = v;
+    if (inst->dsp) n3k0_dsp_set_param(inst->dsp, sp->key, v);
+}
+
+static uint32_t ap_count(const clap_plugin_t *p, bool is_in) { (void)p; (void)is_in; return 1; }
+static bool ap_get(const clap_plugin_t *p, uint32_t idx, bool is_in, clap_audio_port_info_t *info) {
+    (void)p;
+    if (idx != 0 || !info) return false;
+    memset(info, 0, sizeof(*info));
+    info->id = is_in ? 0u : 1u;
+    snprintf(info->name, sizeof(info->name), "%s", is_in ? "Main Input" : "Main Output");
+    info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+    info->channel_count = 2;
+    info->port_type = "stereo";
+    info->in_place_pair = is_in ? 1u : 0u;
+    return true;
+}
+static const clap_plugin_audio_ports_t kAudioPorts = {ap_count, ap_get};
+
+static uint32_t lat_get(const clap_plugin_t *p) {
+    const N3k0ClapInst *inst = (const N3k0ClapInst *)p->plugin_data;
+    return (inst && inst->dsp) ? (256u + n3k0_dsp_get_latency_samples(inst->dsp)) : 4096u;
+}
+static const clap_plugin_latency_t kLatency = {lat_get};
+
+static uint32_t par_count(const clap_plugin_t *p) { (void)p; return P_COUNT; }
+static bool par_info(const clap_plugin_t *p, uint32_t idx, clap_param_info_t *info) {
+    (void)p;
+    if (idx >= P_COUNT || !info) return false;
+    memset(info, 0, sizeof(*info));
+    info->id = kParams[idx].id;
+    info->flags = kParams[idx].flags;
+    snprintf(info->name, sizeof(info->name), "%s", kParams[idx].name);
+    info->min_value = kParams[idx].lo;
+    info->max_value = kParams[idx].hi;
+    info->default_value = kParams[idx].def;
+    return true;
+}
+static bool par_get_val(const clap_plugin_t *p, clap_id id, double *out_v) {
+    const N3k0ClapInst *inst = (const N3k0ClapInst *)p->plugin_data;
+    if (!inst || id >= P_COUNT || !out_v) return false;
+    *out_v = inst->pvals[id];
+    return true;
+}
+static bool par_v2t(const clap_plugin_t *p, clap_id id, double v, char *buf, uint32_t cap) {
+    (void)p;
+    if (id >= P_COUNT || !buf || cap == 0) return false;
+    snprintf(buf, cap, "%.2f", v);
+    return true;
+}
+static bool par_t2v(const clap_plugin_t *p, clap_id id, const char *txt, double *out_v) {
+    (void)p;
+    if (id >= P_COUNT || !txt || !out_v) return false;
+    char *end = NULL;
+    double v = strtod(txt, &end);
+    if (end == txt || !isfinite(v)) return false;
+    *out_v = v;
+    return true;
+}
+static void par_flush(const clap_plugin_t *p, const clap_input_events_t *in, const clap_output_events_t *out) {
+    (void)out;
+    N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
+    if (!inst || !in || !in->size || !in->get) return;
+    uint32_t n = in->size(in);
+    for (uint32_t i = 0; i < n; i++) clap_apply_event(inst, in->get(in, i));
+}
+static const clap_plugin_params_t kParamsExt = {par_count, par_info, par_get_val, par_v2t, par_t2v, par_flush};
+
+static bool plug_init(const clap_plugin_t *p) { (void)p; return true; }
+static void plug_destroy(const clap_plugin_t *p) {
+    N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
+    if (inst) {
+        n3k0_dsp_destroy(inst->dsp);
+        free(inst);
+    }
+}
+static bool plug_activate(const clap_plugin_t *p, double sr, uint32_t min_f, uint32_t max_f) {
+    (void)min_f; (void)max_f;
+    N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
+    if (!inst || fabs(sr - 48000.0) > 1.0) return false; /* N3K0 DSP operates natively at 48 kHz */
+    if (!inst->dsp) inst->dsp = n3k0_dsp_create(0);
+    else n3k0_dsp_reset(inst->dsp);
+    if (!inst->dsp) return false;
+    for (int i = 0; i < P_COUNT; i++) n3k0_dsp_set_param(inst->dsp, kParams[i].key, inst->pvals[i]);
+    inst->fill = 0;
+    memset(inst->in_fifo, 0, sizeof(inst->in_fifo));
+    memset(inst->out_fifo, 0, sizeof(inst->out_fifo));
+    return true;
+}
+static void plug_deactivate(const clap_plugin_t *p) { (void)p; }
+static bool plug_start(const clap_plugin_t *p) { (void)p; return true; }
+static void plug_stop(const clap_plugin_t *p) { (void)p; }
+static void plug_reset(const clap_plugin_t *p) {
+    N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
+    if (inst) {
+        inst->fill = 0;
+        memset(inst->in_fifo, 0, sizeof(inst->in_fifo));
+        memset(inst->out_fifo, 0, sizeof(inst->out_fifo));
+        if (inst->dsp) n3k0_dsp_reset(inst->dsp);
+    }
+}
+static clap_process_status plug_process(const clap_plugin_t *p, const clap_process_t *proc) {
+    N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
+    if (!inst || !inst->dsp) return CLAP_PROCESS_CONTINUE;
+    if (proc->in_events && proc->in_events->size && proc->in_events->get) {
+        uint32_t nev = proc->in_events->size(proc->in_events);
+        for (uint32_t e = 0; e < nev; e++) clap_apply_event(inst, proc->in_events->get(proc->in_events, e));
+    }
+    if (proc->audio_inputs_count == 0 || proc->audio_outputs_count == 0) return CLAP_PROCESS_CONTINUE;
+    const clap_audio_buffer_t *ib = &proc->audio_inputs[0];
+    clap_audio_buffer_t *ob = &proc->audio_outputs[0];
+    if (!ib->data32 || !ob->data32 || ib->channel_count == 0 || ob->channel_count == 0)
+        return CLAP_PROCESS_CONTINUE;
+    const float *in0 = ib->data32[0];
+    const float *in1 = (ib->channel_count > 1) ? ib->data32[1] : NULL;
+    float *out0 = ob->data32[0];
+    float *out1 = (ob->channel_count > 1) ? ob->data32[1] : NULL;
+    if (!in0 || !out0) return CLAP_PROCESS_CONTINUE;
+
+    for (uint32_t i = 0; i < proc->frames_count; i++) {
+        float x = in1 ? (0.5f * (in0[i] + in1[i])) : in0[i];
+        float y = inst->out_fifo[inst->fill];
+        inst->in_fifo[inst->fill++] = x;
+        if (inst->fill >= 256) {
+            n3k0_dsp_process_block(inst->dsp, inst->in_fifo, inst->out_fifo);
+            inst->fill = 0;
+        }
+        out0[i] = y;
+        if (out1) out1[i] = y;
+    }
+    return CLAP_PROCESS_CONTINUE;
+}
+static const void *plug_ext(const clap_plugin_t *p, const char *id) {
+    (void)p;
+    if (!id) return NULL;
+    if (strcmp(id, "clap.audio-ports") == 0) return &kAudioPorts;
+    if (strcmp(id, "clap.latency") == 0) return &kLatency;
+    if (strcmp(id, "clap.params") == 0) return &kParamsExt;
+    return NULL;
+}
+static void plug_main(const clap_plugin_t *p) { (void)p; }
+
+static uint32_t fac_count(const clap_plugin_factory_t *f) { (void)f; return 1; }
+static const clap_plugin_descriptor_t *fac_desc(const clap_plugin_factory_t *f, uint32_t i) {
+    (void)f;
+    return i == 0 ? &kDesc : NULL;
+}
+static const clap_plugin_t *fac_create(const clap_plugin_factory_t *f, const clap_host_t *host, const char *id) {
+    (void)f;
+    if (!id || strcmp(id, kDesc.id) != 0) return NULL;
+    N3k0ClapInst *inst = (N3k0ClapInst *)calloc(1, sizeof(N3k0ClapInst));
+    if (!inst) return NULL;
+    inst->host = host;
+    for (int i = 0; i < P_COUNT; i++) inst->pvals[i] = kParams[i].def;
+    inst->plugin.desc = &kDesc;
+    inst->plugin.plugin_data = inst;
+    inst->plugin.init = plug_init;
+    inst->plugin.destroy = plug_destroy;
+    inst->plugin.activate = plug_activate;
+    inst->plugin.deactivate = plug_deactivate;
+    inst->plugin.start_processing = plug_start;
+    inst->plugin.stop_processing = plug_stop;
+    inst->plugin.reset = plug_reset;
+    inst->plugin.process = plug_process;
+    inst->plugin.get_extension = plug_ext;
+    inst->plugin.on_main_thread = plug_main;
+    return &inst->plugin;
+}
+
+static const clap_plugin_factory_t kFactory = {fac_count, fac_desc, fac_create};
+static bool entry_init(const char *path) { (void)path; return true; }
+static void entry_deinit(void) {}
+static const void *entry_get_factory(const char *id) {
+    return (id && strcmp(id, "clap.plugin-factory") == 0) ? &kFactory : NULL;
+}
+
+CLAP_EXPORT const clap_plugin_entry_t clap_entry = {
+    .clap_version = CLAP_VERSION_INIT,
+    .init = entry_init,
+    .deinit = entry_deinit,
+    .get_factory = entry_get_factory,
+};

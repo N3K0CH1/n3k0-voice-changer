@@ -36,6 +36,9 @@ enum {
     N3K0_EP_ACTIVE_CUDA = 2,
     N3K0_EP_ACTIVE_ROCM = 3,
     N3K0_EP_ACTIVE_MIGRAPHX = 4,
+    N3K0_EP_ACTIVE_WEBGPU = 5,
+    N3K0_EP_ACTIVE_COREML = 6,
+    N3K0_EP_ACTIVE_OPENVINO = 7,
 };
 
 typedef const OrtApiBase *(ORT_API_CALL *n3k0_fn_OrtGetApiBase)(void);
@@ -54,6 +57,9 @@ static const char *n3k0_ort_ep_name(int ep_active) {
     case N3K0_EP_ACTIVE_CUDA:     return "cuda";
     case N3K0_EP_ACTIVE_ROCM:     return "rocm";
     case N3K0_EP_ACTIVE_MIGRAPHX: return "migraphx";
+    case N3K0_EP_ACTIVE_WEBGPU:   return "webgpu";
+    case N3K0_EP_ACTIVE_COREML:   return "coreml";
+    case N3K0_EP_ACTIVE_OPENVINO: return "openvino";
     default:                      return "cpu";
     }
 }
@@ -132,6 +138,51 @@ static int n3k0_file_exists_utf8(const char *path) {
     return 1;
 }
 #endif
+
+/* Locate a bundled asset (e.g. "assets/models/swiftf0.onnx") next to executable, _internal/, or CWD. */
+static int n3k0_find_asset(const char *rel_path, char *out, size_t cap) {
+    if (!rel_path || !rel_path[0] || !out || cap == 0) return -1;
+    out[0] = '\0';
+#ifdef _WIN32
+    wchar_t wdir[1024];
+    n3k0_exe_dir_w(wdir, 1024);
+    char dir[2048];
+    dir[0] = '\0';
+    if (wdir[0]) WideCharToMultiByte(CP_UTF8, 0, wdir, -1, dir, (int)sizeof(dir), NULL, NULL);
+    const char *prefixes[4] = {dir, "", NULL, NULL};
+    char internal_dir[2100];
+    if (dir[0]) {
+        snprintf(internal_dir, sizeof(internal_dir), "%s/_internal", dir);
+        prefixes[1] = internal_dir;
+        prefixes[2] = ".";
+    } else {
+        prefixes[0] = ".";
+        prefixes[1] = NULL;
+    }
+    for (int i = 0; i < 4 && prefixes[i]; i++) {
+        if (prefixes[i][0] == '.' && prefixes[i][1] == '\0')
+            snprintf(out, cap, "%s", rel_path);
+        else
+            snprintf(out, cap, "%s/%s", prefixes[i], rel_path);
+        if (n3k0_file_exists_utf8(out)) return 0;
+    }
+#else
+    char dir[1024];
+    n3k0_exe_dir(dir, sizeof(dir));
+    if (dir[0]) {
+        snprintf(out, cap, "%s/%s", dir, rel_path);
+        if (n3k0_file_exists_utf8(out)) return 0;
+        snprintf(out, cap, "%s/_internal/%s", dir, rel_path);
+        if (n3k0_file_exists_utf8(out)) return 0;
+        snprintf(out, cap, "%s/../share/n3k0-voice-changer/%s", dir, rel_path);
+        if (n3k0_file_exists_utf8(out)) return 0;
+    }
+    snprintf(out, cap, "%s", rel_path);
+    if (n3k0_file_exists_utf8(out)) return 0;
+#endif
+    out[0] = '\0';
+    return -1;
+}
 
 static OrtStatus *n3k0_ort_create_session_utf8(const OrtApi *api, const OrtEnv *env, const char *utf8_path,
                                                const OrtSessionOptions *opts, OrtSession **out) {
@@ -356,7 +407,14 @@ static int n3k0_ort_configure_options(const OrtApi *api, void *lib, OrtSessionOp
     }
 #else
     (void)lib;
-    /* 2) MIGraphX / ROCm (Linux AMD GPUs when user installs GPU ORT; ABI-safe string key-value API) */
+    /* 2) WebGPU (cross-vendor Vulkan GPU on Linux/Windows/macOS when plugin EP is present) */
+    if (n3k0_ort_has_provider(api, "WebGpuExecutionProvider") &&
+        api->SessionOptionsAppendExecutionProvider) {
+        st = api->SessionOptionsAppendExecutionProvider(opts, "WebGPU", NULL, NULL, 0);
+        if (!st) return N3K0_EP_ACTIVE_WEBGPU;
+        api->ReleaseStatus(st);
+    }
+    /* 3) MIGraphX / ROCm (Linux AMD GPUs when user installs GPU ORT; ABI-safe string key-value API) */
     if (n3k0_ort_has_provider(api, "MIGraphXExecutionProvider") &&
         api->SessionOptionsAppendExecutionProvider) {
         const char *mkeys[1] = {"device_id"};
@@ -373,6 +431,20 @@ static int n3k0_ort_configure_options(const OrtApi *api, void *lib, OrtSessionOp
         ro.do_copy_in_default_stream = 1;
         st = api->SessionOptionsAppendExecutionProvider_ROCM(opts, &ro);
         if (!st) return N3K0_EP_ACTIVE_ROCM;
+        api->ReleaseStatus(st);
+    }
+#ifdef __APPLE__
+    if (n3k0_ort_has_provider(api, "CoreMLExecutionProvider") &&
+        api->SessionOptionsAppendExecutionProvider) {
+        st = api->SessionOptionsAppendExecutionProvider(opts, "CoreML", NULL, NULL, 0);
+        if (!st) return N3K0_EP_ACTIVE_COREML;
+        api->ReleaseStatus(st);
+    }
+#endif
+    if (n3k0_ort_has_provider(api, "OpenVINOExecutionProvider") &&
+        api->SessionOptionsAppendExecutionProvider) {
+        st = api->SessionOptionsAppendExecutionProvider(opts, "OpenVINO", NULL, NULL, 0);
+        if (!st) return N3K0_EP_ACTIVE_OPENVINO;
         api->ReleaseStatus(st);
     }
 #endif

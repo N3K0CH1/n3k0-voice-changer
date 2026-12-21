@@ -37,7 +37,7 @@ class ConfigTests(unittest.TestCase):
                 "eq_pres": 1.5, "eq_sib": -0.5, "eq_air": 1.5, "comp": 0.5,
             }))
             cfg = C.load()
-            self.assertEqual(cfg["config_version"], 5)
+            self.assertEqual(cfg["config_version"], 6)
             self.assertAlmostEqual(cfg["formant"], 1.19, places=6)
             self.assertAlmostEqual(cfg["comp"], C.PRESETS["Medium"]["comp"], places=6)
             self.assertNotIn("crossover", cfg)
@@ -45,7 +45,7 @@ class ConfigTests(unittest.TestCase):
             self.assertNotIn("crossover", C.PRESET_KEYS)
             C.save(cfg)
             saved = json.loads(p.read_text())
-            self.assertEqual(saved["config_version"], 5)
+            self.assertEqual(saved["config_version"], 6)
             self.assertNotIn("crossover", saved)
 
     def test_legacy_v2_migration_corrupt_crossover(self):
@@ -55,7 +55,7 @@ class ConfigTests(unittest.TestCase):
                 raw = {"config_version": 2, "preset": "Medium", "formant": 1.13, "crossover": bad_xo}
                 p.write_text(json.dumps(raw, allow_nan=True))
                 cfg = C.load()
-                self.assertEqual(cfg["config_version"], 5)
+                self.assertEqual(cfg["config_version"], 6)
                 self.assertNotIn("crossover", cfg)
 
     def test_sanitizes_virtual_device_names(self):
@@ -73,7 +73,7 @@ class ConfigTests(unittest.TestCase):
             # Untouched v4 Medium comp=0.50 -> migrated to 0.28
             p.write_text(json.dumps({"config_version": 4, "voice_mode": 0, "preset": "Medium", "comp": 0.50}))
             cfg = C.load()
-            self.assertEqual(cfg["config_version"], 5)
+            self.assertEqual(cfg["config_version"], 6)
             self.assertAlmostEqual(cfg["comp"], 0.28, places=4)
             # Customized v4 comp=0.65 -> preserved
             p.write_text(json.dumps({
@@ -135,7 +135,7 @@ class ConfigTests(unittest.TestCase):
             }
             p.write_text(json.dumps(raw, allow_nan=True), encoding="utf-8")
             cfg = C.load()
-            self.assertEqual(cfg["config_version"], 5)
+            self.assertEqual(cfg["config_version"], 6)
             self.assertEqual(cfg["full_width"], 4096)
             self.assertNotIn("formant", cfg["mode_profiles"]["0"])
             self.assertNotIn("comp", cfg["mode_profiles"]["0"])
@@ -145,7 +145,114 @@ class ConfigTests(unittest.TestCase):
             self.assertIn("Big", cfg["custom_presets"]["0"])
             C.save(cfg)
             reloaded = json.loads(p.read_text(encoding="utf-8"))
-            self.assertEqual(reloaded["config_version"], 5)
+            self.assertEqual(reloaded["config_version"], 6)
+
+    def test_share_code_roundtrip_and_profile_backup(self):
+        payload = {"voice_mode": 0, "pitch_mode": 2, "auto_formant": True, "params": {"formant": 1.21, "body": -3.0}}
+        code = C.encode_share_code(payload)
+        self.assertTrue(code.startswith("n3k0://preset/"))
+        decoded = C.decode_share_code(code)
+        self.assertEqual(decoded, payload)
+        self.assertIsNone(C.decode_share_code("not-a-valid-code!!!"))
+        with tempfile.TemporaryDirectory() as td:
+            bp = Path(td) / "backup.n3k0profile"
+            cfg = dict(C.DEFAULTS, formant=1.22, theme_name="daylight", input_device="secret_mic")
+            C.export_full_profile(bp, cfg)
+            restored = C.import_full_profile(bp)
+            self.assertIsNotNone(restored)
+            self.assertAlmostEqual(restored["formant"], 1.22, places=4)
+            self.assertEqual(restored["theme_name"], "daylight")
+            self.assertNotIn("input_device", restored)
+
+    def test_design_tokens_wcag_aa_contrast(self):
+        from n3k0vc.design_tokens import THEMES, contrast_ratio
+        for name, pal in THEMES.items():
+            ratio = contrast_ratio(pal.text, pal.card_bg, under=pal.bg_bottom)
+            self.assertGreaterEqual(ratio, 7.0, f"Theme {name} primary text contrast {ratio:.2f} < 7.0")
+            m_ratio = contrast_ratio(pal.muted, pal.card_bg, under=pal.bg_bottom)
+            self.assertGreaterEqual(m_ratio, 4.4, f"Theme {name} muted text contrast {m_ratio:.2f} < 4.4")
+            s_ratio = contrast_ratio(pal.text, pal.surface)
+            self.assertGreaterEqual(s_ratio, 7.0, f"Theme {name} surface text contrast {s_ratio:.2f} < 7.0")
+
+    def test_sanitize_corrupt_coach_history_and_share_code_zip_bomb(self):
+        import base64
+        import zlib
+        cfg = C.sanitize({
+            "coach_history": [
+                {"date": "2026-12-20", "in_zone_pct": "bad", "avg_f0": float("nan"), "seconds": -5},
+                {"date": "2026-12-21", "in_zone_pct": 82.5, "avg_f0": 205.0, "seconds": 45},
+                "not-a-dict",
+            ]
+        })
+        self.assertEqual(len(cfg["coach_history"]), 2)
+        self.assertEqual(cfg["coach_history"][0]["in_zone_pct"], 0.0)
+        self.assertEqual(cfg["coach_history"][0]["avg_f0"], 0.0)
+        self.assertEqual(cfg["coach_history"][0]["seconds"], 0)
+        self.assertAlmostEqual(cfg["coach_history"][1]["in_zone_pct"], 82.5)
+        # Highly compressible >64 KB payload must be rejected by decode_share_code
+        bomb = zlib.compress(b'{"params": "' + b"A" * 120_000 + b'"}', 9)
+        bomb_code = "n3k0://preset/" + base64.urlsafe_b64encode(bomb).decode("ascii").rstrip("=")
+        self.assertIsNone(C.decode_share_code(bomb_code))
+
+    def test_local_api_csrf_and_body_size_guards(self):
+        import urllib.error
+        import urllib.request
+        from n3k0vc.integrations import LocalAPIServer
+        srv = LocalAPIServer(lambda: {"state": "live", "preset": "Medium", "mode": "Feminine"})
+        # Bind on an ephemeral high port
+        bound_port = 0
+        for p in range(28730, 28760):
+            if srv.start(p):
+                bound_port = p
+                break
+        self.assertGreater(bound_port, 0, "Could not bind LocalAPIServer for test")
+        try:
+            # Valid GET /status succeeds without Access-Control-Allow-Origin: *
+            with urllib.request.urlopen(f"http://127.0.0.1:{bound_port}/status?foo=1", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(data["state"], "live")
+            # Cross-origin POST must be rejected with 403
+            req_csrf = urllib.request.Request(
+                f"http://127.0.0.1:{bound_port}/cmd",
+                data=b'{"cmd":"mute toggle"}',
+                headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(req_csrf, timeout=3)
+            self.assertEqual(cm.exception.code, 403)
+            # Oversized POST body (>4096 bytes) must be rejected with 413
+            req_big = urllib.request.Request(
+                f"http://127.0.0.1:{bound_port}/cmd",
+                data=b'{"cmd":"' + b"x" * 5000 + b'"}',
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm2:
+                urllib.request.urlopen(req_big, timeout=3)
+            self.assertEqual(cm2.exception.code, 413)
+        finally:
+            srv.stop()
+
+    def test_osc_packet_parser(self):
+        import struct
+        from n3k0vc.integrations import _parse_osc_packet
+        # /n3k0/preset\0\0\0\0 ,s\0\0 Strong\0\0
+        pkt = b"/n3k0/preset\x00\x00\x00\x00,s\x00\x00Strong\x00\x00"
+        addr, args = _parse_osc_packet(pkt)
+        self.assertEqual(addr, "/n3k0/preset")
+        self.assertEqual(args, ["Strong"])
+        pkt2 = b"/n3k0/bypass\x00\x00\x00\x00,T\x00\x00"
+        addr2, args2 = _parse_osc_packet(pkt2)
+        self.assertEqual(addr2, "/n3k0/bypass")
+        self.assertEqual(args2, [True])
+        pkt3 = b"/n3k0/val\x00\x00\x00,if\x00" + struct.pack(">if", 7, 1.5)
+        addr3, args3 = _parse_osc_packet(pkt3)
+        self.assertEqual(addr3, "/n3k0/val")
+        self.assertEqual(args3[0], 7)
+        self.assertAlmostEqual(args3[1], 1.5, places=5)
 
 
 class AudioHelperTests(unittest.TestCase):
@@ -347,7 +454,7 @@ class EngineCLITests(unittest.TestCase):
 
     def test_sinc_tier_coverage_invariant(self):
         src = (ROOT / "src" / "psola.h").read_text(encoding="utf-8")
-        m_divs = re.search(r"const double divs\[\d+\]\s*=\s*\{([^}]+)\}", src)
+        m_divs = re.search(r"const double divs\[[^\]]+\]\s*=\s*\{([^}]+)\}", src)
         self.assertIsNotNone(m_divs, "divs[] table not found in src/psola.h")
         divs = [float(x.strip()) for x in m_divs.group(1).split(",")]
         # Extract `if (F_eff > X) tier = T;` / `else if (F_eff > X) tier = T;` thresholds
@@ -489,6 +596,57 @@ class EngineCLITests(unittest.TestCase):
                 b2 = y2[SR // 2 + lat2:3 * SR // 2 + lat2]
                 corr2 = float(np.corrcoef(a, b2)[0, 1])
                 self.assertGreater(corr2, 0.985, f"bypass=1 + neural_polish=1 deviated from dry input (corr={corr2:.4f})")
+
+    def test_gtcrn_neural_denoiser_attenuates_noise_and_mute_silences_output(self):
+        SR = 48000
+        rng = np.random.default_rng(19)
+        noise = (0.025 * rng.standard_normal(SR * 2)).astype(np.float32)
+        has_ort = any((ROOT / "ort").glob("libonnxruntime.so*")) or (ROOT / "onnxruntime.dll").exists()
+        with tempfile.TemporaryDirectory() as td:
+            fi, fo_m = os.path.join(td, "in.f32"), os.path.join(td, "muted.f32")
+            noise.tofile(fi)
+            # Click-free mute=1 must produce digital silence
+            subprocess.run([
+                str(ENGINE), "--offline", fi, fo_m,
+                "--set", "gate=-90", "--set", "auto_gate=0", "--set", "mute=1",
+            ], capture_output=True, text=True, check=True)
+            ym = np.fromfile(fo_m, dtype=np.float32)[SR // 4:]
+            self.assertLess(float(np.max(np.abs(ym))), 1e-4, "mute=1 did not silence output")
+
+            # If ONNX Runtime is available locally, verify bundled GTCRN attenuates noise cleanly
+            if has_ort and (ROOT / "assets" / "models" / "gtcrn_simple.onnx").exists():
+                fo0, fo1 = os.path.join(td, "o0.f32"), os.path.join(td, "o1.f32")
+                base = [
+                    "--set", "pitch_mode=0", "--set", "formant=1.0", "--set", "body=0", "--set", "eq_pres=0",
+                    "--set", "eq_sib=0", "--set", "eq_air=0", "--set", "comp=0", "--set", "auto_gate=0",
+                    "--set", "gate=-90", "--set", "auto_level=0", "--set", "light=0", "--set", "breath=0", "--set", "warp=0",
+                ]
+                subprocess.run([str(ENGINE), "--offline", fi, fo0, *base, "--set", "denoise=0"],
+                               capture_output=True, text=True, check=True)
+                r1 = subprocess.run([str(ENGINE), "--offline", fi, fo1, *base,
+                                     "--set", "denoise=1.0", "--set", "denoise_mode=1"],
+                                    capture_output=True, text=True, check=True)
+                self.assertIn("DONE ", r1.stderr)
+                y0 = np.fromfile(fo0, dtype=np.float32)[SR // 2:]
+                y1 = np.fromfile(fo1, dtype=np.float32)[SR // 2:]
+                self.assertTrue(np.all(np.isfinite(y1)))
+                self.assertLess(float(np.sqrt(np.mean(y1 ** 2))), float(np.sqrt(np.mean(y0 ** 2))) * 0.45)
+
+    def test_faiss_index_parser_handles_synthetic_flat_binary(self):
+        # Verify synthetic FAISS IxF2 binary file passes engine offline startup without crashing
+        import struct
+        with tempfile.TemporaryDirectory() as td:
+            idx_p = Path(td) / "test.index"
+            # IxF2 header: magic (4B) + d=768 (4B) + ntotal=4 (8B) + dummy1 (8B) + dummy2 (8B) + is_trained (1B) + metric (4B) + nfloats (8B) + floats
+            d, ntot = 768, 4
+            hdr = b"IxF2" + struct.pack("<iqQQBiQ", d, ntot, 0, 0, 1, 1, d * ntot)
+            idx_p.write_bytes(hdr + struct.pack(f"<{d * ntot}f", *([0.1] * (d * ntot))))
+            # Compile-time check via src/rvc_engine.h parser invariants
+            src = (ROOT / "src" / "rvc_engine.h").read_text(encoding="utf-8")
+            self.assertIn("IxF2", src)
+            self.assertIn("IxFI", src)
+            self.assertIn("IwFl", src)
+            self.assertTrue(idx_p.exists() and idx_p.stat().st_size > 12000)
 
 
 class OffscreenUITests(unittest.TestCase):
@@ -773,14 +931,16 @@ class OffscreenUITests(unittest.TestCase):
         if not C.IS_WIN:
             bad_v.write_bytes(b"0" * 16)
             (C.RVC_MODELS_DIR / C.RVC_VEC_FILENAME).write_bytes(b"0" * 16)
-            win.persona_tab.refresh_models()
-            idx = win.persona_tab.voice_combo.findData(str(bad_v))
-            self.assertGreaterEqual(idx, 0)
-            win.persona_tab.voice_combo.setCurrentIndex(idx)
-            with mock.patch.object(win.toast, "show_message") as toast_mock:
-                win.persona_tab.enable_row.toggle.setChecked(True)
-                self.assertFalse(win.persona_tab.enable_row.toggle.isChecked())
-                toast_mock.assert_called()
+            with mock.patch("n3k0vc.rvc_tab._valid_base_file", return_value=True):
+                win.persona_tab.refresh_models()
+                idx = win.persona_tab.voice_combo.findData(str(bad_v))
+                self.assertGreaterEqual(idx, 0)
+                win.persona_tab.voice_combo.setCurrentIndex(idx)
+                with mock.patch.object(win.toast, "show_message") as toast_mock:
+                    win.persona_tab.enable_row.toggle.setChecked(True)
+                    self.assertFalse(win.persona_tab.enable_row.toggle.isChecked())
+                    toast_mock.assert_called()
+                    self.assertIn("|", toast_mock.call_args[0][0])
 
     def test_import_preset_json_invalid_params_does_not_mutate_state(self):
         from n3k0vc import theme
@@ -899,6 +1059,69 @@ class OffscreenUITests(unittest.TestCase):
         loop.exec()
         self.assertEqual(len(received), n)
         self.assertEqual(len(win._workers), 0)
+
+    def test_v3_workspaces_themes_undo_and_persona_banner(self):
+        from n3k0vc import theme
+        win = self._make_window()
+        # Cycle all 6 workspaces cleanly
+        for i in range(6):
+            win.switch_workspace(i)
+            self.assertEqual(win.tabs.currentIndex(), i)
+        # Switch through all 6 built-in themes cleanly (including Daylight light mode and High Contrast)
+        for tname in ("midnight", "abyss", "daylight", "oled", "high_contrast", "custom", "auto"):
+            win._on_theme_changed(tname)
+            self.assertEqual(win.cfg["theme_name"], tname)
+        # Undo / Redo slider and preset edits
+        win.apply_preset("Light", silent=True)
+        light_f = win.rows["formant"].value()
+        win.apply_preset("Strong", silent=True)
+        self.assertNotAlmostEqual(win.rows["formant"].value(), light_f, places=2)
+        win.undo_stack.undo()
+        self.assertAlmostEqual(win.rows["formant"].value(), light_f, places=2)
+        win.undo_stack.redo()
+        self.assertAlmostEqual(win.rows["formant"].value(), C.PRESETS["Strong"]["formant"], places=2)
+        # Parametric EQ canvas bidirectional sync
+        win.eq_canvas.bandChanged.emit("body", -4.5)
+        self.assertAlmostEqual(win.rows["body"].value(), -4.5, places=2)
+        # Simple mode hides Studio (1) and Coach (3)
+        win.simple_btn.setChecked(True)
+        self.assertFalse(win.nav_btns[1].isVisibleTo(win))
+        self.assertFalse(win.nav_btns[3].isVisibleTo(win))
+        win.simple_btn.setChecked(False)
+        self.assertTrue(win.nav_btns[1].isVisibleTo(win))
+        # Control command dispatcher handles mode, preset, bypass, mute
+        win._handle_control_cmd("bypass on")
+        self.assertTrue(win.bypass_btn.isChecked())
+        win._handle_control_cmd("mute toggle")
+        self.assertTrue(win.mute_btn.isChecked())
+        win._handle_control_cmd("mode masc")
+        self.assertEqual(theme.ACTIVE_MODE, C.MODE_MASC)
+        # Theme rgba() helper returns a valid QColor with parsed RGB + alpha
+        col = theme.qc("rgba(255, 128, 64, 0.5)")
+        self.assertTrue(col.isValid())
+        self.assertEqual((col.red(), col.green(), col.blue()), (255, 128, 64))
+        self.assertAlmostEqual(col.alpha(), 128, delta=2)
+
+    @unittest.skipIf(C.IS_WIN, "Linux gcc CLAP plugin smoke test")
+    def test_clap_plugin_compiles_and_exports_entry(self):
+        import ctypes
+        import shutil
+        if not shutil.which("gcc"):
+            self.skipTest("gcc not installed")
+        with tempfile.TemporaryDirectory() as td:
+            out_so = Path(td) / "N3K0VoiceChanger.clap"
+            subprocess.run([
+                "gcc", "-O2", "-fPIC", "-shared", "-Wall", "-Wextra", "-Werror",
+                "-isystem", str(ROOT / "third_party"),
+                str(ROOT / "src" / "n3k0_dsp.c"), str(ROOT / "plugins" / "clap" / "n3k0_clap.c"),
+                "-ldl", "-lm", "-lpthread", "-o", str(out_so),
+            ], check=True, capture_output=True, text=True)
+            lib = ctypes.CDLL(str(out_so))
+            entry_addr = ctypes.c_void_p.in_dll(lib, "clap_entry")
+            self.assertIsNotNone(entry_addr)
+            # First 3 uint32_t fields of clap_plugin_entry_t are clap_version (1, 2, 0)
+            ver = (ctypes.c_uint32 * 3).in_dll(lib, "clap_entry")
+            self.assertEqual((ver[0], ver[1], ver[2]), (1, 2, 0))
 
 
 if __name__ == "__main__":

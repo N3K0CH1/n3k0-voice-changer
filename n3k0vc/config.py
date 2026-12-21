@@ -1,14 +1,16 @@
-"""Presets, parameter metadata and persistent settings."""
+"""Presets, parameter metadata, share codes, and persistent settings (v3.0.0)."""
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
 import sys
+import zlib
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "2.0.1"
+VERSION = "3.0.0"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -35,7 +37,10 @@ RECORD_SECONDS = 8
 if IS_WIN:
     RVC_MODELS_DIR = CONFIG_DIR / "models" / "rvc"
 else:
-    RVC_MODELS_DIR = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "n3k0-voice-changer" / "models" / "rvc"
+    RVC_MODELS_DIR = (
+        Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+        / "n3k0-voice-changer" / "models" / "rvc"
+    )
 RVC_VOICES_DIR = RVC_MODELS_DIR / "voices"
 RVC_VEC_FILENAME = "vec-768-layer-12.onnx"
 RVC_FCPE_FILENAME = "fcpe.onnx"
@@ -48,7 +53,7 @@ RVC_BASE_DOWNLOADS: list[tuple[str, str, str]] = [
     (
         RVC_FCPE_FILENAME,
         "https://huggingface.co/Scicom-intl/fcpe-onnx/resolve/main/fcpe.onnx",
-        "FCPE neural pitch extractor (~48 MB, MIT)",
+        "Optional FCPE pitch extractor (~48 MB, MIT — SwiftF0 is already bundled!)",
     ),
 ]
 
@@ -58,7 +63,6 @@ VIRTUAL_MIC = "N3K0_VoiceChanger_Mic"
 VIRTUAL_MIC_DESC = "CABLE Output (VB-Audio Virtual Cable)" if IS_WIN else "N3K0 Voice Changer Mic"
 VBCABLE_HINT = "CABLE Input"
 WIN_VIRTUAL_SINKS: tuple[tuple[str, str, str], ...] = (
-    # (playback hint, capture counterpart hint, user-facing virtual mic label)
     ("cable input", "cable output", "CABLE Output (VB-Audio Virtual Cable)"),
     ("virtual speaker", "virtual microphone", "Virtual Microphone (Virtual Audio Driver)"),
     ("virtual drivers", "virtual microphone", "Virtual Microphone (Virtual Audio Driver)"),
@@ -70,10 +74,8 @@ ECHO_CONF_PATH = CONFIG_DIR / "echo-cancel.conf"
 
 PITCH_OFF, PITCH_FIXED, PITCH_AUTO = 0, 1, 2
 MODE_FEM, MODE_MASC = 0, 1
+DENOISE_BARK, DENOISE_GTCRN = 0, 1
 
-# Timbre ratios are "for an average adult male voice". With "Adapt to my voice" enabled the
-# engine scales them by the speaker's measured vocal-tract resonances, so deep voices get a bit
-# more and already-bright / female voices get less (down to no change at all).
 PRESETS: dict[str, dict] = {
     "Light": {
         "desc": "Soft and androgynous",
@@ -97,10 +99,7 @@ PRESETS: dict[str, dict] = {
         "intonation": 1.30, "warp": 0.50, "light": 0.35, "breath": 0.40, "fric": 1.03,
     },
 }
-# Calibrated on 14 female Mini LibriSpeech dev-clean-2 speakers (ECAPA P(male) / UTMOS):
-#   Light  0.88x / 130 Hz: P(male) 0.46, UTMOS 3.46
-#   Medium 0.81x / 110 Hz: P(male) 0.89, UTMOS 3.47
-#   Strong 0.79x /  96 Hz: P(male) 0.97, UTMOS 3.40
+
 MASC_PRESETS: dict[str, dict] = {
     "Light": {
         "desc": "Warm and androgynous",
@@ -130,8 +129,10 @@ def presets_for(voice_mode: int) -> dict[str, dict]:
     return MASC_PRESETS if int(voice_mode) == MODE_MASC else PRESETS
 
 
-PRESET_KEYS = ["formant", "target_hz", "pitch_st", "max_st", "body", "eq_pres", "eq_sib", "eq_air",
-               "comp", "intonation", "warp", "light", "breath", "fric"]
+PRESET_KEYS = [
+    "formant", "target_hz", "pitch_st", "max_st", "body", "eq_pres", "eq_sib", "eq_air",
+    "comp", "intonation", "warp", "light", "breath", "fric",
+]
 
 # key: (title, min, max, step, format, tooltip, origin)
 PARAMS: dict[str, tuple] = {
@@ -144,13 +145,15 @@ PARAMS: dict[str, tuple] = {
     "max_st": ("Max auto shift", 0.0, 12.0, 0.5, "{:.1f} st",
                "Upper limit for the automatic pitch shift. Bigger shifts sound more processed.", None),
     "body": ("Chest / body", -10.0, 6.0, 0.5, "{:+.1f} dB",
-             "Low shelf at 180 Hz. Lower cuts chest resonance (feminine); higher adds warmth (masculine).", 0.0),
-    "eq_pres": ("Presence", -6.0, 6.0, 0.5, "{:+.1f} dB", "3 kHz: clarity and forwardness.", 0.0),
-    "eq_sib": ("Sibilance", -8.0, 3.0, 0.5, "{:+.1f} dB", "7 kHz: lower it if 's' sounds get harsh.", 0.0),
-    "eq_air": ("Air", -6.0, 6.0, 0.5, "{:+.1f} dB", "9.5 kHz shelf: breathy sparkle.", 0.0),
-    "comp": ("Smoothing", 0.0, 1.0, 0.01, "{:.0%}", "Gentle compressor that evens out syllables.", None),
+             "Low shelf at 180 Hz (TPT-SVF). Lower cuts chest resonance (feminine); higher adds warmth (masculine).", 0.0),
+    "eq_pres": ("Presence", -6.0, 6.0, 0.5, "{:+.1f} dB", "3 kHz bell: clarity and forwardness.", 0.0),
+    "eq_sib": ("De-Esser / Sibilance", -8.0, 3.0, 0.5, "{:+.1f} dB",
+               "Dynamic split-band de-esser around 6.4–7.5 kHz: ducks harsh 's/sh' spikes while keeping vowels crisp.", 0.0),
+    "eq_air": ("Air", -6.0, 6.0, 0.5, "{:+.1f} dB", "9.5 kHz high-shelf: breathy sparkle.", 0.0),
+    "comp": ("Smoothing", 0.0, 1.0, 0.01, "{:.0%}",
+             "Gentle sidechain-HPF optical compressor (120 Hz SC prevents plosive pumping).", None),
     "gate": ("Noise gate", -80.0, -25.0, 1.0, "{:.0f} dB",
-             "Mutes background noise between words (look-ahead, word starts are kept).", None),
+             "Mutes background noise between words (10 ms look-ahead keeps word onsets crisp).", None),
     "input_gain": ("Mic gain", -12.0, 18.0, 0.5, "{:+.1f} dB", "Digital gain before processing.", 0.0),
     "makeup": ("Output gain", -12.0, 12.0, 0.5, "{:+.1f} dB", "Extra level for the virtual mic.", 0.0),
     "wet": ("Effect mix", 0.0, 1.0, 0.05, "{:.0%}", "100% = fully processed voice.", None),
@@ -163,25 +166,39 @@ PARAMS: dict[str, tuple] = {
              "one ratio for everything – front-vowel F2 moves most, back-vowel F2 least.", None),
     "light": ("Lighter voice weight", 0.0, 1.0, 0.05, "{:.0%}",
               "Adjusts the fundamental relative to the 2nd harmonic (H1–H2): boosts H1 in Feminine mode,\n"
-              "attenuates H1 for heavier weight in Masculine mode. Fixed when 'Adapt to my voice' is off.", None),
+              "attenuates H1 for heavier weight in Masculine mode.", None),
     "breath": ("Breathiness", 0.0, 1.0, 0.05, "{:.0%}",
                "Adds soft aspiration noise above ~2 kHz, pulsing with your pitch like real breathy phonation.", None),
     "fric": ("Brighter s-sounds", 0.80, 1.20, 0.01, "{:.2f}×",
              "Extra shift for s/sh/f sounds on top of the timbre shift (>1 brighter, <1 deeper).", 1.0),
     "denoise": ("Pre-denoiser", 0.0, 1.0, 0.05, "{:.0%}",
-                "24-band Bark MMSE-LSA denoiser before voice processing (removes PC fan / room hum; "
-                "adds ~5 ms when > 0%, 0 ms when off).", None),
+                "Pre-PSOLA denoiser: Bark DSP (5 ms, fan/hum) or bundled GTCRN Neural Studio (27 ms, kills keyboards & reverb).", None),
+    "hnm": ("High-band clarity (HNM)", 0.0, 1.0, 0.05, "{:.0%}",
+            "Harmonic + Noise split above 8.5 kHz: prevents metallic grain-repetition buzz on bright mics.", None),
 }
-TONE_KEYS = ["body", "eq_pres", "eq_sib", "eq_air", "comp"]
-CHARACTER_KEYS = ["intonation", "warp", "light", "breath", "fric"]
-DYNAMIC_KEYS = ["max_st", "gate", "denoise", "input_gain", "makeup", "wet"]
+TONE_KEYS = ["body", "eq_pres", "eq_sib", "eq_air"]
+CHARACTER_KEYS = ["intonation", "warp", "light", "breath", "fric", "hnm"]
+DYNAMIC_KEYS = ["comp", "max_st", "gate", "denoise", "input_gain", "makeup", "wet"]
+
+DEFAULT_HOTKEYS: dict[str, str] = {
+    "toggle_live": "Ctrl+Alt+V",
+    "bypass": "Ctrl+Alt+B",
+    "monitor": "Ctrl+Alt+M",
+    "mode": "Ctrl+Alt+G",
+    "preset_1": "Ctrl+Alt+1",
+    "preset_2": "Ctrl+Alt+2",
+    "preset_3": "Ctrl+Alt+3",
+    "persona": "Ctrl+Alt+P",
+    "mute": "Ctrl+Alt+U",
+}
 
 DEFAULTS: dict = {
-    "config_version": 5,
+    "config_version": 6,
     "voice_mode": MODE_FEM,
     "preset": "Medium",
     "mode_profiles": {},
     "custom_presets": {},
+    "persona_profiles": {},
     "pitch_mode": PITCH_AUTO,
     "auto_formant": True,
     "auto_cep": False,
@@ -189,6 +206,8 @@ DEFAULTS: dict = {
     "auto_gate": True,
     "auto_level": True,
     "denoise": 0.0,
+    "denoise_mode": DENOISE_BARK,
+    "hnm": 1.0,
     "input_device": "",
     "monitor_device": "",
     "mon_enable": False,
@@ -201,16 +220,38 @@ DEFAULTS: dict = {
     "tray": True,
     "close_to_tray": False,
     "compact_mode": False,
-    "full_width": 1320,
+    "simple_mode": False,
+    "reduced_motion": False,
+    "first_run_done": False,
+    "last_workspace": 0,
+    "theme_name": "auto",
+    "custom_accent_fem": "#8b5cf6",
+    "custom_accent_masc": "#2563eb",
+    "hud_opacity": 0.92,
+    "hud_clickthrough": False,
+    "hud_visible": False,
+    "full_width": 1360,
     "global_hotkeys": False,
+    "hotkeys": dict(DEFAULT_HOTKEYS),
+    "osc_enable": False,
+    "osc_port": 9001,
+    "ws_enable": False,
+    "ws_port": 18730,
+    "app_profiles": {},
+    "record_seconds": 8,
+    "coach_history": [],
+    "language": "en",
     "rvc_enable": False,
     "rvc_voice_path": "",
+    "rvc_voice2_path": "",
     "rvc_index_path": "",
     "rvc_pitch_st": 0.0,
     "rvc_auto_pitch": False,
+    "rvc_target_hz": 185.0,
     "rvc_protect": 0.33,
     "rvc_index_rate": 0.35,
     "rvc_rms_mix": 0.25,
+    "rvc_morph": 0.0,
     "rvc_chunk_ms": 160,
     "rvc_ep": 0,
     "rvc_sid": 0,
@@ -237,47 +278,95 @@ def _safe_finite_float(v: object) -> float | None:
     return fv if math.isfinite(fv) else None
 
 
-def load() -> dict:
+def encode_share_code(payload: dict) -> str:
+    """Encode a preset dict into a compact Discord-pasteable `n3k0://preset/...` share code."""
+    raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    comp = zlib.compress(raw, level=9)
+    b64 = base64.urlsafe_b64encode(comp).decode("ascii").rstrip("=")
+    return f"n3k0://preset/{b64}"
+
+
+def decode_share_code(code: str) -> dict | None:
+    """Decode a `n3k0://preset/...` share code back into a validated dict, or None on error."""
+    s = (code or "").strip()
+    if s.startswith("n3k0://preset/"):
+        s = s[len("n3k0://preset/"):]
+    elif s.startswith("n3k0:"):
+        s = s[5:]
+    if not s or len(s) > 16384:
+        return None
+    try:
+        pad = "=" * ((4 - len(s) % 4) % 4)
+        dec = zlib.decompressobj()
+        raw = dec.decompress(base64.urlsafe_b64decode(s + pad), 65536)
+        if dec.unconsumed_tail or not dec.eof:
+            return None
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def export_full_profile(path: Path, cfg: dict) -> None:
+    """Save a portable `.n3k0profile` full settings & custom presets backup (without local device IDs)."""
+    skip = {"input_device", "monitor_device", "prev_default_source", "geometry", "rvc_voice_path",
+            "rvc_voice2_path", "rvc_index_path"}
+    snap = {k: v for k, v in cfg.items() if k not in skip}
+    bundle = {"format": "n3k0profile", "version": VERSION, "settings": snap}
+    path.write_text(json.dumps(bundle, indent=2, allow_nan=False), encoding="utf-8")
+
+
+def import_full_profile(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("format") == "n3k0profile" and isinstance(data.get("settings"), dict):
+            return data["settings"]
+    except Exception:
+        pass
+    return None
+
+
+def sanitize(data: dict | None) -> dict:
+    """Validate, migrate, and clamp a raw config dict without reading or writing disk."""
     cfg = dict(DEFAULTS)
     cfg["mode_profiles"] = {}
     cfg["custom_presets"] = {}
-    old_ver = 5
+    cfg["persona_profiles"] = {}
+    cfg["hotkeys"] = dict(DEFAULT_HOTKEYS)
+    cfg["app_profiles"] = {}
+    cfg["coach_history"] = []
+    old_ver = 6
     raw_data: dict = {}
-    if CONFIG_PATH.exists():
-        try:
-            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                raw_data = data
-                raw_ver = data.get("config_version", 1)
-                if isinstance(raw_ver, bool):
-                    old_ver = 1
+    if isinstance(data, dict):
+        raw_data = data
+        raw_ver = data.get("config_version", 1)
+        if isinstance(raw_ver, bool):
+            old_ver = 1
+        else:
+            try:
+                old_ver = int(raw_ver)
+            except (TypeError, ValueError, OverflowError):
+                old_ver = 1
+        for k, v in data.items():
+            if k not in DEFAULTS:
+                continue
+            dv = DEFAULTS[k]
+            if k == "h12_est":
+                if v is None:
+                    cfg[k] = None
                 else:
-                    try:
-                        old_ver = int(raw_ver)
-                    except (TypeError, ValueError, OverflowError):
-                        old_ver = 1
-                for k, v in data.items():
-                    if k not in DEFAULTS:
-                        continue
-                    dv = DEFAULTS[k]
-                    if k == "h12_est":
-                        if v is None:
-                            cfg[k] = None
-                        else:
-                            fv = _safe_finite_float(v)
-                            if fv is not None:
-                                cfg[k] = float(max(-25.0, min(35.0, fv)))
-                    elif isinstance(dv, bool):
-                        if isinstance(v, bool):
-                            cfg[k] = v
-                    elif isinstance(dv, float):
-                        fv = _safe_finite_float(v)
-                        if fv is not None:
-                            cfg[k] = fv
-                    elif type(v) is type(dv):
-                        cfg[k] = v
-        except Exception as exc:  # corrupt file -> defaults
-            print(f"config: ignoring unreadable {CONFIG_PATH}: {exc}", file=sys.stderr)
+                    fv = _safe_finite_float(v)
+                    if fv is not None:
+                        cfg[k] = float(max(-25.0, min(35.0, fv)))
+            elif isinstance(dv, bool):
+                if isinstance(v, bool):
+                    cfg[k] = v
+            elif isinstance(dv, float):
+                fv = _safe_finite_float(v)
+                if fv is not None:
+                    cfg[k] = fv
+            elif type(v) is type(dv):
+                cfg[k] = v
     if cfg.get("preset") not in PRESETS:
         cfg["preset"] = "Medium"
     virtual_names = {VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC}
@@ -287,8 +376,6 @@ def load() -> dict:
     if cfg.get("prev_default_source") in virtual_names:
         cfg["prev_default_source"] = ""
     if old_ver < 3:
-        # Untouched presets from v1.0 / v1.1 move to the v1.2 values (re-tuned for the PSOLA engine);
-        # devices, voice profile and customised presets are kept.
         old_sigs = {
             "Light": (
                 (1.08, 155.0, 4.0, 6.0, 5000.0, -2.0, 1.0, 0.0, 1.0, 0.40),
@@ -314,14 +401,11 @@ def load() -> dict:
                 cfg[k] = PRESETS[p][k]
         cfg["config_version"] = 3
     if old_ver < 4:
-        # v1.6.0 moved timbre estimation from raw GM(F1..F3) to calibrated F3/F4 VTL; re-learn timbre cleanly (~1 s).
         cfg["timbre_est"] = 0.0
         cfg["h12_est"] = None
         cfg["profile_conf"] = 0.0
         cfg["config_version"] = 4
     if old_ver < 5:
-        # v2.0.0 softened default compressor levels for cleaner, less over-compressed speech;
-        # only update untouched v1.9 preset comp values so customized values are preserved.
         old_comp = {
             MODE_FEM: {"Light": 0.40, "Medium": 0.50, "Strong": 0.55},
             MODE_MASC: {"Light": 0.50, "Medium": 0.50, "Strong": 0.50},
@@ -340,23 +424,73 @@ def load() -> dict:
                             mcomp is not None and abs(mcomp - old_comp[mv][mpn]) < 1e-4):
                         mp["comp"] = presets_for(mv)[mpn]["comp"]
         cfg["config_version"] = 5
+    if old_ver < 6:
+        # Existing pre-v3 users already configured their devices — skip automatic first-run wizard
+        if raw_data:
+            cfg["first_run_done"] = True
+        cfg["config_version"] = 6
+
     cfg["f0_est"] = float(max(0.0, min(550.0, float(cfg["f0_est"]))))
     cfg["timbre_est"] = float(max(0.0, min(2500.0, float(cfg["timbre_est"]))))
     cfg["profile_conf"] = float(max(0.0, min(1.0, float(cfg["profile_conf"]))))
+    cfg["denoise_mode"] = 1 if int(cfg.get("denoise_mode", 0)) == 1 else 0
     cfg["rvc_pitch_st"] = float(max(-24.0, min(24.0, float(cfg["rvc_pitch_st"]))))
+    cfg["rvc_target_hz"] = float(max(80.0, min(320.0, float(cfg["rvc_target_hz"]))))
     cfg["rvc_protect"] = float(max(0.0, min(0.5, float(cfg["rvc_protect"]))))
     cfg["rvc_index_rate"] = float(max(0.0, min(1.0, float(cfg["rvc_index_rate"]))))
     cfg["rvc_rms_mix"] = float(max(0.0, min(1.0, float(cfg["rvc_rms_mix"]))))
+    cfg["rvc_morph"] = float(max(0.0, min(1.0, float(cfg["rvc_morph"]))))
     cfg["rvc_chunk_ms"] = int(min((80, 120, 160, 240), key=lambda x: abs(x - int(cfg["rvc_chunk_ms"]))))
     cfg["rvc_ep"] = int(cfg["rvc_ep"]) if int(cfg["rvc_ep"]) in (0, 1, 2) else 0
     cfg["rvc_sid"] = int(max(0, min(63, int(cfg["rvc_sid"]))))
     cfg["full_width"] = int(max(960, min(4096, int(cfg["full_width"]))))
+    cfg["last_workspace"] = int(max(0, min(5, int(cfg.get("last_workspace", 0)))))
+    cfg["hud_opacity"] = float(max(0.45, min(1.0, float(cfg.get("hud_opacity", 0.92)))))
+    cfg["osc_port"] = int(max(1024, min(65535, int(cfg.get("osc_port", 9001)))))
+    cfg["ws_port"] = int(max(1024, min(65535, int(cfg.get("ws_port", 18730)))))
+    cfg["record_seconds"] = int(max(3, min(30, int(cfg.get("record_seconds", 8)))))
+    if cfg.get("theme_name") not in ("auto", "midnight", "abyss", "daylight", "oled", "high_contrast", "custom"):
+        cfg["theme_name"] = "auto"
+
     for k, (_t, lo, hi, *_rest) in PARAMS.items():
         cfg[k] = float(min(hi, max(lo, float(cfg[k]))))
     if cfg["pitch_mode"] not in (PITCH_OFF, PITCH_FIXED, PITCH_AUTO):
         cfg["pitch_mode"] = PITCH_AUTO
     if cfg["voice_mode"] not in (MODE_FEM, MODE_MASC):
         cfg["voice_mode"] = MODE_FEM
+
+    if not isinstance(cfg.get("hotkeys"), dict):
+        cfg["hotkeys"] = dict(DEFAULT_HOTKEYS)
+    else:
+        hk = dict(DEFAULT_HOTKEYS)
+        for k, v in cfg["hotkeys"].items():
+            if k in DEFAULT_HOTKEYS and isinstance(v, str) and len(v) <= 40:
+                hk[k] = v.strip()
+        cfg["hotkeys"] = hk
+
+    if not isinstance(cfg.get("persona_profiles"), dict):
+        cfg["persona_profiles"] = {}
+    else:
+        clean_pp: dict[str, dict] = {}
+        for name, entry in cfg["persona_profiles"].items():
+            if isinstance(name, str) and name.strip() and isinstance(entry, dict):
+                ce: dict = {}
+                for fk, lo, hi in (("rvc_pitch_st", -24.0, 24.0), ("rvc_protect", 0.0, 0.5),
+                                   ("rvc_index_rate", 0.0, 1.0), ("rvc_rms_mix", 0.0, 1.0),
+                                   ("rvc_target_hz", 80.0, 320.0)):
+                    fv = _safe_finite_float(entry.get(fk))
+                    if fv is not None:
+                        ce[fk] = float(max(lo, min(hi, fv)))
+                if isinstance(entry.get("rvc_auto_pitch"), bool):
+                    ce["rvc_auto_pitch"] = entry["rvc_auto_pitch"]
+                if isinstance(entry.get("rvc_index_path"), str):
+                    ce["rvc_index_path"] = entry["rvc_index_path"]
+                if isinstance(entry.get("rvc_sid"), int) and not isinstance(entry.get("rvc_sid"), bool):
+                    ce["rvc_sid"] = max(0, min(63, entry["rvc_sid"]))
+                if ce:
+                    clean_pp[name.strip()[:120]] = ce
+        cfg["persona_profiles"] = clean_pp
+
     if not isinstance(cfg.get("mode_profiles"), dict):
         cfg["mode_profiles"] = {}
     else:
@@ -364,7 +498,7 @@ def load() -> dict:
         for mkey, mp in cfg["mode_profiles"].items():
             if mkey not in ("0", "1") or not isinstance(mp, dict):
                 continue
-            entry: dict = {}
+            entry = {}
             mv = int(mkey)
             mpn = mp.get("preset")
             if isinstance(mpn, str) and mpn in presets_for(mv):
@@ -383,6 +517,7 @@ def load() -> dict:
             if entry:
                 clean_mp[mkey] = entry
         cfg["mode_profiles"] = clean_mp
+
     if not isinstance(cfg.get("custom_presets"), dict):
         cfg["custom_presets"] = {}
     else:
@@ -410,7 +545,42 @@ def load() -> dict:
             if clean_map:
                 clean_cp[mkey] = clean_map
         cfg["custom_presets"] = clean_cp
+
+    if not isinstance(cfg.get("app_profiles"), dict):
+        cfg["app_profiles"] = {}
+    if not isinstance(cfg.get("coach_history"), list):
+        cfg["coach_history"] = []
+    else:
+        clean_ch: list[dict] = []
+        for h in cfg["coach_history"][-50:]:
+            if not isinstance(h, dict):
+                continue
+            pct = _safe_finite_float(h.get("in_zone_pct"))
+            f0 = _safe_finite_float(h.get("avg_f0"))
+            vtl = _safe_finite_float(h.get("avg_vtl"))
+            sec = _safe_finite_float(h.get("seconds"))
+            clean_ch.append({
+                "date": str(h.get("date") or "")[:32],
+                "goal": str(h.get("goal") or "")[:40],
+                "in_zone_pct": round(max(0.0, min(100.0, pct if pct is not None else 0.0)), 1),
+                "avg_f0": round(max(0.0, min(600.0, f0 if f0 is not None else 0.0)), 1),
+                "avg_vtl": round(max(0.0, min(3000.0, vtl if vtl is not None else 0.0)), 0),
+                "seconds": int(max(0, min(86400, int(sec if sec is not None else 0)))),
+            })
+        cfg["coach_history"] = clean_ch
     return cfg
+
+
+def load() -> dict:
+    raw: dict | None = None
+    if CONFIG_PATH.exists():
+        try:
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                raw = data
+        except Exception as exc:
+            print(f"config: ignoring unreadable {CONFIG_PATH}: {exc}", file=sys.stderr)
+    return sanitize(raw)
 
 
 def save(cfg: dict) -> None:

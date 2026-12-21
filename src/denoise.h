@@ -1,33 +1,30 @@
 /* ------------------------------------------------------------------ */
-/* Lightweight Pre-PSOLA Bark-Band Spectral Denoiser (48 kHz, N=512)   */
-/* 24 critical-band (Bark/ERB) Gerkmann-Hendriks (2012) SPP noise PSD  */
-/* estimator + Ephraim-Malah MMSE-LSA Decision-Directed gain.          */
-/* Grouping gains across 24 Bark bands eliminates narrowband "musical  */
-/* noise" even under heavy (-30 dBFS) fan/pink noise, while keeping    */
-/* clean speech transparent. Zero external weights, <0.3% CPU,         */
-/* 5.33 ms latency only when strength > 0.001 (0 ms when off).         */
+/* Tier-1 Pure-DSP Pre-PSOLA Bark-Band Spectral Denoiser (48 kHz)     */
+/* 22 critical-band Gerkmann-Hendriks SPP noise PSD estimator +       */
+/* Ephraim-Malah MMSE-LSA Decision-Directed gain using N3k0RFFT.      */
+/* Multi-bin low-mid bands eliminate 187-560 Hz musical noise.        */
+/* Zero external weights, <0.2% CPU, 5.33 ms latency when active.     */
 /* ------------------------------------------------------------------ */
 #ifndef N3K0_DENOISE_H
 #define N3K0_DENOISE_H
 
 #include <math.h>
 #include <string.h>
+#include "dsp_math.h"
 
 #define DN_N 512
 #define DN_HOP 256
 #define DN_NB (DN_N / 2 + 1)
-#define DN_BANDS 24
+#define DN_BANDS 22
 
 typedef struct {
-    double re, im;
-} DnCpx;
-
-typedef struct {
-    DnCpx tw[DN_N / 2];
-    int bitrev[DN_N];
+    N3k0RFFT rfft;
     double win[DN_N];
     double hist[DN_N];
     double ola[DN_N];
+    double xwin[DN_N];
+    double xre[DN_NB], xim[DN_NB];
+    double tmp_re[DN_N / 2], tmp_im[DN_N / 2];
     int b_lo[DN_BANDS];
     int b_hi[DN_BANDS];
     double b_center[DN_BANDS];
@@ -36,42 +33,10 @@ typedef struct {
     double prev_gamma[DN_BANDS];
     double p_bar[DN_BANDS];
     double gain_sm[DN_BANDS];
+    double last_att_db;
     int frames;
     int active;
 } Denoiser;
-
-static void dn_fft(const Denoiser *d, DnCpx *x, int inverse) {
-    for (int i = 0; i < DN_N; i++) {
-        int j = d->bitrev[i];
-        if (i < j) {
-            DnCpx t = x[i];
-            x[i] = x[j];
-            x[j] = t;
-        }
-    }
-    for (int len = 2; len <= DN_N; len <<= 1) {
-        int half = len / 2, step = DN_N / len;
-        for (int i = 0; i < DN_N; i += len) {
-            for (int j = 0; j < half; j++) {
-                DnCpx w = d->tw[j * step];
-                if (inverse) w.im = -w.im;
-                DnCpx u = x[i + j], v = x[i + j + half];
-                DnCpx t = {v.re * w.re - v.im * w.im, v.re * w.im + v.im * w.re};
-                x[i + j].re = u.re + t.re;
-                x[i + j].im = u.im + t.im;
-                x[i + j + half].re = u.re - t.re;
-                x[i + j + half].im = u.im - t.im;
-            }
-        }
-    }
-    if (inverse) {
-        const double inv = 1.0 / DN_N;
-        for (int i = 0; i < DN_N; i++) {
-            x[i].re *= inv;
-            x[i].im *= inv;
-        }
-    }
-}
 
 /* Fast accurate exponential integral E1(x) for x > 0 (Abramowitz & Stegun 5.1.53 / 5.1.56) */
 static double dn_expint_e1(double x) {
@@ -95,30 +60,20 @@ static void dn_reset(Denoiser *d) {
         d->p_bar[b] = 0.0;
         d->gain_sm[b] = 1.0;
     }
+    d->last_att_db = 0.0;
     d->frames = 0;
     d->active = 0;
 }
 
 static void dn_init(Denoiser *d) {
     memset(d, 0, sizeof(*d));
-    for (int k = 0; k < DN_N / 2; k++) {
-        d->tw[k].re = cos(-2.0 * M_PI * k / DN_N);
-        d->tw[k].im = sin(-2.0 * M_PI * k / DN_N);
-    }
-    int bits = 0;
-    while ((1 << bits) < DN_N) bits++;
-    for (int i = 0; i < DN_N; i++) {
-        int r = 0;
-        for (int b = 0; b < bits; b++)
-            if (i & (1 << b)) r |= 1 << (bits - 1 - b);
-        d->bitrev[i] = r;
-    }
+    n3k0_rfft_init(&d->rfft, DN_N);
     for (int n = 0; n < DN_N; n++) {
         d->win[n] = sqrt(0.5 - 0.5 * cos(2.0 * M_PI * n / DN_N)); /* periodic sqrt-Hann */
     }
-    /* 24 critical-band edges across 0..24 kHz (93.75 Hz / bin at 48 kHz, N=512) */
+    /* 22 Bark bands with >= 2 bins in every band (eliminates single-bin low-mid musical noise) */
     static const int edges[DN_BANDS + 1] = {
-        0, 2, 3, 4, 5, 6, 8, 10, 12, 15, 18, 22, 27, 33, 40, 49, 60, 74, 91, 112, 138, 170, 208, 236, 257
+        0, 2, 4, 6, 8, 10, 12, 15, 18, 22, 27, 33, 40, 49, 60, 74, 91, 112, 138, 170, 208, 236, 257
     };
     for (int b = 0; b < DN_BANDS; b++) {
         d->b_lo[b] = edges[b];
@@ -147,29 +102,24 @@ static void dn_process(Denoiser *d, float *buf, int n, double strength) {
     }
     double hop_rms = sqrt(hop_sq / (double)DN_HOP);
 
-    DnCpx X[DN_N];
-    for (int i = 0; i < DN_N; i++) {
-        X[i].re = d->hist[i] * d->win[i];
-        X[i].im = 0.0;
-    }
-    dn_fft(d, X, 0);
+    for (int i = 0; i < DN_N; i++) d->xwin[i] = d->hist[i] * d->win[i];
+    n3k0_rfft_fwd(&d->rfft, d->xwin, d->xre, d->xim);
 
-    const double xi_h1 = 15.0;              /* ~11.8 dB fixed speech-present prior SNR */
-    const double g_min = pow(10.0, -18.0 / 20.0); /* -18 dB floor */
-    const double alpha_dd = 0.96;           /* decision-directed smoothing */
+    const double xi_h1 = 15.0;
+    const double g_min = pow(10.0, -20.0 / 20.0); /* -20 dB floor */
+    const double alpha_dd = 0.96;
     if (d->frames < 1000) d->frames++;
 
-    /* 1) Band-level noise PSD + MMSE-LSA gain (no narrowband musical noise) */
     double bgain[DN_BANDS];
+    double att_acc = 0.0;
     for (int b = 0; b < DN_BANDS; b++) {
         double psum = 0.0;
         int cnt = d->b_hi[b] - d->b_lo[b];
         for (int k = d->b_lo[b]; k < d->b_hi[b]; k++) {
-            psum += X[k].re * X[k].re + X[k].im * X[k].im;
+            psum += d->xre[k] * d->xre[k] + d->xim[k] * d->xim[k];
         }
         double p = psum / (double)(cnt > 0 ? cnt : 1);
         if (d->frames <= 8) {
-            /* Only seed noise floor on ambient/quiet frames so live toggle-ON mid-speech never ducks vocals */
             double seed_p = (hop_rms < 0.04) ? fmax(p, 1e-12) : fmin(p, 1e-6);
             double a = 1.0 / d->frames;
             d->noise_psd[b] = (1.0 - a) * d->noise_psd[b] + a * seed_p;
@@ -198,16 +148,15 @@ static void dn_process(Denoiser *d, float *buf, int n, double strength) {
         if (g_lsa < g_min) g_lsa = g_min;
         if (g_lsa > 1.0) g_lsa = 1.0;
 
-        /* Fast attack on speech onset, gentle release into pauses */
         double sm_a = (g_lsa > d->gain_sm[b]) ? 0.65 : 0.30;
         d->gain_sm[b] += sm_a * (g_lsa - d->gain_sm[b]);
         d->prev_gain[b] = g_lsa;
         d->prev_gamma[b] = gamma;
-        /* Perceptually linear dB-domain scaling: strength=0 -> 0 dB, 0.5 -> half attenuation in dB, 1.0 -> full */
         bgain[b] = pow(fmax(d->gain_sm[b], g_min), strength);
+        if (b >= 1 && b <= 14) att_acc += 20.0 * log10(bgain[b] + 1e-6);
     }
+    d->last_att_db = att_acc / 14.0;
 
-    /* 2) Smoothly interpolate Bark-band gains across FFT bins (no band-edge discontinuities) */
     int bi = 0;
     for (int k = 0; k < DN_NB; k++) {
         while (bi + 1 < DN_BANDS && (double)k > d->b_center[bi + 1]) bi++;
@@ -222,16 +171,12 @@ static void dn_process(Denoiser *d, float *buf, int n, double strength) {
             if (t > 1.0) t = 1.0;
             g = bgain[bi] + t * (bgain[bi + 1] - bgain[bi]);
         }
-        X[k].re *= g;
-        X[k].im *= g;
+        d->xre[k] *= g;
+        d->xim[k] *= g;
     }
-    for (int k = 1; k < DN_N / 2; k++) {
-        X[DN_N - k].re = X[k].re;
-        X[DN_N - k].im = -X[k].im;
-    }
-    dn_fft(d, X, 1);
+    n3k0_rfft_inv(&d->rfft, d->xre, d->xim, d->xwin, d->tmp_re, d->tmp_im);
 
-    for (int i = 0; i < DN_N; i++) d->ola[i] += X[i].re * d->win[i];
+    for (int i = 0; i < DN_N; i++) d->ola[i] += d->xwin[i] * d->win[i];
     for (int i = 0; i < DN_HOP; i++) buf[i] = (float)d->ola[i];
     memmove(d->ola, d->ola + DN_HOP, sizeof(double) * (DN_N - DN_HOP));
     memset(d->ola + DN_N - DN_HOP, 0, sizeof(double) * DN_HOP);

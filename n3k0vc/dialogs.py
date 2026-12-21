@@ -1,0 +1,437 @@
+"""Interactive modals for N3K0 Voice Changer v3.0:
+- 4-Step First-Run Setup Wizard
+- Guided 3-Phase Voice Calibration Sheet
+- Live Diagnostics & 1-Click Sanitized Bug Report Drawer
+"""
+from __future__ import annotations
+
+import platform
+import sys
+import webbrowser
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                               QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+
+from . import audio
+from . import config as C
+from . import theme as T
+from .widgets import Card, LevelMeter, ThinBar, label
+
+CALIBRATION_SENTENCE = (
+    "“When the sunlight strikes raindrops in the air, they act as a prism and form a rainbow. "
+    "See how easily blue moon shadows fade into bright autumn afternoon skies.”"
+)
+
+
+class SetupWizardDialog(QDialog):
+    """4-step zero-friction onboarding wizard: Mic Check -> Virtual Mic -> Target Apps -> Calibrate."""
+
+    launchCalibrationRequested = Signal()
+    deviceSelected = Signal(str)
+    recommendDenoise = Signal(int, float)  # (mode, strength)
+
+    def __init__(self, sources: list[tuple[str, str]], current_mic: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"{C.APP_NAME} — Quick Setup Wizard")
+        self.setMinimumSize(620, 460)
+        self._sources = sources
+        self._step = 0
+        self._build(current_mic)
+        self._refresh_vmic_status()
+
+    def _build(self, current_mic: str) -> None:
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(14)
+
+        hdr = QHBoxLayout()
+        self.step_title = label("Step 1 of 4 — Microphone & Room Check", "AppTitle")
+        hdr.addWidget(self.step_title, 1)
+        self.step_badge = label("1 / 4", "Badge")
+        hdr.addWidget(self.step_badge)
+        lay.addLayout(hdr)
+
+        self.prog = QProgressBar()
+        self.prog.setRange(0, 4)
+        self.prog.setValue(1)
+        self.prog.setFixedHeight(6)
+        self.prog.setTextVisible(False)
+        lay.addWidget(self.prog)
+
+        self.stack = QStackedWidget()
+        lay.addWidget(self.stack, 1)
+
+        # ---- Step 1: Microphone & Room Check
+        p1 = QWidget()
+        l1 = QVBoxLayout(p1)
+        l1.setSpacing(10)
+        l1.addWidget(label(
+            "Choose the real microphone you speak into. N3K0 automatically refuses to capture its own "
+            "virtual microphone so feedback loops can never happen.", "Muted", wrap=True))
+        row1 = QHBoxLayout()
+        row1.addWidget(label("Microphone", "Muted"))
+        self.mic_combo = QComboBox()
+        for name, desc in self._sources:
+            self.mic_combo.addItem(desc, name)
+        if current_mic:
+            idx = self.mic_combo.findData(current_mic)
+            if idx >= 0:
+                self.mic_combo.setCurrentIndex(idx)
+        row1.addWidget(self.mic_combo, 1)
+        l1.addLayout(row1)
+
+        tip1 = QFrame()
+        tip1.setObjectName("SubCard")
+        t1l = QVBoxLayout(tip1)
+        t1l.setContentsMargins(12, 10, 12, 10)
+        t1l.addWidget(label("Room Noise Recommendation", "CardTitle"))
+        t1l.addWidget(label(
+            "If you have a mechanical keyboard or PC fan near your mic, enable the bundled "
+            "GTCRN Neural Studio Denoiser (524 KB ONNX, ~2.4% CPU) — it removes keyboard clacks before pitch tracking.",
+            "Muted", wrap=True))
+        btn_row = QHBoxLayout()
+        b_bark = QPushButton("Quiet room (Denoiser off)")
+        b_bark.clicked.connect(lambda: self.recommendDenoise.emit(0, 0.0))
+        b_gt = QPushButton("Noisy / Keyboard (Enable GTCRN Neural Studio)")
+        b_gt.setObjectName("Primary")
+        b_gt.clicked.connect(lambda: self.recommendDenoise.emit(1, 0.85))
+        btn_row.addWidget(b_bark)
+        btn_row.addWidget(b_gt)
+        t1l.addLayout(btn_row)
+        l1.addWidget(tip1)
+        l1.addStretch(1)
+        self.stack.addWidget(p1)
+
+        # ---- Step 2: Virtual Microphone Check
+        p2 = QWidget()
+        l2 = QVBoxLayout(p2)
+        l2.setSpacing(10)
+        self.vmic_status = label("Checking virtual microphone…", "CardTitle", wrap=True)
+        l2.addWidget(self.vmic_status)
+        self.vmic_desc = label("", "Muted", wrap=True)
+        l2.addWidget(self.vmic_desc)
+        vrow = QHBoxLayout()
+        recheck = QPushButton("Re-check virtual mic")
+        recheck.clicked.connect(self._refresh_vmic_status)
+        vrow.addWidget(recheck)
+        if C.IS_WIN:
+            dl_vb = QPushButton("Download VB-Cable (Free)")
+            dl_vb.setObjectName("Primary")
+            dl_vb.clicked.connect(lambda: webbrowser.open("https://vb-audio.com/Cable/"))
+            vrow.addWidget(dl_vb)
+        vrow.addStretch(1)
+        l2.addLayout(vrow)
+        l2.addStretch(1)
+        self.stack.addWidget(p2)
+
+        # ---- Step 3: Target App Quick-Config Cards
+        p3 = QWidget()
+        l3 = QVBoxLayout(p3)
+        l3.setSpacing(8)
+        l3.addWidget(label(
+            "Select N3K0's virtual mic inside your chat/streaming app, and disable competing built-in "
+            "voice filters so they don't fight N3K0's pitch & resonance shaping:", "Muted", wrap=True))
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        apps = [
+            ("Discord", f"1. Input Device → {C.VIRTUAL_MIC_DESC}\n2. Turn OFF Krisp Noise Suppression\n3. Turn OFF Echo Cancellation & Auto Gain Control"),
+            ("VRChat / Games", f"1. Audio → Microphone → {C.VIRTUAL_MIC_DESC}\n2. Enable N3K0 Echo Cancellation if using speakers\n3. Optional: enable VRChat OSC in Devices & System"),
+            ("OBS Studio", f"1. Add Audio Input Capture → {C.VIRTUAL_MIC_DESC}\n2. Or load the native N3K0 CLAP plugin directly\n3. Optional: add http://127.0.0.1:18730/overlay"),
+            ("Zoom / Teams", f"1. Microphone → {C.VIRTUAL_MIC_DESC}\n2. Set Background Noise Suppression to Low/Off\n3. Disable Automatic Gain Control if voice pumps"),
+        ]
+        for i, (name, body) in enumerate(apps):
+            box = QFrame()
+            box.setObjectName("SubCard")
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(11, 9, 11, 9)
+            bl.setSpacing(4)
+            bl.addWidget(label(name, "CardTitle"))
+            bl.addWidget(label(body, "Muted", wrap=True))
+            grid.addWidget(box, i // 2, i % 2)
+        l3.addLayout(grid, 1)
+        self.stack.addWidget(p3)
+
+        # ---- Step 4: Guided Calibration Ready
+        p4 = QWidget()
+        l4 = QVBoxLayout(p4)
+        l4.setSpacing(10)
+        l4.addWidget(label("All Set — Personalize to Your Voice!", "CardTitle"))
+        l4.addWidget(label(
+            "N3K0 adapts automatically to any speaker's pitch, vocal-tract length (VTL), and vocal weight. "
+            "Reading one 5-second calibration sentence locks all 4 vowel clusters immediately so your voice "
+            "sounds natural from the very first word.", "Muted", wrap=True))
+        cal_btn = QPushButton("Finish & Launch Guided Voice Calibration")
+        cal_btn.setObjectName("Primary")
+        cal_btn.clicked.connect(self._finish_and_calibrate)
+        l4.addWidget(cal_btn)
+        l4.addStretch(1)
+        self.stack.addWidget(p4)
+
+        # ---- Navigation Footer
+        foot = QHBoxLayout()
+        self.back_btn = QPushButton("Back")
+        self.back_btn.setEnabled(False)
+        self.back_btn.clicked.connect(self._prev)
+        self.skip_btn = QPushButton("Skip Setup")
+        self.skip_btn.setObjectName("Link")
+        self.skip_btn.clicked.connect(self.reject)
+        self.next_btn = QPushButton("Next")
+        self.next_btn.setObjectName("Primary")
+        self.next_btn.clicked.connect(self._next)
+        foot.addWidget(self.skip_btn)
+        foot.addStretch(1)
+        foot.addWidget(self.back_btn)
+        foot.addWidget(self.next_btn)
+        lay.addLayout(foot)
+
+    def _refresh_vmic_status(self) -> None:
+        if C.IS_WIN:
+            sink = audio.find_vbcable_sink(force=True)
+            if sink:
+                self.vmic_status.setText(f"Virtual audio cable detected: {audio.virtual_mic_display_name()}")
+                self.vmic_status.setStyleSheet(f"color: {T.GREEN};")
+                self.vmic_desc.setText("Windows virtual routing is ready out of the box.")
+            else:
+                self.vmic_status.setText("Virtual audio cable not found yet")
+                self.vmic_status.setStyleSheet(f"color: {T.AMBER};")
+                self.vmic_desc.setText(
+                    "Install VB-Cable (free) or Virtual-Audio-Driver so Discord, OBS, and VRChat can receive "
+                    "your transformed voice. Click Re-check right after installing — no restart needed."
+                )
+        else:
+            self.vmic_status.setText(f"PipeWire virtual microphone ready: {C.VIRTUAL_MIC_DESC}")
+            self.vmic_status.setStyleSheet(f"color: {T.GREEN};")
+            self.vmic_desc.setText(
+                "On Linux (PipeWire), N3K0 creates its virtual microphone automatically the moment you go Live "
+                "and safely detaches apps like VRChat before closing."
+            )
+
+    def _sync_step(self) -> None:
+        titles = [
+            "Step 1 of 4 — Microphone & Room Check",
+            "Step 2 of 4 — Virtual Microphone Verification",
+            "Step 3 of 4 — Configure Discord, VRChat & OBS",
+            "Step 4 of 4 — Ready to Calibrate",
+        ]
+        self.stack.setCurrentIndex(self._step)
+        self.step_title.setText(titles[self._step])
+        self.step_badge.setText(f"{self._step + 1} / 4")
+        self.prog.setValue(self._step + 1)
+        self.back_btn.setEnabled(self._step > 0)
+        self.next_btn.setText("Finish" if self._step == 3 else "Next")
+
+    def _prev(self) -> None:
+        if self._step > 0:
+            self._step -= 1
+            self._sync_step()
+
+    def _next(self) -> None:
+        if self._step == 0 and self.mic_combo.currentData():
+            self.deviceSelected.emit(str(self.mic_combo.currentData()))
+        if self._step < 3:
+            self._step += 1
+            self._sync_step()
+        else:
+            self.accept()
+
+    def _finish_and_calibrate(self) -> None:
+        if self.mic_combo.currentData():
+            self.deviceSelected.emit(str(self.mic_combo.currentData()))
+        self.accept()
+        self.launchCalibrationRequested.emit()
+
+
+class CalibrationDialog(QDialog):
+    """Guided 3-Phase Voice Calibration Sheet with live noise check & 4 vowel-lock rings."""
+
+    relearnRequested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Guided Voice Calibration")
+        self.setMinimumSize(540, 380)
+        self._phase = 0  # 0=quiet check (2s), 1=reading sentence, 2=done
+        self._quiet_ticks = 0
+        self._noise_db = -70.0
+        self._f0 = 0.0
+        self._vtl = 0.0
+        self._h12 = 0.0
+        self._build()
+        self._quiet_timer = QTimer(self)
+        self._quiet_timer.timeout.connect(self._quiet_tick)
+        self._quiet_timer.start(200)
+
+    def _build(self) -> None:
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+
+        self.phase_lbl = label("Phase 1 of 2 — Room Noise Floor Check (stay quiet for 2 seconds…)", "CardTitle", wrap=True)
+        lay.addWidget(self.phase_lbl)
+
+        self.prompt_box = QFrame()
+        self.prompt_box.setObjectName("SubCard")
+        pl = QVBoxLayout(self.prompt_box)
+        pl.setContentsMargins(14, 12, 14, 12)
+        self.prompt_lbl = label(CALIBRATION_SENTENCE, "", wrap=True)
+        self.prompt_lbl.setStyleSheet("font-size: 11pt; line-height: 1.4;")
+        pl.addWidget(self.prompt_lbl)
+        lay.addWidget(self.prompt_box)
+
+        # Progress meters
+        row_p = QHBoxLayout()
+        row_p.addWidget(label("Pitch lock", "Muted"))
+        self.p_bar = ThinBar()
+        row_p.addWidget(self.p_bar, 1)
+        self.p_lbl = label("0%", "MonoMuted")
+        row_p.addWidget(self.p_lbl)
+        lay.addLayout(row_p)
+
+        # 4 Vowel-Cluster Lock Badges
+        vrow = QHBoxLayout()
+        vrow.addWidget(label("Vowel clusters", "Muted"))
+        self.v_badges: list[QLabel] = []
+        for sym in ("/i/ see", "/æ/ cat", "/a/ spa", "/u/ moon"):
+            b = label(sym, "Badge")
+            vrow.addWidget(b)
+            self.v_badges.append(b)
+        vrow.addStretch(1)
+        lay.addLayout(vrow)
+
+        self.in_meter = LevelMeter(T.CYAN, T.INPUT_HI)
+        lay.addWidget(self.in_meter)
+
+        self.summary_lbl = label(
+            "Measuring ambient room floor… then read the sentence above in your normal speaking voice.",
+            "Muted", wrap=True)
+        lay.addWidget(self.summary_lbl)
+
+        foot = QHBoxLayout()
+        reset_btn = QPushButton("Restart Calibration")
+        reset_btn.clicked.connect(self._restart)
+        foot.addWidget(reset_btn)
+        foot.addStretch(1)
+        self.done_btn = QPushButton("Close")
+        self.done_btn.setObjectName("Primary")
+        self.done_btn.clicked.connect(self.accept)
+        foot.addWidget(self.done_btn)
+        lay.addLayout(foot)
+
+    def _restart(self) -> None:
+        self._phase = 0
+        self._quiet_ticks = 0
+        self._f0 = 0.0
+        self._vtl = 0.0
+        self._h12 = 0.0
+        self.p_bar.set(0.0)
+        self.p_lbl.setText("0%")
+        for b in self.v_badges:
+            b.setObjectName("Badge")
+            b.style().unpolish(b)
+            b.style().polish(b)
+        self.done_btn.setText("Close")
+        self.relearnRequested.emit()
+        self.phase_lbl.setText("Phase 1 of 2 — Room Noise Floor Check (stay quiet for 2 seconds…)")
+        self._quiet_timer.start(200)
+
+    def done(self, r: int) -> None:
+        self._quiet_timer.stop()
+        super().done(r)
+
+    def _quiet_tick(self) -> None:
+        self._quiet_ticks += 1
+        if self._quiet_ticks >= 10:
+            self._quiet_timer.stop()
+            self._phase = 1
+            self.phase_lbl.setText("Phase 2 of 2 — Read the sentence aloud at your natural volume")
+            self.summary_lbl.setText(
+                f"Room noise floor: {self._noise_db:.0f} dBFS "
+                + ("(noisy room — GTCRN Neural Denoiser recommended)" if self._noise_db > -55.0 else "(clean room!)")
+            )
+
+    def feed_telemetry(self, m: dict) -> None:
+        in_db = float(m.get("in", -90.0))
+        in_pk = float(m.get("inpk", in_db + 3.0))
+        self.in_meter.set(in_db, in_pk)
+        if "noise" in m:
+            self._noise_db = float(m["noise"])
+        pprog = float(m.get("pprog", 0.0))
+        vbins = int(round(float(m.get("vbins", 0.0))))
+        self.p_bar.set(pprog)
+        self.p_lbl.setText(f"{int(round(pprog * 100))}%")
+        for i, b in enumerate(self.v_badges):
+            b.setObjectName("LiveBadge" if i < vbins else "Badge")
+            b.style().unpolish(b)
+            b.style().polish(b)
+        if float(m.get("f0est", 0.0)) > 0:
+            self._f0 = float(m["f0est"])
+        if float(m.get("timbre", 0.0)) > 0:
+            self._vtl = float(m["timbre"])
+        if "h12" in m:
+            self._h12 = float(m["h12"])
+        if self._phase == 1 and pprog >= 0.99 and vbins >= 4 and self._f0 > 0 and self._vtl > 0:
+            self._phase = 2
+            self.phase_lbl.setText("Calibration Locked — Voice Profile Ready!")
+            self.done_btn.setText("Apply & Close")
+            self.summary_lbl.setText(
+                f"Learned baseline: {self._f0:.0f} Hz pitch · {self._vtl:.0f} Hz vocal-tract resonance · "
+                f"{self._h12:+.1f} dB weight · room floor {self._noise_db:.0f} dBFS."
+            )
+
+
+class DiagnosticsDialog(QDialog):
+    """Diagnostics & 1-click Sanitized Bug Report viewer."""
+
+    def __init__(self, report_text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"{C.APP_NAME} — Live Diagnostics & Bug Report")
+        self.setMinimumSize(620, 440)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+        lay.addWidget(label("Sanitized Diagnostics Snapshot (no usernames or secrets included)", "CardTitle"))
+        self.box = QPlainTextEdit()
+        self.box.setReadOnly(True)
+        self.box.setPlainText(report_text)
+        lay.addWidget(self.box, 1)
+        foot = QHBoxLayout()
+        copy_btn = QPushButton("Copy Sanitized Report")
+        copy_btn.setObjectName("Primary")
+        copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(self.box.toPlainText()))
+        foot.addWidget(copy_btn)
+        foot.addStretch(1)
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        foot.addWidget(close_btn)
+        lay.addLayout(foot)
+
+
+def build_diagnostics_report(cfg: dict, state: str, last_meter: dict, connected_apps: list[str],
+                             warnings: list[str]) -> str:
+    models_dir = C.ASSETS / "models"
+    bundled = {
+        name: (models_dir / name).exists()
+        for name in ("flashsr.onnx", "gtcrn_simple.onnx", "swiftf0.onnx")
+    }
+    lines = [
+        f"N3K0 Voice Changer v{C.VERSION}",
+        f"OS: {platform.system()} {platform.release()} ({platform.machine()})",
+        f"Python: {sys.version.split()[0]} | Frozen: {getattr(sys, 'frozen', False)}",
+        f"Engine binary: {C.ENGINE_BIN.name} (exists={C.ENGINE_BIN.exists()})",
+        f"Engine state: {state}",
+        f"Voice mode: {'Masculine' if cfg.get('voice_mode') == 1 else 'Feminine'} | Preset: {cfg.get('preset')}",
+        f"Denoiser: strength={cfg.get('denoise', 0):.0%}, mode={'GTCRN Neural' if cfg.get('denoise_mode') == 1 else 'Bark DSP'}",
+        f"FlashSR Neural Polish: {cfg.get('neural_polish')} | RVC Persona enabled: {cfg.get('rvc_enable')}",
+        f"Low latency: {cfg.get('low_latency')} | Echo cancel: {cfg.get('echo_cancel')}",
+        f"Bundled ONNX models: {bundled}",
+        f"Connected apps: {connected_apps or ['none detected']}",
+        f"Last telemetry: lat={last_meter.get('lat', 0):.0f} ms | bk={last_meter.get('bk', '-')} | "
+        f"noise={last_meter.get('noise', 0):.1f} dB | gr={last_meter.get('gr', 0):.1f} dB | "
+        f"rvc={last_meter.get('rvc', 0)} ({last_meter.get('rvc_ms', 0):.1f} ms)",
+        "",
+        "Recent warnings / events:",
+        *(warnings[-15:] if warnings else ["  (none)"]),
+    ]
+    return "\n".join(lines)

@@ -36,6 +36,7 @@ struct AecState {
     rtc::scoped_refptr<webrtc::AudioProcessing> apm;
     int sr = 48000;
     int frame = 480; /* 10 ms at 48 kHz */
+    int delay_ms = 20;
     FlatRing ref_ring;
     FlatRing cap_in;
     FlatRing cap_out;
@@ -75,6 +76,13 @@ extern "C" void aec_free(AecState *s) {
     }
 }
 
+extern "C" void aec_set_delay_ms(AecState *s, int delay_ms) {
+    if (!s) return;
+    if (delay_ms < 0) delay_ms = 0;
+    if (delay_ms > 250) delay_ms = 250;
+    s->delay_ms = delay_ms;
+}
+
 extern "C" void aec_render(AecState *s, const float *mono, int n) {
     if (!s || !s->apm || !mono || n <= 0) return;
     try {
@@ -99,7 +107,7 @@ extern "C" void aec_process(AecState *s, float *mono, int n) {
             for (int i = 0; i < s->frame; i++) s->tmp_in[i] = s->cap_in.pop();
             const float *src[1] = {s->tmp_in};
             float *dst[1] = {s->tmp_out};
-            s->apm->set_stream_delay_ms(20);
+            s->apm->set_stream_delay_ms(s->delay_ms);
             if (s->apm->ProcessStream(src, sc, sc, dst) != 0) {
                 std::memcpy(s->tmp_out, s->tmp_in, sizeof(float) * static_cast<size_t>(s->frame));
             }

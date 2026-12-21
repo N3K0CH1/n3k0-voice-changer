@@ -13,7 +13,7 @@ if pkg-config --print-errors --exists webrtc-audio-processing-1; then
   aec_libs="$(pkg-config --libs webrtc-audio-processing-1)"
   read -r -a AEC_CFLAGS_ARR <<< "$aec_cflags"
   read -r -a AEC_LIBS_ARR <<< "$aec_libs"
-  g++ -O2 -std=c++17 -Wall -Wextra -c aec_win.cpp "${AEC_CFLAGS_ARR[@]}" -o aec_win.o
+  g++ -O3 -ftree-vectorize -std=c++17 -Wall -Wextra -c aec_win.cpp "${AEC_CFLAGS_ARR[@]}" -o aec_win.o
   AEC_OBJS=(aec_win.o)
   USE_AEC=1
 else
@@ -28,18 +28,18 @@ if [[ "$USE_AEC" == "1" ]]; then
   WIN_FLAGS+=(-DN3K0_HAVE_AEC=1)
 fi
 
-gcc -O2 -Wall -Wextra \
+gcc -O3 -ftree-vectorize -Wall -Wextra \
   "${WIN_FLAGS[@]}" \
   -isystem third_party \
   -c voicechanger_engine.c -o voicechanger_engine.o
 
 if [[ "$USE_AEC" == "1" ]]; then
-  g++ -O2 voicechanger_engine.o "${AEC_OBJS[@]}" \
+  g++ -O3 voicechanger_engine.o "${AEC_OBJS[@]}" \
     "${AEC_LIBS_ARR[@]}" \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe.tmp
 else
-  gcc -O2 voicechanger_engine.o \
+  gcc -O3 voicechanger_engine.o \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe.tmp
 fi

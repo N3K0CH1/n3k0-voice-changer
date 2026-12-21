@@ -13,10 +13,22 @@ for d in "$HOME/.local/bin" "$HOME/.cargo/bin" "/home/linuxbrew/.linuxbrew/bin";
 done
 export PATH
 
+die() {
+  local msg="$1"
+  echo "$msg" >&2
+  if [[ ! -t 2 ]]; then
+    if command -v kdialog >/dev/null 2>&1; then
+      kdialog --title "N3K0 Voice Changer" --error "$msg" 2>/dev/null || true
+    elif command -v zenity >/dev/null 2>&1; then
+      zenity --error --title="N3K0 Voice Changer" --text="$msg" 2>/dev/null || true
+    fi
+  fi
+  exit 1
+}
+
 for tool in pw-loopback pactl; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "Missing required tool: $tool" >&2
-    exit 1
+    die "Missing required PipeWire tool: $tool. Please install pipewire-utils / pulseaudio-utils."
   fi
 done
 
@@ -33,10 +45,9 @@ else
 fi
 if [[ "$need_build" == "1" ]]; then
   if ! command -v gcc >/dev/null 2>&1; then
-    echo "Missing required tool: gcc (needed to build voicechanger_engine)" >&2
-    exit 1
+    die "Missing required tool: gcc (needed to compile voicechanger_engine)."
   fi
-  ./build.sh
+  ./build.sh || die "Failed to compile voicechanger_engine."
 fi
 
 VENV=".venv"
@@ -52,8 +63,7 @@ if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -c "import PySide6" >/d
     fi
   else
     if ! command -v python3 >/dev/null 2>&1; then
-      echo "Missing required tool: python3 (or uv)" >&2
-      exit 1
+      die "Missing required tool: python3 (or uv)."
     fi
     if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -V >/dev/null 2>&1 || ! "$VENV/bin/pip" --version >/dev/null 2>&1; then
       python3 -m venv --clear "$VENV"

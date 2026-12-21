@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""CLI helper for controlling a running N3K0 Voice Changer v3.0 instance.
+
+Examples (great for Wayland compositor shortcuts, Stream Deck, or shell scripts):
+  n3k0vc-ctl status
+  n3k0vc-ctl toggle
+  n3k0vc-ctl bypass toggle
+  n3k0vc-ctl monitor toggle
+  n3k0vc-ctl mute toggle
+  n3k0vc-ctl mode fem|masc|toggle
+  n3k0vc-ctl preset Light|Medium|Strong
+  n3k0vc-ctl persona on|off|toggle
+  n3k0vc-ctl hud toggle
+  n3k0vc-ctl focus
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QCoreApplication  # noqa: E402
+from n3k0vc.integrations import send_ipc_command  # noqa: E402
+
+
+def main() -> int:
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    _app = QCoreApplication(sys.argv[:1])
+    cmd = " ".join(sys.argv[1:]).strip()
+    resp = send_ipc_command(cmd, timeout_ms=1000)
+    if resp is None:
+        print("Error: N3K0 Voice Changer is not running.", file=sys.stderr)
+        return 1
+    if resp:
+        print(resp)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

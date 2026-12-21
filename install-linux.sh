@@ -52,6 +52,7 @@ tar -xzf "$TMP/$ASSET" --strip-components=1 -C "$TMP/extract"
 # Clean managed subdirectories (preserving .venv and user data/models) so removed/stale files never linger
 rm -rf "$INSTALL_DIR/n3k0vc" "$INSTALL_DIR/src" "$INSTALL_DIR/assets" "$INSTALL_DIR/third_party" \
        "$INSTALL_DIR/tests" "$INSTALL_DIR/calibration" "$INSTALL_DIR/docs" \
+       "$INSTALL_DIR/bin" "$INSTALL_DIR/plugins" "$INSTALL_DIR/packaging" "$INSTALL_DIR/installer" \
        "$INSTALL_DIR/ort" "$INSTALL_DIR/voicechanger_engine"
 cp -a "$TMP/extract/." "$INSTALL_DIR/"
 

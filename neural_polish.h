@@ -121,6 +121,7 @@ typedef struct {
     int delay_pos;
     float gpeak;
     double mix;            /* smooth 0..1 bypass crossfade */
+    double miss_fade;      /* smooth 0..1 fade when pipelined worker misses a deadline (no HF click) */
     int dirty_state;       /* 1 if streaming buffers/worker have been used since last reset */
     int warned_missing;
 } NeuralPolish;
@@ -172,13 +173,6 @@ static void np_set_xover(NeuralPolish *np, double fc_hz) {
 #ifdef _WIN32
 static int np_file_exists_w(const wchar_t *path) {
     FILE *fp = _wfopen(path, L"rb");
-    if (!fp) return 0;
-    fclose(fp);
-    return 1;
-}
-#else
-static int np_file_exists(const char *path) {
-    FILE *fp = fopen(path, "rb");
     if (!fp) return 0;
     fclose(fp);
     return 1;
@@ -381,27 +375,8 @@ static int np_load(NeuralPolish *np) {
         return 0;
     }
 #else
-    char dir[1024];
-    n3k0_exe_dir(dir, sizeof(dir));
-
     char model_path[1280] = {0};
-    const char *rel_models[] = {
-        "assets/models/flashsr.onnx",
-        "_internal/assets/models/flashsr.onnx",
-        "../assets/models/flashsr.onnx",
-        "flashsr.onnx",
-    };
-    for (int i = 0; i < 4 && !model_path[0]; i++) {
-        char cand[1280];
-        if (dir[0]) {
-            snprintf(cand, sizeof(cand), "%s/%s", dir, rel_models[i]);
-            if (np_file_exists(cand)) snprintf(model_path, sizeof(model_path), "%s", cand);
-        }
-        if (!model_path[0] && np_file_exists(rel_models[i])) {
-            snprintf(model_path, sizeof(model_path), "%s", rel_models[i]);
-        }
-    }
-    if (!model_path[0]) {
+    if (n3k0_find_asset("assets/models/flashsr.onnx", model_path, sizeof(model_path)) != 0) {
         if (!np->warned_missing) {
             fprintf(stderr, "WARN Neural Polish unavailable: assets/models/flashsr.onnx not found (using pure DSP)\n");
             fflush(stderr);
@@ -667,7 +642,10 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
         np->dsp_delay[np->delay_pos] = x;
         if (++np->delay_pos >= dlen) np->delay_pos = 0;
 
-        float fsr = (np->out48_valid && np->out48_pos < NP_HOP48) ? np->out48[np->out48_pos++] : d;
+        float fsr_raw = (np->out48_valid && np->out48_pos < NP_HOP48) ? np->out48[np->out48_pos++] : d;
+        double mf_tgt = np->out48_valid ? 1.0 : 0.0;
+        np->miss_fade += 0.02 * (mf_tgt - np->miss_fade);
+        float fsr = (float)(np->miss_fade * (double)fsr_raw + (1.0 - np->miss_fade) * (double)d);
         double lo = np_bq_step((double)d, np->lp1_b0, np->lp1_b1, np->lp1_b2, np->lp1_a1, np->lp1_a2,
                                &np->lp1_z1, &np->lp1_z2);
         lo = np_bq_step(lo, np->lp2_b0, np->lp2_b1, np->lp2_b2, np->lp2_a1, np->lp2_a2, &np->lp2_z1, &np->lp2_z2);

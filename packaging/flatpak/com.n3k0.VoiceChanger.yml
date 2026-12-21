@@ -1,0 +1,49 @@
+# Note: Flathub builds should layer io.qt.PySide.BaseApp or a python3-pyside6 module on top of org.kde.Platform.
+app-id: com.n3k0.VoiceChanger
+runtime: org.kde.Platform
+runtime-version: '6.8'
+sdk: org.kde.Sdk
+command: n3k0-voice-changer
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --filesystem=xdg-run/pipewire-0
+  - --filesystem=xdg-music/N3K0 Voice Changer:create
+  - --device=dri
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.portal.GlobalShortcuts
+modules:
+  - name: n3k0-voice-changer
+    buildsystem: simple
+    build-commands:
+      - gcc -O3 -ftree-vectorize -Wall -Wextra -isystem third_party voicechanger_engine.c -lm -ldl -lpthread -o voicechanger_engine
+      - gcc -O3 -fPIC -shared -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o N3K0VoiceChanger.clap
+      - install -d /app/share/n3k0-voice-changer /app/bin /app/lib/clap /app/share/applications
+      - cp -a app.py voicechanger_engine n3k0vc assets bin /app/share/n3k0-voice-changer/
+      - find /app/share/n3k0-voice-changer -type d -name '__pycache__' -exec rm -rf {} +
+      - install -Dm755 N3K0VoiceChanger.clap /app/lib/clap/N3K0VoiceChanger.clap
+      - install -Dm644 assets/icon.svg /app/share/icons/hicolor/scalable/apps/com.n3k0.VoiceChanger.svg
+      - |
+        cat <<'EOF' > /app/share/applications/com.n3k0.VoiceChanger.desktop
+        [Desktop Entry]
+        Type=Application
+        Name=N3K0 Voice Changer
+        Comment=Real-time Voice Feminization & Masculinization Studio
+        Exec=n3k0-voice-changer
+        Icon=com.n3k0.VoiceChanger
+        Categories=AudioVideo;Audio;
+        Terminal=false
+        StartupWMClass=n3k0-voice-changer
+        EOF
+      - |
+        cat <<'EOF' > /app/bin/n3k0-voice-changer
+        #!/usr/bin/env bash
+        exec python3 /app/share/n3k0-voice-changer/app.py "$@"
+        EOF
+        chmod +x /app/bin/n3k0-voice-changer
+    sources:
+      - type: dir
+        path: ../..

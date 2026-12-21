@@ -1,0 +1,42 @@
+/* ------------------------------------------------------------------ */
+/* libn3k0dsp — Reentrant C API wrapper around the N3K0 DSP engine     */
+/* Enables embedding in DAW plugins (CLAP/VST3), OBS filters, and      */
+/* external hosts with zero duplication of core DSP code.              */
+/* ------------------------------------------------------------------ */
+#ifndef N3K0_DSP_H
+#define N3K0_DSP_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct N3k0Dsp N3k0Dsp;
+
+typedef struct {
+    double in_db;
+    double out_db;
+    double f0_hz;
+    double f0_est_hz;
+    double applied_st;
+    double applied_formant;
+    double latency_ms;
+    double gate_gain;
+    double comp_gr_db;
+    int voiced;
+} N3k0Telemetry;
+
+N3k0Dsp *n3k0_dsp_create(int low_latency);
+void n3k0_dsp_destroy(N3k0Dsp *d);
+void n3k0_dsp_reset(N3k0Dsp *d);
+int n3k0_dsp_set_param(N3k0Dsp *d, const char *key, double value);
+void n3k0_dsp_process_block(N3k0Dsp *d, const float *in_mono_256, float *out_mono_256);
+unsigned n3k0_dsp_get_latency_samples(const N3k0Dsp *d);
+void n3k0_dsp_get_telemetry(N3k0Dsp *d, N3k0Telemetry *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* N3K0_DSP_H */

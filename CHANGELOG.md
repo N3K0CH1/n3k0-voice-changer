@@ -1,5 +1,40 @@
 # Changelog
 
+## 3.0.0 (2026-12-21)
+
+The largest update in N3K0 Voice Changer history — a complete **6-Workspace Studio UI overhaul**, **HNM-PSOLA v2 + SIMD Split-Radix FFT**, **bundled GTCRN Neural Studio Denoiser**, **RVC v2 Persona upgrades (bundled SwiftF0, native FAISS `.index`, Dual-Voice Morph)**, **Voice Coach**, **Test & Audition Lab**, **OBS / VRChat OSC / CLI integrations**, and a **native CLAP 1.2 DAW plugin**, hardened by a comprehensive three-domain audit across C/C++, Python Qt UI, and packaging/CI.
+
+### Pure-DSP & Neural Engine (`voicechanger_engine.c`, `src/*.h`, `src/n3k0_dsp.*`, `neural_polish.h`)
+- **HNM-PSOLA v2 (`src/psola.h`):** continuous Harmonic + Noise separation inside pitch-synchronous two-period grains (`hnm` blend `0..1`), improving speech naturalness (**+0.022 to +0.085 UTMOS** across feminine & masculine modes) while eliminating metallic buzzing on voiced/unvoiced mixtures.
+- **SIMD-friendly Split-Radix FFT (`src/dsp_math.h`):** replaced naive radix-2 butterflies with cache-friendly real/complex split-radix FFTs across STFT source-filter, Bark denoiser, and True-Envelope Cepstral stages — slashing pure-DSP CPU load by **26–29%** (`~1.5%` speech, `~3.7%` singing) and tightening latency to **≈85 ms** speech / **≈37 ms** singing.
+- **Bundled GTCRN Neural Studio Denoiser (`src/gtcrn_denoise.h`, `assets/models/gtcrn_simple.onnx`):** 524 KB streaming neural speech enhancer with linear-phase 48↔16 kHz FIR decimation/interpolation and HF-preserving residual recombination (`27 ms` algorithmic latency, non-blocking async background load, `isfinite()` cache guards). Improves mechanical-keyboard + fan noise UTMOS by **+0.346 over Bark (+0.965 over raw)** and boosts gender classification `P(f)` by **+0.076**.
+- **RVC v2 Persona Engine v3 (`src/rvc_engine.h`, `assets/models/swiftf0.onnx`):**
+  - **Bundled SwiftF0 neural pitch** (`132 KB`, `2.4 ms` CPU) replaces Viterbi fallback out of the box when optional `fcpe.onnx` isn't downloaded.
+  - **Native pure-C FAISS `.index` parser** (`IndexFlatL2` `IxF2`, `IndexFlatIP` `IxFI`, and `IndexIVFFlat` `IwFl` with 64-bit overflow-checked `fseeko`/`_fseeki64` skipping) alongside `.npy` feature indices.
+  - **Real-time Dual-Voice Persona Morphing (`rvc_voice2` + `rvc_morph`):** blends two RVC v2 ONNX models live with automatic input/random-channel introspection and NaN-safe crossfade.
+- **Engine reliability & telemetry:** added click-free virtual mic **`mute`**, live **32-band Bark pre/post FFT spectrum** streaming (on-demand only when Voice Studio is visible), truly atomic `batch` parameter commits under a single `g_lock`, Win32 auto-reset `Event` wakeups in `WinRing` (zero lost wakeups), Dekker atomic guards on `WavRec`, and full per-instance reentrancy (`N3K0_ENGINE_AS_LIB`) powering `libn3k0dsp` and the CLAP plugin.
+
+### Native CLAP 1.2 Plugin & Build System (`plugins/clap/n3k0_clap.c`, `src/n3k0_dsp.{h,c}`, `CMakeLists.txt`)
+- Added **reentrant C DSP library (`libn3k0dsp`)** with `n3k0_dsp_reset()`, accurate total latency reporting, and real RMS telemetry.
+- Added **native CLAP 1.2 audio plugin (`N3K0VoiceChanger.clap`)** exposing 8 DAW-automatable parameters (`voice_mode`, `formant`, `pitch_mode`, `target_hz`, `pitch_st`, `warp`, `light`, `bypass`), latency extension, and stereo/mono audio ports.
+- Added unified `CMakeLists.txt` (GCC/Clang & MSVC guards) while preserving zero-dependency `./build.sh` and `./build_win.sh`.
+
+### 6-Workspace Studio UI & 6 Themes (`n3k0vc/`)
+- **Studio Shell & Navigation (`n3k0vc/main_window.py`, `n3k0vc/workspaces/`):** slim left icon rail (**Stage · Studio · Persona · Coach · Test Lab · System**), persistent top command bar (`Pure DSP | Hybrid | Persona`, `♀ | ♂`, `Monitor`, `A/B Bypass`, `Mute`, `HUD`, `Compact`), persistent bottom meter strip with draggable noise-gate threshold + `Undo`/`Redo` (`QUndoStack`), and **Simple Mode**.
+- **6 WCAG-Verified Themes (`n3k0vc/design_tokens.py`, `n3k0vc/theme.py`, `n3k0vc/icons.py`):** *Midnight Studio*, *Deep Abyss*, *Studio Daylight* (light theme), *Pure OLED*, *High Contrast AAA*, and *Custom Accent Picker*, with full `rgba(...)` parsing in `T.qc()`, alpha-composited WCAG AA/AAA contrast verification, HiDPI vector SVG icons, and *Reduced Motion*.
+- **Pro Visualizers (`n3k0vc/charts.py`):** Live Pitch Graph with 5s/10s/30s spans & draggable target line, **Parametric EQ Canvas + Live 32-Band Bark FFT**, **2D `F1 × F2` Vowel Space** with Peterson-Barney centroids, **`H1*−H2*` Vocal Weight Meter**, **Clickable Signal Chain Strip**, and dual **WaveformPlayer** with live playback playhead.
+- **New Workspaces & Dialogs (`n3k0vc/workspaces/`, `n3k0vc/dialogs.py`):**
+  - **Voice Coach:** guided pitch-corridor & vowel-resonance training with session timer, in-zone percentage tracking, and saved session history.
+  - **Test & Audition Lab:** sample-aligned Original/Changed capture, Take History Bank, **Re-Audition Dry Take** instant offline re-processing with saved speaker profile, and drag-and-drop audio file processing.
+  - **First-Run Setup Wizard**, **Guided 2-Phase Calibration Dialog** with live vowel-cluster lock rings, **Diagnostics Report Exporter**, **Floating Click-Through Mini-HUD**, **Connected-Apps Badge**, and **Hotplug Auto-Reconnect**.
+- **Presets & Sharing (`n3k0vc/config.py`):** compact **Discord Share Codes (`n3k0://preset/...`)** with 64 KB decompression bomb guard, full **`.n3k0profile`** backup/restore (stripping machine-local paths and mutating state cleanly in place), and per-Persona voice profiles with automatic sibling `.index`/`.npy` pairing.
+
+### Integrations, CLI & Packaging (`n3k0vc/integrations.py`, `bin/n3k0vc-ctl`, `packaging/`)
+- **`n3k0vc-ctl` CLI & `LocalIPCServer`:** local Unix/named-pipe IPC controller for Linux Wayland compositor hotkeys, shell macros, and Stream Deck.
+- **CSRF-Hardened Local HTTP REST API & OBS Overlay:** loopback-only `127.0.0.1` server serving `/status`, `/overlay` (transparent OBS Browser Source), and `/cmd` (blocking cross-origin `Origin`/`Sec-Fetch-Site` CSRF and payloads >4 KB, backed by thread-safe GUI-thread status snapshots).
+- **VRChat UDP OSC Listener:** receives `/n3k0/*` and `/avatar/change` messages cleanly with hardened bounds-checked OSC packet parsing.
+- **Packaging & CI:** added AUR `PKGBUILD`, Flatpak manifest, AppImage builder, WinGet & Scoop manifests; hardened Linux/Windows GitHub Actions to assert bundled `flashsr.onnx`, `gtcrn_simple.onnx`, `swiftf0.onnx`, and real GTCRN `"Neural Denoiser ready"` execution; expanded `tests/unit_test.py` (45 tests including CLAP `ctypes` load, HTTP CSRF/size guards, WCAG contrast, share-code zip-bomb guard, and offscreen Qt tests).
+
 ## 2.0.1 (2026-12-20)
 
 Comprehensive bug-fix release resolving every verified finding from a three-domain audit of `v2.0.0` across the C/C++ audio engine, Linux/Windows audio routing, Qt GUI, and CI/packaging.

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v2.0.0)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v3.0.0)"
         required: false
         type: string
 
@@ -26,7 +26,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Create stable Linux tarball (with bundled FlashSR + ORT v1.32.0)
+      - name: Create stable Linux tarball (with bundled FlashSR + GTCRN + SwiftF0 + ORT v1.32.0)
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
           REF_NAME: ${{ github.ref_name }}
@@ -46,6 +46,8 @@ jobs:
           mkdir -p "$STAGE/ort"
           cp -a "ort_dl/onnxruntime-linux-x64-${ORT_VER}/lib/libonnxruntime.so"* "$STAGE/ort/"
           test -f "$STAGE/assets/models/flashsr.onnx"
+          test -f "$STAGE/assets/models/gtcrn_simple.onnx"
+          test -f "$STAGE/assets/models/swiftf0.onnx"
           test -e "$STAGE/ort/libonnxruntime.so.1"
           tar -czf "n3k0-voice-changer-linux.tar.gz" "$STAGE"
           rm -rf "$STAGE" ort_dl
@@ -59,10 +61,15 @@ jobs:
           mkdir -p smoke_linux
           tar -xzf "n3k0-voice-changer-linux.tar.gz" --strip-components=1 -C smoke_linux
           pushd smoke_linux >/dev/null
-          for s in build.sh install.sh install-linux.sh launch.sh; do bash -n "$s"; done
+          for s in build.sh install.sh install-linux.sh launch.sh packaging/appimage/build_appimage.sh; do bash -n "$s"; done
           ./build.sh
-          python3 -m py_compile app.py n3k0vc/*.py
+          python3 -m py_compile app.py n3k0vc/*.py n3k0vc/workspaces/*.py bin/n3k0vc-ctl
           python3 -c "import math, struct; n=48000; open('in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
+          ./voicechanger_engine --offline in.f32 out_gt.f32 --set denoise=0.85 --set denoise_mode=1 2>gt.err
+          cat gt.err
+          grep -q "Neural Denoiser ready" gt.err
+          grep -q "DONE " gt.err
+          python3 -c "import math, struct; d=struct.unpack('<48000f', open('out_gt.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d)"
           ./voicechanger_engine --offline in.f32 out.f32 --set neural_polish=1 2>np.err
           cat np.err
           grep -q "Neural Polish ready" np.err
@@ -223,6 +230,9 @@ jobs:
           foreach ($reqDll in @("onnxruntime.dll", "DirectML.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
             if (-not (Test-Path "$bundle/$reqDll")) { throw "Missing bundled DLL: $reqDll" }
           }
+          foreach ($reqModel in @("flashsr.onnx", "gtcrn_simple.onnx", "swiftf0.onnx")) {
+            if (-not (Test-Path "$bundle/_internal/assets/models/$reqModel")) { throw "Missing bundled ONNX model: $reqModel" }
+          }
           python -c "import ctypes, os; d=os.path.abspath('dist/N3K0VoiceChanger'); os.add_dll_directory(d); dll=ctypes.WinDLL(os.path.join(d,'onnxruntime.dll')); assert hasattr(dll,'OrtSessionOptionsAppendExecutionProvider_DML'), 'DirectML EP export missing'"
           if ($LASTEXITCODE -ne 0) { throw "DirectML DLL export check failed" }
           $out = & "$bundle/voicechanger_engine.exe" --list-devices
@@ -232,6 +242,11 @@ jobs:
           python -c "import math, struct; n=48000; open('smoke_tmp/in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
           & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out.f32 --set denoise=0.8
           if ($LASTEXITCODE -ne 0) { throw "--offline + denoise failed with $LASTEXITCODE" }
+          $gtErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_gt.f32 --set denoise=0.85 --set denoise_mode=1 2>&1 | Out-String
+          Write-Host "gtcrn stderr: $gtErr"
+          if ($LASTEXITCODE -ne 0) { throw "--offline + GTCRN neural denoiser failed with $LASTEXITCODE" }
+          if ($gtErr -notmatch "Neural Denoiser ready") { throw "GTCRN Neural Denoiser failed to load: $gtErr" }
+          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_gt.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite GTCRN output'"
           $len = (Get-Item smoke_tmp/out.f32).Length
           Write-Host "offline output bytes: $len"
           if ($len -lt 192000) { throw "unexpected offline output size: $len" }

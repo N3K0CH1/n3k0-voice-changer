@@ -12,6 +12,11 @@ os.environ["XDG_CONFIG_HOME"] = _TMP_CFG
 os.environ["XDG_DATA_HOME"] = _TMP_CFG
 if sys.platform == "win32":
     os.environ["APPDATA"] = _TMP_CFG
+# Pre-seed first_run_done so the modal first-run setup wizard never blocks automated smoke runs
+_cfg_sub = os.path.join(_TMP_CFG, "n3k0-voice-changer")
+os.makedirs(_cfg_sub, exist_ok=True)
+with open(os.path.join(_cfg_sub, "config.json"), "w", encoding="utf-8") as _fp:
+    _fp.write('{"first_run_done": true}\n')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
@@ -42,19 +47,26 @@ def check(cond, msg):
 steps = []
 
 
-def at(ms):
+def after(ms):
     def deco(fn):
         steps.append((ms, fn))
         return fn
     return deco
 
 
-@at(300)
+# Snapshot any pre-existing user-launched instances so we only fail on processes leaked by THIS test run
+_pre_pids: set[str] = set()
+if shutil.which("pgrep"):
+    _pre = subprocess.run(["pgrep", "-f", "voicechanger_engine|N3K0_VoiceChanger"], capture_output=True, text=True)
+    _pre_pids = {ln.strip() for ln in _pre.stdout.splitlines() if ln.strip()}
+
+
+@after(300)
 def _():
     win.start()
 
 
-@at(3500)
+@after(3200)
 def _():
     check(win.state == "live", f"engine live (state={win.state}, detail={win.status_detail.text()})")
     if not C.IS_WIN:
@@ -77,7 +89,7 @@ def _():
     win.bypass_btn.setChecked(True)
 
 
-@at(4200)
+@after(700)
 def _():
     win.bypass_btn.setChecked(False)
     win.mode.set_value(C.PITCH_OFF, animate=False, emit=True)
@@ -89,7 +101,7 @@ def _():
     win.relearn()
 
 
-@at(5000)
+@after(800)
 def _():
     last = meters[-1] if meters else {}
     check(abs(last.get("formant", 0) - 1.2) < 0.02, f"manual timbre applied in engine ({last.get('formant')})")
@@ -102,7 +114,7 @@ def _():
     win.lowlat.toggle.setChecked(True)  # live restart
 
 
-@at(8000)
+@after(3000)
 def _():
     check(win.state == "live", "live again after low-latency restart")
     check("ms" in win.lat_lbl.text(), f"latency label: {win.lat_lbl.text()}")
@@ -115,7 +127,7 @@ def _():
     check(abs(win.rows["formant"].value() - 0.81) < 0.01, f"masculine preset loaded ({win.rows['formant'].value()})")
 
 
-@at(8700)
+@after(700)
 def _():
     last = meters[-1] if meters else {}
     check(abs(last.get("formant", 0) - 0.81) < 0.02,
@@ -128,18 +140,29 @@ def _():
     check(win.state in ("stopping", "stopped"), f"stop initiated (state={win.state})")
 
 
-@at(9400)
+@after(800)
 def _():
     check(win.state == "stopped", f"stopped cleanly (state={win.state})")
 
 
-@at(9800)
+@after(300)
 def _():
     win.quit_app()
 
 
-for ms, fn in steps:
-    QTimer.singleShot(ms, fn)
+def _run_step(idx: int) -> None:
+    if idx >= len(steps):
+        return
+    delay_ms, fn = steps[idx]
+
+    def _go() -> None:
+        fn()
+        _run_step(idx + 1)
+
+    QTimer.singleShot(delay_ms, _go)
+
+
+_run_step(0)
 app.exec()
 win.shutdown()
 print("\n".join(log))
@@ -153,6 +176,7 @@ if shutil.which("pgrep"):
         if "pgrep" not in l
         and not l.startswith(my_pid + " ")
         and not l.startswith(parent_pid + " ")
+        and (l.split(" ", 1)[0] not in _pre_pids)
         and "voicechanger_engine.c" not in l
     ]
 print("leftover processes:", leftover or "none")

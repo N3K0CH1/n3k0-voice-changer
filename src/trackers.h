@@ -7,11 +7,11 @@
 /* Empirical Bayes cold-start and NO octave-folding lockup.            */
 /* ------------------------------------------------------------------ */
 #define PT_BINS 96
-#define PT_LO_HZ 70.0
-#define PT_HI_HZ 520.0
+#define PT_LO_HZ 55.0
+#define PT_HI_HZ 550.0
 #define PT_INIT_N 18
-#define PT_LO_L2 6.1292830169449664  /* log2(70.0) */
-#define PT_HI_L2 9.0223678130284540  /* log2(520.0) */
+#define PT_LO_L2 5.7813597135246600  /* log2(55.0) */
+#define PT_HI_L2 9.1032878084120220  /* log2(550.0) */
 
 typedef struct {
     double f0_now;
@@ -494,10 +494,21 @@ static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples) {
         t->bin_est[bin] += ba * (g - t->bin_est[bin]);
         if (t->bin_n[bin] < 120.0) t->bin_n[bin] += 1.0;
     }
-    t->last_f1 = F1.f;
-    t->last_b1 = F1.bw;
-    t->last_f2 = F2.f;
-    t->last_b2 = F2.bw;
+    /* Gentle trajectory continuity smoothing on display/H1-H2 F1/F2 (prevents single-frame pole jumps) */
+    if (t->last_f1 > 0.0 && fabs(F1.f - t->last_f1) < 350.0) {
+        t->last_f1 = 0.65 * F1.f + 0.35 * t->last_f1;
+        t->last_b1 = 0.65 * F1.bw + 0.35 * t->last_b1;
+    } else {
+        t->last_f1 = F1.f;
+        t->last_b1 = F1.bw;
+    }
+    if (t->last_f2 > 0.0 && fabs(F2.f - t->last_f2) < 650.0) {
+        t->last_f2 = 0.65 * F2.f + 0.35 * t->last_f2;
+        t->last_b2 = 0.65 * F2.bw + 0.35 * t->last_b2;
+    } else {
+        t->last_f2 = F2.f;
+        t->last_b2 = F2.bw;
+    }
     t->last_f3 = F3.f;
     t->last_f4 = F4.f;
     t->last_gm = pow(2.0, g);

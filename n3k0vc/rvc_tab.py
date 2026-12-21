@@ -1,9 +1,7 @@
-"""Dedicated 'Persona / Neural' tab for optional RVC v2 ONNX voice conversion.
+"""Dedicated 'Persona / Neural' Workspace (v3.0 — RVC v2 ONNX + Bundled SwiftF0 + Native FAISS .index + Dual-Voice Morph).
 
-Clearly separated from the Pure-DSP voice changer and explicitly communicates that Persona
-models replace vocal timbre with a different voice identity (they will NOT sound like the user).
-Handles 1-click download of MIT-licensed base models (ContentVec + FCPE), importing user .onnx
-voices + optional .npy feature indices, live parameter tuning, and GPU/CPU inference telemetry.
+Clearly separated from Pure DSP and explicitly communicates that Persona models replace vocal
+timbre with a different voice identity (they will NOT sound like your own voice).
 """
 from __future__ import annotations
 
@@ -14,11 +12,11 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QMessageBox, QProgressBar,
-                               QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from . import config as C
 from . import theme as T
-from .widgets import ParamRow, Segmented, ToggleRow, label
+from .widgets import Card, ParamRow, Segmented, ToggleRow, label
 
 EP_NAMES = {
     0: "CPU",
@@ -26,11 +24,14 @@ EP_NAMES = {
     2: "CUDA GPU",
     3: "ROCm GPU",
     4: "MIGraphX GPU",
+    5: "WebGPU",
+    6: "CoreML",
+    7: "OpenVINO",
 }
 
 MIN_BASE_SIZES = {
     C.RVC_VEC_FILENAME: 100_000_000,   # ContentVec v2 (~378 MB)
-    C.RVC_FCPE_FILENAME: 10_000_000,   # FCPE pitch (~41 MB)
+    C.RVC_FCPE_FILENAME: 10_000_000,   # Optional FCPE pitch (~41 MB)
 }
 
 
@@ -43,10 +44,10 @@ def _valid_base_file(path: Path) -> bool:
 
 
 class BaseModelDownloader(QThread):
-    """Streams ContentVec + FCPE ONNX base models to C.RVC_MODELS_DIR with atomic rename."""
+    """Streams ContentVec (+ optional FCPE) ONNX base models to C.RVC_MODELS_DIR with atomic rename."""
 
-    progress = Signal(int, str)  # (percent 0..100, status text)
-    finished_ok = Signal(bool, str)  # (ok, message)
+    progress = Signal(int, str)
+    finished_ok = Signal(bool, str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -74,6 +75,12 @@ class BaseModelDownloader(QThread):
             except Exception:
                 pass
 
+    def _emit_progress(self, pct: int, msg: str) -> None:
+        try:
+            self.progress.emit(pct, msg)
+        except RuntimeError:
+            pass
+
     def run(self) -> None:
         try:
             C.RVC_MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -89,7 +96,7 @@ class BaseModelDownloader(QThread):
                 return
             dst = C.RVC_MODELS_DIR / fname
             if _valid_base_file(dst):
-                self.progress.emit(int(100 * (idx + 1) / total_files), f"Already installed: {fname}")
+                self._emit_progress(int(100 * (idx + 1) / total_files), f"Already installed: {fname}")
                 continue
             tmp = dst.with_suffix(".onnx.part")
             min_sz = MIN_BASE_SIZES.get(fname, 1_000_000)
@@ -114,12 +121,12 @@ class BaseModelDownloader(QThread):
                                 if total > 0:
                                     mb_tot = total / (1024 * 1024)
                                     frac = (idx + done / total) / total_files
-                                    self.progress.emit(
+                                    self._emit_progress(
                                         int(min(99, frac * 100)),
                                         f"Downloading {fname} ({mb_done:.1f} / {mb_tot:.1f} MB) — {desc}",
                                     )
                                 else:
-                                    self.progress.emit(
+                                    self._emit_progress(
                                         int(100 * idx / total_files),
                                         f"Downloading {fname} ({mb_done:.1f} MB)…",
                                     )
@@ -134,35 +141,27 @@ class BaseModelDownloader(QThread):
                             self._resp = None
                 tmp.replace(dst)
             except InterruptedError:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                tmp.unlink(missing_ok=True)
                 self._finish(False, "Download cancelled")
                 return
             except Exception as exc:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                if self._cancel:
-                    self._finish(False, "Download cancelled")
-                else:
-                    self._finish(False, f"Failed downloading {fname}: {exc}")
+                tmp.unlink(missing_ok=True)
+                self._finish(False, "Download cancelled" if self._cancel else f"Failed downloading {fname}: {exc}")
                 return
-        self.progress.emit(100, "Base models ready (ContentVec + FCPE)")
+        self._emit_progress(100, "Base models ready (ContentVec + SwiftF0/FCPE)")
         self._finish(True, "RVC v2 base models downloaded and ready")
 
 
 class PersonaTab(QWidget):
-    """Self-contained Persona / Neural Mode tab (RVC v2 ONNX)."""
+    """Spacious Persona / Neural Mode Workspace (RVC v2 ONNX + Native FAISS .index + Dual-Voice Morph)."""
 
     paramChanged = Signal(str, float)
     enableChanged = Signal(bool)
     loadRequested = Signal(str, str, str, str)  # (voice, vec, fcpe, index)
+    loadMorphRequested = Signal(str, str, str, str, str)  # (voice, vec, fcpe, index, voice2)
     unloadRequested = Signal()
     configDirty = Signal()
-    toastRequested = Signal(str, str, int)  # (msg, color, ms)
+    toastRequested = Signal(str, str, int)
 
     def __init__(self, cfg: dict, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -170,49 +169,51 @@ class PersonaTab(QWidget):
         self.downloader: BaseModelDownloader | None = None
         self._voices: list[Path] = []
         self._last_rvc_state = 0
-        self._loaded_key: tuple[str, str, str, str, int] | None = None
+        self._loaded_key: tuple[str, str, str, str, str, int] | None = None
         self._load_in_flight = False
+        self._engine_live = False
+        self._current_voice_name = ""
+        self.setAcceptDrops(True)
         self._build()
         self.load_from_cfg()
         self.refresh_models()
 
     def _build(self) -> None:
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(4, 10, 4, 4)
-        lay.setSpacing(10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(10)
 
         # ---- Unmistakable Identity Notice Banner
         banner = QFrame()
-        banner.setObjectName("PersonaBanner")
-        banner.setStyleSheet(
-            "#PersonaBanner { background: rgba(245, 158, 11, 0.12); "
-            "border: 1px solid rgba(245, 158, 11, 0.42); border-radius: 12px; }"
-        )
+        banner.setObjectName("NoticeBanner")
         bl = QVBoxLayout(banner)
-        bl.setContentsMargins(12, 10, 12, 10)
-        bl.setSpacing(4)
-        bt = label("⚠  Persona / Neural Mode (RVC v2 ONNX) — Different Voice Identity", wrap=True)
-        bt.setStyleSheet("color: #fde68a; font-weight: 700; font-size: 10pt;")
-        bl.addWidget(bt)
-        bd = label(
-            "Replaces your vocal timbre with a chosen voice model — it will NOT sound like your own voice. "
-            "Your real accent, timing, melody, breaths and laughs stay natural. "
-            "Works best on a GPU (Windows DirectML supports AMD, NVIDIA & Intel; CUDA/ROCm on Linux); "
-            "CPU fallback works with larger chunk latency. Keep this off to use the Pure-DSP voice changer.",
-            "Muted",
-            wrap=True,
-        )
-        bl.addWidget(bd)
-        lay.addWidget(banner)
+        bl.setContentsMargins(14, 10, 14, 10)
+        bl.setSpacing(3)
+        self.banner_title = label("Persona / Neural Mode (RVC v2 ONNX) — Different Voice Identity", wrap=True)
+        self.banner_title.setStyleSheet(f"color: {T.AMBER}; font-weight: 700; font-size: 10.2pt;")
+        bl.addWidget(self.banner_title)
+        bl.addWidget(label(
+            "Replaces your vocal timbre with a chosen neural voice model — it will NOT sound like your own voice. "
+            "Your accent, phrasing, melody, breaths, and laughs stay intact. Bundled SwiftF0 (132 KB, 2.4 ms CPU) "
+            "and native FAISS .index retrieval are built in; keep Persona off to use the Pure-DSP voice changer.",
+            "Muted", wrap=True))
+        outer.addWidget(banner)
 
-        # ---- Master enable toggle + live status
+        cols = QHBoxLayout()
+        cols.setSpacing(12)
+        outer.addLayout(cols, 1)
+
+        # ---- Left Column: Voice Library, Base Models, Morph Voice B
+        left_card = Card("Persona Voice Library", "drag & drop .onnx, .index, or .npy files")
+        cols.addWidget(left_card, 11)
+
         self.enable_row = ToggleRow(
             "Enable Persona / Neural Mode (RVC v2)",
             "Routes your mic through the selected RVC v2 .onnx Persona model instead of Pure DSP.",
             False,
         )
         self.enable_row.toggle.toggled.connect(self._on_enable_toggled)
-        lay.addWidget(self.enable_row)
+        left_card.body.addWidget(self.enable_row)
 
         st_row = QHBoxLayout()
         st_row.setSpacing(8)
@@ -220,40 +221,38 @@ class PersonaTab(QWidget):
         st_row.addWidget(self.status_lbl, 1)
         self.unload_btn = QPushButton("Unload")
         self.unload_btn.setToolTip("Unload ONNX Persona sessions from RAM/VRAM")
-        self.unload_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.unload_btn.clicked.connect(self._on_unload_clicked)
         self.unload_btn.hide()
         st_row.addWidget(self.unload_btn)
-        lay.addLayout(st_row)
+        left_card.body.addLayout(st_row)
 
-        # ---- Base models (ContentVec + FCPE)
+        # Base models box (shows bundled SwiftF0 ready!)
         base_box = QFrame()
         base_box.setObjectName("SubCard")
         bbl = QVBoxLayout(base_box)
-        bbl.setContentsMargins(12, 8, 12, 8)
+        bbl.setContentsMargins(12, 9, 12, 9)
         bbl.setSpacing(6)
         brow = QHBoxLayout()
-        self.base_lbl = label("Base models (ContentVec + FCPE): checking…", "Muted", wrap=True)
+        self.base_lbl = label("Base models (ContentVec + bundled SwiftF0): checking…", "Muted", wrap=True)
         brow.addWidget(self.base_lbl, 1)
-        self.dl_btn = QPushButton("Download base models")
+        self.dl_btn = QPushButton("Download ContentVec")
         self.dl_btn.setObjectName("Primary")
-        self.dl_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.dl_btn.clicked.connect(self._on_download_clicked)
         brow.addWidget(self.dl_btn)
         bbl.addLayout(brow)
         self.dl_bar = QProgressBar()
         self.dl_bar.setRange(0, 100)
-        self.dl_bar.setFixedHeight(8)
+        self.dl_bar.setFixedHeight(7)
         self.dl_bar.setTextVisible(False)
         self.dl_bar.hide()
         bbl.addWidget(self.dl_bar)
-        lay.addWidget(base_box)
+        left_card.body.addWidget(base_box)
 
-        # ---- Voice Persona .onnx selector + optional .npy index
+        # Primary Voice + Feature Index (.index / .npy) + Morph Voice B
         g = QGridLayout()
         g.setHorizontalSpacing(10)
         g.setVerticalSpacing(8)
-        g.addWidget(label("Persona voice (.onnx)", "Muted"), 0, 0)
+        g.addWidget(label("Primary Persona (.onnx)", "Muted"), 0, 0)
         self.voice_combo = QComboBox()
         self.voice_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.voice_combo.setMinimumContentsLength(14)
@@ -262,441 +261,408 @@ class PersonaTab(QWidget):
         vbtns = QHBoxLayout()
         vbtns.setSpacing(6)
         self.import_btn = QPushButton("Import .onnx…")
-        self.import_btn.setToolTip(
-            "Import any RVC v2 voice model (.onnx, 768-d, 32/40/48 kHz).\n"
-            "Have a .pth RVC v2 checkpoint? Export it to .onnx in one click using Applio or RVC WebUI."
-        )
-        self.import_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.import_btn.clicked.connect(self._import_voice)
         vbtns.addWidget(self.import_btn)
         self.folder_btn = QPushButton("Folder")
-        self.folder_btn.setToolTip("Open the Persona voices folder")
-        self.folder_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.folder_btn.clicked.connect(self._open_voices_folder)
         vbtns.addWidget(self.folder_btn)
-        self.reload_btn = QPushButton("⟳")
+        self.reload_btn = QPushButton("↻")
         self.reload_btn.setFixedWidth(34)
         self.reload_btn.setToolTip("Rescan Persona voices folder")
-        self.reload_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.reload_btn.clicked.connect(self.refresh_models)
         vbtns.addWidget(self.reload_btn)
         g.addLayout(vbtns, 0, 2)
 
-        g.addWidget(label("Feature index (.npy)", "Muted"), 1, 0)
+        g.addWidget(label("Feature index (.index / .npy)", "Muted"), 1, 0)
         self.index_lbl = label("None (optional)", "Faint", wrap=True)
         g.addWidget(self.index_lbl, 1, 1)
         ibtns = QHBoxLayout()
         ibtns.setSpacing(6)
         self.idx_browse = QPushButton("Browse…")
-        self.idx_browse.setToolTip("Optional NumPy .npy feature matrix exported from an RVC .index file")
-        self.idx_browse.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.idx_browse.setToolTip("Native FAISS .index (Flat/IVFFlat) or NumPy .npy feature matrix")
         self.idx_browse.clicked.connect(self._browse_index)
         ibtns.addWidget(self.idx_browse)
         self.idx_clear = QPushButton("Clear")
-        self.idx_clear.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.idx_clear.clicked.connect(self._clear_index)
         ibtns.addWidget(self.idx_clear)
         g.addLayout(ibtns, 1, 2)
-        g.setColumnStretch(1, 1)
-        lay.addLayout(g)
 
-        # ---- Pitch & conversion controls
+        g.addWidget(label("Morph Voice B (optional)", "Muted"), 2, 0)
+        self.voice2_combo = QComboBox()
+        self.voice2_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.voice2_combo.activated.connect(lambda _i: self._on_voice2_selected())
+        g.addWidget(self.voice2_combo, 2, 1)
+        self.v2_clear = QPushButton("None")
+        self.v2_clear.clicked.connect(self._clear_voice2)
+        g.addWidget(self.v2_clear, 2, 2)
+        g.setColumnStretch(1, 1)
+        left_card.body.addLayout(g)
+
+        # Quick Persona Cards strip (scrollable)
+        self.cards_wrap = QScrollArea()
+        self.cards_wrap.setWidgetResizable(True)
+        self.cards_wrap.setMinimumHeight(110)
+        self._cards_inner = QWidget()
+        self._cards_grid = QGridLayout(self._cards_inner)
+        self._cards_grid.setContentsMargins(2, 2, 2, 2)
+        self._cards_grid.setSpacing(8)
+        self.cards_wrap.setWidget(self._cards_inner)
+        left_card.body.addWidget(self.cards_wrap, 1)
+
+        # ---- Right Column: Persona Tuning & Hardware
+        right_card = Card("Persona Tuning & Acceleration", "saved automatically per voice")
+        cols.addWidget(right_card, 10)
+
         self.auto_pitch = ToggleRow(
             "Auto-match pitch to target",
-            "Uses your learned pitch profile + the main Target pitch slider to pick the semitone shift automatically.",
+            "Automatically shifts your learned voice pitch to the Target Pitch below.",
             False,
         )
         self.auto_pitch.toggle.toggled.connect(self._on_auto_pitch)
-        lay.addWidget(self.auto_pitch)
-        self._auto_pitch_desc = self.auto_pitch.findChildren(type(self.status_lbl))[-1]
+        right_card.body.addWidget(self.auto_pitch)
 
-        self.pitch_row = ParamRow(
-            "rvc_pitch_st", "Persona pitch shift", -24.0, 24.0, 0.5, "{:+.1f} st", 0.0,
-            "Transpose into the Persona voice's natural pitch range (e.g. +6 to +12 st male → female, "
-            "−6 to −12 st female → male).", 0.0,
-        )
-        self.pitch_row.changed.connect(self._on_slider)
-        self.pitch_row.reset.connect(lambda _k: self._reset_slider(self.pitch_row, 0.0))
-        lay.addWidget(self.pitch_row)
+        self.rvc_rows: dict[str, ParamRow] = {}
+        rvc_specs = [
+            ("rvc_pitch_st", "Pitch shift", -24.0, 24.0, 1.0, "{:+.0f} st", 0.0,
+             "Manual pitch shift in semitones (+12 for male → female, −12 for female → male).", 0.0),
+            ("rvc_target_hz", "Target pitch (Auto)", 80.0, 320.0, 1.0, "{:.0f} Hz", 185.0,
+             "Target speaking pitch used when Auto-match pitch is enabled.", None),
+            ("rvc_protect", "Consonant protect", 0.0, 0.5, 0.01, "{:.2f}", 0.33,
+             "Protects breaths and unvoiced s/t/f consonants from metallic artifacts.", None),
+            ("rvc_index_rate", "Index blend", 0.0, 1.0, 0.05, "{:.0%}", 0.35,
+             "Blends in timbre vectors from the attached FAISS .index or .npy feature file.", None),
+            ("rvc_rms_mix", "Loudness envelope", 0.0, 1.0, 0.05, "{:.0%}", 0.25,
+             "Matches natural speaking dynamics (0% = model loudness, 100% = strict mic envelope).", None),
+            ("rvc_morph", "Voice A ↔ B morph", 0.0, 1.0, 0.05, "{:.0%}", 0.0,
+             "Blend smoothly between Primary Persona (0%) and Morph Voice B (100%) in real time.", None),
+        ]
+        for key, title, lo, hi, step, fmt, val, tip, orig in rvc_specs:
+            row = ParamRow(key, title, lo, hi, step, fmt, val, tip, orig)
+            row.changed.connect(self._on_param)
+            row.reset.connect(self._on_param_reset)
+            self.rvc_rows[key] = row
+            right_card.body.addWidget(row)
+        self.pitch_row = self.rvc_rows["rvc_pitch_st"]
 
-        self.protect_row = ParamRow(
-            "rvc_protect", "Consonant protect", 0.0, 0.5, 0.01, "{:.2f}", 0.33,
-            "Protects voiceless consonants (s, t, f, breaths) from index artefacts (0.33 default; 0.50 maximum).", None,
-        )
-        self.protect_row.changed.connect(self._on_slider)
-        self.protect_row.reset.connect(lambda _k: self._reset_slider(self.protect_row, 0.33))
-        lay.addWidget(self.protect_row)
-
-        self.index_row = ParamRow(
-            "rvc_index_rate", "Index strength", 0.0, 1.0, 0.05, "{:.0%}", 0.35,
-            "How strongly to blend retrieved target-speaker features when a .npy feature index is loaded.", None,
-        )
-        self.index_row.changed.connect(self._on_slider)
-        self.index_row.reset.connect(lambda _k: self._reset_slider(self.index_row, 0.35))
-        lay.addWidget(self.index_row)
-
-        self.rms_row = ParamRow(
-            "rvc_rms_mix", "Loudness match", 0.0, 1.0, 0.05, "{:.0%}", 0.25,
-            "Follows your original syllable dynamics so whispers stay soft and loud speech stays expressive.", None,
-        )
-        self.rms_row.changed.connect(self._on_slider)
-        self.rms_row.reset.connect(lambda _k: self._reset_slider(self.rms_row, 0.25))
-        lay.addWidget(self.rms_row)
-
-        # ---- Chunk size, accelerator, speaker ID
-        perf = QGridLayout()
-        perf.setHorizontalSpacing(10)
-        perf.setVerticalSpacing(8)
-        perf.addWidget(label("Chunk latency", "Muted"), 0, 0)
-        self.chunk_seg = Segmented([
-            (80, "80 ms", "Lowest latency (needs fast GPU; ~220 ms total)"),
-            (120, "120 ms", "Balanced GPU latency (~300 ms total)"),
-            (160, "160 ms", "Recommended default (~380 ms total, smooth SOLA)"),
-            (240, "240 ms", "Highest quality / safest on CPU (~540 ms total)"),
-        ])
-        self.chunk_seg.changed.connect(self._on_chunk_changed)
-        perf.addWidget(self.chunk_seg, 0, 1, 1, 2)
-
-        perf.addWidget(label("Accelerator", "Muted"), 1, 0)
+        # Compute device + Chunk latency + Speaker ID
+        hw = QGridLayout()
+        hw.setHorizontalSpacing(10)
+        hw.setVerticalSpacing(8)
+        hw.addWidget(label("Compute device", "Muted"), 0, 0)
         self.ep_seg = Segmented([
-            (0, "Auto", "Use GPU (DirectML / CUDA / ROCm) when available, otherwise CPU"),
-            (2, "GPU", "Prefer GPU Execution Provider (DirectML / CUDA / ROCm)"),
+            (0, "Auto GPU", "Prefer DirectML / CUDA / ROCm / WebGPU / CoreML, fall back to CPU"),
             (1, "CPU", "Force CPU execution"),
+            (2, "GPU", "Prefer GPU accelerator"),
         ])
         self.ep_seg.changed.connect(self._on_ep_changed)
-        perf.addWidget(self.ep_seg, 1, 1)
+        hw.addWidget(self.ep_seg, 0, 1)
 
+        hw.addWidget(label("Chunk size", "Muted"), 1, 0)
+        self.chunk_seg = Segmented([
+            (80, "80 ms", "Lowest latency — fast GPU recommended (~220 ms E2E)"),
+            (120, "120 ms", "Low latency — GPU (~300 ms E2E)"),
+            (160, "160 ms", "Balanced GPU / fast CPU (~380 ms E2E)"),
+            (240, "240 ms", "CPU-friendly (~540 ms E2E)"),
+        ])
+        self.chunk_seg.changed.connect(self._on_chunk_changed)
+        hw.addWidget(self.chunk_seg, 1, 1)
+
+        hw.addWidget(label("Speaker ID", "Muted"), 2, 0)
         sid_row = QHBoxLayout()
-        sid_row.addWidget(label("Speaker ID", "Muted"))
+        sid_row.setSpacing(10)
         self.sid_spin = QSpinBox()
         self.sid_spin.setRange(0, 63)
-        self.sid_spin.setFixedWidth(64)
-        self.sid_spin.setToolTip("Speaker ID for multi-speaker RVC models (0 for single-speaker models)")
+        self.sid_spin.setFixedWidth(74)
         self.sid_spin.valueChanged.connect(self._on_sid_changed)
         sid_row.addWidget(self.sid_spin)
-        perf.addLayout(sid_row, 1, 2)
-        perf.setColumnStretch(1, 1)
-        lay.addLayout(perf)
+        sid_row.addWidget(label("0 for single-speaker models", "Faint"))
+        sid_row.addStretch(1)
+        hw.addLayout(sid_row, 2, 1)
+        hw.setColumnStretch(1, 1)
+        right_card.body.addLayout(hw)
+        right_card.body.addStretch(1)
 
-        lay.addWidget(label(
-            "Tip: Export any RVC v2 .pth voice checkpoint to .onnx (v2 / 768-d, 32k/40k/48k) in Applio or "
-            "RVC WebUI and import it above. Models stay 100% local on your machine.",
-            "Faint",
-            wrap=True,
-        ))
-        lay.addStretch(1)
+    def _set_status_obj(self, text: str, obj_name: str) -> None:
+        self.status_lbl.setStyleSheet("")
+        self.status_lbl.setText(text)
+        self.status_lbl.setObjectName(obj_name)
+        self.status_lbl.style().unpolish(self.status_lbl)
+        self.status_lbl.style().polish(self.status_lbl)
 
-    # ---- Paths & model discovery
+    def refresh_theme(self) -> None:
+        self.banner_title.setStyleSheet(f"color: {T.AMBER}; font-weight: 700; font-size: 10.2pt;")
+        vec, _fcpe = self.base_paths()
+        if not (self.downloader and self.downloader.isRunning()):
+            self.base_lbl.setStyleSheet(f"color: {T.GREEN}; font-weight: 600;" if _valid_base_file(vec) else f"color: {T.AMBER};")
+        if not self._engine_live:
+            self.reset_engine_state()
+
+    # ---- Drag & drop .onnx / .index / .npy
+    def dragEnterEvent(self, e) -> None:
+        if e.mimeData().hasUrls():
+            for u in e.mimeData().urls():
+                if u.isLocalFile() and Path(u.toLocalFile()).suffix.lower() in (".onnx", ".index", ".npy"):
+                    e.acceptProposedAction()
+                    return
+
+    def dropEvent(self, e) -> None:
+        C.RVC_VOICES_DIR.mkdir(parents=True, exist_ok=True)
+        imported = 0
+        imported_voice = ""
+        imported_index = ""
+        for u in e.mimeData().urls():
+            if not u.isLocalFile():
+                continue
+            src = Path(u.toLocalFile())
+            suf = src.suffix.lower()
+            if "|" in src.name:
+                self.toastRequested.emit(f"Skipped '{src.name}': filename cannot contain '|'", T.AMBER, 3500)
+                continue
+            if suf == ".onnx":
+                dst = C.RVC_VOICES_DIR / src.name
+                try:
+                    if src.resolve() != dst.resolve():
+                        shutil.copy2(src, dst)
+                    self.cfg["rvc_voice_path"] = str(dst)
+                    imported_voice = str(dst)
+                    imported += 1
+                except OSError:
+                    pass
+            elif suf in (".index", ".npy"):
+                dst = C.RVC_VOICES_DIR / src.name
+                try:
+                    if src.resolve() != dst.resolve():
+                        shutil.copy2(src, dst)
+                    imported_index = str(dst)
+                    imported += 1
+                except OSError:
+                    pass
+        if imported:
+            if imported_voice:
+                self._restore_persona_profile(imported_voice)
+            if imported_index:
+                self.cfg["rvc_index_path"] = imported_index
+                self._update_index_label()
+                self._save_current_persona_profile()
+            self.refresh_models()
+            self.configDirty.emit()
+            self.toastRequested.emit(f"Imported {imported} Persona file(s)", T.GREEN, 3000)
+            if self.enable_row.toggle.isChecked() and self._engine_live:
+                self.request_load_if_ready()
+
+    # ---- Per-Persona saved params (fixes Phase 0 B5!)
+    def _save_current_persona_profile(self) -> None:
+        vpath = str(self.cfg.get("rvc_voice_path") or "")
+        if not vpath:
+            return
+        name = Path(vpath).name
+        profs = self.cfg.setdefault("persona_profiles", {})
+        profs[name] = {
+            "rvc_pitch_st": float(self.cfg.get("rvc_pitch_st", 0.0)),
+            "rvc_auto_pitch": bool(self.cfg.get("rvc_auto_pitch", False)),
+            "rvc_target_hz": float(self.cfg.get("rvc_target_hz", 185.0)),
+            "rvc_protect": float(self.cfg.get("rvc_protect", 0.33)),
+            "rvc_index_rate": float(self.cfg.get("rvc_index_rate", 0.35)),
+            "rvc_rms_mix": float(self.cfg.get("rvc_rms_mix", 0.25)),
+            "rvc_index_path": str(self.cfg.get("rvc_index_path") or ""),
+            "rvc_sid": int(self.cfg.get("rvc_sid", 0)),
+        }
+
+    def _restore_persona_profile(self, voice_path: str) -> None:
+        if not voice_path:
+            return
+        vp = Path(voice_path)
+        name = vp.name
+        profs = self.cfg.get("persona_profiles") or {}
+        entry = profs.get(name) if isinstance(profs, dict) else None
+        if isinstance(entry, dict):
+            for k in ("rvc_pitch_st", "rvc_auto_pitch", "rvc_target_hz", "rvc_protect",
+                      "rvc_index_rate", "rvc_rms_mix", "rvc_index_path", "rvc_sid"):
+                if k in entry:
+                    self.cfg[k] = entry[k]
+        else:
+            # Auto-pair sibling .index or .npy matching voice stem (fixes Phase 0 B5!)
+            paired = ""
+            for ext in (".index", ".npy"):
+                cand = vp.with_suffix(ext)
+                if cand.exists():
+                    paired = str(cand)
+                    break
+            self.cfg["rvc_index_path"] = paired
+        self.load_from_cfg()
+        for k in ("rvc_pitch_st", "rvc_protect", "rvc_index_rate", "rvc_rms_mix", "rvc_sid"):
+            self.paramChanged.emit(k, float(self.cfg[k]))
+        self.paramChanged.emit("rvc_auto_pitch", 1.0 if self.cfg["rvc_auto_pitch"] else 0.0)
+        self.paramChanged.emit("rvc_target_hz", float(self.cfg["rvc_target_hz"]))
+
+    def load_from_cfg(self) -> None:
+        self.enable_row.toggle.blockSignals(True)
+        self.enable_row.toggle.setChecked(bool(self.cfg.get("rvc_enable", False)))
+        self.enable_row.toggle.sync()
+        self.enable_row.toggle.blockSignals(False)
+
+        ap = bool(self.cfg.get("rvc_auto_pitch", False))
+        self.auto_pitch.toggle.blockSignals(True)
+        self.auto_pitch.toggle.setChecked(ap)
+        self.auto_pitch.toggle.sync()
+        self.auto_pitch.toggle.blockSignals(False)
+        self.rvc_rows["rvc_pitch_st"].setEnabled(not ap)
+        self.rvc_rows["rvc_target_hz"].setEnabled(ap)
+
+        for k, row in self.rvc_rows.items():
+            row.set_value(float(self.cfg.get(k, row.value())), emit=False)
+
+        self.ep_seg.set_value(int(self.cfg.get("rvc_ep", 0)), animate=False, emit=False)
+        self.chunk_seg.set_value(int(self.cfg.get("rvc_chunk_ms", 160)), animate=False, emit=False)
+        self.sid_spin.blockSignals(True)
+        self.sid_spin.setValue(int(self.cfg.get("rvc_sid", 0)))
+        self.sid_spin.blockSignals(False)
+        self._update_index_label()
+
     def base_paths(self) -> tuple[Path, Path]:
         return C.RVC_MODELS_DIR / C.RVC_VEC_FILENAME, C.RVC_MODELS_DIR / C.RVC_FCPE_FILENAME
-
-    def set_target_hz_hint(self, target_hz: float) -> None:
-        if hasattr(self, "_auto_pitch_desc") and self._auto_pitch_desc is not None:
-            self._auto_pitch_desc.setText(
-                f"Uses your learned pitch profile + Target pitch ({target_hz:.0f} Hz) to pick the semitone shift automatically."
-            )
 
     def base_models_ready(self) -> bool:
         vec, _fcpe = self.base_paths()
         return _valid_base_file(vec)
 
-    def selected_voice_path(self) -> str:
-        idx = self.voice_combo.currentIndex()
-        if 0 <= idx < len(self._voices):
-            return str(self._voices[idx])
-        p = str(self.cfg.get("rvc_voice_path") or "")
-        return p if (p and Path(p).exists()) else ""
+    def current_voice_path(self) -> str:
+        d = self.voice_combo.currentData()
+        return str(d) if d else ""
 
-    def selected_index_path(self) -> str:
+    def current_voice2_path(self) -> str:
+        d = self.voice2_combo.currentData()
+        return str(d) if d else ""
+
+    def current_index_path(self) -> str:
         p = str(self.cfg.get("rvc_index_path") or "")
-        return p if (p and Path(p).exists()) else ""
+        return p if p and Path(p).exists() else ""
 
-    def active_paths_tuple(self) -> tuple[str, str, str, str]:
-        voice = self.selected_voice_path()
-        vec, fcpe = self.base_paths()
-        vec_s = str(vec) if _valid_base_file(vec) else ""
-        fcpe_s = str(fcpe) if _valid_base_file(fcpe) else ""
-        idx_s = self.selected_index_path()
-        return voice, vec_s, fcpe_s, idx_s
-
-    def _current_load_key(self) -> tuple[str, str, str, str, int]:
-        v, c, f, i = self.active_paths_tuple()
-        return (v, c, f, i, int(self.ep_seg.value()))
-
-    @staticmethod
-    def _has_bad_path_chars(*paths: str) -> bool:
-        return any(("|" in p or "\n" in p or "\r" in p) for p in paths if p)
-
-    def mark_cli_loaded(self) -> None:
-        key = self._current_load_key()
-        if key[0] and key[1]:
-            self._loaded_key = key
-            self._load_in_flight = True
-
-    def _request_load_if_needed(self, force: bool = False) -> None:
-        key = self._current_load_key()
-        v, c, f, i, _ep = key
-        if not v or not c:
+    def _rebuild_cards(self) -> None:
+        while self._cards_grid.count():
+            item = self._cards_grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        if not self._voices:
+            self._cards_grid.addWidget(
+                label("No .onnx voices imported yet. Drag & drop any RVC v2 .onnx file here or click Import .onnx…",
+                      "Muted", wrap=True), 0, 0)
             return
-        if self._has_bad_path_chars(v, c, f, i):
-            self.toastRequested.emit("Model path cannot contain '|' or newline characters", T.RED, 4500)
-            return
-        if force or key != self._loaded_key:
-            self._loaded_key = key
-            self._load_in_flight = True
-            self.loadRequested.emit(v, c, f, i)
+        cur = self.current_voice_path()
+        for i, vp in enumerate(self._voices):
+            btn = QPushButton()
+            btn.setCheckable(True)
+            btn.setChecked(str(vp) == cur)
+            btn.setObjectName("AccentChip")
+            mb = vp.stat().st_size / (1024 * 1024) if vp.exists() else 0.0
+            has_idx = vp.with_suffix(".index").exists() or vp.with_suffix(".npy").exists()
+            btn.setText(f"{vp.stem}\n{mb:.0f} MB" + (" · +index" if has_idx else ""))
+            btn.setMinimumHeight(48)
+            btn.clicked.connect(lambda _c, p=str(vp): self._pick_card(p))
+            self._cards_grid.addWidget(btn, i // 2, i % 2)
+
+    def _pick_card(self, path: str) -> None:
+        idx = self.voice_combo.findData(path)
+        if idx >= 0:
+            self.voice_combo.setCurrentIndex(idx)
+            self._on_voice_selected()
 
     def refresh_models(self) -> None:
         vec, fcpe = self.base_paths()
         has_vec = _valid_base_file(vec)
         has_fcpe = _valid_base_file(fcpe)
-        if has_vec and has_fcpe:
-            self.base_lbl.setText("✓ Base models installed (ContentVec v2 + FCPE pitch)")
-            self.base_lbl.setStyleSheet("color: #86efac; font-size: 9.5pt;")
-            self.dl_btn.setText("Re-verify")
-        elif has_vec:
-            self.base_lbl.setText("ContentVec ready · FCPE missing (using Viterbi fallback; download recommended)")
-            self.base_lbl.setStyleSheet("color: #fde68a; font-size: 9.5pt;")
-            self.dl_btn.setText("Download FCPE")
+        has_swift = (C.ASSETS / "models" / "swiftf0.onnx").exists()
+        if has_vec:
+            pitch_lbl = "FCPE + SwiftF0" if has_fcpe else ("bundled SwiftF0 (2.4 ms)" if has_swift else "Viterbi")
+            self.base_lbl.setText(f"Base models ready: ContentVec v2 + {pitch_lbl}")
+            self.base_lbl.setStyleSheet(f"color: {T.GREEN}; font-weight: 600;")
+            self.dl_btn.setText("Re-check" if has_fcpe else "Add optional FCPE")
+            self.dl_btn.setObjectName("")
         else:
-            self.base_lbl.setText("Base models not downloaded yet (ContentVec + FCPE, ~425 MB, MIT)")
-            self.base_lbl.setStyleSheet(f"color: {T.MUTED}; font-size: 9.5pt;")
-            self.dl_btn.setText("Download base models")
+            self.base_lbl.setText(
+                "ContentVec v2 (~378 MB) required once · SwiftF0 neural pitch is already bundled!"
+            )
+            self.base_lbl.setStyleSheet(f"color: {T.AMBER};")
+            self.dl_btn.setText("Download ContentVec")
+            self.dl_btn.setObjectName("Primary")
+        self.dl_btn.style().unpolish(self.dl_btn)
+        self.dl_btn.style().polish(self.dl_btn)
 
-        self._voices = []
+        voices: list[Path] = []
         if C.RVC_VOICES_DIR.exists():
-            self._voices = sorted(C.RVC_VOICES_DIR.glob("*.onnx"), key=lambda p: p.name.lower())
+            voices = sorted(p for p in C.RVC_VOICES_DIR.glob("*.onnx") if p.is_file())
         saved = str(self.cfg.get("rvc_voice_path") or "")
-        saved_missing = bool(saved and not Path(saved).exists())
-        if saved_missing:
-            saved = ""
-            self.cfg["rvc_voice_path"] = ""
-        elif saved and all(str(v) != saved for v in self._voices):
-            self._voices.append(Path(saved))
+        saved_p = Path(saved) if saved else None
+        if saved_p and saved_p.is_file() and saved_p not in voices:
+            voices.insert(0, saved_p)
+        self._voices = voices
 
         self.voice_combo.blockSignals(True)
         self.voice_combo.clear()
-        if not self._voices:
-            self.voice_combo.addItem("No .onnx voice imported yet — click Import .onnx…", "")
-            self.cfg["rvc_voice_path"] = ""
+        if not voices:
+            self.voice_combo.addItem("No .onnx Persona voice imported yet", "")
         else:
-            for p in self._voices:
-                self.voice_combo.addItem(p.stem, str(p))
-            sel = next((i for i, p in enumerate(self._voices) if str(p) == saved), 0)
-            self.voice_combo.setCurrentIndex(sel)
-            if not saved_missing and saved != str(self._voices[sel]):
-                self.cfg["rvc_voice_path"] = str(self._voices[sel])
+            for p in voices:
+                mb = p.stat().st_size / (1024 * 1024)
+                self.voice_combo.addItem(f"{p.stem}  ({mb:.0f} MB)", str(p))
+            if saved:
+                idx = self.voice_combo.findData(saved)
+                if idx >= 0:
+                    self.voice_combo.setCurrentIndex(idx)
         self.voice_combo.blockSignals(False)
 
-        # Never leave Persona armed when ContentVec or the saved voice disappeared
-        if self.enable_row.toggle.isChecked() and (not has_vec or not self._voices or saved_missing):
-            self.enable_row.toggle.blockSignals(True)
-            self.enable_row.toggle.setChecked(False)
-            self.enable_row.toggle.sync()
-            self.enable_row.toggle.blockSignals(False)
-            self.cfg["rvc_enable"] = False
-            self._loaded_key = None
-            self._load_in_flight = False
-            self.enableChanged.emit(False)
-            self.paramChanged.emit("rvc_enable", 0.0)
-            self.configDirty.emit()
+        # Populate Morph Voice B combo
+        saved2 = str(self.cfg.get("rvc_voice2_path") or "")
+        self.voice2_combo.blockSignals(True)
+        self.voice2_combo.clear()
+        self.voice2_combo.addItem("None (single Persona)", "")
+        for p in voices:
+            self.voice2_combo.addItem(p.stem, str(p))
+        if saved2:
+            i2 = self.voice2_combo.findData(saved2)
+            if i2 >= 0:
+                self.voice2_combo.setCurrentIndex(i2)
+        self.voice2_combo.blockSignals(False)
+        self.rvc_rows["rvc_morph"].setEnabled(bool(self.current_voice2_path()))
 
-        idx_p = self.selected_index_path()
-        self.index_lbl.setText(Path(idx_p).name if idx_p else "None (optional)")
-        self.index_lbl.setToolTip(idx_p if idx_p else "")
-        self.index_row.setEnabled(bool(idx_p))
-        self.idx_clear.setEnabled(bool(idx_p))
-
-    def load_from_cfg(self) -> None:
-        c = self.cfg
-        want_on = bool(c.get("rvc_enable", False))
-        v_p, c_p, _f, _i = self.active_paths_tuple()
-        if want_on and (not v_p or not c_p):
-            want_on = False
-            c["rvc_enable"] = False
-        self.enable_row.toggle.blockSignals(True)
-        self.enable_row.toggle.setChecked(want_on)
-        self.enable_row.toggle.sync()
-        self.enable_row.toggle.blockSignals(False)
-
-        self.auto_pitch.toggle.blockSignals(True)
-        self.auto_pitch.toggle.setChecked(bool(c.get("rvc_auto_pitch", False)))
-        self.auto_pitch.toggle.sync()
-        self.auto_pitch.toggle.blockSignals(False)
-
-        self.pitch_row.set_value(float(c.get("rvc_pitch_st", 0.0)))
-        self.pitch_row.setEnabled(not bool(c.get("rvc_auto_pitch", False)))
-        self.protect_row.set_value(float(c.get("rvc_protect", 0.33)))
-        self.index_row.set_value(float(c.get("rvc_index_rate", 0.35)))
-        self.rms_row.set_value(float(c.get("rvc_rms_mix", 0.25)))
-        self.chunk_seg.set_value(int(c.get("rvc_chunk_ms", 160)), animate=False)
-        self.ep_seg.set_value(int(c.get("rvc_ep", 0)), animate=False)
-        self.sid_spin.blockSignals(True)
-        self.sid_spin.setValue(int(c.get("rvc_sid", 0)))
-        self.sid_spin.blockSignals(False)
-
-    def save_into_cfg(self) -> None:
-        self.cfg.update(
-            rvc_enable=self.enable_row.toggle.isChecked(),
-            rvc_voice_path=self.selected_voice_path(),
-            rvc_index_path=self.selected_index_path(),
-            rvc_pitch_st=round(self.pitch_row.value(), 2),
-            rvc_auto_pitch=self.auto_pitch.toggle.isChecked(),
-            rvc_protect=round(self.protect_row.value(), 3),
-            rvc_index_rate=round(self.index_row.value(), 3),
-            rvc_rms_mix=round(self.rms_row.value(), 3),
-            rvc_chunk_ms=int(self.chunk_seg.value()),
-            rvc_ep=int(self.ep_seg.value()),
-            rvc_sid=int(self.sid_spin.value()),
-        )
-
-    def engine_params(self) -> dict[str, float]:
-        return {
-            "rvc_enable": 1.0 if self.enable_row.toggle.isChecked() else 0.0,
-            "rvc_pitch_st": self.pitch_row.value(),
-            "rvc_auto_pitch": 1.0 if self.auto_pitch.toggle.isChecked() else 0.0,
-            "rvc_protect": self.protect_row.value(),
-            "rvc_index_rate": self.index_row.value(),
-            "rvc_rms_mix": self.rms_row.value(),
-            "rvc_chunk_ms": float(self.chunk_seg.value()),
-            "rvc_ep": float(self.ep_seg.value()),
-            "rvc_sid": float(self.sid_spin.value()),
-        }
-
-    # ---- Telemetry update from MainWindow._on_meter
-    def update_telemetry(self, m: dict, live: bool) -> None:
-        if not live:
-            self._last_rvc_state = 0
-            self._loaded_key = None
-            self._load_in_flight = False
-            self.unload_btn.hide()
+        if saved and (not saved_p or not saved_p.is_file()):
+            self.cfg["rvc_voice_path"] = ""
             if self.enable_row.toggle.isChecked():
-                self.status_lbl.setText("Status: armed — press Start to run Persona Mode")
-                self.status_lbl.setStyleSheet("color: #fde68a; font-size: 9pt;")
-            else:
-                self.status_lbl.setText("Status: inactive (using Pure DSP)")
-                self.status_lbl.setStyleSheet(f"color: {T.FAINT}; font-size: 9pt;")
-            return
-
-        rvc_st = int(m.get("rvc", 0))
-        rvc_ms = float(m.get("rvc_ms", 0.0))
-        rvc_ep = int(m.get("rvc_ep", 0))
-        rvc_sr = int(m.get("rvc_sr", 0))
-        ep_name = EP_NAMES.get(rvc_ep, "CPU")
-        chunk_ms = int(self.chunk_seg.value())
-        self.unload_btn.setVisible(rvc_st == 2)
-
-        if rvc_st == 3:
-            self.status_lbl.setText("Status: loading ONNX Persona models…")
-            self.status_lbl.setStyleSheet("color: #fde68a; font-size: 9.5pt;")
-        elif rvc_st == 1:
-            self._load_in_flight = False
-            sr_txt = f" · {rvc_sr // 1000} kHz" if rvc_sr > 0 else ""
-            if rvc_ms > chunk_ms * 0.95:
-                self.status_lbl.setText(
-                    f"⚠ Active ({ep_name}{sr_txt}) · {rvc_ms:.0f} ms > {chunk_ms} ms chunk — "
-                    "increase Chunk latency or use GPU"
-                )
-                self.status_lbl.setStyleSheet("color: #fca5a5; font-size: 9.5pt; font-weight: 600;")
-            else:
-                ms_txt = f"{rvc_ms:.0f} ms / {chunk_ms} ms" if rvc_ms > 0.5 else "silent (0% load)"
-                self.status_lbl.setText(f"● Active ({ep_name}{sr_txt}) · inference {ms_txt}")
-                self.status_lbl.setStyleSheet("color: #86efac; font-size: 9.5pt; font-weight: 600;")
-        elif rvc_st == 2:
-            self._load_in_flight = False
-            sr_txt = f", {rvc_sr // 1000} kHz" if rvc_sr > 0 else ""
-            self.status_lbl.setText(f"Model loaded ({ep_name}{sr_txt}) · toggle ON above to activate")
-            self.status_lbl.setStyleSheet(f"color: {T.MUTED}; font-size: 9pt;")
-        elif rvc_st == -1:
-            self._load_in_flight = False
-            self._loaded_key = None
-            self.status_lbl.setText("⚠ Failed to load model — check that it is a valid RVC v2 (768-d) .onnx file")
-            self.status_lbl.setStyleSheet("color: #fca5a5; font-size: 9.5pt;")
-            if self._last_rvc_state != -1:
-                self.toastRequested.emit("Failed to load RVC Persona model (verify RVC v2 768-d .onnx)", T.RED, 4500)
-        else:
-            if self._load_in_flight and self.enable_row.toggle.isChecked():
-                self.status_lbl.setText("Status: loading ONNX Persona models…")
-                self.status_lbl.setStyleSheet("color: #fde68a; font-size: 9.5pt;")
-            else:
-                self._loaded_key = None
-                if self.enable_row.toggle.isChecked():
-                    self.status_lbl.setText("Status: download base models and import a .onnx voice to activate")
-                    self.status_lbl.setStyleSheet("color: #fde68a; font-size: 9pt;")
-                else:
-                    self.status_lbl.setText("Status: inactive (using Pure DSP)")
-                    self.status_lbl.setStyleSheet(f"color: {T.FAINT}; font-size: 9pt;")
-        self._last_rvc_state = rvc_st
-
-    def _on_unload_clicked(self) -> None:
-        self._loaded_key = None
-        self._load_in_flight = False
-        self.unload_btn.hide()
-        self.unloadRequested.emit()
-        self.toastRequested.emit("Unloaded Persona ONNX models from memory", T.TEXT, 2200)
-
-    # ---- Handlers
-    def _on_enable_toggled(self, on: bool) -> None:
-        if on:
-            voice, vec, fcpe, idx = self.active_paths_tuple()
-            if not vec or not voice or self._has_bad_path_chars(voice, vec, fcpe, idx):
                 self.enable_row.toggle.blockSignals(True)
                 self.enable_row.toggle.setChecked(False)
                 self.enable_row.toggle.sync()
                 self.enable_row.toggle.blockSignals(False)
-                if not vec:
-                    self.toastRequested.emit("Download base models (ContentVec + FCPE) first", T.AMBER, 3500)
-                elif not voice:
-                    self.toastRequested.emit("Import an RVC v2 .onnx Persona voice model first", T.AMBER, 3500)
-                else:
-                    self.toastRequested.emit("Model path cannot contain '|' or newline characters", T.RED, 4500)
-                return
-            self._request_load_if_needed(force=False)
-        self.enableChanged.emit(on)
-        self.paramChanged.emit("rvc_enable", 1.0 if on else 0.0)
-        self.configDirty.emit()
+                self.cfg["rvc_enable"] = False
+                self._loaded_key = None
+                self._load_in_flight = False
+                self.paramChanged.emit("rvc_enable", 0.0)
+                self.enableChanged.emit(False)
+                self.unloadRequested.emit()
+                self.configDirty.emit()
+                self.toastRequested.emit("Saved Persona model file was not found — switched back to Pure DSP", T.AMBER, 4500)
+        elif not self.cfg.get("rvc_voice_path") and voices:
+            self.cfg["rvc_voice_path"] = str(voices[0])
+        self._update_index_label()
+        self._rebuild_cards()
 
-    def _on_voice_selected(self) -> None:
-        voice = self.selected_voice_path()
-        self.cfg["rvc_voice_path"] = voice
-        if voice and self.base_models_ready() and self.enable_row.toggle.isChecked():
-            self._request_load_if_needed(force=False)
-        self.configDirty.emit()
-
-    def _on_auto_pitch(self, on: bool) -> None:
-        self.pitch_row.setEnabled(not on)
-        self.paramChanged.emit("rvc_auto_pitch", 1.0 if on else 0.0)
-        self.configDirty.emit()
-
-    def _on_slider(self, key: str, value: float) -> None:
-        self.paramChanged.emit(key, value)
-        self.configDirty.emit()
-
-    def _reset_slider(self, row: ParamRow, val: float) -> None:
-        row.set_value(val)
-        self._on_slider(row.key, val)
-
-    def _on_chunk_changed(self, ms: int) -> None:
-        self.paramChanged.emit("rvc_chunk_ms", float(ms))
-        self.configDirty.emit()
-
-    def _on_ep_changed(self, ep: int) -> None:
-        self.paramChanged.emit("rvc_ep", float(ep))
-        if self.enable_row.toggle.isChecked():
-            self._request_load_if_needed(force=True)
+    def _update_index_label(self) -> None:
+        idx = self.current_index_path()
+        if idx:
+            p = Path(idx)
+            kind = "FAISS" if p.suffix.lower() == ".index" else "NumPy"
+            self.index_lbl.setText(f"{p.name} ({kind})")
+            self.index_lbl.setObjectName("Value")
         else:
-            self._loaded_key = None
-        self.configDirty.emit()
-
-    def _on_sid_changed(self, sid: int) -> None:
-        self.paramChanged.emit("rvc_sid", float(sid))
-        self.configDirty.emit()
+            self.index_lbl.setText("None (optional)")
+            self.index_lbl.setObjectName("Faint")
+        self.index_lbl.style().unpolish(self.index_lbl)
+        self.index_lbl.style().polish(self.index_lbl)
 
     def _on_download_clicked(self) -> None:
         if self.downloader and self.downloader.isRunning():
             self.downloader.cancel()
             self.dl_btn.setEnabled(False)
-            self.base_lbl.setText("Cancelling download…")
+            self.dl_btn.setText("Cancelling…")
             return
         self.dl_bar.setValue(0)
         self.dl_bar.show()
@@ -704,82 +670,51 @@ class PersonaTab(QWidget):
         dl = BaseModelDownloader(self)
         self.downloader = dl
         dl.progress.connect(self._on_dl_progress)
-        dl.finished_ok.connect(lambda ok, msg, d=dl: self._on_dl_done(d, ok, msg))
-        dl.finished.connect(dl.deleteLater)
+        dl.finished_ok.connect(self._on_dl_done)
+        dl.finished.connect(lambda d=dl: self._cleanup_dl(d))
         dl.start()
+
+    def _cleanup_dl(self, dl: BaseModelDownloader) -> None:
+        if self.downloader is dl:
+            self.downloader = None
+        dl.deleteLater()
 
     def _on_dl_progress(self, pct: int, msg: str) -> None:
         self.dl_bar.setValue(pct)
         self.base_lbl.setText(msg)
+        self.base_lbl.setStyleSheet(f"color: {T.VIOLET_HI};")
 
-    def _on_dl_done(self, dl: BaseModelDownloader, ok: bool, msg: str) -> None:
-        if self.downloader is dl:
-            self.downloader = None
-        self.dl_bar.hide()
+    def _on_dl_done(self, ok: bool, msg: str) -> None:
         self.dl_btn.setEnabled(True)
+        self.dl_bar.hide()
         self.refresh_models()
-        if ok and self.enable_row.toggle.isChecked() and self.base_models_ready():
-            self._request_load_if_needed(force=False)
-        self.toastRequested.emit(msg, "#86efac" if ok else T.AMBER, 4000)
+        self.toastRequested.emit(msg, T.GREEN if ok else T.AMBER, 4200)
 
     def _import_voice(self) -> None:
-        path_str, _ = QFileDialog.getOpenFileName(
-            self, "Import RVC v2 Voice Model (.onnx)", str(Path.home()), "ONNX Models (*.onnx)"
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import RVC v2 Persona Voice (.onnx)", str(Path.home()), "ONNX Voice Models (*.onnx);;All files (*)"
         )
-        if not path_str:
+        if not path:
             return
-        src = Path(path_str)
-        if self._has_bad_path_chars(src.name):
-            self.toastRequested.emit("Model filename cannot contain '|' or newline characters", T.RED, 4500)
+        src = Path(path)
+        if "|" in src.name:
+            self.toastRequested.emit("Voice filename cannot contain '|'", T.AMBER, 3500)
             return
         try:
             C.RVC_VOICES_DIR.mkdir(parents=True, exist_ok=True)
             dst = C.RVC_VOICES_DIR / src.name
             if src.resolve() != dst.resolve():
-                if dst.exists():
-                    ans = QMessageBox.question(
-                        self,
-                        "Overwrite Persona Model?",
-                        f"A Persona voice named '{dst.name}' already exists.\nOverwrite it with the new file?",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.No,
-                    )
-                    if ans != QMessageBox.StandardButton.Yes:
-                        return
                 shutil.copy2(src, dst)
-                self._loaded_key = None
-            self.cfg["rvc_voice_path"] = str(dst)
-            self.refresh_models()
-            self.toastRequested.emit(f"Imported Persona voice: {dst.stem}", "#86efac", 3000)
-            if self.enable_row.toggle.isChecked() and self.base_models_ready():
-                self._request_load_if_needed(force=True)
-            self.configDirty.emit()
         except OSError as exc:
-            self.toastRequested.emit(f"Could not import model: {exc}", T.RED, 4500)
-
-    def _browse_index(self) -> None:
-        path_str, _ = QFileDialog.getOpenFileName(
-            self, "Select RVC Feature Index (.npy)", str(C.RVC_VOICES_DIR), "NumPy Feature Matrix (*.npy)"
-        )
-        if not path_str:
+            self.toastRequested.emit(f"Could not import voice: {exc}", T.RED, 4500)
             return
-        if self._has_bad_path_chars(path_str):
-            self.toastRequested.emit("Index path cannot contain '|' or newline characters", T.RED, 4500)
-            return
-        self.cfg["rvc_index_path"] = path_str
+        self.cfg["rvc_voice_path"] = str(dst)
         self.refresh_models()
-        if self.enable_row.toggle.isChecked() and self.base_models_ready():
-            self._request_load_if_needed(force=True)
+        self._restore_persona_profile(str(dst))
         self.configDirty.emit()
-
-    def _clear_index(self) -> None:
-        if not self.cfg.get("rvc_index_path"):
-            return
-        self.cfg["rvc_index_path"] = ""
-        self.refresh_models()
-        if self.enable_row.toggle.isChecked() and self.base_models_ready():
-            self._request_load_if_needed(force=True)
-        self.configDirty.emit()
+        self.toastRequested.emit(f"Imported Persona voice '{dst.stem}'", T.GREEN, 3500)
+        if self.enable_row.toggle.isChecked() and self._engine_live:
+            self.request_load_if_ready()
 
     def _open_voices_folder(self) -> None:
         import os
@@ -787,15 +722,292 @@ class PersonaTab(QWidget):
         try:
             C.RVC_VOICES_DIR.mkdir(parents=True, exist_ok=True)
             if C.IS_WIN:
-                os.startfile(str(C.RVC_VOICES_DIR))
+                os.startfile(str(C.RVC_VOICES_DIR))  # type: ignore[attr-defined]
             else:
                 subprocess.Popen(["xdg-open", str(C.RVC_VOICES_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as exc:
-            self.toastRequested.emit(f"Could not open voices folder: {exc}", T.RED, 3500)
+            self.toastRequested.emit(f"Could not open folder: {exc}", T.AMBER, 3500)
+
+    def _browse_index(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Optional Feature Index (.index or .npy)",
+            str(C.RVC_VOICES_DIR if C.RVC_VOICES_DIR.exists() else Path.home()),
+            "RVC Feature Index (*.index *.npy);;FAISS Index (*.index);;NumPy Feature Matrix (*.npy)",
+        )
+        if not path:
+            return
+        if "|" in path:
+            self.toastRequested.emit("Index file path cannot contain '|'", T.AMBER, 3500)
+            return
+        self.cfg["rvc_index_path"] = path
+        self._update_index_label()
+        self._save_current_persona_profile()
+        self.configDirty.emit()
+        if self.enable_row.toggle.isChecked() and self._engine_live:
+            self.request_load_if_ready()
+
+    def _clear_index(self) -> None:
+        self.cfg["rvc_index_path"] = ""
+        self._update_index_label()
+        self._save_current_persona_profile()
+        self.configDirty.emit()
+        if self.enable_row.toggle.isChecked() and self._engine_live:
+            self.request_load_if_ready()
+
+    def _on_voice_selected(self) -> None:
+        self._save_current_persona_profile()
+        vp = self.current_voice_path()
+        self.cfg["rvc_voice_path"] = vp
+        self._restore_persona_profile(vp)
+        self._rebuild_cards()
+        self.configDirty.emit()
+        if self.enable_row.toggle.isChecked() and self._engine_live:
+            self.request_load_if_ready()
+
+    def _on_voice2_selected(self) -> None:
+        v2 = self.current_voice2_path()
+        self.cfg["rvc_voice2_path"] = v2
+        self.rvc_rows["rvc_morph"].setEnabled(bool(v2))
+        self.configDirty.emit()
+        if self.enable_row.toggle.isChecked() and self._engine_live:
+            self.request_load_if_ready()
+
+    def _clear_voice2(self) -> None:
+        self.voice2_combo.setCurrentIndex(0)
+        self.cfg["rvc_voice2_path"] = ""
+        self.cfg["rvc_morph"] = 0.0
+        self.rvc_rows["rvc_morph"].set_value(0.0, emit=True)
+        self.rvc_rows["rvc_morph"].setEnabled(False)
+        self.configDirty.emit()
+        if self.enable_row.toggle.isChecked() and self._engine_live:
+            self.request_load_if_ready()
+
+    def _on_enable_toggled(self, on: bool) -> None:
+        if on:
+            vec, fcpe = self.base_paths()
+            if not _valid_base_file(vec):
+                self.enable_row.toggle.blockSignals(True)
+                self.enable_row.toggle.setChecked(False)
+                self.enable_row.toggle.sync()
+                self.enable_row.toggle.blockSignals(False)
+                self.toastRequested.emit("Download ContentVec base model first (click 'Download ContentVec')", T.AMBER, 4200)
+                return
+            vp = self.current_voice_path()
+            if not vp or not Path(vp).exists():
+                self.enable_row.toggle.blockSignals(True)
+                self.enable_row.toggle.setChecked(False)
+                self.enable_row.toggle.sync()
+                self.enable_row.toggle.blockSignals(False)
+                self.toastRequested.emit("Import an RVC v2 .onnx voice model first", T.AMBER, 4000)
+                return
+            for pstr in (vp, str(vec), str(fcpe) if _valid_base_file(fcpe) else "",
+                         self.current_index_path(), self.current_voice2_path()):
+                if "|" in pstr:
+                    self.enable_row.toggle.blockSignals(True)
+                    self.enable_row.toggle.setChecked(False)
+                    self.enable_row.toggle.sync()
+                    self.enable_row.toggle.blockSignals(False)
+                    self.toastRequested.emit("Model path cannot contain '|' character", T.AMBER, 4000)
+                    return
+        self.cfg["rvc_enable"] = bool(on)
+        self.paramChanged.emit("rvc_enable", 1.0 if on else 0.0)
+        self.enableChanged.emit(bool(on))
+        self.configDirty.emit()
+        if on:
+            if self._engine_live:
+                self.request_load_if_ready()
+            else:
+                self._set_status_obj("Status: armed (will load when Live)", "Value")
+        else:
+            self._set_status_obj("Status: inactive (using Pure DSP)", "Faint")
+
+    def _on_unload_clicked(self) -> None:
+        if self.enable_row.toggle.isChecked():
+            self.enable_row.toggle.setChecked(False)
+        self._loaded_key = None
+        self._load_in_flight = False
+        self.unload_btn.hide()
+        self.unloadRequested.emit()
+        self.toastRequested.emit("Unloaded Persona ONNX sessions from memory", T.MUTED, 2500)
+
+    def _on_auto_pitch(self, on: bool) -> None:
+        self.cfg["rvc_auto_pitch"] = bool(on)
+        self.rvc_rows["rvc_pitch_st"].setEnabled(not on)
+        self.rvc_rows["rvc_target_hz"].setEnabled(on)
+        self.paramChanged.emit("rvc_auto_pitch", 1.0 if on else 0.0)
+        self.paramChanged.emit("rvc_target_hz", float(self.cfg.get("rvc_target_hz", 185.0)))
+        self._save_current_persona_profile()
+        self.configDirty.emit()
+
+    def _on_param(self, key: str, val: float) -> None:
+        self.cfg[key] = float(val)
+        self.paramChanged.emit(key, float(val))
+        self._save_current_persona_profile()
+        self.configDirty.emit()
+
+    def _on_param_reset(self, key: str) -> None:
+        v = float(C.DEFAULTS[key])
+        self.rvc_rows[key].set_value(v, emit=True)
+
+    def _on_ep_changed(self, ep: int) -> None:
+        self.cfg["rvc_ep"] = int(ep)
+        self.paramChanged.emit("rvc_ep", float(ep))
+        self.configDirty.emit()
+        if self.enable_row.toggle.isChecked() and self._engine_live:
+            self.request_load_if_ready(force=True)
+
+    def _on_chunk_changed(self, ms: int) -> None:
+        self.cfg["rvc_chunk_ms"] = int(ms)
+        self.paramChanged.emit("rvc_chunk_ms", float(ms))
+        self.configDirty.emit()
+
+    def _on_sid_changed(self, sid: int) -> None:
+        self.cfg["rvc_sid"] = int(sid)
+        self.paramChanged.emit("rvc_sid", float(sid))
+        self._save_current_persona_profile()
+        self.configDirty.emit()
+
+    def request_load_if_ready(self, force: bool = False) -> bool:
+        vec, fcpe = self.base_paths()
+        vp = self.current_voice_path()
+        if not _valid_base_file(vec) or not vp or not Path(vp).exists():
+            return False
+        fcpe_str = str(fcpe) if _valid_base_file(fcpe) else ""
+        idx_str = self.current_index_path()
+        v2_str = self.current_voice2_path()
+        ep = int(self.cfg.get("rvc_ep", 0))
+        key = (vp, str(vec), fcpe_str, idx_str, v2_str, ep)
+        if not force and self._loaded_key == key and (self._last_rvc_state in (1, 2, 3) or self._load_in_flight):
+            return True
+        self._loaded_key = key
+        self._load_in_flight = True
+        self._set_status_obj("Status: loading Persona ONNX sessions…", "Value")
+        if v2_str:
+            self.loadMorphRequested.emit(vp, str(vec), fcpe_str, idx_str, v2_str)
+        else:
+            self.loadRequested.emit(vp, str(vec), fcpe_str, idx_str)
+        return True
+
+    def active_paths_tuple(self) -> tuple[str, str, str, str]:
+        vec, fcpe = self.base_paths()
+        vp = self.current_voice_path()
+        if not _valid_base_file(vec) or not vp or not Path(vp).exists():
+            return "", "", "", ""
+        fcpe_str = str(fcpe) if _valid_base_file(fcpe) else ""
+        return vp, str(vec), fcpe_str, self.current_index_path()
+
+    def active_paths_tuple5(self) -> tuple[str, str, str, str, str]:
+        vp, vc, fp, ip = self.active_paths_tuple()
+        return vp, vc, fp, ip, self.current_voice2_path()
+
+    def mark_cli_loaded(self) -> None:
+        vp, vc, fp, ip, v2 = self.active_paths_tuple5()
+        if vp and vc:
+            self._loaded_key = (vp, vc, fp, ip, v2, int(self.cfg.get("rvc_ep", 0)))
+            self._load_in_flight = True
+
+    def reset_engine_state(self) -> None:
+        self._engine_live = False
+        self._loaded_key = None
+        self._load_in_flight = False
+        self._last_rvc_state = 0
+        self.unload_btn.hide()
+        if self.enable_row.toggle.isChecked():
+            self._set_status_obj("Status: armed (will load when Live)", "Value")
+        else:
+            self._set_status_obj("Status: inactive (using Pure DSP)", "Faint")
+
+    def update_telemetry(self, m_or_state, live_or_ms=False, ep_code: int = 0, sr: int = 0) -> None:
+        if isinstance(m_or_state, dict):
+            if not live_or_ms:
+                self.reset_engine_state()
+                return
+            self._engine_live = True
+            rvc_state = int(m_or_state.get("rvc", 0))
+            rvc_ms = float(m_or_state.get("rvc_ms", 0.0))
+            ep_code = int(m_or_state.get("rvc_ep", 0))
+            sr = int(m_or_state.get("rvc_sr", 0))
+        else:
+            self._engine_live = True
+            rvc_state = int(m_or_state)
+            rvc_ms = float(live_or_ms)
+        self._last_rvc_state = rvc_state
+        if rvc_state in (1, 2, -1):
+            self._load_in_flight = False
+        ep = EP_NAMES.get(ep_code, "CPU")
+        sr_k = f"{sr // 1000} kHz" if sr >= 16000 else ""
+        if rvc_state == 3:
+            self.status_lbl.setText("Status: loading ONNX Persona models in background…")
+            self.status_lbl.setStyleSheet(f"color: {T.AMBER}; font-weight: 600;")
+            self.unload_btn.hide()
+        elif rvc_state == 1:
+            chunk = int(self.cfg.get("rvc_chunk_ms", 160))
+            perf = "real-time" if (rvc_ms <= 0.1 or rvc_ms < chunk * 0.85) else "heavy — raise chunk size"
+            ms_s = f"{rvc_ms:.1f} ms/chunk" if rvc_ms > 0.1 else "idle"
+            self.status_lbl.setText(f"Status: LIVE Persona · {ep} · {sr_k} · {ms_s} ({perf})")
+            col = T.GREEN if perf == "real-time" else T.AMBER
+            self.status_lbl.setStyleSheet(f"color: {col}; font-weight: 600;")
+            self.unload_btn.show()
+        elif rvc_state == 2:
+            self.status_lbl.setText(f"Status: model loaded in standby ({ep} · {sr_k}) — Pure DSP active")
+            self.status_lbl.setStyleSheet(f"color: {T.MUTED};")
+            self.unload_btn.show()
+        elif rvc_state == -1:
+            self._loaded_key = None
+            self.status_lbl.setText("Status: Persona load failed (check .onnx compatibility) — using Pure DSP")
+            self.status_lbl.setStyleSheet(f"color: {T.RED}; font-weight: 600;")
+            self.unload_btn.hide()
+        else:
+            self.status_lbl.setText("Status: inactive (using Pure DSP)")
+            self.status_lbl.setStyleSheet(f"color: {T.FAINT};")
+            self.unload_btn.hide()
+
+    def set_target_hz_hint(self, hz: float) -> None:
+        if not self.cfg.get("rvc_auto_pitch"):
+            return
+        self.auto_pitch.desc_lbl.setText(
+            f"Automatically shifts your learned pitch to ≈{self.rvc_rows['rvc_target_hz'].value():.0f} Hz."
+        ) if self.auto_pitch.desc_lbl else None
+
+    def save_into_cfg(self) -> None:
+        self.cfg["rvc_enable"] = self.enable_row.toggle.isChecked()
+        self.cfg["rvc_auto_pitch"] = self.auto_pitch.toggle.isChecked()
+        for k, row in self.rvc_rows.items():
+            self.cfg[k] = round(row.value(), 4)
+        self.cfg["rvc_ep"] = int(self.ep_seg.value())
+        self.cfg["rvc_chunk_ms"] = int(self.chunk_seg.value())
+        self.cfg["rvc_sid"] = int(self.sid_spin.value())
+        if self.current_voice_path():
+            self.cfg["rvc_voice_path"] = self.current_voice_path()
+        self.cfg["rvc_voice2_path"] = self.current_voice2_path()
+        self._save_current_persona_profile()
+
+    def engine_params(self) -> dict[str, float]:
+        return {
+            "rvc_enable": 1.0 if self.enable_row.toggle.isChecked() else 0.0,
+            "rvc_pitch_st": float(self.rvc_rows["rvc_pitch_st"].value()),
+            "rvc_auto_pitch": 1.0 if self.auto_pitch.toggle.isChecked() else 0.0,
+            "rvc_protect": float(self.rvc_rows["rvc_protect"].value()),
+            "rvc_index_rate": float(self.rvc_rows["rvc_index_rate"].value()),
+            "rvc_rms_mix": float(self.rvc_rows["rvc_rms_mix"].value()),
+            "rvc_morph": float(self.rvc_rows["rvc_morph"].value()),
+            "rvc_chunk_ms": float(self.chunk_seg.value()),
+            "rvc_ep": float(self.ep_seg.value()),
+            "rvc_sid": float(self.sid_spin.value()),
+        }
 
     def shutdown(self) -> None:
-        dl = self.downloader
-        if dl and dl.isRunning():
+        if self.downloader and self.downloader.isRunning():
+            dl = self.downloader
             dl.cancel()
-            if not dl.wait(3000):
+            if not dl.wait(2000):
+                try:
+                    dl.progress.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+                try:
+                    dl.finished_ok.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
                 dl.setParent(None)
+            self.downloader = None

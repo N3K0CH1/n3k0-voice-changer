@@ -36,12 +36,16 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <poll.h>
+#ifdef __linux__
 #include <sys/prctl.h>
+#endif
 #include <unistd.h>
 #else
 #include <ctype.h>
 #include <windows.h>
+#ifndef N3K0_ENGINE_AS_LIB
 #include <shellapi.h>
+#endif
 #endif
 #include <errno.h>
 #include <math.h>
@@ -53,7 +57,7 @@
 #include <string.h>
 #include <time.h>
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(N3K0_ENGINE_AS_LIB)
 #define MINIAUDIO_IMPLEMENTATION
 #define MA_NO_ENCODING
 #define MA_NO_DECODING
@@ -75,8 +79,10 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+#include "src/dsp_math.h"
 #include "neural_polish.h"
 #include "src/rvc_engine.h"
+#include "src/gtcrn_denoise.h"
 
 #define SAMPLE_RATE 48000
 #define BLOCK_SIZE 256
@@ -86,7 +92,7 @@
 #define SF_VTHR 0.07         /* source-filter stage: cepstral peak (nepers) for "voiced" */
 #define GATE_LOOKAHEAD 480   /* 10 ms */
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(N3K0_ENGINE_AS_LIB)
 /* ------------------------------------------------------------------ */
 /* Minimal ABI for libpulse-simple.so.0 (no -devel headers required)   */
 /* ------------------------------------------------------------------ */
@@ -135,7 +141,7 @@ static int load_pulse_simple(void) {
     }
     return 0;
 }
-#endif /* !_WIN32 */
+#endif /* !_WIN32 && !N3K0_ENGINE_AS_LIB */
 
 /* ------------------------------------------------------------------ */
 /* Biquads (RBJ cookbook, double precision, TDF-II)                    */
@@ -154,26 +160,6 @@ static void bq_set(Biquad *b, double b0, double b1, double b2, double a0, double
 static void bq_lowpass_sr(Biquad *b, double fc, double q, double sr) {
     double w = 2.0 * M_PI * fc / sr, c = cos(w), al = sin(w) / (2.0 * q);
     bq_set(b, (1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
-}
-static void bq_highpass(Biquad *b, double fc, double q) {
-    double w = 2.0 * M_PI * fc / SAMPLE_RATE, c = cos(w), al = sin(w) / (2.0 * q);
-    bq_set(b, (1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al);
-}
-static void bq_peak(Biquad *b, double fc, double q, double db) {
-    double A = pow(10.0, db / 40.0), w = 2.0 * M_PI * fc / SAMPLE_RATE, c = cos(w), al = sin(w) / (2.0 * q);
-    bq_set(b, 1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
-}
-static void bq_lowshelf(Biquad *b, double fc, double q, double db) {
-    double A = pow(10.0, db / 40.0), w = 2.0 * M_PI * fc / SAMPLE_RATE, c = cos(w), al = sin(w) / (2.0 * q);
-    double s = 2 * sqrt(A) * al;
-    bq_set(b, A * ((A + 1) - (A - 1) * c + s), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - s),
-           (A + 1) + (A - 1) * c + s, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - s);
-}
-static void bq_highshelf(Biquad *b, double fc, double q, double db) {
-    double A = pow(10.0, db / 40.0), w = 2.0 * M_PI * fc / SAMPLE_RATE, c = cos(w), al = sin(w) / (2.0 * q);
-    double s = 2 * sqrt(A) * al;
-    bq_set(b, A * ((A + 1) + (A - 1) * c + s), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - s),
-           (A + 1) - (A - 1) * c + s, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - s);
 }
 static inline double bq_run(Biquad *b, double x) {
     double y = b->b0 * x + b->z1;
@@ -238,7 +224,7 @@ typedef struct {
     double sib_db;      /* 7 kHz */
     double air_db;      /* high shelf 9.5 kHz */
     double input_gain_db, makeup_db, gate_db, comp, wet, mon_gain_db;
-    int bypass, mon_enable;
+    int bypass, mute, mon_enable;
     int auto_formant; /* adapt timbre shift to the speaker's measured vocal-tract resonances */
     int auto_gate;    /* gate threshold follows the measured noise floor */
     int auto_level;   /* slow output leveller (keeps loud/quiet speakers consistent) */
@@ -248,7 +234,10 @@ typedef struct {
     double breath;     /* 0..1 pulse-synchronous aspiration noise */
     double fric;       /* fricative (s/sh) spectral lift ratio, 1 = off */
     int neural_polish; /* 1 = hybrid DSP + FlashSR neural HF polish (toggleable) */
-    double denoise;    /* 0..1 pre-PSOLA MMSE-LSA spectral denoiser strength (0 = zero-latency off) */
+    double denoise;    /* 0..1 pre-PSOLA spectral/neural denoiser strength (0 = zero-latency off) */
+    int denoise_mode;  /* 0 = Bark Pure-DSP (5.3 ms), 1 = Neural Studio GTCRN (27.2 ms) */
+    double hnm;        /* 0..1 Harmonic+Noise split blend before TD-PSOLA (default 1.0) */
+    int spec_enable;   /* 1 = emit 32-band live pre/post Bark spectrum lines */
     int auto_cep;      /* 1 = auto-switch to phase-exact Cepstral when pitch shift ~ 0 st */
     /* RVC v2 ONNX Persona Mode (separate optional neural tab) */
     int rvc_enable;       /* 1 = use loaded RVC v2 Persona voice model instead of Pure DSP */
@@ -260,11 +249,13 @@ typedef struct {
     int rvc_ep;           /* 0=Auto, 1=CPU, 2=GPU */
     int rvc_sid;          /* speaker ID 0..63 */
     int rvc_auto_pitch;   /* 1 = auto-shift toward target_hz using speaker profile */
+    double rvc_morph;     /* 0.0..1.0 optional dual-voice Persona morph blend */
 } Params;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_rvc_cmd = 0; /* 0=none, 1=load, 2=unload */
 static char g_rvc_voice[1024];
+static char g_rvc_voice2[1024];
 static char g_rvc_vec[1024];
 static char g_rvc_fcpe[1024];
 static char g_rvc_index[1024];
@@ -286,6 +277,7 @@ static Params g_p = {
     .wet = 1.0,
     .mon_gain_db = -8.0,
     .bypass = 0,
+    .mute = 0,
     .mon_enable = 0,
     .auto_formant = 1,
     .auto_gate = 1,
@@ -297,6 +289,9 @@ static Params g_p = {
     .fric = 1.00,
     .neural_polish = 0,
     .denoise = 0.0,
+    .denoise_mode = 0,
+    .hnm = 1.0,
+    .spec_enable = 0,
     .auto_cep = 0,
     .rvc_enable = 0,
     .rvc_pitch_st = 0.0,
@@ -307,9 +302,12 @@ static Params g_p = {
     .rvc_ep = N3K0_EP_AUTO,
     .rvc_sid = 0,
     .rvc_auto_pitch = 0,
+    .rvc_morph = 0.0,
 };
+#ifndef N3K0_ENGINE_AS_LIB
 static int g_dirty = 1;
 static int g_relearn = 0;
+#endif
 static int g_offline = 0;
 static int g_np_force_pipe = 0;
 static volatile sig_atomic_t g_running = 1;
@@ -319,11 +317,9 @@ static double clampd(double v, double lo, double hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static int apply_param(const char *key, double v) {
+static int apply_param_locked(Params *p, int *relearn_flag, const char *key, double v) {
     if (!isfinite(v)) return 0;
     int matched = 1;
-    pthread_mutex_lock(&g_lock);
-    Params *p = &g_p;
     if (!strcmp(key, "voice_mode")) p->voice_mode = (int)clampd(floor(v + 0.5), 0, 1);
     else if (!strcmp(key, "formant")) p->formant = clampd(v, 0.7, 1.5);
     else if (!strcmp(key, "pitch_mode")) p->pitch_mode = (int)clampd(floor(v + 0.5), 0, 2);
@@ -340,6 +336,7 @@ static int apply_param(const char *key, double v) {
     else if (!strcmp(key, "comp")) p->comp = clampd(v, 0.0, 1.0);
     else if (!strcmp(key, "wet")) p->wet = clampd(v, 0.0, 1.0);
     else if (!strcmp(key, "bypass")) p->bypass = v >= 0.5;
+    else if (!strcmp(key, "mute")) p->mute = v >= 0.5;
     else if (!strcmp(key, "mon_enable")) p->mon_enable = v >= 0.5;
     else if (!strcmp(key, "mon_gain")) p->mon_gain_db = clampd(v, -60.0, 12.0);
     else if (!strcmp(key, "auto_formant")) p->auto_formant = v >= 0.5;
@@ -352,6 +349,9 @@ static int apply_param(const char *key, double v) {
     else if (!strcmp(key, "fric")) p->fric = clampd(v, 0.75, 1.25);
     else if (!strcmp(key, "neural_polish")) p->neural_polish = v >= 0.5;
     else if (!strcmp(key, "denoise")) p->denoise = clampd(v, 0.0, 1.0);
+    else if (!strcmp(key, "denoise_mode")) p->denoise_mode = (int)clampd(floor(v + 0.5), 0, 1);
+    else if (!strcmp(key, "hnm")) p->hnm = clampd(v, 0.0, 1.0);
+    else if (!strcmp(key, "spectrum")) p->spec_enable = v >= 0.5;
     else if (!strcmp(key, "auto_cep")) p->auto_cep = v >= 0.5;
     else if (!strcmp(key, "rvc_enable")) p->rvc_enable = v >= 0.5;
     else if (!strcmp(key, "rvc_pitch_st")) p->rvc_pitch_st = clampd(v, -24.0, 24.0);
@@ -363,14 +363,22 @@ static int apply_param(const char *key, double v) {
     else if (!strcmp(key, "rvc_ep")) p->rvc_ep = (int)clampd(floor(v + 0.5), 0, 2);
     else if (!strcmp(key, "rvc_sid")) p->rvc_sid = (int)clampd(floor(v + 0.5), 0, 63);
     else if (!strcmp(key, "rvc_auto_pitch")) p->rvc_auto_pitch = v >= 0.5;
-    else if (!strcmp(key, "relearn")) { if (v >= 0.5) g_relearn = 1; }
+    else if (!strcmp(key, "rvc_morph")) p->rvc_morph = clampd(v, 0.0, 1.0);
+    else if (!strcmp(key, "relearn")) { if (v >= 0.5 && relearn_flag) *relearn_flag = 1; }
     else matched = 0;
+    return matched;
+}
+
+#ifndef N3K0_ENGINE_AS_LIB
+static int apply_param(const char *key, double v) {
+    pthread_mutex_lock(&g_lock);
+    int matched = apply_param_locked(&g_p, &g_relearn, key, v);
     if (matched) g_dirty = 1;
     pthread_mutex_unlock(&g_lock);
     return matched;
 }
 
-static int apply_kv(const char *kv) {
+static int apply_kv_locked(const char *kv) {
     char key[64];
     const char *eq = strchr(kv, '=');
     if (!eq || eq == kv || (size_t)(eq - kv) >= sizeof(key)) return -1;
@@ -379,7 +387,16 @@ static int apply_kv(const char *kv) {
     char *end = NULL;
     double val = strtod(eq + 1, &end);
     if (end == eq + 1 || *end != '\0' || !isfinite(val)) return -1;
-    return apply_param(key, val) ? 0 : -1;
+    int ok = apply_param_locked(&g_p, &g_relearn, key, val);
+    if (ok) g_dirty = 1;
+    return ok ? 0 : -1;
+}
+
+static int apply_kv(const char *kv) {
+    pthread_mutex_lock(&g_lock);
+    int rc = apply_kv_locked(kv);
+    pthread_mutex_unlock(&g_lock);
+    return rc;
 }
 
 static FILE *fopen_utf8(const char *path, const char *mode) {
@@ -392,16 +409,29 @@ static FILE *fopen_utf8(const char *path, const char *mode) {
     return fopen(path, mode);
 }
 
-/* Cross-platform 48 kHz mono 16-bit PCM WAV recorders (wet + sample-aligned dry for A/B test recordings) */
+/* Cross-platform async 48 kHz mono 16-bit PCM WAV recorders (wet + sample-aligned dry).
+ * Real-time audio thread only pushes into an in-memory 64K SPSC ring (1.36 s); a dedicated
+ * background writer thread handles all fwrite()/fseek()/fclose() disk I/O with zero RT stalls! */
+#define WAV_RING_CAP 65536
+#define WAV_RING_MASK (WAV_RING_CAP - 1)
+
 typedef struct {
     FILE *fp;
     uint32_t data_bytes;
-    int active; /* atomic fast-path flag so idle audio blocks never lock */
+    int active;  /* atomic Dekker flag */
+    int pushing; /* atomic Dekker in-flight audio-thread counter */
+    int16_t ring[WAV_RING_CAP];
+    uint32_t rpos; /* atomic consumer index */
+    uint32_t wpos; /* atomic producer index */
     pthread_mutex_t lock;
+    pthread_cond_t cv;
+    pthread_t th;
+    int th_started;
+    int stop_th;
 } WavRec;
 
-static WavRec g_wav_wet = {.lock = PTHREAD_MUTEX_INITIALIZER};
-static WavRec g_wav_dry = {.lock = PTHREAD_MUTEX_INITIALIZER};
+static WavRec g_wav_wet = {.lock = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
+static WavRec g_wav_dry = {.lock = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
 
 static void wav_put_u32(unsigned char *p, uint32_t v) {
     p[0] = (unsigned char)(v & 0xFF);
@@ -433,15 +463,81 @@ static void wav_write_header(FILE *fp, uint32_t data_bytes) {
     fwrite(hdr, 1, sizeof(hdr), fp);
 }
 
+static void wav_drain_locked(WavRec *w) {
+    int16_t chunk[2048];
+    for (;;) {
+        uint32_t r = __atomic_load_n(&w->rpos, __ATOMIC_RELAXED);
+        uint32_t wp = __atomic_load_n(&w->wpos, __ATOMIC_ACQUIRE);
+        uint32_t avail = wp - r;
+        if (avail == 0 || !w->fp) break;
+        if (avail > 2048) avail = 2048;
+        for (uint32_t i = 0; i < avail; i++) chunk[i] = w->ring[(r + i) & WAV_RING_MASK];
+        __atomic_store_n(&w->rpos, r + avail, __ATOMIC_RELEASE);
+        if ((uint64_t)w->data_bytes + (uint64_t)avail * sizeof(int16_t) > (uint64_t)(UINT32_MAX - 36)) continue;
+        size_t wr = fwrite(chunk, sizeof(int16_t), avail, w->fp);
+        w->data_bytes += (uint32_t)(wr * sizeof(int16_t));
+        if (wr < avail || ferror(w->fp)) {
+            fprintf(stderr, "WARN recording write failed (disk full?)\n");
+            fflush(stderr);
+            FILE *ffp = w->fp;
+            uint32_t fbytes = w->data_bytes;
+            w->fp = NULL;
+            w->data_bytes = 0;
+            __atomic_store_n(&w->active, 0, __ATOMIC_RELEASE);
+            fseek(ffp, 0, SEEK_SET);
+            wav_write_header(ffp, fbytes);
+            fclose(ffp);
+            break;
+        }
+    }
+}
+
+static void *wav_writer_thread(void *arg) {
+    WavRec *w = (WavRec *)arg;
+    pthread_mutex_lock(&w->lock);
+    while (!w->stop_th) {
+        wav_drain_locked(w);
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 20000000L; /* 20 ms flush cadence */
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        if (!w->stop_th) pthread_cond_timedwait(&w->cv, &w->lock, &ts);
+    }
+    wav_drain_locked(w);
+    pthread_mutex_unlock(&w->lock);
+    return NULL;
+}
+
+static void wav_ensure_thread_locked(WavRec *w) {
+    if (!w->th_started) {
+        w->stop_th = 0;
+        if (pthread_create(&w->th, NULL, wav_writer_thread, w) == 0) w->th_started = 1;
+    }
+}
+
+static void wav_wait_push_idle(WavRec *w) {
+    while (__atomic_load_n(&w->pushing, __ATOMIC_SEQ_CST) != 0) {
+#ifdef _WIN32
+        Sleep(0);
+#else
+        usleep(50);
+#endif
+    }
+}
+
 static void wav_stop_rec(WavRec *w) {
     FILE *fp = NULL;
     uint32_t bytes = 0;
     pthread_mutex_lock(&w->lock);
+    __atomic_store_n(&w->active, 0, __ATOMIC_SEQ_CST);
+    wav_wait_push_idle(w);
+    wav_drain_locked(w);
     fp = w->fp;
     bytes = w->data_bytes;
     w->fp = NULL;
     w->data_bytes = 0;
-    __atomic_store_n(&w->active, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&w->rpos, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&w->wpos, 0u, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&w->lock);
     if (fp) {
         fseek(fp, 0, SEEK_SET);
@@ -451,19 +547,26 @@ static void wav_stop_rec(WavRec *w) {
 }
 
 static void wav_stop_all(void) {
-    /* Lock both recorders together so wet/dry captures stop on the exact same audio block */
     pthread_mutex_lock(&g_wav_wet.lock);
     pthread_mutex_lock(&g_wav_dry.lock);
+    __atomic_store_n(&g_wav_wet.active, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_wav_dry.active, 0, __ATOMIC_SEQ_CST);
+    wav_wait_push_idle(&g_wav_wet);
+    wav_wait_push_idle(&g_wav_dry);
+    wav_drain_locked(&g_wav_wet);
+    wav_drain_locked(&g_wav_dry);
     FILE *fp_w = g_wav_wet.fp;
     uint32_t bytes_w = g_wav_wet.data_bytes;
     g_wav_wet.fp = NULL;
     g_wav_wet.data_bytes = 0;
-    __atomic_store_n(&g_wav_wet.active, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_wav_wet.rpos, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_wav_wet.wpos, 0u, __ATOMIC_RELEASE);
     FILE *fp_d = g_wav_dry.fp;
     uint32_t bytes_d = g_wav_dry.data_bytes;
     g_wav_dry.fp = NULL;
     g_wav_dry.data_bytes = 0;
-    __atomic_store_n(&g_wav_dry.active, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_wav_dry.rpos, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_wav_dry.wpos, 0u, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_wav_dry.lock);
     pthread_mutex_unlock(&g_wav_wet.lock);
     if (fp_w) {
@@ -475,6 +578,21 @@ static void wav_stop_all(void) {
         fseek(fp_d, 0, SEEK_SET);
         wav_write_header(fp_d, bytes_d);
         fclose(fp_d);
+    }
+}
+
+static void wav_shutdown_threads(void) {
+    wav_stop_all();
+    WavRec *recs[2] = {&g_wav_wet, &g_wav_dry};
+    for (int i = 0; i < 2; i++) {
+        pthread_mutex_lock(&recs[i]->lock);
+        int started = recs[i]->th_started;
+        pthread_t th = recs[i]->th;
+        recs[i]->stop_th = 1;
+        recs[i]->th_started = 0;
+        pthread_cond_signal(&recs[i]->cv);
+        pthread_mutex_unlock(&recs[i]->lock);
+        if (started) pthread_join(th, NULL);
     }
 }
 
@@ -497,11 +615,17 @@ static void wav_start_pair(const char *wet_path, const char *dry_path) {
     if (fp_w) {
         g_wav_wet.fp = fp_w;
         g_wav_wet.data_bytes = 0;
+        __atomic_store_n(&g_wav_wet.rpos, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_wav_wet.wpos, 0u, __ATOMIC_RELEASE);
+        wav_ensure_thread_locked(&g_wav_wet);
         __atomic_store_n(&g_wav_wet.active, 1, __ATOMIC_RELEASE);
     }
     if (fp_d) {
         g_wav_dry.fp = fp_d;
         g_wav_dry.data_bytes = 0;
+        __atomic_store_n(&g_wav_dry.rpos, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_wav_dry.wpos, 0u, __ATOMIC_RELEASE);
+        wav_ensure_thread_locked(&g_wav_dry);
         __atomic_store_n(&g_wav_dry.active, 1, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&g_wav_dry.lock);
@@ -522,6 +646,9 @@ static void wav_start_rec(WavRec *w, const char *path) {
     uint32_t old_bytes = w->data_bytes;
     w->fp = fp;
     w->data_bytes = 0;
+    __atomic_store_n(&w->rpos, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&w->wpos, 0u, __ATOMIC_RELEASE);
+    wav_ensure_thread_locked(w);
     __atomic_store_n(&w->active, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&w->lock);
     if (old) {
@@ -531,44 +658,29 @@ static void wav_start_rec(WavRec *w, const char *path) {
     }
 }
 
+/* Lock-free realtime audio-thread push into async WAV ring (Dekker-guarded against stop/restart!) */
 static void wav_write_rec(WavRec *w, const float *mono, int n) {
-    if (!__atomic_load_n(&w->active, __ATOMIC_ACQUIRE)) return;
-    int16_t pcm[BLOCK_SIZE];
-    if (n <= 0) return;
+    if (!__atomic_load_n(&w->active, __ATOMIC_RELAXED) || n <= 0) return;
+    __atomic_fetch_add(&w->pushing, 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&w->active, __ATOMIC_SEQ_CST)) {
+        __atomic_fetch_sub(&w->pushing, 1, __ATOMIC_RELEASE);
+        return;
+    }
     if (n > BLOCK_SIZE) n = BLOCK_SIZE;
-    FILE *failed_fp = NULL;
-    uint32_t failed_bytes = 0;
-    pthread_mutex_lock(&w->lock);
-    if (w->fp) {
-        if ((uint64_t)w->data_bytes + (uint64_t)n * sizeof(int16_t) > (uint64_t)(UINT32_MAX - 36)) {
-            pthread_mutex_unlock(&w->lock);
-            return;
-        }
+    uint32_t r = __atomic_load_n(&w->rpos, __ATOMIC_ACQUIRE);
+    uint32_t wp = __atomic_load_n(&w->wpos, __ATOMIC_RELAXED);
+    uint32_t space = WAV_RING_CAP - (wp - r);
+    if (space >= (uint32_t)n) {
         for (int i = 0; i < n; i++) {
             float v = mono[i];
             if (!isfinite(v)) v = 0.0f;
             else if (v > 1.0f) v = 1.0f;
             else if (v < -1.0f) v = -1.0f;
-            pcm[i] = (int16_t)(v * 32767.0f);
+            w->ring[(wp + (uint32_t)i) & WAV_RING_MASK] = (int16_t)(v * 32767.0f);
         }
-        size_t wr = fwrite(pcm, sizeof(int16_t), (size_t)n, w->fp);
-        w->data_bytes += (uint32_t)(wr * sizeof(int16_t));
-        if (wr < (size_t)n || ferror(w->fp)) {
-            fprintf(stderr, "WARN recording write failed (disk full?)\n");
-            fflush(stderr);
-            failed_fp = w->fp;
-            failed_bytes = w->data_bytes;
-            w->fp = NULL;
-            w->data_bytes = 0;
-            __atomic_store_n(&w->active, 0, __ATOMIC_RELEASE);
-        }
+        __atomic_store_n(&w->wpos, wp + (uint32_t)n, __ATOMIC_RELEASE);
     }
-    pthread_mutex_unlock(&w->lock);
-    if (failed_fp) {
-        fseek(failed_fp, 0, SEEK_SET);
-        wav_write_header(failed_fp, failed_bytes);
-        fclose(failed_fp);
-    }
+    __atomic_fetch_sub(&w->pushing, 1, __ATOMIC_RELEASE);
 }
 
 /* ------------------------------------------------------------------ */
@@ -583,59 +695,119 @@ static struct {
 } g_mon = {.lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
 
 #ifdef _WIN32
+/* Lock-free atomic SPSC ring for Windows WASAPI callbacks (Win32 auto-reset Event prevents lost wakeups!) */
+#define WIN_RING_MASK (MON_RING_CAP - 1)
 typedef struct {
     float buf[MON_RING_CAP];
-    unsigned rpos, count;
-    pthread_mutex_t lock;
-    pthread_cond_t cond;
+    uint32_t rpos; /* atomic consumer cursor */
+    uint32_t wpos; /* atomic producer cursor */
+    HANDLE wake_ev;
+    double asrc_frac;
+    double asrc_ratio;
+    float asrc_prev;
+    double fill_ema;
 } WinRing;
 
-static WinRing g_in_ring = {.lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
-static WinRing g_out_ring = {.lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
-static WinRing g_aec_ref = {.lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
+static WinRing g_in_ring = {.asrc_ratio = 1.0, .fill_ema = 768.0};
+static WinRing g_out_ring = {.asrc_ratio = 1.0, .fill_ema = 768.0};
+#ifdef N3K0_HAVE_AEC
+static WinRing g_aec_ref = {.asrc_ratio = 1.0, .fill_ema = 512.0};
+#endif
+
+static inline unsigned wring_count(const WinRing *r) {
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
+    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_ACQUIRE);
+    return (unsigned)(wp - rp);
+}
 
 static void wring_push(WinRing *r, const float *src, unsigned n, unsigned max_keep) {
-    pthread_mutex_lock(&r->lock);
-    for (unsigned i = 0; i < n; i++) {
-        if (r->count >= MON_RING_CAP) {
-            r->rpos = (r->rpos + 1) % MON_RING_CAP;
-            r->count--;
-        }
-        r->buf[(r->rpos + r->count) % MON_RING_CAP] = src[i];
-        r->count++;
-    }
-    if (max_keep > 0 && r->count > max_keep) {
-        unsigned drop = r->count - max_keep / 2;
-        r->rpos = (r->rpos + drop) % MON_RING_CAP;
-        r->count -= drop;
-    }
-    pthread_cond_signal(&r->cond);
-    pthread_mutex_unlock(&r->lock);
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_RELAXED);
+    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_ACQUIRE);
+    unsigned avail = (unsigned)(wp - rp);
+    unsigned cap = (max_keep > 0 && max_keep < MON_RING_CAP) ? max_keep : (MON_RING_CAP - 1);
+    if (avail >= cap) return;
+    unsigned allow = cap - avail;
+    if (n > allow) n = allow;
+    for (unsigned i = 0; i < n; i++) r->buf[(wp + i) & WIN_RING_MASK] = src[i];
+    __atomic_store_n(&r->wpos, wp + n, __ATOMIC_RELEASE);
+}
+
+static void wring_push_wake(WinRing *r, const float *src, unsigned n, unsigned max_keep) {
+    wring_push(r, src, n, max_keep);
+    if (r->wake_ev && wring_count(r) >= BLOCK_SIZE) SetEvent(r->wake_ev);
 }
 
 static unsigned wring_pop_nb(WinRing *r, float *dst, unsigned n) {
-    pthread_mutex_lock(&r->lock);
-    unsigned got = r->count < n ? r->count : n;
-    for (unsigned i = 0; i < got; i++) dst[i] = r->buf[(r->rpos + i) % MON_RING_CAP];
-    r->rpos = (r->rpos + got) % MON_RING_CAP;
-    r->count -= got;
-    pthread_mutex_unlock(&r->lock);
+    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_RELAXED);
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
+    unsigned avail = (unsigned)(wp - rp);
+    if (avail > 3072) {
+        unsigned drop = avail - 1024;
+        rp += drop;
+        avail -= drop;
+    }
+    unsigned got = avail < n ? avail : n;
+    for (unsigned i = 0; i < got; i++) dst[i] = r->buf[(rp + i) & WIN_RING_MASK];
+    __atomic_store_n(&r->rpos, rp + got, __ATOMIC_RELEASE);
     return got;
+}
+
+/* Smooth ASRC drift-compensated pop for WASAPI playback (eliminates clock-skew drops/clicks) */
+static unsigned wring_pop_asrc(WinRing *r, float *dst, unsigned n, double target_fill) {
+    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_RELAXED);
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
+    unsigned avail = (unsigned)(wp - rp);
+    if (avail > 3584) {
+        unsigned drop = avail - (unsigned)target_fill;
+        rp += drop;
+        avail -= drop;
+        r->asrc_frac = 0.0;
+    }
+    if (avail < 2) {
+        for (unsigned i = 0; i < avail; i++) dst[i] = r->buf[(rp + i) & WIN_RING_MASK];
+        __atomic_store_n(&r->rpos, rp + avail, __ATOMIC_RELEASE);
+        return avail;
+    }
+    r->fill_ema += 0.02 * ((double)avail - r->fill_ema);
+    double err = (r->fill_ema - target_fill) / 1024.0;
+    double step = 1.0 + clampd(err * 0.0020, -0.0020, 0.0020);
+    r->asrc_ratio += 0.05 * (step - r->asrc_ratio);
+
+    unsigned produced = 0;
+    while (produced < n) {
+        unsigned adv = (unsigned)r->asrc_frac;
+        if (adv >= avail) break;
+        if (adv > 0) {
+            r->asrc_prev = r->buf[(rp + adv - 1) & WIN_RING_MASK];
+            rp += adv;
+            avail -= adv;
+            r->asrc_frac -= (double)adv;
+        }
+        if (avail == 0) break;
+        float cur = r->buf[rp & WIN_RING_MASK];
+        float frac = (float)r->asrc_frac;
+        dst[produced++] = r->asrc_prev + frac * (cur - r->asrc_prev);
+        r->asrc_frac += r->asrc_ratio;
+    }
+    __atomic_store_n(&r->rpos, rp, __ATOMIC_RELEASE);
+    return produced;
 }
 
 static void win_cap_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     (void)dev;
     (void)out;
     if (!in || frames == 0) return;
-    wring_push(&g_in_ring, (const float *)in, (unsigned)frames, BLOCK_SIZE * 10);
+    wring_push_wake(&g_in_ring, (const float *)in, (unsigned)frames, BLOCK_SIZE * 12);
 }
 
+#ifdef N3K0_HAVE_AEC
 static void win_loop_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     (void)dev;
     (void)out;
     if (!in || frames == 0) return;
-    wring_push(&g_aec_ref, (const float *)in, (unsigned)frames, BLOCK_SIZE * 10);
+    wring_push(&g_aec_ref, (const float *)in, (unsigned)frames, BLOCK_SIZE * 12);
 }
+#endif
 
 static void win_out_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     (void)dev;
@@ -646,7 +818,7 @@ static void win_out_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     while (done < frames) {
         ma_uint32 chunk = frames - done;
         if (chunk > BLOCK_SIZE) chunk = BLOCK_SIZE;
-        unsigned got = wring_pop_nb(&g_out_ring, tmp, chunk);
+        unsigned got = wring_pop_asrc(&g_out_ring, tmp, chunk, (double)(BLOCK_SIZE * 3));
         for (unsigned i = 0; i < got; i++) o[2 * (done + i)] = o[2 * (done + i) + 1] = tmp[i];
         for (ma_uint32 i = got; i < chunk; i++) o[2 * (done + i)] = o[2 * (done + i) + 1] = 0.0f;
         done += chunk;
@@ -799,9 +971,7 @@ static void wake_all(void) {
     pthread_cond_broadcast(&g_mon.cond);
     pthread_mutex_unlock(&g_mon.lock);
 #ifdef _WIN32
-    pthread_mutex_lock(&g_in_ring.lock);
-    pthread_cond_broadcast(&g_in_ring.cond);
-    pthread_mutex_unlock(&g_in_ring.lock);
+    if (g_in_ring.wake_ev) SetEvent(g_in_ring.wake_ev);
 #endif
 }
 
@@ -925,10 +1095,10 @@ static void handle_line(char *line) {
         return;
     }
     if (!strncmp(line, "rvc_load ", 9) && line[9] != '\0') {
-        /* format: rvc_load <voice_onnx>|<contentvec_onnx>|<fcpe_onnx>|<index_npy> */
-        char *parts[4] = {NULL, NULL, NULL, NULL};
+        /* format: rvc_load <voice_onnx>|<contentvec_onnx>|<fcpe_onnx>|<index>[|<voice2_onnx>] */
+        char *parts[5] = {NULL, NULL, NULL, NULL, NULL};
         char *cur = line + 9;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             parts[i] = cur;
             char *bar = strchr(cur, '|');
             if (!bar) break;
@@ -940,6 +1110,7 @@ static void handle_line(char *line) {
         snprintf(g_rvc_vec, sizeof(g_rvc_vec), "%s", parts[1] ? parts[1] : "");
         snprintf(g_rvc_fcpe, sizeof(g_rvc_fcpe), "%s", parts[2] ? parts[2] : "");
         snprintf(g_rvc_index, sizeof(g_rvc_index), "%s", parts[3] ? parts[3] : "");
+        snprintf(g_rvc_voice2, sizeof(g_rvc_voice2), "%s", parts[4] ? parts[4] : "");
         g_rvc_cmd = 1;
         pthread_mutex_unlock(&g_lock);
         return;
@@ -964,6 +1135,20 @@ static void handle_line(char *line) {
     }
     if (!strncmp(line, "record ", 7) && line[7] != '\0') {
         wav_start_rec(&g_wav_wet, line + 7);
+        return;
+    }
+    if (!strncmp(line, "batch ", 6) && line[6] != '\0') {
+        /* Truly atomic multi-parameter commit under a single g_lock acquisition */
+        pthread_mutex_lock(&g_lock);
+        char *cur = line + 6;
+        while (*cur) {
+            char *semi = strchr(cur, ';');
+            if (semi) *semi = '\0';
+            if (*cur) apply_kv_locked(cur);
+            if (!semi) break;
+            cur = semi + 1;
+        }
+        pthread_mutex_unlock(&g_lock);
         return;
     }
     if (sscanf(line, "%31s %63s %lf", cmd, key, &v) == 3 && !strcmp(cmd, "set")) apply_param(key, v);
@@ -1091,6 +1276,7 @@ static void *stdin_thread(void *arg) {
     return NULL;
 #endif
 }
+#endif /* !N3K0_ENGINE_AS_LIB */
 
 #include "src/denoise.h"
 #include "src/trackers.h"
@@ -1108,8 +1294,15 @@ typedef struct {
     FlagFifo flags;
     unsigned latency; /* samples from input to output (DSP part) */
 
-    Biquad hpf1, hpf2;
-    Biquad contour, body, pres, sib, air;
+    SvfFilter hpf1, hpf2;
+    SvfFilter contour, body, pres, air;
+    SvfFilter comp_sc_hpf;
+    DeEsser deess;
+    KWeight kw;
+    PeakLimiter lim;
+    N3k0Spec spec;
+    int hpf_mode;
+    double comp_gr_db;
     PitchTracker pt;
     TimbreTracker tt;
     int tt_tick;
@@ -1154,11 +1347,15 @@ typedef struct {
     double dl_dry[CEP_MAX_LAT], dl_gate[CEP_MAX_LAT];
     int dl_pos, dl_len;
 
-    double m_in_sq, m_out_sq, m_peak;
+    double m_in_sq, m_in_peak, m_out_sq, m_peak;
     int m_blocks;
 
     /* speech backend (PSOLA) + backend switching */
     Denoiser dn;
+    GtcrnDenoiser gtcrn;
+    int gtcrn_tried;
+    float dn_dry_ring[2048];
+    unsigned dn_dry_pos;
     Psola ps;
     NeuralPolish np;
     RvcEngine rvc;
@@ -1174,8 +1371,26 @@ typedef struct {
     int cep_auto_cnt;
     unsigned lat_active;
     int sw_phase, sw_hold;
-    double sw_gain;
+    double sw_gain, sm_mute;
     float dry_aligned[BLOCK_SIZE]; /* latency-aligned dry block for simultaneous Dry/Wet test recording */
+    /* Reentrant per-instance work buffers (zero static scratch arrays) */
+    float w_mono[BLOCK_SIZE];
+    float w_raw[BLOCK_SIZE];
+    float w_psout[BLOCK_SIZE];
+    float w_rvcout[BLOCK_SIZE];
+    float w_rvcmix[BLOCK_SIZE];
+    float w_sorted[750];
+    double w_vbs[BLOCK_SIZE];
+    double w_vsf[BLOCK_SIZE];
+    double w_dryb[BLOCK_SIZE];
+    double w_gateb[BLOCK_SIZE];
+    double w_vbuf[BLOCK_SIZE];
+#ifdef N3K0_ENGINE_AS_LIB
+    Params inst_p;
+    int inst_dirty;
+    int inst_relearn;
+    pthread_mutex_t inst_lock;
+#endif
 } Engine;
 
 static double target_shift_st(const Engine *e, const Params *p) {
@@ -1229,17 +1444,23 @@ static double formant_target(const Engine *e, const Params *p) {
 }
 
 static void engine_update_filters(Engine *e, const Params *p) {
-    /* gentle anti-"honk" (fem) or anti-"boom" (masc) dip scaled with the formant shift amount */
+    /* Adaptive HPF: 60 Hz in Masculine mode (preserves 70-85 Hz bass fundamentals), 80 Hz in Feminine */
+    if (e->hpf_mode != p->voice_mode) {
+        double hpf_fc = (p->voice_mode == MODE_MASC) ? 60.0 : 80.0;
+        svf_set_highpass(&e->hpf1, hpf_fc, 0.5412, SAMPLE_RATE);
+        svf_set_highpass(&e->hpf2, hpf_fc, 1.3066, SAMPLE_RATE);
+        e->hpf_mode = p->voice_mode;
+    }
+    /* Click-free TPT-SVF EQ (contour anti-honk/anti-boom + body, presence, air) */
     double amt = clampd(fabs(e->formant_cur - 1.0) / 0.10, 0.0, 1.5);
     if (p->voice_mode == MODE_MASC)
-        bq_peak(&e->contour, 340.0, 1.0, -1.5 * amt);
+        svf_set_bell(&e->contour, 340.0, 1.0, -1.5 * amt, SAMPLE_RATE);
     else
-        bq_peak(&e->contour, 950.0, 0.9, -1.0 * amt);
+        svf_set_bell(&e->contour, 950.0, 0.9, -1.0 * amt, SAMPLE_RATE);
     e->contour_formant = e->formant_cur;
-    bq_lowshelf(&e->body, 180.0, 0.7, p->body_db);
-    bq_peak(&e->pres, 3000.0, 1.0, p->pres_db);
-    bq_peak(&e->sib, 7000.0, 1.5, p->sib_db);
-    bq_highshelf(&e->air, 9500.0, 0.7, p->air_db);
+    svf_set_lowshelf(&e->body, 180.0, 0.7, p->body_db, SAMPLE_RATE);
+    svf_set_bell(&e->pres, 3000.0, 1.0, p->pres_db, SAMPLE_RATE);
+    svf_set_highshelf(&e->air, 9500.0, 0.7, p->air_db, SAMPLE_RATE);
 }
 
 /* change a FIFO's delay in place (used while the output is muted for a backend switch) */
@@ -1276,9 +1497,16 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     memset(e, 0, sizeof(*e));
 
     Params p;
+#ifdef N3K0_ENGINE_AS_LIB
+    pthread_mutex_init(&e->inst_lock, NULL);
+    e->inst_p = g_p;
+    e->inst_dirty = 1;
+    p = e->inst_p;
+#else
     pthread_mutex_lock(&g_lock);
     p = g_p;
     pthread_mutex_unlock(&g_lock);
+#endif
 
     pt_init(&e->pt, f0_init, conf_init);
     tt_init(&e->tt, timbre_init, conf_init);
@@ -1291,10 +1519,19 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     e->cur_st = (p.pitch_mode == PITCH_OFF) ? 0.0 : target_shift_st(e, &p);
     if (p.pitch_mode == PITCH_AUTO && !e->pt.ready) e->cur_st = 0.0;
 
-    fft_init();
     dn_init(&e->dn);
     sf_init(&e->sf);
     cep_init(&e->cep, low_latency);
+    deesser_init(&e->deess, SAMPLE_RATE);
+    kw_init(&e->kw, SAMPLE_RATE);
+    lim_init(&e->lim);
+    n3k0_spec_init(&e->spec);
+    svf_set_highpass(&e->comp_sc_hpf, 120.0, 0.7071, SAMPLE_RATE);
+    e->hpf_mode = -1;
+    if (p.denoise > 0.001 && p.denoise_mode == 1) {
+        e->gtcrn_tried = 1;
+        gtcrn_init(&e->gtcrn);
+    }
     double h12_start = (!isnan(h12_init) && h12_init > -25.0 && h12_init < 35.0)
                            ? h12_init
                            : ((p.voice_mode == MODE_MASC) ? 6.0 : 10.0);
@@ -1315,9 +1552,8 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     }
     e->latency = e->lat_active + (unsigned)e->dl_len;
     e->sw_gain = 1.0;
+    e->sm_mute = p.mute ? 0.0 : 1.0;
 
-    bq_highpass(&e->hpf1, 80.0, 0.5412); /* 4th-order Butterworth: rejects 50/60 Hz mains hum */
-    bq_highpass(&e->hpf2, 80.0, 1.3066);
     engine_update_filters(e, &p);
     e->gate_gain = 0.0;
     e->sm_in = pow(10.0, p.input_gain_db / 20.0);
@@ -1329,10 +1565,11 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     rvc_init(&e->rvc, !g_offline);
     pthread_mutex_lock(&g_lock);
     int init_rvc_cmd = g_rvc_cmd;
-    char iv[1024], ic[1024], ifc[1024], iidx[1024];
+    char iv[1024], iv2[1024], ic[1024], ifc[1024], iidx[1024];
     int iep = g_p.rvc_ep;
     if (init_rvc_cmd == 1) {
         snprintf(iv, sizeof(iv), "%s", g_rvc_voice);
+        snprintf(iv2, sizeof(iv2), "%s", g_rvc_voice2);
         snprintf(ic, sizeof(ic), "%s", g_rvc_vec);
         snprintf(ifc, sizeof(ifc), "%s", g_rvc_fcpe);
         snprintf(iidx, sizeof(iidx), "%s", g_rvc_index);
@@ -1345,7 +1582,7 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
             fprintf(stderr, "WARN --rvc-voice requires --rvc-vec (skipping RVC Persona load)\n");
             fflush(stderr);
         } else if (g_offline) {
-            if (rvc_load_sync(&e->rvc, iv, ic, ifc, iidx, iep)) {
+            if (rvc_load_sync2(&e->rvc, iv, ic, ifc, iidx, iv2, iep)) {
                 e->rvc.active_chunk_ms = rvc_quantize_chunk_ms(p.rvc_chunk_ms);
                 e->rvc.latency_samples = rvc_calc_latency_samples(&e->rvc, p.rvc_chunk_ms);
                 e->rvc.seen_load_gen = __atomic_load_n(&e->rvc.load_gen, __ATOMIC_ACQUIRE);
@@ -1356,7 +1593,7 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
                 }
             }
         } else {
-            rvc_request_load_async(&e->rvc, iv, ic, ifc, iidx, iep);
+            rvc_request_load_async2(&e->rvc, iv, ic, ifc, iidx, iv2, iep);
         }
     }
     np_init_struct(&e->np, SAMPLE_RATE, (!g_offline || g_np_force_pipe));
@@ -1370,13 +1607,27 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
 static void engine_free(Engine *e) {
     rvc_free(&e->rvc);
     np_free(&e->np);
+    gtcrn_free(&e->gtcrn);
+#ifdef N3K0_ENGINE_AS_LIB
+    pthread_mutex_destroy(&e->inst_lock);
+#endif
 }
 
 /* in: mono block, out: mono block */
 static void engine_process(Engine *e, const float *in, float *out) {
     Params p;
-    int dirty, relearn, rvc_cmd;
-    char rv_v[1024], rv_c[1024], rv_f[1024], rv_i[1024];
+    int dirty, relearn, rvc_cmd = 0;
+    char rv_v[1024], rv_v2[1024], rv_c[1024], rv_f[1024], rv_i[1024];
+#ifdef N3K0_ENGINE_AS_LIB
+    pthread_mutex_lock(&e->inst_lock);
+    p = e->inst_p;
+    dirty = e->inst_dirty;
+    e->inst_dirty = 0;
+    relearn = e->inst_relearn;
+    e->inst_relearn = 0;
+    pthread_mutex_unlock(&e->inst_lock);
+    (void)rv_v; (void)rv_v2; (void)rv_c; (void)rv_f; (void)rv_i;
+#else
     pthread_mutex_lock(&g_lock);
     p = g_p;
     dirty = g_dirty;
@@ -1386,12 +1637,14 @@ static void engine_process(Engine *e, const float *in, float *out) {
     rvc_cmd = g_rvc_cmd;
     if (rvc_cmd == 1) {
         snprintf(rv_v, sizeof(rv_v), "%s", g_rvc_voice);
+        snprintf(rv_v2, sizeof(rv_v2), "%s", g_rvc_voice2);
         snprintf(rv_c, sizeof(rv_c), "%s", g_rvc_vec);
         snprintf(rv_f, sizeof(rv_f), "%s", g_rvc_fcpe);
         snprintf(rv_i, sizeof(rv_i), "%s", g_rvc_index);
     }
     g_rvc_cmd = 0;
     pthread_mutex_unlock(&g_lock);
+#endif
     if (p.voice_mode != e->last_voice_mode) {
         e->last_voice_mode = p.voice_mode;
         e->spk_cusum = 0.0;
@@ -1407,7 +1660,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
     }
     if (dirty) engine_update_filters(e, &p);
     if (rvc_cmd == 1) {
-        rvc_request_load_async(&e->rvc, rv_v, rv_c, rv_f, rv_i, p.rvc_ep);
+        rvc_request_load_async2(&e->rvc, rv_v, rv_c, rv_f, rv_i, rv_v2, p.rvc_ep);
     } else if (rvc_cmd == 2) {
         rvc_unload_async(&e->rvc);
     }
@@ -1578,7 +1831,8 @@ static void engine_process(Engine *e, const float *in, float *out) {
     else e->gate_thr_db = p.gate_db;
 
     /* ---- input stage ---- */
-    static float mono[BLOCK_SIZE];
+    float *mono = e->w_mono;
+    float *raw_mono = e->w_raw;
     const double tgt_in = pow(10.0, p.input_gain_db / 20.0);
     const double open_thr = pow(10.0, e->gate_thr_db / 20.0);
     const double close_thr = open_thr * 0.63; /* 4 dB hysteresis */
@@ -1588,14 +1842,47 @@ static void engine_process(Engine *e, const float *in, float *out) {
     for (int i = 0; i < BLOCK_SIZE; i++) {
         e->sm_in += 0.002 * (tgt_in - e->sm_in);
         double x = isfinite(in[i]) ? (double)in[i] : 0.0;
-        double m = bq_run(&e->hpf2, bq_run(&e->hpf1, x * e->sm_in));
+        double m = svf_run(&e->hpf2, svf_run(&e->hpf1, x * e->sm_in));
         mono[i] = (float)m;
+        raw_mono[i] = (float)m;
+        if (fabs(m) > e->m_in_peak) e->m_in_peak = fabs(m);
     }
-    /* Optional pre-PSOLA MMSE-LSA spectral denoiser (0 ms when off; 5.33 ms when active) */
-    dn_process(&e->dn, mono, BLOCK_SIZE, p.denoise);
+    /* Optional 2-tier pre-PSOLA denoiser:
+     *   mode 0 = Pure-DSP 22-band Bark MMSE-LSA (5.33 ms)
+     *   mode 1 = Bundled Neural Studio GTCRN (524 KB ONNX, ~2% CPU, 27.2 ms, kills keyboards & reverb!)
+     * Raw un-denoised audio is stored in dn_dry_ring so bypass=1 & dry recordings stay 100% pure! */
+    unsigned dn_delay = 0;
+    if (p.denoise > 0.001) {
+        if (p.denoise_mode == 1) {
+            if (!e->gtcrn_tried) {
+                e->gtcrn_tried = 1;
+                if (g_offline) gtcrn_init(&e->gtcrn);
+                else gtcrn_start_load_async(&e->gtcrn);
+            }
+            if (__atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE)) {
+                if (e->dn.active) dn_reset(&e->dn);
+                gtcrn_process(&e->gtcrn, mono, BLOCK_SIZE, p.denoise);
+                dn_delay = GT_LAT;
+            } else {
+                dn_process(&e->dn, mono, BLOCK_SIZE, p.denoise);
+                dn_delay = DN_HOP;
+            }
+        } else {
+            if (e->gtcrn.active || e->gtcrn.dirty_state) gtcrn_reset(&e->gtcrn);
+            dn_process(&e->dn, mono, BLOCK_SIZE, p.denoise);
+            dn_delay = DN_HOP;
+        }
+    } else {
+        if (e->dn.active) dn_reset(&e->dn);
+        if (e->gtcrn.active || e->gtcrn.dirty_state) gtcrn_reset(&e->gtcrn);
+    }
     for (int i = 0; i < BLOCK_SIZE; i++) {
+        e->dn_dry_ring[e->dn_dry_pos & 2047] = raw_mono[i];
+        float raw_al = e->dn_dry_ring[(e->dn_dry_pos - dn_delay) & 2047];
+        e->dn_dry_pos++;
+
         double m = (double)mono[i];
-        e->m_in_sq += m * m;
+        e->m_in_sq += (double)raw_mono[i] * (double)raw_mono[i];
         blk_sq += m * m;
         tt_feed(&e->tt, m);
 
@@ -1605,8 +1892,8 @@ static void engine_process(Engine *e, const float *in, float *out) {
         else if (e->det_open && r < close_thr) e->det_open = 0;
         else if (!e->det_open && r > open_thr) e->det_open = 1;
 
-        fifo_push(&e->dry, mono[i]);
-        e->rvc_dry_ring[e->rvc_dry_pos & RVC_OUT_MASK] = mono[i];
+        fifo_push(&e->dry, raw_al);
+        e->rvc_dry_ring[e->rvc_dry_pos & RVC_OUT_MASK] = raw_al;
         e->rvc_dry_pos++;
         FlagFifo *f = &e->flags;
         if (f->count < FIFO_CAP) {
@@ -1625,24 +1912,24 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->nf_pos = (e->nf_pos + 1) % 750;
         if (e->nf_n < 750) e->nf_n++;
         if (++e->nf_tick >= 47 && e->nf_n >= 94) {
-        e->nf_tick = 0;
-        static float sorted[750];
-        memcpy(sorted, e->nf_hist, sizeof(float) * (size_t)e->nf_n);
-        for (int i = 1; i < e->nf_n; i++) { /* insertion sort, n <= 750, twice a second */
-            float v = sorted[i];
-            int j = i - 1;
-            while (j >= 0 && sorted[j] > v) {
-                sorted[j + 1] = sorted[j];
-                j--;
+            e->nf_tick = 0;
+            float *sorted = e->w_sorted;
+            memcpy(sorted, e->nf_hist, sizeof(float) * (size_t)e->nf_n);
+            for (int i = 1; i < e->nf_n; i++) {
+                float v = sorted[i];
+                int j = i - 1;
+                while (j >= 0 && sorted[j] > v) {
+                    sorted[j + 1] = sorted[j];
+                    j--;
+                }
+                sorted[j + 1] = v;
             }
-            sorted[j + 1] = v;
-        }
-        e->noise_db = sorted[e->nf_n / 10];
+            e->noise_db = sorted[e->nf_n / 10];
         }
     }
 
     /* speech path (always analysed: it also feeds the pitch display and is ready for a switch) */
-    static float psout[BLOCK_SIZE];
+    float *psout = e->w_psout;
     ps_push(&e->ps, mono, BLOCK_SIZE);
     PsCtl pc = {
         .formant = e->formant_cur,
@@ -1650,6 +1937,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         .intonation = p.intonation,
         .est_log2 = e->pt.est_log2,
         .iw = iw,
+        .hnm = p.hnm,
         .inton_on = p.pitch_mode == PITCH_AUTO && e->pt.ready && fabs(p.intonation - 1.0) > 1e-3 && iw > 0.0,
         .voice_mode = p.voice_mode,
     };
@@ -1751,16 +2039,19 @@ static void engine_process(Engine *e, const float *in, float *out) {
     const double lvl_target = p.auto_level ? pow(10.0, e->lvl_gain_db / 20.0) : 1.0;
 
     /* pass 1: align dry/gate delay + speech blend */
-    static double vbs[BLOCK_SIZE], vsf[BLOCK_SIZE], dryb[BLOCK_SIZE], gateb[BLOCK_SIZE];
+    double *vbs = e->w_vbs, *vsf = e->w_vsf, *dryb = e->w_dryb, *gateb = e->w_gateb;
     for (int i = 0; i < BLOCK_SIZE; i++) {
         double dry = fifo_pop(&e->dry);
 
         /* look-ahead window over detector flags [k, k + GATE_LOOKAHEAD] */
         FlagFifo *f = &e->flags;
         if (e->backend == BK_CEP) {
-            int flg = f->d[f->head];
-            f->head = (f->head + 1) & FIFO_MASK;
-            f->count--;
+            int flg = 0;
+            if (f->count > 0) {
+                flg = f->d[f->head];
+                f->head = (f->head + 1) & FIFO_MASK;
+                f->count--;
+            }
             if (flg > 0) e->hold = hold_len;
             else if (e->hold > 0) e->hold--;
             double g_tgt = (flg > 0 || e->hold > 0) ? 1.0 : g_floor;
@@ -1768,7 +2059,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
             e->gate_gain = gc * e->gate_gain + (1.0 - gc) * g_tgt;
 
             /* Singing / 0 st: pure phase-exact input into single-pass True-Envelope cepstral shifter */
-            vbs[i] = dry;
+            vbs[i] = (double)mono[i];
             dryb[i] = e->dl_dry[e->dl_pos];
             e->dl_dry[e->dl_pos] = dry;
             /* cep.lat >= 768 > GATE_LOOKAHEAD (480): reading (dl_pos + GATE_LOOKAHEAD) % dl_len
@@ -1778,10 +2069,12 @@ static void engine_process(Engine *e, const float *in, float *out) {
             e->dl_gate[e->dl_pos] = e->gate_gain;
             e->dl_pos = (e->dl_pos + 1) % e->dl_len;
         } else {
-            e->win_sum -= f->d[f->head];
-            f->head = (f->head + 1) & FIFO_MASK;
-            f->count--;
-            if (f->count > GATE_LOOKAHEAD) e->win_sum += f->d[(f->head + GATE_LOOKAHEAD) & FIFO_MASK];
+            if (f->count > 0) {
+                e->win_sum -= f->d[f->head];
+                f->head = (f->head + 1) & FIFO_MASK;
+                f->count--;
+                if (f->count > GATE_LOOKAHEAD) e->win_sum += f->d[(f->head + GATE_LOOKAHEAD) & FIFO_MASK];
+            }
             if (e->win_sum < 0) e->win_sum = 0;
             if (e->win_sum > 0) e->hold = hold_len;
             else if (e->hold > 0) e->hold--;
@@ -1790,7 +2083,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
             e->gate_gain = gc * e->gate_gain + (1.0 - gc) * g_tgt;
 
             e->lo_blend += 0.003 * (lo_tgt - e->lo_blend);
-            /* PSOLA: full band (formants and fricatives move together, like Praat's change gender) */
+            /* PSOLA: HNM-split or full-band shifted speech */
             vbs[i] = e->lo_blend * psout[i] + (1.0 - e->lo_blend) * dry;
 
             /* delay dry and gate by SF_LAT */
@@ -1803,8 +2096,9 @@ static void engine_process(Engine *e, const float *in, float *out) {
     }
 
     /* Optional RVC v2 ONNX Persona Mode (per-sample clickless crossfade on toggle) */
-    static float rvcout[BLOCK_SIZE];
-    static float rvcmix[BLOCK_SIZE];
+    float *rvcout = e->w_rvcout;
+    float *rvcmix = e->w_rvcmix;
+    double rvc_sil = (e->nf_n >= 94) ? fmax(pow(10.0, (e->noise_db + 8.0) / 20.0), 0.0008) : 0.0008;
     RvcCtl rctl = {
         .enable = p.rvc_enable,
         .pitch_st = p.rvc_pitch_st,
@@ -1818,6 +2112,8 @@ static void engine_process(Engine *e, const float *in, float *out) {
         .target_hz = p.target_hz,
         .speaker_f0 = e->pt.ready ? pow(2.0, e->pt.est_log2) : 0.0,
         .low_latency = e->low_latency,
+        .silence_thr = rvc_sil,
+        .morph = p.rvc_morph,
     };
     int rvc_running = rvc_process(&e->rvc, mono, rvcout, rvcmix, BLOCK_SIZE, e->ps.last_f0, &rctl);
     e->rvc_active_last = rvc_running;
@@ -1853,21 +2149,24 @@ static void engine_process(Engine *e, const float *in, float *out) {
         .use_minph = 1,
         .tilt_db_oct = tilt,
         .track_voicing = p.auto_level,
+        .spec = p.spec_enable ? &e->spec : NULL,
     };
     if (full_rvc) {
         if (!e->rvc_dsp_skipped) {
             /* Clear DSP filter/OLA buffers once so resuming Pure DSP never plays a stale audio burst */
             sf_reset(&e->sf);
             cep_reset(&e->cep);
-            e->contour.z1 = e->contour.z2 = 0.0;
-            e->body.z1 = e->body.z2 = 0.0;
-            e->pres.z1 = e->pres.z2 = 0.0;
-            e->sib.z1 = e->sib.z2 = 0.0;
-            e->air.z1 = e->air.z2 = 0.0;
+            svf_reset(&e->contour);
+            svf_reset(&e->body);
+            svf_reset(&e->pres);
+            svf_reset(&e->air);
+            svf_reset(&e->comp_sc_hpf);
+            deesser_reset(&e->deess);
             e->comp_env = 0.0;
+            e->comp_gr_db = 0.0;
             e->rvc_dsp_skipped = 1;
         }
-        memset(vsf, 0, sizeof(vsf));
+        memset(vsf, 0, sizeof(double) * BLOCK_SIZE);
     } else {
         e->rvc_dsp_skipped = 0;
         if (e->backend == BK_CEP) {
@@ -1879,10 +2178,22 @@ static void engine_process(Engine *e, const float *in, float *out) {
         }
     }
 
-    /* pass 2: tone, dynamics, mix, limiter */
+    /* pass 2: TPT-SVF tone EQ, dynamic split-band de-esser, sidechain-HPF comp, K-weighted LUFS, limiter */
+    if (!full_rvc) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            double v = vsf[i];
+            v = svf_run(&e->contour, v);
+            v = svf_run(&e->body, v);
+            v = svf_run(&e->pres, v);
+            v = svf_run(&e->air, v);
+            e->w_vbuf[i] = v;
+        }
+        deesser_block(&e->deess, e->w_vbuf, BLOCK_SIZE, p.sib_db, e->formant_cur, p.voice_mode, SAMPLE_RATE);
+    }
     unsigned rvc_dlat = (unsigned)(e->rvc.latency_samples > 0 ? e->rvc.latency_samples : 1);
     if (rvc_dlat >= RVC_OUT_CAP - BLOCK_SIZE) rvc_dlat = RVC_OUT_CAP - BLOCK_SIZE - 1;
     double byp_arr[BLOCK_SIZE];
+    double blk_gr_min = 0.0;
     for (int i = 0; i < BLOCK_SIZE; i++) {
         double dry = dryb[i];
         double gate = gateb[i];
@@ -1916,18 +2227,12 @@ static void engine_process(Engine *e, const float *in, float *out) {
                 e->sw_phase = 0;
             }
         } else {
-            double v = vsf[i];
+            double v = e->w_vbuf[i];
             e->dry_aligned[i] = (float)dry;
 
-            v = bq_run(&e->contour, v);
-            v = bq_run(&e->body, v);
-            v = bq_run(&e->pres, v);
-            v = bq_run(&e->sib, v);
-            v = bq_run(&e->air, v);
-
-            /* soft-knee "optical" compressor with gentle auto makeup */
+            /* soft-knee "optical" compressor with 120 Hz sidechain HPF (prevents plosive pumping) */
             if (p.comp > 0.001) {
-                double av = fabs(v);
+                double av = fabs(svf_run(&e->comp_sc_hpf, v));
                 double cc = av > e->comp_env ? comp_att : comp_rel;
                 e->comp_env = cc * e->comp_env + (1.0 - cc) * av;
                 double env_db = 20.0 * log10(e->comp_env + 1e-9);
@@ -1937,12 +2242,14 @@ static void engine_process(Engine *e, const float *in, float *out) {
                     double t = over + knee_db / 2.0;
                     gr = (1.0 / ratio - 1.0) * t * t / (2.0 * knee_db);
                 }
+                if (gr < blk_gr_min) blk_gr_min = gr;
                 v *= pow(10.0, (gr + 3.0 * p.comp) / 20.0);
             }
 
             v *= e->sm_makeup;
             if (gate > 0.5) {
-                e->lvl_acc += v * v;
+                double vk = kw_run(&e->kw, v);
+                e->lvl_acc += vk * vk;
                 e->lvl_n++;
             }
             e->lvl_sm += 0.0005 * (lvl_target - e->lvl_sm);
@@ -1975,6 +2282,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
         if (!isfinite(y)) y = 0.0;
         out[i] = (float)y;
     }
+    e->comp_gr_db = 0.70 * e->comp_gr_db + 0.30 * blk_gr_min;
     int np_en_blk = (rvc_running && e->rvc.mix >= 0.5) ? 0 : p.neural_polish;
     np_process(&e->np, out, BLOCK_SIZE, np_en_blk, p.voice_mode);
     /* Keep dry_aligned time-synced with FlashSR Neural Polish latency when active,
@@ -1996,15 +2304,14 @@ static void engine_process(Engine *e, const float *in, float *out) {
             }
         }
     }
+    const double lim_rel = exp(-1.0 / (0.065 * SAMPLE_RATE));
+    const double mute_tgt = p.mute ? 0.0 : 1.0;
     for (int i = 0; i < BLOCK_SIZE; i++) {
         double y = isfinite(out[i]) ? (double)out[i] : 0.0;
-        /* soft limiter (tanh knee above -1.9 dBFS, hard ceiling -0.5 dBFS) */
-        double ay = fabs(y), knee = ceil_lin * 0.85;
-        if (ay > knee) {
-            double span = ceil_lin - knee;
-            double lim = knee + span * tanh((ay - knee) / span);
-            y = y >= 0 ? lim : -lim;
-        }
+        /* Low-THD 4x Catmull-Rom inter-sample true-peak envelope limiter (-0.5 dBTP) */
+        y = lim_run(&e->lim, y, ceil_lin, lim_rel);
+        e->sm_mute += 0.012 * (mute_tgt - e->sm_mute);
+        if (e->sm_mute < 0.9999) y *= e->sm_mute;
         out[i] = (float)y;
         e->m_out_sq += y * y;
         if (fabs(y) > e->m_peak) e->m_peak = fabs(y);
@@ -2026,6 +2333,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
     e->m_blocks++;
 }
 
+#ifndef N3K0_ENGINE_AS_LIB
 static void engine_meter(Engine *e, FILE *fp) {
     if (e->m_blocks < 8) return;
     double n = (double)e->m_blocks * BLOCK_SIZE;
@@ -2041,9 +2349,21 @@ static void engine_meter(Engine *e, FILE *fp) {
     pthread_mutex_lock(&g_lock);
     int np_en = g_p.neural_polish;
     double dn_s = g_p.denoise;
+    int dn_mode = g_p.denoise_mode;
+    int spec_en = g_p.spec_enable;
     int rvc_en = g_p.rvc_enable;
     pthread_mutex_unlock(&g_lock);
-    double dn_lat_ms = (dn_s > 0.001) ? (1000.0 * DN_HOP / SAMPLE_RATE) : 0.0;
+    double dn_lat_ms = 0.0;
+    double dn_att_db = 0.0;
+    if (dn_s > 0.001) {
+        if (dn_mode == 1 && e->gtcrn.available) {
+            dn_lat_ms = 1000.0 * GT_LAT / SAMPLE_RATE;
+            dn_att_db = e->gtcrn.last_att_db;
+        } else {
+            dn_lat_ms = 1000.0 * DN_HOP / SAMPLE_RATE;
+            dn_att_db = e->dn.last_att_db;
+        }
+    }
     int rvc_ready = __atomic_load_n(&e->rvc.ready, __ATOMIC_ACQUIRE);
     int rvc_loading = __atomic_load_n(&e->rvc.loading, __ATOMIC_ACQUIRE);
     int rvc_failed = __atomic_load_n(&e->rvc.failed, __ATOMIC_ACQUIRE);
@@ -2059,7 +2379,7 @@ static void engine_meter(Engine *e, FILE *fp) {
 #ifdef _WIN32
         3.0;
 #else
-        2.0;
+        e->low_latency ? 1.5 : 2.0;
 #endif
     double total_lat_ms = (rvc_st == 1 && e->rvc.latency_samples > 0)
                               ? (1000.0 * ((double)e->rvc.latency_samples + io_blocks * BLOCK_SIZE) / SAMPLE_RATE +
@@ -2067,11 +2387,12 @@ static void engine_meter(Engine *e, FILE *fp) {
                               : (1000.0 * ((double)e->latency + io_blocks * BLOCK_SIZE) / SAMPLE_RATE +
                                  e->extra_lat_ms + np_lat_ms + dn_lat_ms);
     fprintf(fp,
-            "METER in=%.1f out=%.1f peak=%.1f gate=%.2f f0=%.1f f0est=%.1f st=%.2f pready=%d pprog=%.2f "
+            "METER in=%.1f inpk=%.1f out=%.1f peak=%.1f gate=%.2f f0=%.1f f0est=%.1f st=%.2f pready=%d pprog=%.2f "
             "formant=%.3f timbre=%.0f tprog=%.2f gthr=%.1f noise=%.1f lvl=%.1f ct=%.2f h1=%.1f lat=%.0f bk=%d "
-            "vbins=%d sw=%d h12=%.1f conf=%.2f rep=%d np=%d f1=%.0f f2=%.0f dn=%.2f "
+            "vbins=%d sw=%d h12=%.1f conf=%.2f rep=%d np=%d f1=%.0f f2=%.0f dn=%.2f dnm=%d dng=%.1f gr=%.1f "
             "rvc=%d rvc_ms=%.1f rvc_ep=%d rvc_sr=%d\n",
-            10.0 * log10(e->m_in_sq / n + 1e-12), 10.0 * log10(e->m_out_sq / n + 1e-12),
+            10.0 * log10(e->m_in_sq / n + 1e-12), 20.0 * log10(e->m_in_peak + 1e-9),
+            10.0 * log10(e->m_out_sq / n + 1e-12),
             20.0 * log10(e->m_peak + 1e-9), e->gate_gain, (double)e->ps.last_f0,
             e->pt.ready ? pow(2.0, e->pt.est_log2) : 0.0, e->cur_st, e->pt.ready, pitch_prog, e->formant_cur,
             e->tt.ready ? pow(2.0, e->tt.est_log2) : 0.0, timbre_prog, e->gate_thr_db, e->noise_db,
@@ -2084,9 +2405,18 @@ static void engine_meter(Engine *e, FILE *fp) {
                    !__atomic_load_n(&e->np.available, __ATOMIC_ACQUIRE) && np_en)
                       ? -1
                       : 0,
-            e->tt.last_f1, e->tt.last_f2, dn_s, rvc_st, rvc_ms, rvc_ep, rvc_sr);
+            e->tt.last_f1, e->tt.last_f2, dn_s, dn_mode, dn_att_db, e->comp_gr_db,
+            rvc_st, rvc_ms, rvc_ep, rvc_sr);
+    if (spec_en) {
+        fprintf(fp, "SPEC pre=");
+        for (int b = 0; b < N3K0_SPEC_BANDS; b++)
+            fprintf(fp, "%d%c", (int)llround((double)e->spec.pre_db[b]), (b + 1 == N3K0_SPEC_BANDS) ? ' ' : ',');
+        fprintf(fp, "post=");
+        for (int b = 0; b < N3K0_SPEC_BANDS; b++)
+            fprintf(fp, "%d%c", (int)llround((double)e->spec.post_db[b]), (b + 1 == N3K0_SPEC_BANDS) ? '\n' : ',');
+    }
     fflush(fp);
-    e->m_in_sq = e->m_out_sq = e->m_peak = 0.0;
+    e->m_in_sq = e->m_in_peak = e->m_out_sq = e->m_peak = 0.0;
     e->m_blocks = 0;
 }
 
@@ -2116,7 +2446,10 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
         fclose(fo);
         return 1;
     }
-    unsigned dn_lat = (g_p.denoise > 0.001) ? DN_HOP : 0;
+    unsigned dn_lat = 0;
+    if (g_p.denoise > 0.001) {
+        dn_lat = (g_p.denoise_mode == 1 && e.gtcrn.available) ? GT_LAT : DN_HOP;
+    }
     int rvc_off_on = (g_p.rvc_enable && __atomic_load_n(&e.rvc.ready, __ATOMIC_ACQUIRE));
     unsigned base_lat = rvc_off_on ? (unsigned)e.rvc.latency_samples : e.latency;
     unsigned np_lat = (!rvc_off_on && __atomic_load_n(&e.np.available, __ATOMIC_ACQUIRE) && g_p.neural_polish)
@@ -2161,7 +2494,8 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
             e.backend == BK_CEP ? e.cep.h1_boost_db : e.sf.h1_boost_db,
             e.ps.underflows, (double)e.ps.voiced_frames / (e.ps.frames + 1),
             rvc_fin ? "rvc" : (e.backend == BK_PSOLA ? "psola" : "cepstral"), e.ps.lat,
-            (rvc_fin ? (unsigned)e.rvc.latency_samples : e.latency) + (e.dn.active ? DN_HOP : 0) + np_fin_lat,
+            (rvc_fin ? (unsigned)e.rvc.latency_samples : e.latency) +
+        (e.gtcrn.active ? GT_LAT : (e.dn.active ? DN_HOP : 0)) + np_fin_lat,
             e.tt.n_vbins, e.spk_sw_count,
             0.1 * (double)__atomic_load_n(&e.rvc.last_ms_x10, __ATOMIC_ACQUIRE),
             __atomic_load_n(&e.rvc.sr_pub, __ATOMIC_ACQUIRE));
@@ -2201,6 +2535,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--rvc-voice") && i + 1 < argc) {
             snprintf(g_rvc_voice, sizeof(g_rvc_voice), "%s", argv[++i]);
             g_rvc_cmd = 1;
+        } else if (!strcmp(argv[i], "--rvc-voice2") && i + 1 < argc) {
+            snprintf(g_rvc_voice2, sizeof(g_rvc_voice2), "%s", argv[++i]);
         } else if (!strcmp(argv[i], "--rvc-vec") && i + 1 < argc) {
             snprintf(g_rvc_vec, sizeof(g_rvc_vec), "%s", argv[++i]);
         } else if (!strcmp(argv[i], "--rvc-fcpe") && i + 1 < argc) {
@@ -2242,7 +2578,6 @@ int main(int argc, char **argv) {
     if (list_devs) return win_list_devices();
 #else
     (void)list_devs;
-    (void)echo_cancel;
 #endif
     if (!in_dev || !out_dev) {
         fprintf(stderr, "Usage: %s --in <source> --out <sink> [--mon <sink>] [--low-latency 0|1] "
@@ -2368,6 +2703,7 @@ int main(int argc, char **argv) {
 #endif
     }
 
+    g_in_ring.wake_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     /* Prefill 3 blocks (768 samples, matching io_blocks=3.0) so WASAPI 480-frame shared-mode
      * callbacks vs 256-sample blocks never hit a startup underrun or 0-margin 80 ms beat edge. */
     {
@@ -2409,11 +2745,17 @@ int main(int argc, char **argv) {
     pthread_mutex_lock(&g_lock);
     int np_init_en = g_p.neural_polish;
     double dn_init = g_p.denoise;
+    int dnm_init = g_p.denoise_mode;
     pthread_mutex_unlock(&g_lock);
     double np_ready_ms = (__atomic_load_n(&e.np.available, __ATOMIC_ACQUIRE) && np_init_en)
                              ? (1000.0 * __atomic_load_n(&e.np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
                              : 0.0;
-    double dn_ready_ms = (dn_init > 0.001) ? (1000.0 * DN_HOP / SAMPLE_RATE) : 0.0;
+    double dn_ready_ms =
+        (dn_init > 0.001)
+            ? (1000.0 *
+               ((dnm_init == 1 && __atomic_load_n(&e.gtcrn.available, __ATOMIC_ACQUIRE)) ? GT_LAT : DN_HOP) /
+               SAMPLE_RATE)
+            : 0.0;
     double lat_ms = 1000.0 * (e.latency + 3 * BLOCK_SIZE) / SAMPLE_RATE + e.extra_lat_ms + np_ready_ms + dn_ready_ms;
     fprintf(stderr, "READY latency_ms=%.0f mode=%s aec=%d\n", lat_ms, low_latency ? "short" : "standard", has_loop);
     fflush(stderr);
@@ -2423,28 +2765,17 @@ int main(int argc, char **argv) {
 
     float in[BLOCK_SIZE], out[BLOCK_SIZE], ref[BLOCK_SIZE];
     while (g_running) {
-        pthread_mutex_lock(&g_in_ring.lock);
-        while (g_running && g_in_ring.count < BLOCK_SIZE) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += 50000000L;
-            if (ts.tv_nsec >= 1000000000L) {
-                ts.tv_sec++;
-                ts.tv_nsec -= 1000000000L;
-            }
-            if (pthread_cond_timedwait(&g_in_ring.cond, &g_in_ring.lock, &ts) == ETIMEDOUT) break;
+        if (wring_count(&g_in_ring) < BLOCK_SIZE) {
+            if (g_in_ring.wake_ev) WaitForSingleObject(g_in_ring.wake_ev, 50);
+            else Sleep(2);
         }
-        if (!g_running || g_in_ring.count < BLOCK_SIZE) {
-            pthread_mutex_unlock(&g_in_ring.lock);
-            continue;
-        }
-        for (int i = 0; i < BLOCK_SIZE; i++) in[i] = g_in_ring.buf[(g_in_ring.rpos + i) % MON_RING_CAP];
-        g_in_ring.rpos = (g_in_ring.rpos + BLOCK_SIZE) % MON_RING_CAP;
-        g_in_ring.count -= BLOCK_SIZE;
-        pthread_mutex_unlock(&g_in_ring.lock);
+        if (!g_running || wring_count(&g_in_ring) < BLOCK_SIZE) continue;
+        if (wring_pop_nb(&g_in_ring, in, BLOCK_SIZE) < BLOCK_SIZE) continue;
 
 #ifdef N3K0_HAVE_AEC
         if (aec && has_loop) {
+            int est_ms = (int)((wring_count(&g_in_ring) + wring_count(&g_aec_ref)) * 1000 / SAMPLE_RATE) + 16;
+            aec_set_delay_ms(aec, est_ms);
             unsigned rn;
             int aec_iters = 0;
             while (aec_iters++ < 8 && (rn = wring_pop_nb(&g_aec_ref, ref, BLOCK_SIZE)) > 0) aec_render(aec, ref, (int)rn);
@@ -2454,7 +2785,7 @@ int main(int argc, char **argv) {
         (void)ref;
 #endif
         engine_process(&e, in, out);
-        wring_push(&g_out_ring, out, BLOCK_SIZE, 3072);
+        wring_push(&g_out_ring, out, BLOCK_SIZE, 3584);
         int mon_on;
         pthread_mutex_lock(&g_lock);
         mon_on = g_p.mon_enable;
@@ -2468,7 +2799,7 @@ int main(int argc, char **argv) {
     g_running = 0;
     wake_all();
     if (th_in_ok) pthread_join(th_in, NULL);
-    wav_stop_all();
+    wav_shutdown_threads();
     if (has_loop) ma_device_uninit(&dev_loop);
 #ifdef N3K0_HAVE_AEC
     if (aec) aec_free(aec);
@@ -2476,12 +2807,15 @@ int main(int argc, char **argv) {
     if (has_mon) ma_device_uninit(&dev_mon);
     ma_device_uninit(&dev_out);
     ma_device_uninit(&dev_in);
+    if (g_in_ring.wake_ev) { CloseHandle(g_in_ring.wake_ev); g_in_ring.wake_ev = NULL; }
     engine_free(&e);
     if (g_f0dump) { fclose(g_f0dump); g_f0dump = NULL; }
     ma_context_uninit(&ctx);
     return 0;
 #else
+#ifdef __linux__
     prctl(PR_SET_PDEATHSIG, SIGTERM); /* never outlive the GUI */
+#endif
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = handle_sig;
@@ -2513,8 +2847,8 @@ int main(int argc, char **argv) {
     } else {
         setenv("PULSE_PROP", "node.dont-reconnect=true", 1);
     }
-    /* Request low-latency 256-sample PipeWire quantum (~5.33 ms) when user hasn't pinned one */
-    if (!getenv("PIPEWIRE_LATENCY")) setenv("PIPEWIRE_LATENCY", "256/48000", 0);
+    /* Request low-latency PipeWire quantum (128 samples = 2.67 ms in low-latency, 256 std) */
+    if (!getenv("PIPEWIRE_LATENCY")) setenv("PIPEWIRE_LATENCY", low_latency ? "128/48000" : "256/48000", 0);
 
     if (load_pulse_simple() != 0) return 1;
 
@@ -2548,17 +2882,24 @@ int main(int argc, char **argv) {
         p_pa_simple_free(pa_out);
         return 4;
     }
+    if (echo_cancel) e.extra_lat_ms = 10.0; /* Phase 0 B8: include Linux PipeWire WebRTC AEC latency */
 
     /* end-to-end estimate: DSP + capture fragment + playback target */
     pthread_mutex_lock(&g_lock);
     int np_init_en = g_p.neural_polish;
     double dn_init = g_p.denoise;
+    int dn_mode_init = g_p.denoise_mode;
     pthread_mutex_unlock(&g_lock);
     double np_ready_ms = (__atomic_load_n(&e.np.available, __ATOMIC_ACQUIRE) && np_init_en)
                              ? (1000.0 * __atomic_load_n(&e.np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
                              : 0.0;
-    double dn_ready_ms = (dn_init > 0.001) ? (1000.0 * DN_HOP / SAMPLE_RATE) : 0.0;
-    double lat_ms = 1000.0 * (e.latency + 2 * BLOCK_SIZE) / SAMPLE_RATE + np_ready_ms + dn_ready_ms;
+    double dn_ready_ms = 0.0;
+    if (dn_init > 0.001) {
+        dn_ready_ms = (dn_mode_init == 1 && e.gtcrn.available) ? (1000.0 * GT_LAT / SAMPLE_RATE)
+                                                               : (1000.0 * DN_HOP / SAMPLE_RATE);
+    }
+    double io_b = low_latency ? 1.5 : 2.0;
+    double lat_ms = 1000.0 * (e.latency + io_b * BLOCK_SIZE) / SAMPLE_RATE + e.extra_lat_ms + np_ready_ms + dn_ready_ms;
     fprintf(stderr, "READY latency_ms=%.0f mode=%s\n", lat_ms, low_latency ? "short" : "standard");
     fflush(stderr);
 
@@ -2599,7 +2940,7 @@ int main(int argc, char **argv) {
     wake_all();
     if (th_mon_ok) pthread_join(th_mon, NULL);
     if (th_in_ok) pthread_join(th_in, NULL);
-    wav_stop_all();
+    wav_shutdown_threads();
     engine_free(&e);
     if (g_f0dump) { fclose(g_f0dump); g_f0dump = NULL; }
     p_pa_simple_free(pa_in);
@@ -2607,3 +2948,4 @@ int main(int argc, char **argv) {
     return rc;
 #endif
 }
+#endif /* !N3K0_ENGINE_AS_LIB */

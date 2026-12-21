@@ -7,7 +7,12 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[("assets", "assets")],
-    hiddenimports=["PySide6.QtSvg", "winsound", "n3k0vc.rvc_tab", "ctypes.wintypes"],
+    hiddenimports=[
+        "PySide6.QtSvg", "PySide6.QtNetwork", "winsound", "ctypes.wintypes",
+        "n3k0vc.rvc_tab", "n3k0vc.design_tokens", "n3k0vc.icons", "n3k0vc.charts",
+        "n3k0vc.dialogs", "n3k0vc.integrations", "n3k0vc.workspaces",
+        "n3k0vc.workspaces.coach", "n3k0vc.workspaces.test_lab", "n3k0vc.workspaces.system",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
