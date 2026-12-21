@@ -99,7 +99,9 @@ class LocalIPCServer(QObject):
             sock.write(b'{"ok":true}\n')
         sock.flush()
         sock.waitForBytesWritten(300)
-        sock.disconnectFromServer()
+        # Let the client read the response and close first; on Windows named pipes an
+        # immediate DisconnectNamedPipe() can drop unread bytes before ReadFile() sees them.
+        idle.start(300)
 
 
 def send_ipc_command(cmd: str, timeout_ms: int = 800) -> str | None:

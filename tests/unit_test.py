@@ -1187,7 +1187,7 @@ class OffscreenUITests(unittest.TestCase):
     def test_v301_regressions_ui_ipc_and_cli(self):
         from PySide6.QtCore import QEventLoop, QTimer
         from n3k0vc import theme
-        from n3k0vc.integrations import LocalIPCServer, send_ipc_command
+        from n3k0vc.integrations import LocalIPCServer
 
         win = self._make_window()
         # 1) Theme stylesheet covers dialogs, MiniHUD, IconBtn, and disabled Value pills
@@ -1239,17 +1239,15 @@ class OffscreenUITests(unittest.TestCase):
                 r_help = subprocess.run([sys.executable, str(ROOT / "bin" / "n3k0vc-ctl"), "--help"],
                                         capture_output=True, text=True, check=True)
                 assert "n3k0vc-ctl status" in r_help.stdout
-                if not C.IS_WIN:
-                    # On POSIX, n3k0vc-ctl speaks AF_UNIX using stdlib only (no PySide6 needed!)
-                    sys_py = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
-                    r_st = subprocess.run([sys_py, str(ROOT / "bin" / "n3k0vc-ctl"), "status"],
-                                          capture_output=True, text=True, timeout=3)
-                    r_cmd = subprocess.run([sys_py, str(ROOT / "bin" / "n3k0vc-ctl"), "bypass", "on"],
-                                           capture_output=True, text=True, timeout=3)
-                    res_holder.extend([r_st.stdout.strip(), r_cmd.stdout.strip()])
-                else:
-                    res_holder.append(send_ipc_command("status", timeout_ms=1000))
-                    res_holder.append(send_ipc_command("bypass on", timeout_ms=1000))
+                # On POSIX use system python3 (proving zero PySide6 dependency via AF_UNIX);
+                # on Windows use sys.executable so n3k0vc-ctl runs its own QCoreApplication event loop.
+                cli_py = ("/usr/bin/python3" if (not C.IS_WIN and os.path.exists("/usr/bin/python3"))
+                          else sys.executable)
+                r_st = subprocess.run([cli_py, str(ROOT / "bin" / "n3k0vc-ctl"), "status"],
+                                      capture_output=True, text=True, timeout=6)
+                r_cmd = subprocess.run([cli_py, str(ROOT / "bin" / "n3k0vc-ctl"), "bypass", "on"],
+                                       capture_output=True, text=True, timeout=6)
+                res_holder.extend([r_st.stdout.strip(), r_cmd.stdout.strip()])
 
             import threading
             t = threading.Thread(target=_cli_probe, daemon=True)
@@ -1258,10 +1256,10 @@ class OffscreenUITests(unittest.TestCase):
             poll.setInterval(20)
             poll.timeout.connect(lambda: loop.quit() if not t.is_alive() else None)
             poll.start()
-            QTimer.singleShot(4000, loop.quit)
+            QTimer.singleShot(12000, loop.quit)
             loop.exec()
             poll.stop()
-            t.join(timeout=1.0)
+            t.join(timeout=2.0)
             self.app.processEvents()
             self.assertEqual(len(res_holder), 2)
             st_obj = json.loads(res_holder[0] or "{}")
