@@ -31,6 +31,7 @@ N3k0Dsp *n3k0_dsp_create(int low_latency);
 void n3k0_dsp_destroy(N3k0Dsp *d);
 void n3k0_dsp_reset(N3k0Dsp *d);
 int n3k0_dsp_set_param(N3k0Dsp *d, const char *key, double value);
+int n3k0_dsp_set_param_rt(N3k0Dsp *d, const char *key, double value);
 void n3k0_dsp_process_block(N3k0Dsp *d, const float *in_mono_256, float *out_mono_256);
 unsigned n3k0_dsp_get_latency_samples(const N3k0Dsp *d);
 void n3k0_dsp_get_telemetry(N3k0Dsp *d, N3k0Telemetry *out);

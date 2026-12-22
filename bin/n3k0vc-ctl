@@ -25,20 +25,38 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _posix_ipc_dir(base_name: str) -> str:
+    xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg and os.path.isdir(xdg) and hasattr(os, "getuid"):
+        try:
+            st = os.stat(xdg)
+            cand = os.path.join(xdg, base_name)
+            if st.st_uid == os.getuid() and (st.st_mode & 0o077) == 0 and len(cand.encode("utf-8")) < 96:
+                return xdg
+        except OSError:
+            pass
+    return tempfile.gettempdir()
+
+
 def _ipc_server_name() -> str:
     override = os.environ.get("N3K0_IPC_NAME", "").strip()
     if override:
-        return override
-    if hasattr(os, "getuid"):
-        tag = str(os.getuid())
+        base = override
+    elif hasattr(os, "getuid"):
+        base = f"n3k0-voice-changer-v3-ipc-{os.getuid()}"
     else:
         user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
         tag = hashlib.sha256(user.encode("utf-8", errors="ignore")).hexdigest()[:12]
-    return f"n3k0-voice-changer-v3-ipc-{tag}"
+        base = f"n3k0-voice-changer-v3-ipc-{tag}"
+    if os.name == "posix":
+        if base.startswith("/"):
+            return base
+        return os.path.join(_posix_ipc_dir(base), base)
+    return base
 
 
 def _send_posix_unix(cmd: str, timeout_s: float = 1.0) -> str | None:
-    sock_path = os.path.join(tempfile.gettempdir(), _ipc_server_name())
+    sock_path = _ipc_server_name()
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout_s)
     try:

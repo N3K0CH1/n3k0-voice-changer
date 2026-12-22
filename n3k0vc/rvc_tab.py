@@ -6,6 +6,7 @@ timbre with a different voice identity (they will NOT sound like your own voice)
 from __future__ import annotations
 
 import shutil
+import stat
 import threading
 import urllib.request
 from pathlib import Path
@@ -14,6 +15,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QMessageBox, QProgressBar,
                                QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
+from . import audio
 from . import config as C
 from . import theme as T
 from .widgets import Card, ParamRow, Segmented, ToggleRow, label
@@ -204,6 +206,8 @@ class PersonaTab(QWidget):
         super().__init__(parent)
         self.cfg = cfg
         self.downloader: BaseModelDownloader | None = None
+        self._import_worker: audio.AsyncWorker | None = None
+        self._quitting = False
         self._voices: list[Path] = []
         self._last_rvc_state = 0
         self._loaded_key: tuple[str, str, str, str, str, int] | None = None
@@ -444,51 +448,103 @@ class PersonaTab(QWidget):
                     return
 
     def dropEvent(self, e) -> None:
-        C.RVC_VOICES_DIR.mkdir(parents=True, exist_ok=True)
-        imported = 0
-        imported_voice = ""
-        imported_index = ""
+        files: list[Path] = []
         for u in e.mimeData().urls():
             if not u.isLocalFile():
                 continue
             src = Path(u.toLocalFile())
             if not src.is_file():
                 continue
-            suf = src.suffix.lower()
+            if src.suffix.lower() not in (".onnx", ".index", ".npy"):
+                continue
             if "|" in src.name:
                 self.toastRequested.emit(f"Skipped '{src.name}': filename cannot contain '|'", T.AMBER, 3500)
                 continue
-            if suf == ".onnx":
+            files.append(src)
+        if files:
+            self._start_import_files(files, single_voice=False)
+
+    def _start_import_files(self, files: list[Path], single_voice: bool = False) -> None:
+        if self._import_worker and self._import_worker.isRunning():
+            self.toastRequested.emit("Already importing a Persona file…", T.AMBER, 3000)
+            return
+        self.import_btn.setEnabled(False)
+        self.import_btn.setText("Importing…")
+        total_mb = 0.0
+        for f in files:
+            try:
+                total_mb += f.stat().st_size / (1024 * 1024)
+            except OSError:
+                pass
+        if total_mb >= 10.0:
+            self.toastRequested.emit(f"Importing {len(files)} file(s) ({total_mb:.0f} MB) in background…", T.TEXT, 3000)
+
+        def _copy_job():
+            C.RVC_VOICES_DIR.mkdir(parents=True, exist_ok=True)
+            imported = 0
+            imported_voice = ""
+            imported_index = ""
+            last_err = ""
+            for src in files:
+                suf = src.suffix.lower()
                 dst = C.RVC_VOICES_DIR / src.name
+                tmp = dst.with_name(dst.name + ".part")
                 try:
                     if src.resolve() != dst.resolve():
-                        shutil.copy2(src, dst)
-                    self.cfg["rvc_voice_path"] = str(dst)
-                    imported_voice = str(dst)
-                    imported += 1
-                except OSError:
-                    pass
-            elif suf in (".index", ".npy"):
-                dst = C.RVC_VOICES_DIR / src.name
-                try:
-                    if src.resolve() != dst.resolve():
-                        shutil.copy2(src, dst)
-                    imported_index = str(dst)
-                    imported += 1
-                except OSError:
-                    pass
-        if imported:
+                        shutil.copy2(src, tmp)
+                        tmp.replace(dst)
+                    if suf == ".onnx":
+                        imported_voice = str(dst)
+                        imported += 1
+                    elif suf in (".index", ".npy"):
+                        imported_index = str(dst)
+                        imported += 1
+                except OSError as exc:
+                    tmp.unlink(missing_ok=True)
+                    last_err = str(exc)
+            return imported, imported_voice, imported_index, last_err
+
+        w = audio.AsyncWorker(_copy_job, self)
+        self._import_worker = w
+
+        def _on_done(res, err):
+            if self._import_worker is w:
+                self._import_worker = None
+            w.deleteLater()
+            if self._quitting:
+                return
+            self.import_btn.setEnabled(True)
+            self.import_btn.setText("Import .onnx…")
+            if err is not None or not res:
+                self.toastRequested.emit(f"Could not import voice: {err}", T.RED, 4500)
+                return
+            imported, imported_voice, imported_index, last_err = res
+            if imported <= 0:
+                if last_err:
+                    self.toastRequested.emit(f"Could not import voice: {last_err}", T.RED, 4500)
+                return
             if imported_voice:
+                self.cfg["rvc_voice_path"] = imported_voice
+            if single_voice and imported_voice:
+                self.refresh_models()
                 self._restore_persona_profile(imported_voice)
-            if imported_index:
-                self.cfg["rvc_index_path"] = imported_index
-                self._update_index_label()
-                self._save_current_persona_profile()
-            self.refresh_models()
-            self.configDirty.emit()
-            self.toastRequested.emit(f"Imported {imported} Persona file(s)", T.GREEN, 3000)
+                self.configDirty.emit()
+                self.toastRequested.emit(f"Imported Persona voice '{Path(imported_voice).stem}'", T.GREEN, 3500)
+            else:
+                if imported_voice:
+                    self._restore_persona_profile(imported_voice)
+                if imported_index:
+                    self.cfg["rvc_index_path"] = imported_index
+                    self._update_index_label()
+                    self._save_current_persona_profile()
+                self.refresh_models()
+                self.configDirty.emit()
+                self.toastRequested.emit(f"Imported {imported} Persona file(s)", T.GREEN, 3000)
             if self.enable_row.toggle.isChecked() and self._engine_live:
                 self.request_load_if_ready()
+
+        w.done.connect(_on_done)
+        w.start()
 
     # ---- Per-Persona saved params (fixes Phase 0 B5!)
     def _save_current_persona_profile(self) -> None:
@@ -516,10 +572,19 @@ class PersonaTab(QWidget):
         profs = self.cfg.get("persona_profiles") or {}
         entry = profs.get(name) if isinstance(profs, dict) else None
         if isinstance(entry, dict):
-            for k in ("rvc_pitch_st", "rvc_auto_pitch", "rvc_target_hz", "rvc_protect",
-                      "rvc_index_rate", "rvc_rms_mix", "rvc_index_path", "rvc_sid"):
-                if k in entry:
-                    self.cfg[k] = entry[k]
+            for fk, lo, hi in (("rvc_pitch_st", -24.0, 24.0), ("rvc_protect", 0.0, 0.5),
+                               ("rvc_index_rate", 0.0, 1.0), ("rvc_rms_mix", 0.0, 1.0),
+                               ("rvc_target_hz", 80.0, 320.0)):
+                if fk in entry:
+                    fv = C._safe_finite_float(entry[fk])
+                    if fv is not None:
+                        self.cfg[fk] = float(min(hi, max(lo, fv)))
+            if isinstance(entry.get("rvc_auto_pitch"), bool):
+                self.cfg["rvc_auto_pitch"] = entry["rvc_auto_pitch"]
+            if isinstance(entry.get("rvc_index_path"), str):
+                self.cfg["rvc_index_path"] = entry["rvc_index_path"]
+            if isinstance(entry.get("rvc_sid"), int) and not isinstance(entry.get("rvc_sid"), bool):
+                self.cfg["rvc_sid"] = max(0, min(63, entry["rvc_sid"]))
         else:
             # Auto-pair sibling .index or .npy matching voice stem (fixes Phase 0 B5!)
             paired = ""
@@ -594,7 +659,10 @@ class PersonaTab(QWidget):
             btn.setCheckable(True)
             btn.setChecked(str(vp) == cur)
             btn.setObjectName("AccentChip")
-            mb = vp.stat().st_size / (1024 * 1024) if vp.exists() else 0.0
+            try:
+                mb = vp.stat().st_size / (1024 * 1024)
+            except OSError:
+                mb = 0.0
             has_idx = vp.with_suffix(".index").exists() or vp.with_suffix(".npy").exists()
             btn.setText(f"{vp.stem}\n{mb:.0f} MB" + (" · +index" if has_idx else ""))
             btn.setMinimumHeight(48)
@@ -628,27 +696,37 @@ class PersonaTab(QWidget):
         self.dl_btn.style().unpolish(self.dl_btn)
         self.dl_btn.style().polish(self.dl_btn)
 
-        voices: list[Path] = []
+        candidates: list[Path] = []
         if C.RVC_VOICES_DIR.exists():
-            voices = sorted(p for p in C.RVC_VOICES_DIR.glob("*.onnx") if p.is_file())
+            try:
+                candidates = sorted(C.RVC_VOICES_DIR.glob("*.onnx"))
+            except OSError:
+                candidates = []
         saved = str(self.cfg.get("rvc_voice_path") or "")
         saved_p = Path(saved) if saved else None
-        if saved_p and saved_p.is_file() and saved_p not in voices:
-            voices.insert(0, saved_p)
-        self._voices = voices
+        if saved_p and saved_p not in candidates:
+            candidates.insert(0, saved_p)
 
         self.voice_combo.blockSignals(True)
         self.voice_combo.clear()
+        voices: list[Path] = []
+        for p in candidates:
+            try:
+                st = p.stat()
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                mb = st.st_size / (1024 * 1024)
+            except OSError:
+                continue
+            voices.append(p)
+            self.voice_combo.addItem(f"{p.stem}  ({mb:.0f} MB)", str(p))
+        self._voices = voices
         if not voices:
             self.voice_combo.addItem("No .onnx Persona voice imported yet", "")
-        else:
-            for p in voices:
-                mb = p.stat().st_size / (1024 * 1024)
-                self.voice_combo.addItem(f"{p.stem}  ({mb:.0f} MB)", str(p))
-            if saved:
-                idx = self.voice_combo.findData(saved)
-                if idx >= 0:
-                    self.voice_combo.setCurrentIndex(idx)
+        elif saved:
+            idx = self.voice_combo.findData(saved)
+            if idx >= 0:
+                self.voice_combo.setCurrentIndex(idx)
         self.voice_combo.blockSignals(False)
 
         # Populate Morph Voice B combo
@@ -745,21 +823,7 @@ class PersonaTab(QWidget):
         if "|" in src.name:
             self.toastRequested.emit("Voice filename cannot contain '|'", T.AMBER, 3500)
             return
-        try:
-            C.RVC_VOICES_DIR.mkdir(parents=True, exist_ok=True)
-            dst = C.RVC_VOICES_DIR / src.name
-            if src.resolve() != dst.resolve():
-                shutil.copy2(src, dst)
-        except OSError as exc:
-            self.toastRequested.emit(f"Could not import voice: {exc}", T.RED, 4500)
-            return
-        self.cfg["rvc_voice_path"] = str(dst)
-        self.refresh_models()
-        self._restore_persona_profile(str(dst))
-        self.configDirty.emit()
-        self.toastRequested.emit(f"Imported Persona voice '{dst.stem}'", T.GREEN, 3500)
-        if self.enable_row.toggle.isChecked() and self._engine_live:
-            self.request_load_if_ready()
+        self._start_import_files([src], single_voice=True)
 
     def _open_voices_folder(self) -> None:
         import os
@@ -1068,6 +1132,17 @@ class PersonaTab(QWidget):
         }
 
     def shutdown(self) -> None:
+        self._quitting = True
+        if self._import_worker and self._import_worker.isRunning():
+            iw = self._import_worker
+            if not iw.wait(2000):
+                for sig in (iw.done, iw.finished):
+                    try:
+                        sig.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
+                iw.setParent(None)
+            self._import_worker = None
         if self.downloader and self.downloader.isRunning():
             dl = self.downloader
             dl.cancel()

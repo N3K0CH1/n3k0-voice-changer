@@ -171,10 +171,16 @@ class TestLabWorkspace(QWidget):
         self.take_list.clear()
         if not C.RECORD_DIR.exists():
             return
-        files = sorted(
-            (p for p in C.RECORD_DIR.glob("*.wav") if not p.name.endswith("-original.wav")),
-            key=lambda p: p.stat().st_mtime, reverse=True,
-        )[:20]
+        dated: list[tuple[float, Path]] = []
+        for p in C.RECORD_DIR.glob("*.wav"):
+            if p.name.endswith("-original.wav"):
+                continue
+            try:
+                dated.append((p.stat().st_mtime, p))
+            except OSError:
+                continue
+        dated.sort(key=lambda item: item[0], reverse=True)
+        files = [p for _mt, p in dated[:20]]
         for p in files:
             dry = p.with_name(p.stem + "-original.wav")
             if not dry.exists() and p.stem.startswith("audition-"):

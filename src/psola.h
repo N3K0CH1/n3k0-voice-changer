@@ -12,7 +12,7 @@
 /*     Voiced PSOLA grains only repeat x_lo — eliminating high-freq    */
 /*     pitch-repetition metallic buzz while x_hi bypasses grain        */
 /*     duplication cleanly (and gets envelope-warped in SFStage).      */
-/*  2. Extended 55-700 Hz pitch tracking (PS_MAXLAG=218, PS_MINLAG=17) */
+/*  2. Clean 75-545 Hz pitch tracking (PS_MAXLAG=160, PS_MINLAG=22)    */
 /*     with exact linear-phase 17-tap FIR decimator (constant 8-sample */
 /*     group delay), fixing vocal-fry dropouts & soprano halving.      */
 /*  3. Sub-sample parabolic GCI refinement (<0.05-sample precision),   */

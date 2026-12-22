@@ -1177,7 +1177,9 @@ static double linux_audio_io_lat_samples(const LinuxAudio *la) {
 static uint32_t linux_audio_xruns(const LinuxAudio *la) {
     if (!la) return 0u;
     return __atomic_load_n(&la->in_ring.recoveries, __ATOMIC_RELAXED) +
+           __atomic_load_n(&la->in_ring.producer_drops, __ATOMIC_RELAXED) +
            __atomic_load_n(&la->out_ring.recoveries, __ATOMIC_RELAXED) +
+           __atomic_load_n(&la->out_ring.producer_drops, __ATOMIC_RELAXED) +
            __atomic_load_n(&la->out_ring.underruns, __ATOMIC_RELAXED);
 }
 

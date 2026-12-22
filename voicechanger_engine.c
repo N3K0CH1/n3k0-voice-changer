@@ -1154,6 +1154,8 @@ typedef struct {
     Denoiser dn;
     GtcrnDenoiser gtcrn;
     int gtcrn_tried;
+    unsigned last_dn_delay;
+    double last_gtcrn_strength;
     float dn_dry_ring[2048];
     unsigned dn_dry_pos;
     Psola ps;
@@ -1186,9 +1188,15 @@ typedef struct {
     double w_gateb[BLOCK_SIZE];
     double w_vbuf[BLOCK_SIZE];
 #ifdef N3K0_ENGINE_AS_LIB
-    Params inst_p;
-    int inst_dirty;
-    int inst_relearn;
+    Params inst_p;                 /* guarded by inst_lock (external writers) */
+    Params inst_pub;               /* seqlock-published snapshot for wait-free audio reads */
+    int inst_pub_relearn;          /* monotonic relearn epoch published under inst_pub_seq */
+    uint32_t inst_pub_seq;         /* even = stable, odd = update in progress */
+    Params inst_audio;             /* audio-thread-owned working Params */
+    int inst_audio_dirty;          /* audio-thread-owned dirty flag */
+    int inst_audio_relearn;        /* last consumed relearn epoch */
+    int inst_audio_relearn_pending;/* audio-thread-owned relearn request */
+    uint32_t inst_audio_seq;       /* last consumed inst_pub_seq */
     pthread_mutex_t inst_lock;
 #endif
 } Engine;
@@ -1300,8 +1308,10 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
 #ifdef N3K0_ENGINE_AS_LIB
     pthread_mutex_init(&e->inst_lock, NULL);
     e->inst_p = g_p;
-    e->inst_dirty = 1;
-    p = e->inst_p;
+    e->inst_pub = g_p;
+    e->inst_audio = g_p;
+    e->inst_audio_dirty = 1;
+    p = e->inst_audio;
 #else
     pthread_mutex_lock(&g_lock);
     p = g_p;
@@ -1483,6 +1493,8 @@ static void engine_reset_dsp(Engine *e, const Params *p) {
     memset(e->dl_gate, 0, sizeof(e->dl_gate));
     memset(e->dn_dry_ring, 0, sizeof(e->dn_dry_ring));
     e->dn_dry_pos = 0;
+    e->last_dn_delay = (p->denoise > 0.001) ? ((p->denoise_mode == 1 && gtcrn_ok) ? GT_LAT : DN_HOP) : 0u;
+    e->last_gtcrn_strength = (p->denoise > 0.001 && p->denoise_mode == 1) ? p->denoise : 0.0;
     memset(e->np_dry_delay, 0, sizeof(e->np_dry_delay));
     e->np_dry_pos = 0;
     memset(e->dry_aligned, 0, sizeof(e->dry_aligned));
@@ -1526,13 +1538,28 @@ static void engine_process(Engine *e, const float *in, float *out) {
     int dirty, relearn, rvc_cmd = 0;
     char rv_v[1024], rv_v2[1024], rv_c[1024], rv_f[1024], rv_i[1024];
 #ifdef N3K0_ENGINE_AS_LIB
-    pthread_mutex_lock(&e->inst_lock);
-    p = e->inst_p;
-    dirty = e->inst_dirty;
-    e->inst_dirty = 0;
-    relearn = e->inst_relearn;
-    e->inst_relearn = 0;
-    pthread_mutex_unlock(&e->inst_lock);
+    /* Wait-free seqlock pull from external n3k0_dsp_set_param() writers (zero mutex on audio thread) */
+    uint32_t s1 = __atomic_load_n(&e->inst_pub_seq, __ATOMIC_ACQUIRE);
+    if (s1 != e->inst_audio_seq && (s1 & 1u) == 0u) {
+        Params tmp_p = e->inst_pub;
+        int tmp_rl = e->inst_pub_relearn;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint32_t s2 = __atomic_load_n(&e->inst_pub_seq, __ATOMIC_RELAXED);
+        if (s1 == s2) {
+            e->inst_audio = tmp_p;
+            e->inst_audio_dirty = 1;
+            if (tmp_rl != e->inst_audio_relearn) {
+                e->inst_audio_relearn = tmp_rl;
+                e->inst_audio_relearn_pending = 1;
+            }
+            e->inst_audio_seq = s1;
+        }
+    }
+    p = e->inst_audio;
+    dirty = e->inst_audio_dirty;
+    e->inst_audio_dirty = 0;
+    relearn = e->inst_audio_relearn_pending;
+    e->inst_audio_relearn_pending = 0;
     (void)rv_v; (void)rv_v2; (void)rv_c; (void)rv_f; (void)rv_i;
 #else
     pthread_mutex_lock(&g_lock);
@@ -1757,37 +1784,88 @@ static void engine_process(Engine *e, const float *in, float *out) {
     /* Optional 2-tier pre-PSOLA denoiser:
      *   mode 0 = Pure-DSP 22-band Bark MMSE-LSA (5.33 ms)
      *   mode 1 = Bundled Neural Studio GTCRN (524 KB ONNX, ~2% CPU, 27.2 ms, kills keyboards & reverb!)
-     * Raw un-denoised audio is stored in dn_dry_ring so bypass=1 & dry recordings stay 100% pure! */
+     * Raw un-denoised audio is stored in dn_dry_ring so bypass=1 & dry recordings stay 100% pure!
+     * Mid-stream toggles and async GTCRN load completions pre-prime from dn_dry_ring and apply a
+     * 5.33 ms raised-cosine crossfade so there is zero silence gap and zero step click. */
+    unsigned prev_dn_delay = e->last_dn_delay;
     unsigned dn_delay = 0;
-    if (p.denoise > 0.001) {
-        if (p.denoise_mode == 1) {
-            if (!e->gtcrn_tried) {
-                e->gtcrn_tried = 1;
-                if (g_offline) gtcrn_init(&e->gtcrn);
-                else gtcrn_start_load_async(&e->gtcrn);
+    int gtcrn_avail = __atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE);
+    int was_gtcrn = (gtcrn_avail && e->gtcrn.active);
+    int want_gtcrn = 0;
+    if (p.denoise > 0.001 && p.denoise_mode == 1) {
+        if (!e->gtcrn_tried) {
+            e->gtcrn_tried = 1;
+            if (g_offline) gtcrn_init(&e->gtcrn);
+            else gtcrn_start_load_async(&e->gtcrn);
+            gtcrn_avail = __atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE);
+        }
+        want_gtcrn = gtcrn_avail;
+    }
+
+    if (want_gtcrn) {
+        if (!was_gtcrn && e->dn_dry_pos > 0u) {
+            /* Mid-stream activation (toggle or async model load): save outgoing path, prime GTCRN, crossfade */
+            float prev_out[BLOCK_SIZE];
+            memcpy(prev_out, mono, sizeof(prev_out));
+            if (e->dn.active) {
+                dn_process(&e->dn, prev_out, BLOCK_SIZE, p.denoise);
+                dn_reset(&e->dn);
             }
-            if (__atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE)) {
-                if (e->dn.active) dn_reset(&e->dn);
-                gtcrn_process(&e->gtcrn, mono, BLOCK_SIZE, p.denoise);
-                dn_delay = GT_LAT;
-            } else {
-                dn_process(&e->dn, mono, BLOCK_SIZE, p.denoise);
-                dn_delay = DN_HOP;
+            gtcrn_prime(&e->gtcrn, e->dn_dry_ring, e->dn_dry_pos);
+            gtcrn_process(&e->gtcrn, mono, BLOCK_SIZE, p.denoise);
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                float w = 0.5f - 0.5f * cosf(3.14159265f * ((float)i + 0.5f) / (float)BLOCK_SIZE);
+                mono[i] = (1.0f - w) * prev_out[i] + w * mono[i];
             }
         } else {
-            if (__atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE) && (e->gtcrn.active || e->gtcrn.dirty_state))
-                gtcrn_reset(&e->gtcrn);
-            dn_process(&e->dn, mono, BLOCK_SIZE, p.denoise);
-            dn_delay = DN_HOP;
+            if (e->dn.active) dn_reset(&e->dn);
+            gtcrn_process(&e->gtcrn, mono, BLOCK_SIZE, p.denoise);
         }
+        e->last_gtcrn_strength = p.denoise;
+        dn_delay = GT_LAT;
+    } else if (p.denoise > 0.001) {
+        float prev_out[BLOCK_SIZE];
+        int xfade = (was_gtcrn && e->dn_dry_pos > 0u);
+        if (xfade) {
+            memcpy(prev_out, mono, sizeof(prev_out));
+            gtcrn_process(&e->gtcrn, prev_out, BLOCK_SIZE,
+                          e->last_gtcrn_strength > 0.001 ? e->last_gtcrn_strength : p.denoise);
+        }
+        if (gtcrn_avail && (e->gtcrn.active || e->gtcrn.dirty_state)) gtcrn_reset(&e->gtcrn);
+        dn_process(&e->dn, mono, BLOCK_SIZE, p.denoise);
+        if (xfade) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                float w = 0.5f - 0.5f * cosf(3.14159265f * ((float)i + 0.5f) / (float)BLOCK_SIZE);
+                mono[i] = (1.0f - w) * prev_out[i] + w * mono[i];
+            }
+        }
+        dn_delay = DN_HOP;
     } else {
-        if (e->dn.active) dn_reset(&e->dn);
-        if (__atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE) && (e->gtcrn.active || e->gtcrn.dirty_state))
+        if (was_gtcrn && e->dn_dry_pos > 0u) {
+            float prev_out[BLOCK_SIZE];
+            memcpy(prev_out, mono, sizeof(prev_out));
+            gtcrn_process(&e->gtcrn, prev_out, BLOCK_SIZE,
+                          e->last_gtcrn_strength > 0.001 ? e->last_gtcrn_strength : 1.0);
             gtcrn_reset(&e->gtcrn);
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                float w = 0.5f - 0.5f * cosf(3.14159265f * ((float)i + 0.5f) / (float)BLOCK_SIZE);
+                mono[i] = (1.0f - w) * prev_out[i] + w * mono[i];
+            }
+        } else {
+            if (gtcrn_avail && (e->gtcrn.active || e->gtcrn.dirty_state)) gtcrn_reset(&e->gtcrn);
+        }
+        if (e->dn.active) dn_reset(&e->dn);
     }
+    int xfade_dry = (e->dn_dry_pos > 0u && dn_delay != prev_dn_delay);
+    e->last_dn_delay = dn_delay;
     for (int i = 0; i < BLOCK_SIZE; i++) {
         e->dn_dry_ring[e->dn_dry_pos & 2047] = raw_mono[i];
         float raw_al = e->dn_dry_ring[(e->dn_dry_pos - dn_delay) & 2047];
+        if (xfade_dry) {
+            float old_al = e->dn_dry_ring[(e->dn_dry_pos - prev_dn_delay) & 2047];
+            float w = 0.5f - 0.5f * cosf(3.14159265f * ((float)i + 0.5f) / (float)BLOCK_SIZE);
+            raw_al = (1.0f - w) * old_al + w * raw_al;
+        }
         e->dn_dry_pos++;
 
         double m = (double)mono[i];
@@ -2485,6 +2563,11 @@ int main(int argc, char **argv) {
         }
     }
     if (off_in) return run_offline(off_in, off_out, low_latency, f0_init, timbre_init, h12_init, conf_init);
+    if (g_n_at > 0) {
+        fprintf(stderr, "WARN --set-at is only supported in --offline mode (ignoring %d scheduled change%s)\n",
+                g_n_at, g_n_at == 1 ? "" : "s");
+        fflush(stderr);
+    }
 #ifdef _WIN32
     if (list_devs) return win_list_devices();
 #else
@@ -2496,6 +2579,11 @@ int main(int argc, char **argv) {
                         "[--set key=value ...]\n",
                 argv[0]);
         return 1;
+    }
+    if (mon_dev && mon_dev[0] && !strcmp(mon_dev, out_dev)) {
+        fprintf(stderr, "WARN ignoring --mon '%s' because it matches --out (would double audio)\n", mon_dev);
+        fflush(stderr);
+        mon_dev = NULL;
     }
 
 #ifdef _WIN32
@@ -2727,7 +2815,9 @@ int main(int argc, char **argv) {
         win_io_ema += 0.04 * (cur_fill - win_io_ema);
         e.io_lat_samples = win_io_ema;
         e.io_xruns = __atomic_load_n(&g_in_ring.recoveries, __ATOMIC_RELAXED) +
+                     __atomic_load_n(&g_in_ring.producer_drops, __ATOMIC_RELAXED) +
                      __atomic_load_n(&g_out_ring.recoveries, __ATOMIC_RELAXED) +
+                     __atomic_load_n(&g_out_ring.producer_drops, __ATOMIC_RELAXED) +
                      __atomic_load_n(&g_out_ring.underruns, __ATOMIC_RELAXED);
         wav_write_rec(&g_wav_wet, out, BLOCK_SIZE);
         wav_write_rec(&g_wav_dry, e.dry_aligned, BLOCK_SIZE);
@@ -2785,6 +2875,15 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "ERROR refusing to capture own virtual device '%s' (would cause feedback loop)\n", in_dev);
                 return 2;
             }
+            if (mon_dev && (!strcmp(mon_dev, v_sink) || !strcmp(mon_dev, "N3K0_VoiceChanger_Sink"))) {
+                fprintf(stderr, "WARN ignoring --mon '%s' because it targets a virtual sink (would double audio)\n", mon_dev);
+                fflush(stderr);
+                mon_dev = NULL;
+            }
+        } else if (mon_dev && !strcmp(mon_dev, "N3K0_VoiceChanger_Sink")) {
+            fprintf(stderr, "WARN ignoring --mon '%s' because it targets a virtual sink (would double audio)\n", mon_dev);
+            fflush(stderr);
+            mon_dev = NULL;
         }
     }
     /* Pin PipeWire-Pulse fallback streams so WirePlumber never reroutes or falls back Mic Capture onto the virtual mic */

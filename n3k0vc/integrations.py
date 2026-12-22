@@ -11,6 +11,7 @@ import math
 import os
 import socket
 import struct
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
@@ -19,16 +20,35 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 
+def _posix_ipc_dir(base_name: str) -> str:
+    """Prefer private per-user $XDG_RUNTIME_DIR (mode 0700) over world-writable /tmp to avoid pre-creation DoS."""
+    xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg and os.path.isdir(xdg) and hasattr(os, "getuid"):
+        try:
+            st = os.stat(xdg)
+            cand = os.path.join(xdg, base_name)
+            if st.st_uid == os.getuid() and (st.st_mode & 0o077) == 0 and len(cand.encode("utf-8")) < 96:
+                return xdg
+        except OSError:
+            pass
+    return tempfile.gettempdir()
+
+
 def ipc_server_name() -> str:
     override = os.environ.get("N3K0_IPC_NAME", "").strip()
     if override:
-        return override
-    if hasattr(os, "getuid"):
-        tag = str(os.getuid())
+        base = override
+    elif hasattr(os, "getuid"):
+        base = f"n3k0-voice-changer-v3-ipc-{os.getuid()}"
     else:
         user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
         tag = hashlib.sha256(user.encode("utf-8", errors="ignore")).hexdigest()[:12]
-    return f"n3k0-voice-changer-v3-ipc-{tag}"
+        base = f"n3k0-voice-changer-v3-ipc-{tag}"
+    if os.name == "posix":
+        if base.startswith("/"):
+            return base
+        return os.path.join(_posix_ipc_dir(base), base)
+    return base
 
 
 IPC_SERVER_NAME = ipc_server_name()

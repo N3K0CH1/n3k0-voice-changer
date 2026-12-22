@@ -27,8 +27,9 @@ typedef struct {
     float buf[RT_RING_CAP];
     uint32_t rpos;       /* atomic consumer cursor */
     uint32_t wpos;       /* atomic producer cursor */
-    uint32_t recoveries; /* atomic overrun/backlog recovery counter */
-    uint32_t underruns;  /* atomic underrun counter */
+    uint32_t recoveries;     /* atomic overrun/backlog recovery counter */
+    uint32_t underruns;      /* atomic underrun counter */
+    uint32_t producer_drops; /* atomic push overflow drop counter */
     /* Consumer-only state (touched exclusively by consumer thread) */
     double asrc_frac;
     double asrc_ratio;
@@ -87,9 +88,15 @@ static inline unsigned rt_ring_push(RtRing *r, const float *src, unsigned n, uns
     uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_ACQUIRE);
     unsigned avail = (unsigned)(wp - rp);
     unsigned cap = (max_keep > 0u && max_keep < RT_RING_CAP) ? max_keep : (RT_RING_CAP - 1u);
-    if (avail >= cap) return 0u;
+    if (avail >= cap) {
+        __atomic_fetch_add(&r->producer_drops, 1u, __ATOMIC_RELAXED);
+        return 0u;
+    }
     unsigned allow = cap - avail;
-    if (n > allow) n = allow;
+    if (n > allow) {
+        __atomic_fetch_add(&r->producer_drops, 1u, __ATOMIC_RELAXED);
+        n = allow;
+    }
     for (unsigned i = 0; i < n; i++) r->buf[(wp + i) & RT_RING_MASK] = src[i];
     __atomic_store_n(&r->wpos, wp + n, __ATOMIC_RELEASE);
     return n;

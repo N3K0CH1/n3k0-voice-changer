@@ -2043,7 +2043,7 @@ class MainWindow(QMainWindow):
                 merged[k] = v
         old_lowlat = bool(self.cfg.get("low_latency", False))
         old_echo = bool(self.cfg.get("echo_cancel", False))
-        old_defmic = bool(self.cfg.get("default_mic", False))
+        old_defmic = bool(self.cfg.get("set_default_mic", False))
         sanitized = C.sanitize(merged)
         self.cfg.clear()
         self.cfg.update(sanitized)
@@ -2088,7 +2088,7 @@ class MainWindow(QMainWindow):
             self._on_api_toggled(bool(self.cfg.get("ws_enable", False)), int(self.cfg.get("ws_port", 18730)))
             self._on_osc_toggled(bool(self.cfg.get("osc_enable", False)), int(self.cfg.get("osc_port", 9001)))
             self._on_tray_toggle(bool(self.cfg.get("tray", True)))
-            new_defmic = bool(self.cfg.get("default_mic", False))
+            new_defmic = bool(self.cfg.get("set_default_mic", False))
             if (new_defmic != old_defmic and self.state == "live") or (not new_defmic and self.prev_default_source):
                 self._apply_default_mic(new_defmic)
             if C.IS_WIN:

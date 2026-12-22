@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.0.4 (2026-12-22)
+
+Round 7 post-v3.0.3 audit polish release eliminating the GTCRN neural denoiser toggle gap, making CLAP plugin processing wait-free with timed automation events, moving large Persona file imports off the GUI thread, hardening `$XDG_RUNTIME_DIR` IPC and SHA-256 release verification, and adding fast/Qt test splitting plus synthetic RVC runtime coverage.
+
+### DSP, RT Ring & CLAP 1.2 Plugin (`src/gtcrn_denoise.h`, `src/rt_ring.h`, `src/n3k0_dsp.*`, `plugins/clap/n3k0_clap.c`, `voicechanger_engine.c`)
+- **Zero-Gap Click-Free GTCRN Activation & Mode Switching (`src/gtcrn_denoise.h`, `voicechanger_engine.c`):** Added `gtcrn_prime()` to pre-prime GTCRN's FIR + 2-frame STFT/COLA state from `dn_dry_ring` on mid-stream toggles *and* async model-load completions, paired with a 5.33 ms raised-cosine crossfade across both denoised `mono` and `dn_dry_ring` alignment taps — eliminating the 516-sample silence gap and 27 ms jump on live activation or Bark→GTCRN handoff.
+- **CLAP 1.2 Wait-Free Processing, Timed Events & Input Guards (`plugins/clap/n3k0_clap.c`, `src/n3k0_dsp.{h,c}`, `voicechanger_engine.c`):**
+  - Replaced `inst_lock` on the audio thread with a wait-free seqlock (`inst_pub_seq`) plus lock-free `n3k0_dsp_set_param_rt()` and atomic `pvals_dirty_mask` in `par_flush()` so `plug_process()` never acquires a mutex.
+  - Drained `CLAP_EVENT_PARAM_VALUE` events inside the frame loop at `hdr->time <= i` (block-accurate at every 256-sample boundary across arbitrary host buffer sizes), zero-filled valid outputs on early returns, and sanitized each stereo input channel individually with `isfinite()`.
+- **Honest Ring-Overflow Telemetry & Engine Guards (`src/rt_ring.h`, `src/linux_audio.h`, `src/n3k0_dsp.c`, `voicechanger_engine.c`):**
+  - Counted `rt_ring_push()` overflows in atomic `producer_drops` and folded them into both Linux `linux_audio_xruns()` and Windows `e.io_xruns`.
+  - Gated `e->gtcrn.active` in `n3k0_calc_lat_locked()` on atomic `e->gtcrn.available` (fixing the async-loader data race), warned & ignored `--mon` targeting `--out`/virtual sinks, warned when `--set-at` is passed in live mode, and corrected stale comments in `src/psola.h` and `src/gtcrn_denoise.h`.
+
+### Python Studio UI, Security & Supply-Chain Hygiene (`n3k0vc/`, `bin/n3k0vc-ctl`, `install-linux.sh`, `.github/workflows/build.yml`)
+- **Fixed Full-Backup Restore Default-Mic Key (`n3k0vc/main_window.py`):** Corrected `"default_mic"` → `"set_default_mic"` in `_import_full_backup()` so restoring backups accurately syncs the live default-mic setting.
+- **Non-Blocking Persona Voice Imports (`n3k0vc/rvc_tab.py`):** Moved `shutil.copy2` for drag-and-drop and Import `.onnx` onto `audio.AsyncWorker` with atomic `.part` rename and clean shutdown tracking, validated `_restore_persona_profile()` inputs with `_safe_finite_float`, and wrapped per-file `stat()` calls after `.glob()` in `rvc_tab.py` and `test_lab.py` against TOCTOU deletions.
+- **Private `$XDG_RUNTIME_DIR` IPC Socket & Signed SHA-256 Release Verification (`n3k0vc/integrations.py`, `bin/n3k0vc-ctl`, `install-linux.sh`, `.github/workflows/build.yml`):** Prefer owner-only mode `0700` `$XDG_RUNTIME_DIR` over `/tmp` for the POSIX Unix IPC socket (preventing `/tmp` pre-creation DoS); publish `.sha256` checksum files alongside Linux and Windows release artifacts and verify `n3k0-voice-changer-linux.tar.gz.sha256` in `install-linux.sh` before extraction.
+
+### Test Suite Architecture & New Regression Coverage (`tests/unit_test.py`)
+- **Fast vs. Qt Test Split (`--fast` / `--qt`):** Moved the compiled C CLAP host harness into `EngineCLITests` so `tests/unit_test.py --fast` exercises config, audio, C DSP, `RtRing`, FAISS, CLAP ABI, and RVC runtime in ~2–3 s without spinning up Qt.
+- **New Regression Tests:** Added offline + async-completion GTCRN toggle zero-gap tests, mocked live `_import_full_backup` `"set_default_mic"` test, extended CLAP C host tests (`hdr->time`, zero-filled early returns, single-channel NaN, odd `frames_count`), synthetic ONNX RVC runtime load/infer/reset harness, `producer_drops`, TOCTOU `stat()`, bad `persona_profiles`, `--mon == --out` / `--set-at` live warnings, and `$XDG_RUNTIME_DIR` IPC socket tests.
+
 ## 3.0.3 (2026-12-22)
 
 Eliminates double-voice / mixed-audio conditions on Linux PipeWire (duplicate engine writers, stray sink streams, PipeWire AEC monitor fallback, and non-isolated smoke tests) and resolves every verified finding from a full three-domain audit across C/C++, Python Qt UI, and packaging/CI.

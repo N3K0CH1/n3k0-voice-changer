@@ -824,6 +824,18 @@ int main(void) {{
     assert(__atomic_load_n(&play.wpos, __ATOMIC_ACQUIRE) == wp_before);
     assert(rt_ring_count(&play) == 0u);
     assert(fabs(play.fill_ema - 512.0) < 1e-6);
+
+    /* 8) Push overflow increments atomic producer_drops */
+    rt_ring_init(&cap, 256.0);
+    assert(cap.producer_drops == 0u);
+    float blk256[256] = {{0}};
+    for (int i = 0; i < 24; i++) assert(rt_ring_push(&cap, blk256, 256u, 6144u) == 256u); /* 6144 exact */
+    assert(cap.producer_drops == 0u);
+    assert(rt_ring_push(&cap, blk256, 256u, 6144u) == 0u);
+    assert(cap.producer_drops == 1u);
+    assert(rt_ring_pop_cap(&cap, dst, 256u, 6100u, 8000u, 0) == 256u);
+    assert(rt_ring_push(&cap, blk256, 256u, 6000u) == 112u); /* partial push: 6000 - 5888 = 112 */
+    assert(cap.producer_drops == 2u);
     return 0;
 }}
 """, encoding="utf-8")
@@ -959,6 +971,464 @@ int main(void) {{
                 ec.close()
             finally:
                 audio.CONFIG_DIR, audio.ECHO_CONF_PATH = old_dir, old_conf
+
+    @unittest.skipIf(C.IS_WIN, "Linux gcc CLAP plugin smoke test")
+    def test_clap_plugin_compiles_and_exports_entry(self):
+        import shutil
+        if not shutil.which("gcc"):
+            self.skipTest("gcc not installed")
+        with tempfile.TemporaryDirectory() as td:
+            out_so = Path(td) / "N3K0VoiceChanger.clap"
+            subprocess.run([
+                "gcc", "-O2", "-fPIC", "-shared", "-Wall", "-Wextra", "-Werror",
+                "-isystem", str(ROOT / "third_party"),
+                str(ROOT / "src" / "n3k0_dsp.c"), str(ROOT / "plugins" / "clap" / "n3k0_clap.c"),
+                "-ldl", "-lm", "-lpthread", "-o", str(out_so),
+            ], check=True, capture_output=True, text=True)
+            # Real CLAP 1.2 ABI host harness: params, flags, latency, timed events, zero-fill early returns, NaN guard, odd frames
+            host_c = Path(td) / "clap_host_test.c"
+            host_bin = Path(td) / "clap_host_test"
+            host_c.write_text(f"""
+#include <assert.h>
+#include <dlfcn.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef uint32_t clap_id;
+typedef struct {{ uint32_t major, minor, revision; }} clap_version_t;
+typedef struct clap_plugin_descriptor {{
+    clap_version_t clap_version;
+    const char *id, *name, *vendor, *url, *manual_url, *support_url, *version, *description;
+    const char *const *features;
+}} clap_plugin_descriptor_t;
+typedef struct clap_host {{
+    clap_version_t clap_version;
+    void *host_data;
+    const char *name, *vendor, *url, *version;
+    const void *(*get_extension)(const struct clap_host *, const char *);
+    void (*request_restart)(const struct clap_host *);
+    void (*request_process)(const struct clap_host *);
+    void (*request_callback)(const struct clap_host *);
+}} clap_host_t;
+typedef struct {{ uint32_t size, time; uint16_t space_id, type; uint32_t flags; }} clap_event_header_t;
+typedef struct {{
+    clap_event_header_t header; clap_id param_id; void *cookie;
+    int32_t note_id; int16_t port_index, channel, key; double value;
+}} clap_event_param_value_t;
+typedef struct clap_input_events {{
+    void *ctx;
+    uint32_t (*size)(const struct clap_input_events *);
+    const clap_event_header_t *(*get)(const struct clap_input_events *, uint32_t);
+}} clap_input_events_t;
+typedef struct {{ float **data32; double **data64; uint32_t channel_count, latency; uint64_t constant_mask; }} clap_audio_buffer_t;
+typedef struct {{
+    int64_t steady_time; uint32_t frames_count; const void *transport;
+    const clap_audio_buffer_t *audio_inputs; clap_audio_buffer_t *audio_outputs;
+    uint32_t audio_inputs_count, audio_outputs_count;
+    const clap_input_events_t *in_events; const void *out_events;
+}} clap_process_t;
+typedef struct clap_plugin {{
+    const clap_plugin_descriptor_t *desc; void *plugin_data;
+    bool (*init)(const struct clap_plugin *);
+    void (*destroy)(const struct clap_plugin *);
+    bool (*activate)(const struct clap_plugin *, double, uint32_t, uint32_t);
+    void (*deactivate)(const struct clap_plugin *);
+    bool (*start_processing)(const struct clap_plugin *);
+    void (*stop_processing)(const struct clap_plugin *);
+    void (*reset)(const struct clap_plugin *);
+    int32_t (*process)(const struct clap_plugin *, const clap_process_t *);
+    const void *(*get_extension)(const struct clap_plugin *, const char *);
+    void (*on_main_thread)(const struct clap_plugin *);
+}} clap_plugin_t;
+typedef struct {{ uint32_t (*get)(const clap_plugin_t *); }} clap_plugin_latency_t;
+typedef struct {{ void (*changed)(const clap_host_t *); }} clap_host_latency_t;
+typedef struct {{
+    clap_id id; uint32_t flags; void *cookie; char name[256]; char module[1024];
+    double min_value, max_value, default_value;
+}} clap_param_info_t;
+typedef struct {{
+    uint32_t (*count)(const clap_plugin_t *);
+    bool (*get_info)(const clap_plugin_t *, uint32_t, clap_param_info_t *);
+    bool (*get_value)(const clap_plugin_t *, clap_id, double *);
+    bool (*value_to_text)(const clap_plugin_t *, clap_id, double, char *, uint32_t);
+    bool (*text_to_value)(const clap_plugin_t *, clap_id, const char *, double *);
+    void (*flush)(const clap_plugin_t *, const clap_input_events_t *, const void *);
+}} clap_plugin_params_t;
+typedef struct clap_plugin_factory {{
+    uint32_t (*get_plugin_count)(const struct clap_plugin_factory *);
+    const clap_plugin_descriptor_t *(*get_plugin_descriptor)(const struct clap_plugin_factory *, uint32_t);
+    const clap_plugin_t *(*create_plugin)(const struct clap_plugin_factory *, const clap_host_t *, const char *);
+}} clap_plugin_factory_t;
+typedef struct {{
+    clap_version_t clap_version;
+    bool (*init)(const char *); void (*deinit)(void); const void *(*get_factory)(const char *);
+}} clap_plugin_entry_t;
+
+static int g_cb_req = 0, g_lat_changed = 0;
+static void h_lat_changed(const clap_host_t *h) {{ (void)h; g_lat_changed++; }}
+static const clap_host_latency_t kHLat = {{ h_lat_changed }};
+static const void *h_ext(const clap_host_t *h, const char *id) {{
+    (void)h; return strcmp(id, "clap.latency") == 0 ? (const void *)&kHLat : NULL;
+}}
+static void h_noop(const clap_host_t *h) {{ (void)h; }}
+static void h_cb(const clap_host_t *h) {{ (void)h; g_cb_req++; }}
+
+typedef struct {{ clap_event_param_value_t items[4]; uint32_t count; }} EvList;
+static uint32_t ev_size(const clap_input_events_t *l) {{ return ((const EvList *)l->ctx)->count; }}
+static const clap_event_header_t *ev_get(const clap_input_events_t *l, uint32_t i) {{
+    return &((const EvList *)l->ctx)->items[i].header;
+}}
+
+int main(void) {{
+    void *dl = dlopen("{out_so.as_posix()}", RTLD_NOW);
+    assert(dl != NULL);
+    const clap_plugin_entry_t *e = (const clap_plugin_entry_t *)dlsym(dl, "clap_entry");
+    assert(e && e->clap_version.major == 1 && e->clap_version.minor == 2);
+    assert(e->init("{out_so.as_posix()}"));
+    const clap_plugin_factory_t *f = (const clap_plugin_factory_t *)e->get_factory("clap.plugin-factory");
+    assert(f && f->get_plugin_count(f) == 1);
+    const clap_plugin_descriptor_t *d = f->get_plugin_descriptor(f, 0);
+    assert(d && strcmp(d->version, "{C.VERSION}") == 0);
+
+    clap_host_t host = {{{{1,2,0}}, NULL, "test", "n3k0", "", "1.0", h_ext, h_noop, h_noop, h_cb}};
+    const clap_plugin_t *p = f->create_plugin(f, &host, d->id);
+    assert(p && p->init(p));
+    assert(!p->activate(p, 44100.0, 64, 1024));
+    assert(p->activate(p, 48000.0, 64, 1024));
+
+    const clap_plugin_params_t *par = (const clap_plugin_params_t *)p->get_extension(p, "clap.params");
+    const clap_plugin_latency_t *lat = (const clap_plugin_latency_t *)p->get_extension(p, "clap.latency");
+    assert(par && lat);
+    uint32_t lat0 = lat->get(p);
+    assert(lat0 > 256u);
+    uint32_t npar = par->count(p);
+    assert(npar == 8u);
+    for (uint32_t i = 0; i < npar; i++) {{
+        clap_param_info_t info;
+        assert(par->get_info(p, i, &info));
+        assert((info.flags & (1u << 5)) != 0);
+        assert((info.flags & (1u << 2)) == 0);
+        if (i == 7) assert((info.flags & (1u << 4)) != 0);
+    }}
+
+    /* 1) Lock-free par_flush updates cached value and hands off to audio thread on next process */
+    EvList fl = {{{{0}}, 1}};
+    fl.items[0].header = (clap_event_header_t){{sizeof(clap_event_param_value_t), 0, 0, 5, 0}};
+    fl.items[0].param_id = 6; /* P_WET */
+    fl.items[0].value = 0.75;
+    clap_input_events_t fl_ev = {{&fl, ev_size, ev_get}};
+    par->flush(p, &fl_ev, NULL);
+    double pv = 0.0;
+    assert(par->get_value(p, 6, &pv) && fabs(pv - 0.75) < 1e-6);
+
+    float inL[512], inR[512], outL[512], outR[512];
+    float *inP[2] = {{inL, inR}}, *outP[2] = {{outL, outR}};
+    clap_audio_buffer_t ib = {{inP, NULL, 2, 0, 0}}, ob = {{outP, NULL, 2, 0, 0}};
+    assert(p->start_processing(p));
+
+    /* 2) Early-return zero-fill: audio_inputs_count == 0 and in0 == NULL must zero valid outputs */
+    for (int i = 0; i < 128; i++) outL[i] = outR[i] = 99.0f;
+    clap_process_t pr_noin = {{0, 128, NULL, NULL, &ob, 0, 1, NULL, NULL}};
+    assert(p->process(p, &pr_noin) == 1);
+    for (int i = 0; i < 128; i++) assert(outL[i] == 0.0f && outR[i] == 0.0f);
+
+    float *nullInP[2] = {{NULL, inR}};
+    clap_audio_buffer_t ib_null = {{nullInP, NULL, 2, 0, 0}};
+    for (int i = 0; i < 128; i++) outL[i] = outR[i] = -77.0f;
+    clap_process_t pr_nullin = {{0, 128, NULL, &ib_null, &ob, 1, 1, NULL, NULL}};
+    assert(p->process(p, &pr_nullin) == 1);
+    for (int i = 0; i < 128; i++) assert(outL[i] == 0.0f && outR[i] == 0.0f);
+
+    /* 3) Timed event scheduling (hdr->time) across 512-frame buffer: event at time=0 keeps PSOLA for block 0,
+     *    event at time=256 switches to Cepstral for block 1 (verified via latency change callback!) */
+    for (int i = 0; i < 512; i++) {{
+        float s = 0.2f * sinf(2.0f * 3.14159265f * 200.0f * (float)i / 48000.0f);
+        inL[i] = inR[i] = s;
+    }}
+    EvList timed = {{{{0}}, 2}};
+    timed.items[0].header = (clap_event_header_t){{sizeof(clap_event_param_value_t), 0, 0, 5, 0}};
+    timed.items[0].param_id = 6; /* P_WET = 1.0 at t=0 */
+    timed.items[0].value = 1.0;
+    timed.items[1].header = (clap_event_header_t){{sizeof(clap_event_param_value_t), 256, 0, 5, 0}};
+    timed.items[1].param_id = 1; /* P_PITCH_MODE = 0 (Cepstral) at t=256 */
+    timed.items[1].value = 0.0;
+    clap_input_events_t tev = {{&timed, ev_size, ev_get}};
+    clap_process_t pr_t = {{0, 512, NULL, &ib, &ob, 1, 1, &tev, NULL}};
+    assert(p->process(p, &pr_t) == 1);
+    for (int blk = 0; blk < 3; blk++) {{
+        clap_process_t pr2 = {{0, 512, NULL, &ib, &ob, 1, 1, NULL, NULL}};
+        assert(p->process(p, &pr2) == 1);
+        for (int i = 0; i < 512; i++) assert(isfinite(outL[i]) && isfinite(outR[i]));
+    }}
+    assert(g_cb_req > 0);
+    p->on_main_thread(p);
+    assert(g_lat_changed > 0);
+    assert(lat->get(p) != lat0);
+
+    /* 4) Single-channel NaN guard + odd frames_count (137, 333, 1, 0) */
+    const uint32_t odd_n[4] = {{137u, 333u, 1u, 0u}};
+    for (int k = 0; k < 4; k++) {{
+        uint32_t nf = odd_n[k];
+        for (uint32_t i = 0; i < nf; i++) {{
+            inL[i] = NAN;
+            inR[i] = 0.25f * sinf(2.0f * 3.14159265f * 220.0f * (float)i / 48000.0f);
+        }}
+        clap_process_t pr_o = {{0, nf, NULL, &ib, &ob, 1, 1, NULL, NULL}};
+        assert(p->process(p, &pr_o) == 1);
+        for (uint32_t i = 0; i < nf; i++) assert(isfinite(outL[i]) && isfinite(outR[i]));
+    }}
+
+    p->reset(p);
+    p->stop_processing(p);
+    p->deactivate(p);
+    p->destroy(p);
+    e->deinit();
+    dlclose(dl);
+    return 0;
+}}
+""", encoding="utf-8")
+            subprocess.run(["gcc", "-O2", str(host_c), "-ldl", "-lm", "-o", str(host_bin)],
+                           check=True, capture_output=True, text=True)
+            subprocess.run([str(host_bin)], check=True, capture_output=True, text=True)
+
+    def test_gtcrn_toggle_and_async_load_zero_gap(self):
+        has_ort = any((ROOT / "ort").glob("libonnxruntime.so*")) or (ROOT / "onnxruntime.dll").exists()
+        if not (has_ort and (ROOT / "assets" / "models" / "gtcrn_simple.onnx").exists()):
+            self.skipTest("local ONNX Runtime or gtcrn_simple.onnx unavailable")
+        SR = 48000
+        t = np.arange(SR * 2, dtype=np.float32) / SR
+        rng = np.random.default_rng(7)
+        sig = (0.18 * np.sin(2.0 * np.pi * 180.0 * t) + 0.08 * np.sin(2.0 * np.pi * 540.0 * t)
+               + 0.015 * rng.standard_normal(SR * 2)).astype(np.float32)
+        with tempfile.TemporaryDirectory() as td:
+            # Part A: mid-stream --set-at denoise 0->1->0 with denoise_mode=1 must NOT emit a zero gap
+            fi, fo = os.path.join(td, "in.f32"), os.path.join(td, "out.f32")
+            sig.tofile(fi)
+            r = subprocess.run([
+                str(ENGINE), "--offline", fi, fo,
+                "--set", "pitch_mode=0", "--set", "formant=1.0", "--set", "body=0", "--set", "eq_pres=0",
+                "--set", "eq_sib=0", "--set", "eq_air=0", "--set", "comp=0", "--set", "auto_gate=0",
+                "--set", "gate=-90", "--set", "auto_level=0", "--set", "light=0", "--set", "breath=0", "--set", "warp=0",
+                "--set", "denoise_mode=1", "--set", "denoise=0.0",
+                "--set-at", "0.8:denoise=1.0", "--set-at", "1.4:denoise=0.0",
+            ], capture_output=True, text=True, check=True)
+            self.assertIn("Neural Denoiser ready", r.stderr)
+            y = np.fromfile(fo, dtype=np.float32)
+            self.assertTrue(np.all(np.isfinite(y)))
+            seg = y[int(0.6 * SR):int(1.8 * SR)]
+            best = cur = 0
+            for v in (np.abs(seg) < 1e-6):
+                cur = cur + 1 if v else 0
+                if cur > best:
+                    best = cur
+            self.assertLess(best, 32, f"GTCRN mid-stream toggle injected {best} consecutive zero samples")
+
+            # Part B: simulate async gtcrn_loader_thread completing mid-stream while Bark DSP fallback is running
+            import shutil
+            if not C.IS_WIN and shutil.which("gcc"):
+                c_src = Path(td) / "gtcrn_async_test.c"
+                c_bin = Path(td) / "gtcrn_async_test"
+                c_src.write_text(f"""
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#define N3K0_ENGINE_AS_LIB 1
+#include "{(ROOT / "voicechanger_engine.c").as_posix()}"
+
+int main(void) {{
+    Engine *e = (Engine *)calloc(1, sizeof(Engine));
+    assert(e != NULL);
+    assert(engine_init(e, 0, 0.0, 0.0, NAN, NAN) == 0);
+    /* Start in denoise_mode=1 with gtcrn_tried=1 & available=0 so Bark DSP fallback runs first */
+    e->gtcrn_tried = 1;
+    int rl = 0;
+    const char *ks[] = {{"pitch_mode", "formant", "auto_gate", "gate", "auto_level", "comp",
+                         "body", "eq_pres", "eq_sib", "eq_air", "light", "breath", "warp",
+                         "denoise", "denoise_mode"}};
+    const double vs[] = {{0.0, 1.0, 0.0, -90.0, 0.0, 0.0,
+                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                          1.0, 1.0}};
+    for (int i = 0; i < 15; i++) assert(apply_param_locked(&e->inst_audio, &rl, ks[i], vs[i]));
+    e->inst_audio_dirty = 1;
+
+    float in[BLOCK_SIZE], out[BLOCK_SIZE];
+    int max_z = 0, cur_z = 0;
+    for (int blk = 0; blk < 90; blk++) {{
+        if (blk == 40) {{
+            /* Async loader finishes mid-stream with ZERO user parameter change! */
+            assert(gtcrn_init(&e->gtcrn) == 0);
+            assert(__atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE) == 1);
+        }}
+        for (int i = 0; i < BLOCK_SIZE; i++) {{
+            double ph = 2.0 * 3.141592653589793 * 200.0 * (double)(blk * BLOCK_SIZE + i) / 48000.0;
+            in[i] = (float)(0.22 * sin(ph) + 0.08 * sin(3.0 * ph));
+        }}
+        engine_process(e, in, out);
+        if (blk >= 25) {{
+            for (int i = 0; i < BLOCK_SIZE; i++) {{
+                assert(isfinite(out[i]));
+                if (fabsf(out[i]) < 1e-6f) {{
+                    if (++cur_z > max_z) max_z = cur_z;
+                }} else {{
+                    cur_z = 0;
+                }}
+            }}
+        }}
+    }}
+    assert(e->gtcrn.active == 1);
+    assert(max_z < 32);
+    engine_free(e);
+    free(e);
+    return 0;
+}}
+""", encoding="utf-8")
+                subprocess.run([
+                    "gcc", "-O2", "-I", str(ROOT), "-isystem", str(ROOT / "third_party"),
+                    str(c_src), "-ldl", "-lm", "-lpthread", "-o", str(c_bin),
+                ], check=True, capture_output=True, text=True)
+                subprocess.run([str(c_bin)], cwd=str(ROOT), check=True, capture_output=True, text=True)
+
+    def test_rvc_synthetic_onnx_runtime_load_infer_reset(self):
+        has_ort = any((ROOT / "ort").glob("libonnxruntime.so*")) or (ROOT / "onnxruntime.dll").exists()
+        if not has_ort:
+            self.skipTest("local ONNX Runtime library unavailable")
+
+        # Pure-Python minimal ONNX opset-13 protobuf builder (no `onnx` package needed)
+        def _varint(v: int) -> bytes:
+            out = bytearray()
+            while True:
+                b = v & 0x7F
+                v >>= 7
+                if v:
+                    out.append(b | 0x80)
+                else:
+                    out.append(b)
+                    return bytes(out)
+
+        def _f_var(fn: int, v: int) -> bytes:
+            return _varint((fn << 3) | 0) + _varint(v & ((1 << 64) - 1))
+
+        def _f_bytes(fn: int, b: bytes) -> bytes:
+            return _varint((fn << 3) | 2) + _varint(len(b)) + b
+
+        def _vi(name: str, elem_type: int, dims: list[int | str]) -> bytes:
+            sh = b"".join(_f_bytes(1, _f_var(1, d) if isinstance(d, int) else _f_bytes(2, d.encode())) for d in dims)
+            tt = _f_var(1, elem_type) + _f_bytes(2, sh)
+            return _f_bytes(1, name.encode()) + _f_bytes(2, _f_bytes(1, tt))
+
+        def _t_i64(name: str, vals: list[int]) -> bytes:
+            return (_f_var(1, len(vals)) + _f_var(2, 7)
+                    + b"".join(_f_var(7, v) for v in vals) + _f_bytes(8, name.encode()))
+
+        def _attr_ints(name: str, vals: list[int]) -> bytes:
+            return _f_bytes(1, name.encode()) + b"".join(_f_var(8, v) for v in vals) + _f_var(20, 7)
+
+        def _node(ins: list[str], outs: list[str], op: str, attrs: list[bytes] = ()) -> bytes:
+            return (b"".join(_f_bytes(1, x.encode()) for x in ins)
+                    + b"".join(_f_bytes(2, x.encode()) for x in outs)
+                    + _f_bytes(4, op.encode())
+                    + b"".join(_f_bytes(5, a) for a in attrs))
+
+        def _model(graph: bytes) -> bytes:
+            opset = _f_bytes(1, b"") + _f_var(2, 13)
+            return _f_var(1, 7) + _f_bytes(7, graph) + _f_bytes(8, opset)
+
+        # 1) Synthetic ContentVec: source [1, 1, N] -> AveragePool(320,320) -> Transpose(0,2,1) -> feats [1, N//320, 1]
+        vec_graph = (
+            _f_bytes(1, _node(["source"], ["pooled"], "AveragePool",
+                              [_attr_ints("kernel_shape", [320]), _attr_ints("strides", [320])]))
+            + _f_bytes(1, _node(["pooled"], ["feats"], "Transpose", [_attr_ints("perm", [0, 2, 1])]))
+            + _f_bytes(2, b"synth_vec")
+            + _f_bytes(11, _vi("source", 1, [1, 1, "N"]))
+            + _f_bytes(12, _vi("feats", 1, [1, "T", 1]))
+        )
+        # 2) Synthetic RVC v2 voice: phone [1, T, 1] -> Tile([1,1,480]) -> Reshape([1,1,-1]) -> audio [1, 1, 480*T]
+        voice_graph = (
+            _f_bytes(1, _node(["phone", "reps"], ["tiled"], "Tile"))
+            + _f_bytes(1, _node(["tiled", "out_sh"], ["audio"], "Reshape"))
+            + _f_bytes(2, b"synth_rvc")
+            + _f_bytes(5, _t_i64("reps", [1, 1, 480]))
+            + _f_bytes(5, _t_i64("out_sh", [1, 1, -1]))
+            + _f_bytes(11, _vi("phone", 1, [1, "T", 1]))
+            + _f_bytes(11, _vi("phone_lengths", 7, [1]))
+            + _f_bytes(11, _vi("pitch", 7, [1, "T"]))
+            + _f_bytes(11, _vi("pitchf", 1, [1, "T"]))
+            + _f_bytes(11, _vi("ds", 7, [1]))
+            + _f_bytes(12, _vi("audio", 1, [1, 1, "S"]))
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            vec_p = Path(td) / "synth_vec.onnx"
+            voice_p = Path(td) / "synth_voice.onnx"
+            vec_p.write_bytes(_model(vec_graph))
+            voice_p.write_bytes(_model(voice_graph))
+            fi, fo = Path(td) / "in.f32", Path(td) / "out.f32"
+            SR = 48000
+            t = np.arange(SR, dtype=np.float32) / SR
+            sig = (0.25 * np.sin(2.0 * np.pi * 190.0 * t)).astype(np.float32)
+            sig.tofile(fi)
+            r = subprocess.run([
+                str(ENGINE), "--offline", str(fi), str(fo),
+                "--rvc-voice", str(voice_p), "--rvc-vec", str(vec_p),
+                "--set", "rvc_enable=1", "--set", "rvc_chunk_ms=160",
+                "--set", "auto_gate=0", "--set", "gate=-90",
+            ], cwd=str(ROOT), capture_output=True, text=True, check=True)
+            self.assertIn("INFO RVC Persona ready", r.stderr)
+            self.assertIn("sr=48000 Hz", r.stderr)
+            self.assertIn("DONE ", r.stderr)
+            y = np.fromfile(fo, dtype=np.float32)
+            self.assertGreaterEqual(len(y), SR)
+            self.assertTrue(np.all(np.isfinite(y)))
+            self.assertGreater(float(np.max(np.abs(y))), 1e-4)
+
+    @unittest.skipIf(C.IS_WIN, "Linux engine guards & POSIX XDG_RUNTIME_DIR IPC")
+    def test_v304_engine_guards_and_ipc_xdg_runtime_dir(self):
+        # 1) --set-at in live mode emits a WARN and --mon matching --out emits a WARN
+        r = subprocess.run([
+            str(ENGINE), "--in", "N3K0_VoiceChanger_Mic", "--out", "N3K0_VoiceChanger_Sink",
+            "--mon", "N3K0_VoiceChanger_Sink", "--set-at", "0.5:formant=1.2",
+        ], capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("WARN --set-at is only supported in --offline mode", r.stderr)
+        self.assertIn("WARN ignoring --mon", r.stderr)
+
+        # 2) POSIX IPC socket uses 0700 $XDG_RUNTIME_DIR and rejects world/group-accessible dirs
+        from n3k0vc import integrations
+        import importlib.machinery
+        import importlib.util
+        ctl_loader = importlib.machinery.SourceFileLoader("n3k0vc_ctl_mod", str(ROOT / "bin" / "n3k0vc-ctl"))
+        ctl_spec = importlib.util.spec_from_loader("n3k0vc_ctl_mod", ctl_loader)
+        assert ctl_spec is not None
+        ctl_mod = importlib.util.module_from_spec(ctl_spec)
+        ctl_loader.exec_module(ctl_mod)
+
+        old_xdg = os.environ.get("XDG_RUNTIME_DIR")
+        old_ipc = os.environ.get("N3K0_IPC_NAME")
+        try:
+            with tempfile.TemporaryDirectory(prefix="n3k0rt-") as rt_dir:
+                os.chmod(rt_dir, 0o700)
+                os.environ["XDG_RUNTIME_DIR"] = rt_dir
+                os.environ["N3K0_IPC_NAME"] = "n3k0-test-sock"
+                p_int = integrations.ipc_server_name()
+                p_ctl = ctl_mod._ipc_server_name()
+                self.assertEqual(p_int, os.path.join(rt_dir, "n3k0-test-sock"))
+                self.assertEqual(p_int, p_ctl)
+                # Unsafe permissions (0755) must fall back to tempfile.gettempdir()
+                os.chmod(rt_dir, 0o755)
+                self.assertEqual(integrations.ipc_server_name(), os.path.join(tempfile.gettempdir(), "n3k0-test-sock"))
+                self.assertEqual(ctl_mod._ipc_server_name(), os.path.join(tempfile.gettempdir(), "n3k0-test-sock"))
+        finally:
+            if old_xdg is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old_xdg
+            if old_ipc is None:
+                os.environ.pop("N3K0_IPC_NAME", None)
+            else:
+                os.environ["N3K0_IPC_NAME"] = old_ipc
 
 
 class OffscreenUITests(unittest.TestCase):
@@ -1506,181 +1976,6 @@ class OffscreenUITests(unittest.TestCase):
             else:
                 os.environ["N3K0_IPC_NAME"] = old_env
 
-    @unittest.skipIf(C.IS_WIN, "Linux gcc CLAP plugin smoke test")
-    def test_clap_plugin_compiles_and_exports_entry(self):
-        import shutil
-        if not shutil.which("gcc"):
-            self.skipTest("gcc not installed")
-        with tempfile.TemporaryDirectory() as td:
-            out_so = Path(td) / "N3K0VoiceChanger.clap"
-            subprocess.run([
-                "gcc", "-O2", "-fPIC", "-shared", "-Wall", "-Wextra", "-Werror",
-                "-isystem", str(ROOT / "third_party"),
-                str(ROOT / "src" / "n3k0_dsp.c"), str(ROOT / "plugins" / "clap" / "n3k0_clap.c"),
-                "-ldl", "-lm", "-lpthread", "-o", str(out_so),
-            ], check=True, capture_output=True, text=True)
-            # Compile and execute a real CLAP 1.2 ABI host harness verifying params, flags, latency, process, reset
-            host_c = Path(td) / "clap_host_test.c"
-            host_bin = Path(td) / "clap_host_test"
-            host_c.write_text(f"""
-#include <assert.h>
-#include <dlfcn.h>
-#include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-
-typedef uint32_t clap_id;
-typedef struct {{ uint32_t major, minor, revision; }} clap_version_t;
-typedef struct clap_plugin_descriptor {{
-    clap_version_t clap_version;
-    const char *id, *name, *vendor, *url, *manual_url, *support_url, *version, *description;
-    const char *const *features;
-}} clap_plugin_descriptor_t;
-typedef struct clap_host {{
-    clap_version_t clap_version;
-    void *host_data;
-    const char *name, *vendor, *url, *version;
-    const void *(*get_extension)(const struct clap_host *, const char *);
-    void (*request_restart)(const struct clap_host *);
-    void (*request_process)(const struct clap_host *);
-    void (*request_callback)(const struct clap_host *);
-}} clap_host_t;
-typedef struct {{ uint32_t size, time; uint16_t space_id, type; uint32_t flags; }} clap_event_header_t;
-typedef struct {{
-    clap_event_header_t header; clap_id param_id; void *cookie;
-    int32_t note_id; int16_t port_index, channel, key; double value;
-}} clap_event_param_value_t;
-typedef struct clap_input_events {{
-    void *ctx;
-    uint32_t (*size)(const struct clap_input_events *);
-    const clap_event_header_t *(*get)(const struct clap_input_events *, uint32_t);
-}} clap_input_events_t;
-typedef struct {{ float **data32; double **data64; uint32_t channel_count, latency; uint64_t constant_mask; }} clap_audio_buffer_t;
-typedef struct {{
-    int64_t steady_time; uint32_t frames_count; const void *transport;
-    const clap_audio_buffer_t *audio_inputs; clap_audio_buffer_t *audio_outputs;
-    uint32_t audio_inputs_count, audio_outputs_count;
-    const clap_input_events_t *in_events; const void *out_events;
-}} clap_process_t;
-typedef struct clap_plugin {{
-    const clap_plugin_descriptor_t *desc; void *plugin_data;
-    bool (*init)(const struct clap_plugin *);
-    void (*destroy)(const struct clap_plugin *);
-    bool (*activate)(const struct clap_plugin *, double, uint32_t, uint32_t);
-    void (*deactivate)(const struct clap_plugin *);
-    bool (*start_processing)(const struct clap_plugin *);
-    void (*stop_processing)(const struct clap_plugin *);
-    void (*reset)(const struct clap_plugin *);
-    int32_t (*process)(const struct clap_plugin *, const clap_process_t *);
-    const void *(*get_extension)(const struct clap_plugin *, const char *);
-    void (*on_main_thread)(const struct clap_plugin *);
-}} clap_plugin_t;
-typedef struct {{ uint32_t (*get)(const clap_plugin_t *); }} clap_plugin_latency_t;
-typedef struct {{ void (*changed)(const clap_host_t *); }} clap_host_latency_t;
-typedef struct {{
-    clap_id id; uint32_t flags; void *cookie; char name[256]; char module[1024];
-    double min_value, max_value, default_value;
-}} clap_param_info_t;
-typedef struct {{
-    uint32_t (*count)(const clap_plugin_t *);
-    bool (*get_info)(const clap_plugin_t *, uint32_t, clap_param_info_t *);
-    bool (*get_value)(const clap_plugin_t *, clap_id, double *);
-    bool (*value_to_text)(const clap_plugin_t *, clap_id, double, char *, uint32_t);
-    bool (*text_to_value)(const clap_plugin_t *, clap_id, const char *, double *);
-    void (*flush)(const clap_plugin_t *, const clap_input_events_t *, const void *);
-}} clap_plugin_params_t;
-typedef struct clap_plugin_factory {{
-    uint32_t (*get_plugin_count)(const struct clap_plugin_factory *);
-    const clap_plugin_descriptor_t *(*get_plugin_descriptor)(const struct clap_plugin_factory *, uint32_t);
-    const clap_plugin_t *(*create_plugin)(const struct clap_plugin_factory *, const clap_host_t *, const char *);
-}} clap_plugin_factory_t;
-typedef struct {{
-    clap_version_t clap_version;
-    bool (*init)(const char *); void (*deinit)(void); const void *(*get_factory)(const char *);
-}} clap_plugin_entry_t;
-
-static int g_cb_req = 0, g_lat_changed = 0;
-static void h_lat_changed(const clap_host_t *h) {{ (void)h; g_lat_changed++; }}
-static const clap_host_latency_t kHLat = {{ h_lat_changed }};
-static const void *h_ext(const clap_host_t *h, const char *id) {{
-    (void)h; return strcmp(id, "clap.latency") == 0 ? (const void *)&kHLat : NULL;
-}}
-static void h_noop(const clap_host_t *h) {{ (void)h; }}
-static void h_cb(const clap_host_t *h) {{ (void)h; g_cb_req++; }}
-
-static clap_event_param_value_t g_ev;
-static uint32_t ev_size(const clap_input_events_t *l) {{ (void)l; return 1; }}
-static const clap_event_header_t *ev_get(const clap_input_events_t *l, uint32_t i) {{ (void)l; (void)i; return &g_ev.header; }}
-
-int main(void) {{
-    void *dl = dlopen("{out_so.as_posix()}", RTLD_NOW);
-    assert(dl != NULL);
-    const clap_plugin_entry_t *e = (const clap_plugin_entry_t *)dlsym(dl, "clap_entry");
-    assert(e && e->clap_version.major == 1 && e->clap_version.minor == 2);
-    assert(e->init("{out_so.as_posix()}"));
-    const clap_plugin_factory_t *f = (const clap_plugin_factory_t *)e->get_factory("clap.plugin-factory");
-    assert(f && f->get_plugin_count(f) == 1);
-    const clap_plugin_descriptor_t *d = f->get_plugin_descriptor(f, 0);
-    assert(d && strcmp(d->version, "{C.VERSION}") == 0);
-
-    clap_host_t host = {{{{1,2,0}}, NULL, "test", "n3k0", "", "1.0", h_ext, h_noop, h_noop, h_cb}};
-    const clap_plugin_t *p = f->create_plugin(f, &host, d->id);
-    assert(p && p->init(p));
-    assert(!p->activate(p, 44100.0, 64, 1024)); /* non-48k rejected */
-    assert(p->activate(p, 48000.0, 64, 1024));
-
-    const clap_plugin_params_t *par = (const clap_plugin_params_t *)p->get_extension(p, "clap.params");
-    const clap_plugin_latency_t *lat = (const clap_plugin_latency_t *)p->get_extension(p, "clap.latency");
-    assert(par && lat);
-    uint32_t lat0 = lat->get(p);
-    assert(lat0 > 256u); /* exact latency ready immediately after activate */
-    uint32_t npar = par->count(p);
-    assert(npar == 8u);
-    for (uint32_t i = 0; i < npar; i++) {{
-        clap_param_info_t info;
-        assert(par->get_info(p, i, &info));
-        assert((info.flags & (1u << 5)) != 0); /* CLAP_PARAM_IS_AUTOMATABLE */
-        assert((info.flags & (1u << 2)) == 0); /* NOT CLAP_PARAM_IS_HIDDEN! */
-        if (i == 7) assert((info.flags & (1u << 4)) != 0); /* CLAP_PARAM_IS_BYPASS */
-    }}
-
-    /* Process 2048 frames of 200 Hz tone, then switch pitch_mode=0 (Cepstral) and verify latency callback */
-    float inL[512], inR[512], outL[512], outR[512];
-    float *inP[2] = {{inL, inR}}, *outP[2] = {{outL, outR}};
-    clap_audio_buffer_t ib = {{inP, NULL, 2, 0, 0}}, ob = {{outP, NULL, 2, 0, 0}};
-    assert(p->start_processing(p));
-    for (int blk = 0; blk < 4; blk++) {{
-        for (int i = 0; i < 512; i++) {{
-            float s = 0.2f * sinf(2.0f * 3.14159265f * 200.0f * (float)(blk * 512 + i) / 48000.0f);
-            inL[i] = inR[i] = s;
-        }}
-        clap_input_events_t evs = {{NULL, ev_size, ev_get}};
-        g_ev.header = (clap_event_header_t){{sizeof(g_ev), 0, 0, 5, 0}};
-        g_ev.param_id = 1; /* P_PITCH_MODE */
-        g_ev.value = 0.0;  /* Cepstral */
-        clap_process_t pr = {{0, 512, NULL, &ib, &ob, 1, 1, blk == 2 ? &evs : NULL, NULL}};
-        assert(p->process(p, &pr) == 1);
-        for (int i = 0; i < 512; i++) assert(isfinite(outL[i]) && isfinite(outR[i]));
-    }}
-    assert(g_cb_req > 0);
-    p->on_main_thread(p);
-    assert(g_lat_changed > 0);
-    assert(lat->get(p) != lat0);
-    p->reset(p);
-    p->stop_processing(p);
-    p->deactivate(p);
-    p->destroy(p);
-    e->deinit();
-    dlclose(dl);
-    return 0;
-}}
-""", encoding="utf-8")
-            subprocess.run(["gcc", "-O2", str(host_c), "-ldl", "-lm", "-o", str(host_bin)],
-                           check=True, capture_output=True, text=True)
-            subprocess.run([str(host_bin)], check=True, capture_output=True, text=True)
-
     def test_v303_ui_lifecycle_and_audit_regressions(self):
         from PySide6.QtCore import QEventLoop, Qt, QTimer
         win = self._make_window()
@@ -1795,6 +2090,120 @@ int main(void) {{
             detach_mock.assert_not_called()
             set_def_mock.assert_not_called()
 
+    def test_v304_ui_backup_set_default_mic_async_import_and_toctou(self):
+        from PySide6.QtCore import QEventLoop, QTimer
+        win = self._make_window()
+
+        # 1) _import_full_backup syncs real config key 'set_default_mic' while live
+        with tempfile.TemporaryDirectory() as td:
+            bk_on = Path(td) / "on.n3k0profile"
+            bk_off = Path(td) / "off.n3k0profile"
+            cfg_on = dict(win.cfg, set_default_mic=True)
+            cfg_off = dict(win.cfg, set_default_mic=False)
+            C.export_full_profile(bk_on, cfg_on)
+            C.export_full_profile(bk_off, cfg_off)
+
+            win.demo = False
+            win.state = "live"
+            try:
+                with mock.patch("n3k0vc.main_window.QFileDialog.getOpenFileName", return_value=(str(bk_on), "")), \
+                     mock.patch.object(win, "_apply_default_mic") as apply_dm, \
+                     mock.patch.object(win, "_on_api_toggled"), \
+                     mock.patch.object(win, "_on_osc_toggled"), \
+                     mock.patch.object(win, "_on_tray_toggle"):
+                    win._import_full_backup()
+                apply_dm.assert_called_once_with(True)
+                self.assertTrue(win.cfg["set_default_mic"])
+
+                win.prev_default_source = "alsa_input.orig"
+                with mock.patch("n3k0vc.main_window.QFileDialog.getOpenFileName", return_value=(str(bk_off), "")), \
+                     mock.patch.object(win, "_apply_default_mic") as apply_dm2, \
+                     mock.patch.object(win, "_on_api_toggled"), \
+                     mock.patch.object(win, "_on_osc_toggled"), \
+                     mock.patch.object(win, "_on_tray_toggle"):
+                    win._import_full_backup()
+                apply_dm2.assert_called_once_with(False)
+                self.assertFalse(win.cfg["set_default_mic"])
+            finally:
+                win.state = "stopped"
+                win.prev_default_source = None
+                win.demo = True
+
+        # 2) _restore_persona_profile ignores corrupt/non-finite types instead of raising
+        win.cfg["persona_profiles"] = {
+            "bad.onnx": {
+                "rvc_pitch_st": "not-a-number",
+                "rvc_protect": float("nan"),
+                "rvc_target_hz": 9999.0,
+                "rvc_auto_pitch": "yes",
+                "rvc_sid": True,
+            }
+        }
+        win.persona_tab._restore_persona_profile("/tmp/bad.onnx")
+        self.assertAlmostEqual(win.cfg["rvc_target_hz"], 320.0, places=3)
+        self.assertIsInstance(win.cfg["rvc_auto_pitch"], bool)
+        self.assertIsInstance(win.cfg["rvc_sid"], int)
+
+        # 3) TOCTOU stat() disappearance during refresh_takes & refresh_models must not raise
+        C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        w1 = C.RECORD_DIR / "keep.wav"
+        w2 = C.RECORD_DIR / "vanish.wav"
+        w1.write_bytes(b"RIFF")
+        w2.write_bytes(b"RIFF")
+        orig_stat = Path.stat
+
+        def flaky_stat(self_p, *a, **kw):
+            if self_p.name in ("vanish.wav", "vanish.onnx"):
+                raise FileNotFoundError(self_p)
+            return orig_stat(self_p, *a, **kw)
+
+        with mock.patch.object(Path, "stat", flaky_stat):
+            win.test_ws.refresh_takes()
+        self.assertEqual(win.test_ws.take_list.count(), 1)
+        self.assertIn("keep.wav", win.test_ws.take_list.item(0).text())
+
+        C.RVC_VOICES_DIR.mkdir(parents=True, exist_ok=True)
+        v1 = C.RVC_VOICES_DIR / "keep.onnx"
+        v2 = C.RVC_VOICES_DIR / "vanish.onnx"
+        v1.write_bytes(b"ONNX")
+        v2.write_bytes(b"ONNX")
+        with mock.patch.object(Path, "stat", flaky_stat):
+            win.persona_tab.refresh_models()
+        self.assertEqual(len(win.persona_tab._voices), 1)
+        self.assertEqual(win.persona_tab._voices[0].name, "keep.onnx")
+
+        # 4) Async Persona import copies via AsyncWorker off the GUI thread and updates rvc_voice_path
+        with tempfile.TemporaryDirectory() as td:
+            src_v = Path(td) / "async_voice.onnx"
+            src_v.write_bytes(b"FAKE-ONNX-PAYLOAD")
+            loop = QEventLoop()
+            done_flag = []
+
+            def on_dirty():
+                done_flag.append(True)
+                loop.quit()
+
+            win.persona_tab.configDirty.connect(on_dirty)
+            win.persona_tab._start_import_files([src_v], single_voice=True)
+            QTimer.singleShot(3000, loop.quit)
+            loop.exec()
+            self.assertTrue(done_flag, "async Persona import did not complete")
+            dst_v = C.RVC_VOICES_DIR / "async_voice.onnx"
+            self.assertTrue(dst_v.is_file())
+            self.assertEqual(dst_v.read_bytes(), b"FAKE-ONNX-PAYLOAD")
+            self.assertEqual(win.cfg["rvc_voice_path"], str(dst_v))
+            self.assertTrue(win.persona_tab.import_btn.isEnabled())
+
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    argv = list(sys.argv)
+    mode = None
+    for flag in ("--fast", "--qt"):
+        if flag in argv:
+            mode = flag
+            argv.remove(flag)
+    if mode == "--fast":
+        argv = [argv[0], "AudioHelperTests", "ConfigTests", "EngineCLITests", *argv[1:]]
+    elif mode == "--qt":
+        argv = [argv[0], "OffscreenUITests", *argv[1:]]
+    unittest.main(argv=argv, verbosity=2)

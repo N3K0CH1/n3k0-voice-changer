@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v3.0.3)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v3.0.4)"
         required: false
         type: string
 
@@ -52,7 +52,7 @@ jobs:
           tar -czf "n3k0-voice-changer-linux.tar.gz" "$STAGE"
           rm -rf "$STAGE" ort_dl
           ls -lh "n3k0-voice-changer-linux.tar.gz"
-          sha256sum "n3k0-voice-changer-linux.tar.gz"
+          sha256sum "n3k0-voice-changer-linux.tar.gz" | tee "n3k0-voice-changer-linux.tar.gz.sha256"
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
 
       - name: Smoke test Linux tarball (extract, compile, FlashSR offline)
@@ -87,7 +87,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: n3k0-voice-changer-linux
-          path: n3k0-voice-changer-linux.tar.gz
+          path: |
+            n3k0-voice-changer-linux.tar.gz
+            n3k0-voice-changer-linux.tar.gz.sha256
 
       - name: Attach Linux tarball to GitHub Release
         env:
@@ -96,7 +98,7 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 15); do
             if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-              gh release upload "$RELEASE_TAG" "n3k0-voice-changer-linux.tar.gz" --clobber
+              gh release upload "$RELEASE_TAG" "n3k0-voice-changer-linux.tar.gz" "n3k0-voice-changer-linux.tar.gz.sha256" --clobber
               exit 0
             fi
             sleep 10
@@ -326,8 +328,14 @@ jobs:
           if (-not (Test-Path $setup)) { throw "Installer not found: $setup" }
           echo "SETUP_PATH=$setup" >> $env:GITHUB_ENV
           echo "SETUP_NAME=$(Split-Path $setup -Leaf)" >> $env:GITHUB_ENV
+          $winSums = "n3k0-voice-changer-$env:APP_VER-windows-x64.sha256"
+          $zipHash = (Get-FileHash $env:ZIP_NAME -Algorithm SHA256).Hash.ToLowerInvariant()
+          $setupHash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          $setupLeaf = Split-Path $setup -Leaf
+          "$zipHash  $env:ZIP_NAME`n$setupHash  $setupLeaf`n" | Set-Content -NoNewline -Encoding ascii $winSums
+          echo "WIN_SUMS=$winSums" >> $env:GITHUB_ENV
           Get-Item $setup | Select-Object Name, Length
-          Get-FileHash $setup -Algorithm SHA256 | Format-List
+          Get-Content $winSums
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
@@ -336,6 +344,7 @@ jobs:
           path: |
             ${{ env.ZIP_NAME }}
             ${{ env.SETUP_PATH }}
+            ${{ env.WIN_SUMS }}
 
       - name: Attach Windows builds to GitHub Release
         if: env.RELEASE_TAG != ''
@@ -347,7 +356,7 @@ jobs:
           for ($i = 0; $i -lt 15; $i++) {
             gh release view "$env:RELEASE_TAG" *> $null
             if ($LASTEXITCODE -eq 0) {
-              gh release upload "$env:RELEASE_TAG" "$env:ZIP_NAME" "$env:SETUP_PATH" --clobber
+              gh release upload "$env:RELEASE_TAG" "$env:ZIP_NAME" "$env:SETUP_PATH" "$env:WIN_SUMS" --clobber
               if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
               exit 0
             }

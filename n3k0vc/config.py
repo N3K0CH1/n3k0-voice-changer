@@ -10,7 +10,7 @@ import zlib
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "3.0.3"
+VERSION = "3.0.4"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):

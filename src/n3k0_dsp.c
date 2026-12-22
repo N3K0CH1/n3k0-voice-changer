@@ -15,7 +15,7 @@ struct N3k0Dsp {
 
 static unsigned n3k0_calc_lat_locked(const Engine *e) {
     unsigned dn_lat = 0u;
-    if (e->gtcrn.active) dn_lat = GT_LAT;
+    if (__atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE) && e->gtcrn.active) dn_lat = GT_LAT;
     else if (e->dn.active) dn_lat = DN_HOP;
     if (e->rvc_active_last && e->rvc.mix > 0.5 && e->rvc.latency_samples > 0)
         return (unsigned)e->rvc.latency_samples + dn_lat;
@@ -53,8 +53,11 @@ void n3k0_dsp_reset(N3k0Dsp *d) {
     Params saved;
     pthread_mutex_lock(&d->eng.inst_lock);
     saved = d->eng.inst_p;
-    d->eng.inst_dirty = 0;
-    d->eng.inst_relearn = 0;
+    d->eng.inst_audio = saved;
+    d->eng.inst_audio_dirty = 0;
+    d->eng.inst_audio_relearn = d->eng.inst_pub_relearn;
+    d->eng.inst_audio_relearn_pending = 0;
+    d->eng.inst_audio_seq = __atomic_load_n(&d->eng.inst_pub_seq, __ATOMIC_ACQUIRE);
     pthread_mutex_unlock(&d->eng.inst_lock);
     engine_reset_dsp(&d->eng, &saved);
     unsigned lat = n3k0_calc_lat_locked(&d->eng);
@@ -73,9 +76,27 @@ void n3k0_dsp_reset(N3k0Dsp *d) {
 int n3k0_dsp_set_param(N3k0Dsp *d, const char *key, double value) {
     if (!d || !key) return 0;
     pthread_mutex_lock(&d->eng.inst_lock);
-    int ok = apply_param_locked(&d->eng.inst_p, &d->eng.inst_relearn, key, value);
-    if (ok) d->eng.inst_dirty = 1;
+    int rl = 0;
+    int ok = apply_param_locked(&d->eng.inst_p, &rl, key, value);
+    if (ok) {
+        __atomic_add_fetch(&d->eng.inst_pub_seq, 1u, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        d->eng.inst_pub = d->eng.inst_p;
+        if (rl) d->eng.inst_pub_relearn++;
+        __atomic_add_fetch(&d->eng.inst_pub_seq, 1u, __ATOMIC_RELEASE);
+    }
     pthread_mutex_unlock(&d->eng.inst_lock);
+    return ok;
+}
+
+int n3k0_dsp_set_param_rt(N3k0Dsp *d, const char *key, double value) {
+    if (!d || !key) return 0;
+    int rl = 0;
+    int ok = apply_param_locked(&d->eng.inst_audio, &rl, key, value);
+    if (ok) {
+        d->eng.inst_audio_dirty = 1;
+        if (rl) d->eng.inst_audio_relearn_pending = 1;
+    }
     return ok;
 }
 

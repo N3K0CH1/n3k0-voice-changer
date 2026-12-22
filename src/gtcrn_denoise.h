@@ -7,7 +7,7 @@
 /* frequency keyboard clicks / hiss while keeping full 48 kHz air).   */
 /*                                                                     */
 /* Runs in ~0.32 ms / 16 ms frame (~2% of 1 CPU core) via ort_shared. */
-/* Exact latency when enabled: GTCRN_LAT = 1300 samples (~27.1 ms).   */
+/* Exact latency when enabled: GT_LAT = 1304 samples (~27.17 ms).      */
 /* ------------------------------------------------------------------ */
 #ifndef N3K0_GTCRN_DENOISE_H
 #define N3K0_GTCRN_DENOISE_H
@@ -335,6 +335,34 @@ static void gtcrn_run_frame(GtcrnDenoiser *g, const float *in48, float *out48) {
         float hf48 = g->raw_delay[idx] - g->lp_delay[idx];
         out48[i] = lo48 + (float)(g->hf_gain_sm * (double)hf48);
     }
+}
+
+/* Pre-prime GTCRN from the most recent 2*GT_HOP48 + GT_FIR_TAPS samples in a 2048-sample ring
+ * so mid-stream toggles and async load completions start at full COLA with zero silence gap! */
+static void gtcrn_prime(GtcrnDenoiser *g, const float *ring2048, unsigned ring_pos) {
+    if (!__atomic_load_n(&g->available, __ATOMIC_ACQUIRE) || !ring2048 || ring_pos == 0u) return;
+    gtcrn_reset(g);
+    const unsigned hist_need = (unsigned)(2 * GT_HOP48);
+    /* Fill dec_hist with the GT_FIR_TAPS samples immediately preceding frame 1 so FIR has zero edge transient */
+    for (int k = 0; k < GT_FIR_TAPS; k++) {
+        unsigned back = hist_need + (unsigned)(GT_FIR_TAPS - k);
+        g->dec_hist[k] = (back <= ring_pos) ? ring2048[(ring_pos - back) & 2047u] : 0.0f;
+    }
+    float chunk[GT_HOP48];
+    for (int f = 0; f < 2; f++) {
+        unsigned start_back = (unsigned)((2 - f) * GT_HOP48);
+        for (int i = 0; i < GT_HOP48; i++) {
+            unsigned back = start_back - (unsigned)i;
+            chunk[i] = (back <= ring_pos) ? ring2048[(ring_pos - back) & 2047u] : 0.0f;
+        }
+        gtcrn_run_frame(g, chunk, g->out48_buf);
+    }
+    /* out48_buf[256..767] now covers [t - GT_LAT .. t - GT_LAT + 511] at exact GT_LAT alignment */
+    g->in48_fill = 0;
+    g->out48_pos = 256;
+    g->out48_ready = 1;
+    g->active = 1;
+    g->dirty_state = 1;
 }
 
 /* Process one 256-sample block in place. Exact latency = GT_LAT (1304 samples = 27.17 ms).
