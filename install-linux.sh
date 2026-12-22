@@ -7,6 +7,7 @@
 # Or with GitHub CLI (works for private repos too):
 #   gh api repos/N3K0CH1/n3k0-voice-changer/contents/install-linux.sh -H "Accept: application/vnd.github.raw" | bash
 set -euo pipefail
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
 
 REPO="N3K0CH1/n3k0-voice-changer"
 ASSET="n3k0-voice-changer-linux.tar.gz"

@@ -95,7 +95,8 @@ class SystemWorkspace(QWidget):
 
         self.echo_toggle = ToggleRow(
             "Echo cancellation (ignore PC audio)",
-            "WebRTC AEC3 removes games, videos, and Discord voices from your mic (+10 ms).",
+            "WebRTC AEC3 removes speaker audio from your mic (+10 ms). "
+            "Best for speakers — leave off with closed headphones to avoid ducking loud game audio.",
             bool(self.cfg["echo_cancel"]),
         )
         dev_card.body.addWidget(self.echo_toggle)

@@ -221,6 +221,7 @@ typedef struct {
     int ctrl_started;
     int ctrl_stop;
     int ctrl_cmd;        /* 0=none, 1=load, 2=unload */
+    uint32_t ctrl_gen;   /* atomic/monotonic request generation to cancel stale loads */
     char req_voice[1024];
     char req_voice2[1024];
     char req_vec[1024];
@@ -1382,7 +1383,8 @@ static int rvc_inspect_voice2(RvcEngine *r) {
 
 /* Synchronous model load with automatic GPU -> CPU fallback on CreateSession / warmup failure */
 static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *vec_path, const char *fcpe_path,
-                              const char *index_path, const char *voice2_path, int ep_pref, int allow_cpu_fallback) {
+                              const char *index_path, const char *voice2_path, int ep_pref, int allow_cpu_fallback,
+                              int check_gen, uint32_t expected_gen) {
     if (!r->w_feats || !r->w_rnd || !r->w_slice48) {
         __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
         return 0;
@@ -1507,6 +1509,12 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
 
     r->rvc_ep_active = (ep_rvc != N3K0_EP_ACTIVE_CPU) ? ep_rvc : ep_vec;
     r->warned_run = 0;
+    if (check_gen && __atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) != expected_gen) {
+        /* Superseded by a newer load or unload request while loading — discard cleanly */
+        rvc_release_sessions(r);
+        pthread_mutex_unlock(&r->state_lock);
+        return 0;
+    }
     __atomic_store_n(&r->ep_active_pub, r->rvc_ep_active, __ATOMIC_RELEASE);
     __atomic_store_n(&r->sr_pub, r->rvc_sr, __ATOMIC_RELEASE);
     __atomic_add_fetch(&r->load_gen, 1u, __ATOMIC_ACQ_REL);
@@ -1528,18 +1536,24 @@ fail:
     int used_gpu = (ep_vec != N3K0_EP_ACTIVE_CPU || ep_rvc != N3K0_EP_ACTIVE_CPU);
     rvc_release_sessions(r);
     pthread_mutex_unlock(&r->state_lock);
+    if (check_gen && __atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) != expected_gen) {
+        return 0;
+    }
     if (allow_cpu_fallback && used_gpu && ep_pref != N3K0_EP_CPU) {
         fprintf(stderr, "WARN RVC GPU session failed — retrying on CPU\n");
         fflush(stderr);
-        return rvc_load_sync_impl(r, voice_path, vec_path, fcpe_path, index_path, voice2_path, N3K0_EP_CPU, 0);
+        return rvc_load_sync_impl(r, voice_path, vec_path, fcpe_path, index_path, voice2_path, N3K0_EP_CPU, 0,
+                                  check_gen, expected_gen);
     }
-    __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
+    if (!check_gen || __atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) == expected_gen) {
+        __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
+    }
     return 0;
 }
 
 static int rvc_load_sync2(RvcEngine *r, const char *voice_path, const char *vec_path, const char *fcpe_path,
                           const char *index_path, const char *voice2_path, int ep_pref) {
-    return rvc_load_sync_impl(r, voice_path, vec_path, fcpe_path, index_path, voice2_path, ep_pref, 1);
+    return rvc_load_sync_impl(r, voice_path, vec_path, fcpe_path, index_path, voice2_path, ep_pref, 1, 0, 0u);
 }
 
 /* Precomputed polyphase 16-tap Blackman-sinc resampler for ONLY the active output slice [out_start..out_start+out_len) */
@@ -2391,14 +2405,15 @@ static void *rvc_ctrl_loop(void *arg) {
             snprintf(f, sizeof(f), "%s", r->req_fcpe);
             snprintf(idx, sizeof(idx), "%s", r->req_index);
         }
+        uint32_t gen = __atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE);
         r->ctrl_cmd = 0;
         pthread_mutex_unlock(&r->ctrl_lock);
 
         if (cmd == 1) {
             __atomic_store_n(&r->loading, 1, __ATOMIC_RELEASE);
-            rvc_load_sync2(r, v, c, f, idx, v2, ep);
+            rvc_load_sync_impl(r, v, c, f, idx, v2, ep, 1, 1, gen);
             pthread_mutex_lock(&r->ctrl_lock);
-            int more = (r->ctrl_cmd == 1);
+            int more = (r->ctrl_cmd != 0);
             pthread_mutex_unlock(&r->ctrl_lock);
             if (!more) __atomic_store_n(&r->loading, 0, __ATOMIC_RELEASE);
         } else if (cmd == 2) {
@@ -2407,7 +2422,7 @@ static void *rvc_ctrl_loop(void *arg) {
             __atomic_store_n(&r->failed, 0, __ATOMIC_RELEASE);
             pthread_mutex_unlock(&r->state_lock);
             pthread_mutex_lock(&r->ctrl_lock);
-            int more = (r->ctrl_cmd == 1);
+            int more = (r->ctrl_cmd != 0);
             pthread_mutex_unlock(&r->ctrl_lock);
             if (!more) __atomic_store_n(&r->loading, 0, __ATOMIC_RELEASE);
         }
@@ -2476,6 +2491,7 @@ static void rvc_request_load_async2(RvcEngine *r, const char *voice, const char 
     snprintf(r->req_index, sizeof(r->req_index), "%s", index ? index : "");
     r->req_ep = ep_pref;
     r->ctrl_cmd = 1;
+    __atomic_add_fetch(&r->ctrl_gen, 1u, __ATOMIC_ACQ_REL);
     __atomic_store_n(&r->loading, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&r->failed, 0, __ATOMIC_RELEASE);
     pthread_cond_signal(&r->ctrl_cv);
@@ -2501,6 +2517,7 @@ static void rvc_unload_async(RvcEngine *r) {
     }
     pthread_mutex_lock(&r->ctrl_lock);
     r->ctrl_cmd = 2;
+    __atomic_add_fetch(&r->ctrl_gen, 1u, __ATOMIC_ACQ_REL);
     pthread_cond_signal(&r->ctrl_cv);
     pthread_mutex_unlock(&r->ctrl_lock);
 }

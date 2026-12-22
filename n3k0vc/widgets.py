@@ -927,6 +927,7 @@ class ToastStack(QWidget):
         if item in self._items:
             self._items.remove(item)
             self._lay.removeWidget(item)
+            item.hide()
             item.deleteLater()
         if not self._items:
             self.hide()
@@ -956,6 +957,7 @@ class MiniHUDWindow(QWidget):
     modeToggled = Signal()
     personaToggled = Signal()
     openMainRequested = Signal()
+    closed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
@@ -1064,6 +1066,10 @@ class MiniHUDWindow(QWidget):
 
     def mouseReleaseEvent(self, _e) -> None:
         self._drag_off = None
+
+    def closeEvent(self, e) -> None:
+        self.closed.emit()
+        super().closeEvent(e)
 
 
 class AutoRefreshComboBox(QComboBox):

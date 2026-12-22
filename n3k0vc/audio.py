@@ -6,16 +6,18 @@ import json
 import math
 import os
 import queue
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 
-from .config import (CONFIG_DIR, ECHO_CONF_PATH, ECHO_MIC, ECHO_MIC_DESC, ENGINE_BIN, IS_WIN, VBCABLE_HINT,
-                     VIRTUAL_MIC, VIRTUAL_MIC_DESC, VIRTUAL_SINK, VIRTUAL_SINK_DESC, WIN_VIRTUAL_SINKS)
+from .config import (ALL_VIRTUAL_NAMES, ALL_VIRTUAL_SINKS, ALL_VIRTUAL_SOURCES, CONFIG_DIR, ECHO_CONF_PATH, ECHO_MIC,
+                     ECHO_MIC_DESC, ENGINE_BIN, IS_WIN, PW_CAP_NODE, PW_MON_NODE, PW_OUT_NODE, VBCABLE_HINT,
+                     VIRTUAL_MIC, VIRTUAL_MIC_DESC, VIRTUAL_SINK, VIRTUAL_SINK_DESC, WIN_VIRTUAL_SINKS, _VP)
 
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 _WIN_JOB = None
@@ -156,8 +158,79 @@ def _popen_kwargs(is_engine: bool = False) -> dict:
 def pactl(*args: str) -> str:
     env = dict(os.environ, LC_ALL="C")
     return subprocess.check_output(
-        ["pactl", *args], env=env, text=True, encoding="utf-8", errors="replace", timeout=5
+        ["pactl", *args], env=env, text=True, encoding="utf-8", errors="replace",
+        stderr=subprocess.DEVNULL, timeout=5,
     )
+
+
+def _pw_relink_capture(capture_node: str, bad_sources: set[str], real_mic: str) -> bool:
+    """Relink a PipeWire capture node away from virtual loopback sources onto real_mic via pw-link.
+
+    PipeWire-Pulse rejects `pactl move-source-output` with EINVAL on streams pinned with
+    `node.dont-reconnect=true` (native PipeWire streams and module-echo-cancel capture).
+    """
+    if IS_WIN or not capture_node or not real_mic or not shutil.which("pw-link"):
+        return False
+    try:
+        out_ports = [
+            ln.strip() for ln in subprocess.check_output(
+                ["pw-link", "-o"], text=True, encoding="utf-8", errors="replace",
+                stderr=subprocess.DEVNULL, timeout=4,
+            ).splitlines()
+            if ln.strip().startswith(f"{real_mic}:")
+        ]
+        in_ports = [
+            ln.strip() for ln in subprocess.check_output(
+                ["pw-link", "-i"], text=True, encoding="utf-8", errors="replace",
+                stderr=subprocess.DEVNULL, timeout=4,
+            ).splitlines()
+            if ln.strip().startswith(f"{capture_node}:")
+        ]
+        links_txt = subprocess.check_output(
+            ["pw-link", "-l"], text=True, encoding="utf-8", errors="replace",
+            stderr=subprocess.DEVNULL, timeout=4,
+        )
+    except Exception:
+        return False
+
+    cur_port = ""
+    unlinked = 0
+    for raw in links_txt.splitlines():
+        if not raw.startswith(" "):
+            cur_port = raw.strip()
+        elif cur_port.startswith(f"{capture_node}:") and "|<-" in raw:
+            src_port = raw.split("|<-", 1)[1].strip()
+            src_node = src_port.rsplit(":", 1)[0]
+            if src_node in bad_sources:
+                try:
+                    r = subprocess.run(
+                        ["pw-link", "-d", src_port, cur_port],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, check=False,
+                    )
+                    if r.returncode == 0:
+                        unlinked += 1
+                except Exception:
+                    pass
+
+    if not out_ports or not in_ports:
+        return unlinked > 0
+    linked = 0
+    pairs = (
+        [(outp, in_ports[0]) for outp in out_ports]
+        if (len(in_ports) == 1 and len(out_ports) > 1)
+        else [(out_ports[min(i, len(out_ports) - 1)], inp) for i, inp in enumerate(in_ports)]
+    )
+    for outp, inp in pairs:
+        try:
+            r = subprocess.run(
+                ["pw-link", outp, inp],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, check=False,
+            )
+            if r.returncode == 0:
+                linked += 1
+        except Exception:
+            pass
+    return (unlinked > 0) or (linked > 0)
 
 
 _WIN_DEV_CACHE: tuple[float, dict[str, list[tuple[str, str]]]] = (0.0, {"sources": [], "sinks": []})
@@ -216,7 +289,7 @@ def is_own_virtual_mic(name: str) -> bool:
     """Return True if `name` is one of our own virtual loopback endpoints (capturing it causes feedback)."""
     if not name:
         return False
-    if name in (VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC):
+    if name in ALL_VIRTUAL_NAMES:
         return True
     if IS_WIN:
         low = name.lower()
@@ -247,7 +320,7 @@ def list_devices(kind: str, force: bool = False) -> list[tuple[str, str]]:
         except Exception:
             return []
     return [(n, d) for n, d in items
-            if n and not n.endswith(".monitor") and n not in (VIRTUAL_MIC, VIRTUAL_SINK, ECHO_MIC)]
+            if n and not n.endswith(".monitor") and n not in ALL_VIRTUAL_NAMES]
 
 
 def default_device(kind: str) -> str:
@@ -287,6 +360,159 @@ def _pactl_list_json(kind: str) -> list[dict]:
         return []
 
 
+def _parse_pid(val) -> int | None:
+    try:
+        return int(val) if val is not None and str(val).strip() else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _pid_alive(pid: int | None) -> bool:
+    if pid is None or pid <= 0 or IS_WIN:
+        return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+
+
+def list_sink_writers(
+    sink_name: str = VIRTUAL_SINK,
+    *,
+    sinks: list[dict] | None = None,
+    sink_inputs: list[dict] | None = None,
+) -> list[dict]:
+    """Return active playback streams currently writing into `sink_name` (Linux PipeWire/Pulse)."""
+    if IS_WIN or not sink_name:
+        return []
+    if sinks is None:
+        sinks = _pactl_list_json("sinks")
+    target_idxs = {s.get("index") for s in sinks if s.get("name") == sink_name}
+    if not target_idxs:
+        return []
+    if sink_inputs is None:
+        sink_inputs = _pactl_list_json("sink-inputs")
+    n3k0_out_nodes = {PW_OUT_NODE, PW_MON_NODE, "n3k0_processed_voice", "n3k0_voice_monitor"}
+    writers: list[dict] = []
+    for si in sink_inputs:
+        if si.get("sink") not in target_idxs:
+            continue
+        props = si.get("properties") or {}
+        app = (props.get("application.name") or "").strip()
+        node = (props.get("node.name") or "").strip()
+        pid = _parse_pid(props.get("application.process.id"))
+        if pid is not None and not _pid_alive(pid):
+            continue
+        is_n3k0 = (app == "N3K0 Voice Changer") or (node in n3k0_out_nodes)
+        writers.append({
+            "index": si.get("index"),
+            "app": app or node or "Unknown app",
+            "node": node,
+            "pid": pid,
+            "is_n3k0": is_n3k0,
+        })
+    return writers
+
+
+def evacuate_stray_sink_writers(sink_name: str = VIRTUAL_SINK, fallback_sink: str = "") -> list[str]:
+    """Move non-N3K0 playback streams accidentally routed to `sink_name` back to a real output sink."""
+    if IS_WIN or not sink_name:
+        return []
+    writers = [w for w in list_sink_writers(sink_name) if not w["is_n3k0"] and w["index"] is not None]
+    if not writers:
+        return []
+    bad_sinks = ALL_VIRTUAL_SINKS | {sink_name}
+    target = fallback_sink
+    if not target or target in bad_sinks or not sink_exists(target):
+        cur = default_device("sinks")
+        if cur and cur not in bad_sinks:
+            target = cur
+        else:
+            reals = list_devices("sinks", force=True)
+            target = reals[0][0] if reals else ""
+    if not target or target in bad_sinks:
+        return []
+    moved: list[str] = []
+    for w in writers:
+        try:
+            pactl("move-sink-input", str(w["index"]), target)
+            moved.append(w["app"])
+        except Exception:
+            pass
+    return moved
+
+
+def inspect_virtual_graph(my_engine_pid: int | None = None) -> dict:
+    """Inspect N3K0's live PipeWire graph in one pass to detect connected apps and double-voice/feedback risks."""
+    empty = {
+        "connected_apps": [],
+        "n3k0_writers": [],
+        "duplicate_n3k0": False,
+        "stray_writers": [],
+        "self_capture": False,
+        "aec_bad_mon": False,
+    }
+    if IS_WIN:
+        return empty
+    sources = _pactl_list_json("sources")
+    sinks = _pactl_list_json("sinks")
+    source_outputs = _pactl_list_json("source-outputs")
+    sink_inputs = _pactl_list_json("sink-inputs")
+
+    vm_idxs = {s.get("index") for s in sources if s.get("name") == VIRTUAL_MIC}
+    vmon_idxs = {s.get("index") for s in sources if s.get("name") == f"{VIRTUAL_SINK}.monitor"}
+    bad_cap_idxs = {
+        s.get("index") for s in sources
+        if s.get("name") in (ALL_VIRTUAL_SOURCES - {ECHO_MIC, "N3K0_VoiceChanger_AEC"})
+    } | vm_idxs | vmon_idxs
+    cap_nodes = {PW_CAP_NODE, "n3k0_mic_capture", f"{ECHO_MIC}_Cap"}
+    skip_nodes = cap_nodes | {f"{ECHO_MIC}_Mon"}
+
+    apps: list[str] = []
+    seen: set[str] = set()
+    self_capture = False
+    aec_bad_mon = False
+    for so in source_outputs:
+        src = so.get("source")
+        props = so.get("properties") or {}
+        app = (props.get("application.name") or "").strip()
+        node = (props.get("node.name") or "").strip()
+        if src in bad_cap_idxs:
+            if app == "N3K0 Voice Changer" or node in cap_nodes:
+                self_capture = True
+            elif node == f"{ECHO_MIC}_Mon" and src in vmon_idxs:
+                aec_bad_mon = True
+        if src in vm_idxs:
+            name = app or node
+            if not name or name == "N3K0 Voice Changer" or node in skip_nodes:
+                continue
+            low = name.lower()
+            if low not in seen:
+                seen.add(low)
+                apps.append(name[:28])
+
+    writers = list_sink_writers(VIRTUAL_SINK, sinks=sinks, sink_inputs=sink_inputs)
+    n3k0_writers = [w for w in writers if w["is_n3k0"]]
+    stray_writers = [w for w in writers if not w["is_n3k0"]]
+    duplicate_n3k0 = len(n3k0_writers) > 1 or (
+        my_engine_pid is not None
+        and any(w["pid"] is not None and w["pid"] != my_engine_pid for w in n3k0_writers)
+    )
+    return {
+        "connected_apps": apps,
+        "n3k0_writers": n3k0_writers,
+        "duplicate_n3k0": duplicate_n3k0,
+        "stray_writers": stray_writers,
+        "self_capture": self_capture,
+        "aec_bad_mon": aec_bad_mon,
+    }
+
+
 def list_connected_apps() -> list[str]:
     """Return names of external apps currently capturing from N3K0's virtual microphone (Linux PipeWire/Pulse)."""
     if IS_WIN:
@@ -311,16 +537,20 @@ def list_connected_apps() -> list[str]:
     return apps
 
 
-def ensure_no_feedback(real_mic: str) -> int:
-    """Move any of our own capture streams off VIRTUAL_MIC / VIRTUAL_SINK.monitor onto real_mic."""
-    if IS_WIN or not real_mic or real_mic in (VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC):
+def ensure_no_feedback(real_mic: str, echo_active: bool = False) -> int:
+    """Move any of our own capture streams off virtual loopback sources onto real_mic (or ECHO_MIC when AEC is active)."""
+    if IS_WIN or not real_mic or real_mic in ALL_VIRTUAL_NAMES:
         return 0
     sources = _pactl_list_json("sources")
+    bad_source_names = (ALL_VIRTUAL_SOURCES - {ECHO_MIC, "N3K0_VoiceChanger_AEC"})
     bad_idxs = {
         s.get("index")
         for s in sources
-        if s.get("name") in (VIRTUAL_MIC, f"{VIRTUAL_SINK}.monitor")
+        if s.get("name") in bad_source_names
     }
+    bad_pw_nodes = bad_source_names | ALL_VIRTUAL_SINKS
+    cap_nodes = {PW_CAP_NODE, "n3k0_mic_capture", f"{ECHO_MIC}_Cap"}
+    use_aec = bool(echo_active) and source_exists(ECHO_MIC)
     moved = 0
     for so in _pactl_list_json("source-outputs"):
         src = so.get("source")
@@ -329,14 +559,22 @@ def ensure_no_feedback(real_mic: str) -> int:
         props = so.get("properties") or {}
         app = props.get("application.name") or ""
         node = props.get("node.name") or ""
-        if app == "N3K0 Voice Changer" or node == f"{ECHO_MIC}_Cap":
+        if app == "N3K0 Voice Changer" or node in cap_nodes:
+            # AEC's own capture must always target real_mic; the engine's capture targets ECHO_MIC when AEC is active
+            target_src = ECHO_MIC if (use_aec and node != f"{ECHO_MIC}_Cap") else real_mic
             idx = so.get("index")
-            if idx is not None:
+            dont_rec = str(props.get("node.dont-reconnect") or "").lower() == "true"
+            done = False
+            if idx is not None and not dont_rec:
                 try:
-                    pactl("move-source-output", str(idx), real_mic)
-                    moved += 1
+                    pactl("move-source-output", str(idx), target_src)
+                    done = True
                 except Exception:
-                    pass
+                    done = False
+            if not done and node:
+                done = _pw_relink_capture(node, set(bad_pw_nodes), target_src)
+            if done:
+                moved += 1
     return moved
 
 
@@ -353,9 +591,9 @@ def detach_virtual_clients(fallback_source: str = "") -> int:
     vm_idxs = {s.get("index") for s in sources if s.get("name") == VIRTUAL_MIC}
     if vm_idxs:
         target = fallback_source
-        if not target or target in (VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC) or not source_exists(target):
+        if not target or target in ALL_VIRTUAL_NAMES or not source_exists(target):
             cur = default_device("sources")
-            if cur and cur not in (VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC):
+            if cur and cur not in ALL_VIRTUAL_NAMES:
                 target = cur
             else:
                 reals = list_devices("sources", force=True)
@@ -373,10 +611,10 @@ def detach_virtual_clients(fallback_source: str = "") -> int:
     vs_idxs = {s.get("index") for s in sinks if s.get("name") == VIRTUAL_SINK}
     if vs_idxs:
         def_sink = default_device("sinks")
-        if not def_sink or def_sink == VIRTUAL_SINK:
+        if not def_sink or def_sink in ALL_VIRTUAL_SINKS:
             real_sinks = list_devices("sinks", force=True)
             def_sink = real_sinks[0][0] if real_sinks else ""
-        if def_sink and def_sink != VIRTUAL_SINK:
+        if def_sink and def_sink not in ALL_VIRTUAL_SINKS:
             for si in _pactl_list_json("sink-inputs"):
                 if si.get("sink") in vs_idxs and si.get("index") is not None:
                     props = si.get("properties") or {}
@@ -397,6 +635,7 @@ class EchoCancel:
         self._lock = threading.Lock()
         self.proc: subprocess.Popen | None = None
         self.mic: str = ""
+        self.mon_sink: str = ""
         self._win_active: bool = False
         self._gen: int = 0
 
@@ -418,17 +657,37 @@ class EchoCancel:
             if on:
                 self._gen += 1
 
-    def ensure(self, mic_name: str) -> bool:
+    def ensure(self, mic_name: str, mon_sink: str = "") -> bool:
         if IS_WIN:
             with self._lock:
                 self._gen += 1
             return True
         with self._lock:
             self._gen += 1
-            if self.proc and self.proc.poll() is None and self.mic == mic_name and source_exists(ECHO_MIC):
+            target_mon = mon_sink if (mon_sink and mon_sink not in ALL_VIRTUAL_SINKS and sink_exists(mon_sink)) else ""
+            if not target_mon:
+                def_sink = default_device("sinks")
+                if def_sink and def_sink not in ALL_VIRTUAL_SINKS:
+                    target_mon = def_sink
+                else:
+                    reals = list_devices("sinks", force=True)
+                    if reals:
+                        target_mon = reals[0][0]
+            if (self.proc and self.proc.poll() is None and self.mic == mic_name
+                    and self.mon_sink == target_mon and source_exists(ECHO_MIC)):
                 return True
+            had_old = self.proc is not None
             self._close_locked()
+            if had_old:
+                # Wait briefly for PipeWire to unregister the old ECHO_MIC node so we don't observe a stale node below
+                wait_end = time.monotonic() + 0.5
+                while time.monotonic() < wait_end and source_exists(ECHO_MIC):
+                    time.sleep(0.03)
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            mon_target_line = (
+                f"                target.object       = {json.dumps(target_mon)}\n"
+                if target_mon else ""
+            )
             cfg = f"""context.properties = {{
     log.level = 0
 }}
@@ -446,6 +705,8 @@ context.modules = [
             library.name = aec/libspa-aec-webrtc
             monitor.mode = true
             node.latency = 480/48000
+            audio.channels = 1
+            audio.position = [ MONO ]
             aec.args = {{
                 webrtc.gain_control      = false
                 webrtc.noise_suppression = false
@@ -456,16 +717,20 @@ context.modules = [
                 target.object       = {json.dumps(mic_name)}
                 node.passive        = true
                 node.dont-reconnect = true
+                node.dont-fallback  = true
             }}
             source.props = {{
                 node.name        = "{ECHO_MIC}"
                 node.description = "{ECHO_MIC_DESC}"
                 node.virtual     = true
+                priority.session = 0
+                priority.driver  = 0
             }}
             sink.props = {{
                 node.name           = "{ECHO_MIC}_Mon"
-                node.passive        = true
+{mon_target_line}                node.passive        = true
                 node.dont-reconnect = true
+                node.dont-fallback  = true
                 stream.capture.sink = true
             }}
         }}
@@ -482,6 +747,7 @@ context.modules = [
                 return False
             self.proc = proc
             self.mic = mic_name
+            self.mon_sink = target_mon
             deadline = time.monotonic() + 3.0
             while time.monotonic() < deadline:
                 if source_exists(ECHO_MIC):
@@ -500,6 +766,7 @@ context.modules = [
         self._win_active = False
         proc, self.proc = self.proc, None
         self.mic = ""
+        self.mon_sink = ""
         if proc and proc.poll() is None:
             proc.terminate()
             try:
@@ -525,6 +792,14 @@ class VirtualMic:
         self._lock = threading.Lock()
         self.proc: subprocess.Popen | None = None
 
+    @property
+    def owned(self) -> bool:
+        """True if this process owns the running Linux pw-loopback virtual mic."""
+        if IS_WIN:
+            return False
+        with self._lock:
+            return self.proc is not None and self.proc.poll() is None
+
     def ensure(self) -> bool:
         if IS_WIN:
             return bool(find_vbcable_sink())
@@ -536,15 +811,17 @@ class VirtualMic:
             if sink_exists(VIRTUAL_SINK) and source_exists(VIRTUAL_MIC):
                 print(f"audio: reusing existing sink '{VIRTUAL_SINK}' (not owned by this instance)", file=sys.stderr)
                 return True
+            loop_name = VIRTUAL_SINK[:-5] if VIRTUAL_SINK.endswith("_Sink") else "N3K0_VoiceChanger"
+            src_extra = " priority.session=0 priority.driver=0" if _VP else ""
             try:
                 proc = spawn_daemon_child(
-                    ["pw-loopback", "-n", "N3K0_VoiceChanger",
+                    ["pw-loopback", "-n", loop_name,
                      "--capture-props",
                      f'media.class=Audio/Sink node.name={VIRTUAL_SINK} node.description="{VIRTUAL_SINK_DESC}" '
-                     "audio.position=[FL FR]",
+                     "audio.position=[FL FR] priority.session=0 priority.driver=0",
                      "--playback-props",
                      f'media.class=Audio/Source node.name={VIRTUAL_MIC} node.description="{VIRTUAL_MIC_DESC}" '
-                     "audio.position=[FL FR]"],
+                     f"audio.position=[FL FR]{src_extra}"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
                 return False
@@ -600,6 +877,11 @@ class Engine(QObject):
     def alive(self) -> bool:
         with self.lock:
             return self.proc is not None and self.proc.poll() is None
+
+    @property
+    def pid(self) -> int | None:
+        with self.lock:
+            return self.proc.pid if (self.proc is not None and self.proc.poll() is None) else None
 
     def start(self, args: list[str]) -> None:
         proc = subprocess.Popen(
@@ -739,27 +1021,59 @@ class Engine(QObject):
         self.stop_proc(self.detach())
 
 
-class AsyncWorker(QThread):
-    """Runs a single blocking callable (e.g. PipeWire/WASAPI start/stop/device probe) off the GUI thread."""
+class AsyncWorker(QObject):
+    """Runs a single blocking callable (e.g. PipeWire/WASAPI start/stop/device probe) off the GUI thread.
+
+    Uses a daemon Python thread instead of QThread so a stuck OS/network call that outlives
+    shutdown()'s join timeout can never trigger Qt's fatal `~QThread()` SIGABRT during process exit.
+    """
 
     done = Signal(object, object)  # (result, error_or_None)
+    finished = Signal()
+    _thread_done = Signal()
 
     def __init__(self, fn, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._fn = fn
         self._res = None
         self._err: Exception | None = None
-        # Connected first so `done` is always delivered synchronously on the GUI thread
-        # after the worker thread has exited, strictly before any external `finished` cleanup.
-        self.finished.connect(self._deliver)
+        self._thread: threading.Thread | None = None
+        self._thread_done.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
 
-    def run(self) -> None:
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True, name="n3k0-async")
+        self._thread.start()
+
+    def isRunning(self) -> bool:
+        t = self._thread
+        return t is not None and t.is_alive()
+
+    def wait(self, msecs: int = 3000) -> bool:
+        t = self._thread
+        if t is None:
+            return True
+        if msecs < 0:
+            t.join()
+        else:
+            t.join(msecs / 1000.0)
+        return not t.is_alive()
+
+    def _run(self) -> None:
         try:
             self._res = self._fn()
             self._err = None
         except Exception as exc:
             self._res = None
             self._err = exc
+        finally:
+            try:
+                self._thread_done.emit()
+            except RuntimeError:
+                pass
 
     def _deliver(self) -> None:
+        # `done` is always delivered synchronously on the GUI thread strictly before `finished` cleanup.
         self.done.emit(self._res, self._err)
+        self.finished.emit()

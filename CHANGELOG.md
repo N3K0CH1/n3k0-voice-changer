@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.0.3 (2026-12-22)
+
+Eliminates double-voice / mixed-audio conditions on Linux PipeWire (duplicate engine writers, stray sink streams, PipeWire AEC monitor fallback, and non-isolated smoke tests) and resolves every verified finding from a full three-domain audit across C/C++, Python Qt UI, and packaging/CI.
+
+### Double-Voice & PipeWire Graph Hardening (`n3k0vc/audio.py`, `n3k0vc/main_window.py`, `src/linux_audio.h`, `voicechanger_engine.c`)
+- **Single-Writer Virtual Sink Guard & Stray-Stream Evacuator:** `start()` and live graph monitoring (`inspect_virtual_graph()`) now detect if another N3K0 engine instance is already writing to `N3K0_VoiceChanger_Sink` (refusing to stack a second writer instead of mixing two voices) and automatically evacuate stray third-party playback streams accidentally routed to the internal virtual sink back to a real output sink.
+- **Native PipeWire PID & Per-Prefix Isolation:** native PipeWire streams now publish `application.process.id` (`getpid()`) and respect `N3K0_VIRTUAL_PREFIX` for node names, `ECHO_CONF_PATH`, and `VirtualMic` priority, while `ALL_VIRTUAL_NAMES` always guards default `N3K0_VoiceChanger_*` nodes alongside prefixed test nodes. `VirtualMic.owned` ensures a secondary instance never detaches another instance's live virtual mic clients on shutdown.
+- **Hardened Mono PipeWire WebRTC Echo Cancellation:** upgraded `echo-cancel.conf` to `audio.channels = 1` (`MONO`, −75.5 dB echo tail at half the CPU), pinned `target.object` on `sink.props` to the selected real output sink (with real-sink fallback when the default sink is virtual), added `node.dont-fallback = true` on capture & monitor streams, set `priority.session = 0` / `priority.driver = 0` on the AEC source, and waited for old node teardown on restarts.
+- **Reliable Feedback Loop Recovery (`_pw_relink_capture`, `ensure_no_feedback`):** falls back to `pw-link` whenever `node.dont-reconnect = true` causes `pactl move-source-output` to return `EINVAL`, links all stereo mic ports into mono capture nodes, verifies `pw-link -d` exit codes, and routes engine capture to `ECHO_MIC` when AEC is active while keeping `{ECHO_MIC}_Cap` pinned to the real microphone.
+
+### C/C++ Engine, Ring Buffer, RVC & CLAP Fixes (`src/*.h`, `voicechanger_engine.c`, `neural_polish.h`, `plugins/clap/n3k0_clap.c`)
+- **Fixed PipeWire → PulseAudio Async Fallback Poisoning (`src/linux_audio.h`):** cleared `fatal_err`, `err_msg`, `wake_fd`, and rings when `la_open_pipewire()` fails so `la_open_pulse_async()` fallback starts cleanly instead of dying on block 1.
+- **Fixed SPSC Ring Safety & Underrun Clicklessness (`src/rt_ring.h`, `voicechanger_engine.c`):** added consumer-only `rt_ring_consumer_discard()` for Windows WASAPI monitor overrun shedding (eliminating cross-thread `write_pos` mutation) and removed the `avail == 1` underrun cliff so 1-sample underruns fade out smoothly.
+- **Fixed PipeWire Quantum Tracking, PA `tlength` Shrink & Stream Watchdog (`src/linux_audio.h`):** tracked actual capture quantum (`cap_quantum`), enforced a minimum `pa_want_tlength` floor with debounced shrink retries, and detected stalled `PAUSED` / `ERROR` output streams.
+- **Fixed DSP Thread Priority & Clean Reset (`voicechanger_engine.c`, `src/gtcrn_denoise.h`, `neural_polish.h`, `plugins/clap/n3k0_clap.c`):** initialized DSP state before opening live audio, applied RTKit boost only to the DSP thread (resetting nice=0 on ONNX loader threads), added `np_reset_state()` and full SVF/GTCRN/NP clears in `engine_reset_dsp()` with atomic `gtcrn.available` guards, fixed ARM64 seqlock acquire/release fences in `src/n3k0_dsp.c`, refreshed `reported_lat` in CLAP `plug_reset()`, and cancelled stale RVC loads via `ctrl_gen`.
+- **Engine Self-Capture CLI Guard (`voicechanger_engine.c`):** refuses `--in == --out`, `--in == <out>.monitor`, and sanitized `N3K0_VIRTUAL_PREFIX` self-capture before opening audio.
+
+### Python UI, Threading, Tests, Packaging & CI (`n3k0vc/`, `app.py`, `tests/`, `CMakeLists.txt`, `.github/workflows/build.yml`, `packaging/`)
+- **Eliminated `~QThread()` `SIGABRT` Risk (`n3k0vc/audio.py`, `n3k0vc/rvc_tab.py`):** replaced `QThread` subclassing in `AsyncWorker` and `BaseModelDownloader` with `QObject` + daemon `threading.Thread` so stalled OS/network calls that outlive shutdown join timeouts never abort process exit.
+- **Fixed Lifecycle, HUD, Controls & Windows Shutdown (`n3k0vc/main_window.py`, `n3k0vc/widgets.py`, `n3k0vc/charts.py`, `n3k0vc/dialogs.py`, `n3k0vc/workspaces/test_lab.py`, `app.py`):** closed `EchoCancel` when `stop()` cancels an in-flight `restart()`, deduplicated `_poll_connected_apps()` with stale-PID guards, handled unplugged `prev_default_source` in `_apply_default_mic(False)`, synced `MiniHUDWindow` close button & `PitchGraph` reduced-motion timer intervals, preserved `[A/B ready]` pairing on `audition-*` takes, normalized OSC float/bool `mode` & case-insensitive `toggle` commands, zeroed stopped `_status_dict()` telemetry, fixed Win32 hotkey HWND cleanup & `commitDataRequest` session-end shutdown, used live `virtual_mic_display_name()` in Setup Wizard Step 3, and avoided fixed-name seek temp-file collisions.
+- **Hardened Smoke Tests, Packaging & CI:** isolated `tests/gui_smoke_test.py` with strict dummy-mic readiness checks, `PR_SET_PDEATHSIG`, and pre-spawn PID snapshotting; added `N3K0_BUILD_ENGINE` CMake option (OFF on macOS); required release attach steps in `build.yml` to fail if missing and smoke-tested `n3k0vc-ctl.exe status`; hardened `n3k0vc.iss`, `PKGBUILD`, WinGet, Scoop, `install-linux.sh`, and docs; added 10+ new C & Python regression tests.
+
 ## 3.0.2 (2026-12-22)
 
 Eliminates permanent audio latency drift after high PC load spikes on Linux (and hardens Windows WASAPI & RVC Persona recovery) with a zero-dependency native PipeWire backend, RTKit/MMCSS thread priority elevation, and unified self-healing lock-free audio rings.
@@ -71,7 +93,7 @@ The largest update in N3K0 Voice Changer history — a complete **6-Workspace St
 
 ### Native CLAP 1.2 Plugin & Build System (`plugins/clap/n3k0_clap.c`, `src/n3k0_dsp.{h,c}`, `CMakeLists.txt`)
 - Added **reentrant C DSP library (`libn3k0dsp`)** with `n3k0_dsp_reset()`, accurate total latency reporting, and real RMS telemetry.
-- Added **native CLAP 1.2 audio plugin (`N3K0VoiceChanger.clap`)** exposing 8 DAW-automatable parameters (`voice_mode`, `formant`, `pitch_mode`, `target_hz`, `pitch_st`, `warp`, `light`, `bypass`), latency extension, and stereo/mono audio ports.
+- Added **native CLAP 1.2 audio plugin (`N3K0VoiceChanger.clap`)** exposing 8 DAW-automatable parameters (`voice_mode`, `formant`, `pitch_mode`, `target_hz`, `pitch_st`, `denoise`, `wet`, `bypass`), latency extension, and stereo/mono audio ports.
 - Added unified `CMakeLists.txt` (GCC/Clang & MSVC guards) while preserving zero-dependency `./build.sh` and `./build_win.sh`.
 
 ### 6-Workspace Studio UI & 6 Themes (`n3k0vc/`)

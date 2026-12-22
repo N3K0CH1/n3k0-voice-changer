@@ -250,7 +250,7 @@ static const clap_plugin_descriptor_t kDesc = {
     .url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .manual_url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .support_url = "https://github.com/N3K0CH1/n3k0-voice-changer/issues",
-    .version = "3.0.2",
+    .version = "3.0.3",
     .description = "Real-time adaptive voice feminization & masculinization DSP plugin",
     .features = kFeatures,
 };
@@ -364,7 +364,11 @@ static void plug_reset(const clap_plugin_t *p) {
         inst->fill = 0;
         memset(inst->in_fifo, 0, sizeof(inst->in_fifo));
         memset(inst->out_fifo, 0, sizeof(inst->out_fifo));
-        if (inst->dsp) n3k0_dsp_reset(inst->dsp);
+        if (inst->dsp) {
+            n3k0_dsp_reset(inst->dsp);
+            __atomic_store_n(&inst->reported_lat, 256u + n3k0_dsp_get_latency_samples(inst->dsp), __ATOMIC_RELEASE);
+            __atomic_store_n(&inst->lat_dirty, 0, __ATOMIC_RELEASE);
+        }
     }
 }
 static clap_process_status plug_process(const clap_plugin_t *p, const clap_process_t *proc) {

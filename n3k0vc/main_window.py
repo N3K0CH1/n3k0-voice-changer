@@ -19,7 +19,7 @@ import wave
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QThread, QTimer
+from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import (QAction, QCloseEvent, QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut,
                            QUndoCommand, QUndoStack)
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QFrame,
@@ -271,6 +271,7 @@ class MainWindow(QMainWindow):
         self._active_rec_path: Path | None = None
         self._active_rec_dry_path: Path | None = None
         self._seek_tmp_wav: Path | None = None
+        self._seek_seq = 0
         self._prev_recording: Path | None = None
         self._prev_dry_recording: Path | None = None
         self.rec_left = 0
@@ -287,10 +288,12 @@ class MainWindow(QMainWindow):
         self._last_meter: dict = {}
         self._connected_apps: list[str] = []
         self._warnings_log: list[str] = []
+        self._graph_warn_ts = 0.0
         self._reconnect_tries = 0
-        self._workers: set[QThread] = set()
+        self._workers: set[audio.AsyncWorker] = set()
         self._lifecycle_busy = False
         self._desired_state: str | None = None
+        self._apps_worker: audio.AsyncWorker | None = None
         self._file_worker: audio.AsyncWorker | None = None
         self._file_proc_lock = threading.Lock()
         self._file_proc: subprocess.Popen | None = None
@@ -401,7 +404,7 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(550, self._open_setup_wizard)
 
     # ================================================================== workers & helpers
-    def _track_worker(self, w: QThread) -> None:
+    def _track_worker(self, w: audio.AsyncWorker) -> None:
         self._workers.add(w)
 
         def _cleanup() -> None:
@@ -1143,6 +1146,7 @@ class MainWindow(QMainWindow):
         self.cfg["reduced_motion"] = bool(on)
         self.power._sync_timer()
         self.graph._sync_timer()
+        self.coach_ws.pitch_graph._sync_timer()
         self._schedule_save()
 
     def _sync_engine_mode_pill(self) -> None:
@@ -1288,7 +1292,18 @@ class MainWindow(QMainWindow):
             self._hud.bypassToggled.connect(self.bypass_btn.setChecked)
             self._hud.monitorToggled.connect(self.mon_toggle.toggle.setChecked)
             self._hud.openMainRequested.connect(self._show_window)
+            self._hud.closed.connect(self._on_hud_closed)
         return self._hud
+
+    def _on_hud_closed(self) -> None:
+        if self.quitting:
+            return
+        self.cfg["hud_visible"] = False
+        if self.hud_btn.isChecked():
+            self.hud_btn.blockSignals(True)
+            self.hud_btn.setChecked(False)
+            self.hud_btn.blockSignals(False)
+        self._schedule_save()
 
     def _on_hud_toggle(self, on: bool) -> None:
         self.cfg["hud_visible"] = bool(on)
@@ -1324,10 +1339,11 @@ class MainWindow(QMainWindow):
         )
 
     def _status_dict(self) -> dict:
+        live = self.state == "live"
         return {
             "version": C.VERSION,
             "state": self.state,
-            "live": self.state == "live",
+            "live": live,
             "mode": "Masculine" if self.voice_mode_seg.value() == C.MODE_MASC else "Feminine",
             "preset": self.cfg["preset"],
             "bypass": self.bypass_btn.isChecked(),
@@ -1335,9 +1351,9 @@ class MainWindow(QMainWindow):
             "monitor": self.mon_toggle.toggle.isChecked(),
             "flashsr": self.neural_toggle.toggle.isChecked(),
             "persona": self.persona_tab.enable_row.toggle.isChecked(),
-            "f0_in": float(self._last_meter.get("f0", 0.0)),
-            "f0_out": float(self._last_meter.get("f0_out", 0.0)),
-            "lat_ms": float(self._last_meter.get("lat", 0.0)),
+            "f0_in": float(self._last_meter.get("f0", 0.0)) if live else 0.0,
+            "f0_out": float(self._last_meter.get("f0_out", 0.0)) if live else 0.0,
+            "lat_ms": float(self._last_meter.get("lat", 0.0)) if live else 0.0,
             "connected_apps": list(self._connected_apps),
         }
 
@@ -1419,6 +1435,7 @@ class MainWindow(QMainWindow):
             return
         cmd = parts[0].lower()
         arg = parts[1] if len(parts) > 1 else ""
+        arg_l = arg.lower()
         if cmd == "focus":
             self._show_window()
         elif cmd == "toggle":
@@ -1428,15 +1445,15 @@ class MainWindow(QMainWindow):
         elif cmd == "stop":
             self.stop()
         elif cmd == "bypass":
-            self.bypass_btn.setChecked(not self.bypass_btn.isChecked() if arg in ("", "toggle") else arg.lower() in ("1", "on", "true"))
+            self.bypass_btn.setChecked(not self.bypass_btn.isChecked() if arg_l in ("", "toggle") else arg_l in ("1", "on", "true"))
         elif cmd == "monitor":
-            self.mon_toggle.toggle.setChecked(not self.mon_toggle.toggle.isChecked() if arg in ("", "toggle") else arg.lower() in ("1", "on", "true"))
+            self.mon_toggle.toggle.setChecked(not self.mon_toggle.toggle.isChecked() if arg_l in ("", "toggle") else arg_l in ("1", "on", "true"))
         elif cmd == "mute":
-            self.mute_btn.setChecked(not self.mute_btn.isChecked() if arg in ("", "toggle") else arg.lower() in ("1", "on", "true"))
+            self.mute_btn.setChecked(not self.mute_btn.isChecked() if arg_l in ("", "toggle") else arg_l in ("1", "on", "true"))
         elif cmd == "mode":
-            if arg.lower() in ("fem", "feminine", "0"):
+            if arg_l in ("fem", "feminine", "0", "0.0", "false"):
                 self.voice_mode_seg.set_value(C.MODE_FEM, animate=True, emit=True)
-            elif arg.lower() in ("masc", "masculine", "1"):
+            elif arg_l in ("masc", "masculine", "1", "1.0", "true"):
                 self.voice_mode_seg.set_value(C.MODE_MASC, animate=True, emit=True)
             else:
                 self._toggle_voice_mode()
@@ -1450,10 +1467,10 @@ class MainWindow(QMainWindow):
                     self.custom_combo.setCurrentIndex(idx)
                     self._apply_custom_preset()
         elif cmd == "persona":
-            want = not self.persona_tab.enable_row.toggle.isChecked() if arg in ("", "toggle") else arg.lower() in ("1", "on", "true")
+            want = not self.persona_tab.enable_row.toggle.isChecked() if arg_l in ("", "toggle") else arg_l in ("1", "on", "true")
             self.persona_tab.enable_row.toggle.setChecked(want)
         elif cmd == "hud":
-            self.hud_btn.setChecked(not self.hud_btn.isChecked() if arg in ("", "toggle") else arg.lower() in ("1", "on", "show", "true"))
+            self.hud_btn.setChecked(not self.hud_btn.isChecked() if arg_l in ("", "toggle") else arg_l in ("1", "on", "show", "true"))
         elif cmd == "workspace" and arg.isdigit():
             self.switch_workspace(int(arg))
 
@@ -1750,6 +1767,7 @@ class MainWindow(QMainWindow):
         if "target_hz" in out_snap:
             out_snap["target_hz"] = self._effective_engine_target_hz()
         self.engine.send_batch(out_snap)
+        self._clear_custom_selection()
         self._sync_eq_canvas()
         self._update_presets()
         self._update_mode_ui()
@@ -2025,6 +2043,7 @@ class MainWindow(QMainWindow):
                 merged[k] = v
         old_lowlat = bool(self.cfg.get("low_latency", False))
         old_echo = bool(self.cfg.get("echo_cancel", False))
+        old_defmic = bool(self.cfg.get("default_mic", False))
         sanitized = C.sanitize(merged)
         self.cfg.clear()
         self.cfg.update(sanitized)
@@ -2057,6 +2076,7 @@ class MainWindow(QMainWindow):
         T.REDUCED_MOTION = bool(self.cfg.get("reduced_motion", False))
         self.power._sync_timer()
         self.graph._sync_timer()
+        self.coach_ws.pitch_graph._sync_timer()
         self.system_ws.hud_opacity.set_value(float(self.cfg.get("hud_opacity", 0.92)), emit=False)
         self.system_ws.osc_port.blockSignals(True)
         self.system_ws.osc_port.setValue(int(self.cfg.get("osc_port", 9001)))
@@ -2068,6 +2088,9 @@ class MainWindow(QMainWindow):
             self._on_api_toggled(bool(self.cfg.get("ws_enable", False)), int(self.cfg.get("ws_port", 18730)))
             self._on_osc_toggled(bool(self.cfg.get("osc_enable", False)), int(self.cfg.get("osc_port", 9001)))
             self._on_tray_toggle(bool(self.cfg.get("tray", True)))
+            new_defmic = bool(self.cfg.get("default_mic", False))
+            if (new_defmic != old_defmic and self.state == "live") or (not new_defmic and self.prev_default_source):
+                self._apply_default_mic(new_defmic)
             if C.IS_WIN:
                 self._set_global_hotkeys(bool(self.cfg.get("global_hotkeys", False)))
             self._on_hud_opacity(float(self.cfg.get("hud_opacity", 0.92)))
@@ -2268,13 +2291,17 @@ class MainWindow(QMainWindow):
             u32.RegisterHotKey.restype = _WIN_WINTYPES.BOOL
             u32.UnregisterHotKey.argtypes = [_WIN_WINTYPES.HWND, ctypes.c_int]
             u32.UnregisterHotKey.restype = _WIN_WINTYPES.BOOL
-            hwnd = self._hotkey_hwnd if (not enable and self._hotkey_hwnd is not None) else int(self.winId())
-            for hid in (101, 102, 103, 104, 105, 106, 107, 108, 109):
-                u32.UnregisterHotKey(hwnd, hid)
+            if self._hotkey_hwnd is not None:
+                for hid in (101, 102, 103, 104, 105, 106, 107, 108, 109):
+                    u32.UnregisterHotKey(self._hotkey_hwnd, hid)
             self._hotkeys_registered = False
             if not enable:
                 self._hotkey_hwnd = None
                 return True
+            hwnd = int(self.winId())
+            if hwnd != self._hotkey_hwnd:
+                for hid in (101, 102, 103, 104, 105, 106, 107, 108, 109):
+                    u32.UnregisterHotKey(hwnd, hid)
             self._hotkey_hwnd = hwnd
             MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
             mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
@@ -2537,14 +2564,63 @@ class MainWindow(QMainWindow):
     def _poll_connected_apps(self) -> None:
         if self.demo or C.IS_WIN or self.state != "live" or self.quitting:
             return
-        w = audio.AsyncWorker(audio.list_connected_apps, self)
+        if self._apps_worker is not None and self._apps_worker.isRunning():
+            return
+        my_pid = self.engine.pid
+        real_mic = self._sel(self.in_combo, self.sources)
+        mon_sink = self._sel(self.mon_combo, self.sinks)
+        echo_on = self.echo.active
+
+        def probe():
+            info = audio.inspect_virtual_graph(my_pid)
+            evacuated: list[str] = []
+            if info["stray_writers"]:
+                evacuated = audio.evacuate_stray_sink_writers(C.VIRTUAL_SINK, mon_sink)
+            fixed_fb = 0
+            if info["self_capture"] and real_mic:
+                fixed_fb = audio.ensure_no_feedback(real_mic, echo_active=echo_on)
+            return info, evacuated, fixed_fb
+
+        w = audio.AsyncWorker(probe, self)
+        self._apps_worker = w
         self._track_worker(w)
 
-        def on_done(apps, _err):
-            if self.quitting or not isinstance(apps, list):
+        def on_done(res, _err):
+            if self._apps_worker is w:
+                self._apps_worker = None
+            if self.quitting or not res or self.state != "live" or self.engine.pid != my_pid:
                 return
-            self._connected_apps = apps
-            self._render_connected_apps()
+            info, evacuated, fixed_fb = res
+            apps = info.get("connected_apps")
+            if isinstance(apps, list):
+                self._connected_apps = apps
+                self._render_connected_apps()
+            now = time.monotonic()
+            if evacuated:
+                names = ", ".join(evacuated[:3])
+                msg = f"Moved {names} off N3K0's internal virtual sink to prevent mixed audio"
+                self._warnings_log.append(f"{datetime.now().strftime('%H:%M:%S')} GUARD: {msg}")
+                del self._warnings_log[:-40]
+                self.toast.show_message(msg, T.AMBER, 4500)
+            if info.get("duplicate_n3k0") and (now - self._graph_warn_ts > 12.0):
+                self._graph_warn_ts = now
+                msg = "Double-voice warning: another N3K0 engine is writing to the virtual mic!"
+                self._warnings_log.append(f"{datetime.now().strftime('%H:%M:%S')} GUARD: {msg}")
+                del self._warnings_log[:-40]
+                self.toast.show_message(msg, T.RED, 6000)
+            elif info.get("self_capture") and (now - self._graph_warn_ts > 8.0):
+                self._graph_warn_ts = now
+                msg = ("Blocked microphone feedback loop automatically" if fixed_fb
+                       else "Feedback warning: capture stream linked to virtual mic!")
+                self._warnings_log.append(f"{datetime.now().strftime('%H:%M:%S')} GUARD: {msg}")
+                del self._warnings_log[:-40]
+                self.toast.show_message(msg, T.AMBER, 5000)
+            elif info.get("aec_bad_mon") and (now - self._graph_warn_ts > 12.0):
+                self._graph_warn_ts = now
+                msg = "Echo cancellation monitor linked to virtual sink — select your headphones in System"
+                self._warnings_log.append(f"{datetime.now().strftime('%H:%M:%S')} GUARD: {msg}")
+                del self._warnings_log[:-40]
+                self.toast.show_message(msg, T.AMBER, 5000)
 
         w.done.connect(on_done)
         w.start()
@@ -2631,7 +2707,7 @@ class MainWindow(QMainWindow):
             return
         try:
             current = audio.default_device("sources")
-            virtual_names = {C.VIRTUAL_MIC, C.VIRTUAL_SINK, f"{C.VIRTUAL_SINK}.monitor", C.ECHO_MIC}
+            virtual_names = C.ALL_VIRTUAL_NAMES
             if enable:
                 if current and current not in virtual_names:
                     self.prev_default_source = current
@@ -2645,14 +2721,14 @@ class MainWindow(QMainWindow):
                         self._save_prev_default_source("")
                         raise
                     real_mic = self._sel(self.in_combo, self.sources) or current
-                    audio.ensure_no_feedback(real_mic)
+                    audio.ensure_no_feedback(real_mic, echo_active=self.echo.active)
                     QTimer.singleShot(300, lambda m=real_mic: self._guard_no_feedback(m))
                 elif not current:
                     self.toast.show_message("Could not read current default mic – keeping it unchanged", T.AMBER)
                 elif current == C.VIRTUAL_MIC:
                     if self.prev_default_source:
                         real_mic = self._sel(self.in_combo, self.sources) or self.prev_default_source
-                        audio.ensure_no_feedback(real_mic)
+                        audio.ensure_no_feedback(real_mic, echo_active=self.echo.active)
                         QTimer.singleShot(300, lambda m=real_mic: self._guard_no_feedback(m))
                     else:
                         self.toast.show_message(
@@ -2660,18 +2736,30 @@ class MainWindow(QMainWindow):
                 else:
                     self.toast.show_message(f"Default mic is a virtual device ({current}) – keeping it unchanged", T.AMBER)
             elif not enable and self.prev_default_source:
-                if current == C.VIRTUAL_MIC and self.prev_default_source not in virtual_names:
-                    audio.set_default_source(self.prev_default_source)
-                self.prev_default_source = None
-                self.cfg["prev_default_source"] = ""
-                self._save_prev_default_source("")
+                prev = self.prev_default_source
+                try:
+                    if current == C.VIRTUAL_MIC and prev not in virtual_names:
+                        target = prev if audio.source_exists(prev) else ""
+                        if not target:
+                            sel = self._sel(self.in_combo, self.sources)
+                            if sel and sel not in virtual_names and audio.source_exists(sel):
+                                target = sel
+                            else:
+                                reals = audio.list_devices("sources", force=True)
+                                target = reals[0][0] if reals else ""
+                        if target and target not in virtual_names:
+                            audio.set_default_source(target)
+                finally:
+                    self.prev_default_source = None
+                    self.cfg["prev_default_source"] = ""
+                    self._save_prev_default_source("")
         except Exception as exc:
             self.toast.show_message(f"Could not change the default mic: {exc}", T.AMBER)
 
     def _guard_no_feedback(self, real_mic: str) -> None:
         if self.demo or C.IS_WIN or self.state not in ("starting", "live"):
             return
-        audio.ensure_no_feedback(real_mic)
+        audio.ensure_no_feedback(real_mic, echo_active=self.echo.active)
 
     def _on_tray_toggle(self, on: bool) -> None:
         if on and not self.tray:
@@ -2689,10 +2777,12 @@ class MainWindow(QMainWindow):
         elif self.state != "stopping":
             self.start()
 
-    def start(self) -> None:
+    def start(self, *, _reconnecting: bool = False) -> None:
         if self.quitting:
             return
         self.reconnect_timer.stop()
+        if not _reconnecting:
+            self._reconnect_tries = 0
         if self.demo:
             if self.state != "live":
                 self._set_state("live")
@@ -2706,6 +2796,7 @@ class MainWindow(QMainWindow):
         if self.state in ("starting", "live"):
             return
         if not C.ENGINE_BIN.exists():
+            self._reconnect_tries = 0
             self._close_echo_async()
             if self.prev_default_source:
                 self._apply_default_mic(False)
@@ -2718,12 +2809,14 @@ class MainWindow(QMainWindow):
             self._refresh_devices(force=True)
             mic = self._sel(self.in_combo, self.sources)
         if not mic:
+            self._reconnect_tries = 0
             self._close_echo_async()
             if self.prev_default_source:
                 self._apply_default_mic(False)
             self._set_state("error", "No microphone selected")
             return
         if audio.is_own_virtual_mic(mic):
+            self._reconnect_tries = 0
             self._close_echo_async()
             if self.prev_default_source:
                 self._apply_default_mic(False)
@@ -2731,6 +2824,7 @@ class MainWindow(QMainWindow):
             return
 
         want_echo = self.echo_toggle.toggle.isChecked()
+        mon_sink = self._sel(self.mon_combo, self.sinks)
         self.errors.clear()
         self._lifecycle_busy = True
         self._desired_state = None
@@ -2741,21 +2835,33 @@ class MainWindow(QMainWindow):
             if C.IS_WIN:
                 out_dev = audio.find_vbcable_sink(force=True)
                 if not out_dev:
-                    return None, "Virtual audio driver not found – install VB-Cable or Virtual-Audio-Driver", ""
-                return (mic, out_dev, ["1"] if want_echo else ["0"]), "", ""
+                    return None, "Virtual audio driver not found – install VB-Cable or Virtual-Audio-Driver", "", True
+                return (mic, out_dev, ["1"] if want_echo else ["0"]), "", "", True
             if not want_echo:
                 self.echo.close()
             if not self.vmic.ensure():
                 self.echo.close()
-                return None, "Could not create the virtual microphone – is PipeWire running?", ""
+                return None, "Could not create the virtual microphone – is PipeWire running?", "", True
+            # Single-writer guard: refuse to silently stack a second N3K0 engine onto the same virtual mic
+            writers = audio.list_sink_writers(C.VIRTUAL_SINK)
+            if any(wr["is_n3k0"] for wr in writers):
+                self.echo.close()
+                return (
+                    None,
+                    "Another N3K0 audio engine is already using the virtual mic – close it first to avoid doubled voice",
+                    "",
+                    False,
+                )
+            if any(not wr["is_n3k0"] for wr in writers):
+                audio.evacuate_stray_sink_writers(C.VIRTUAL_SINK, mon_sink)
             out_dev = C.VIRTUAL_SINK
             in_dev = mic
             if want_echo:
-                if self.echo.ensure(mic):
+                if self.echo.ensure(mic, mon_sink):
                     in_dev = C.ECHO_MIC
                 else:
                     warn_msg = "Echo cancellation unavailable – using raw microphone"
-            return (in_dev, out_dev, []), "", warn_msg
+            return (in_dev, out_dev, []), "", warn_msg, True
 
         w = audio.AsyncWorker(prepare, self)
         self._track_worker(w)
@@ -2770,8 +2876,10 @@ class MainWindow(QMainWindow):
                 self._run_async_stop(None, close_echo=True)
                 return
             if self._desired_state in ("restart", "live"):
+                keep_calib = self._pending_wizard_calib
                 self._desired_state = None
                 self._set_state("stopped")
+                self._pending_wizard_calib = keep_calib
                 self.start()
                 return
             if self.state != "starting":
@@ -2791,14 +2899,14 @@ class MainWindow(QMainWindow):
                 self._reconnect_tries = 0
                 self._set_state("error", f"Could not prepare audio devices: {exc}")
                 return
-            devs, err_msg, warn_msg = res
+            devs, err_msg, warn_msg, retryable = res
             if warn_msg:
                 self.toast.show_message(warn_msg, T.AMBER, 5000)
             if err_msg or not devs:
                 self._close_echo_async()
                 if self.prev_default_source:
                     self._apply_default_mic(False)
-                if self._reconnect_tries > 0 and self._reconnect_tries < 3 and not self.quitting:
+                if retryable and self._reconnect_tries > 0 and self._reconnect_tries < 3 and not self.quitting:
                     self._reconnect_tries += 1
                     self._set_state("reconnecting", f"Waiting for audio devices ({self._reconnect_tries}/3)…")
                     self.reconnect_timer.start()
@@ -2883,6 +2991,8 @@ class MainWindow(QMainWindow):
                 self._pending_wizard_calib = keep_calib
                 self.start()
                 return
+            if not close_echo and self.echo.active:
+                self._close_echo_async()
             if self.prev_default_source:
                 self._apply_default_mic(False)
             self._reset_engine_state()
@@ -2994,7 +3104,7 @@ class MainWindow(QMainWindow):
                 self._set_state("error", "Microphone stayed disconnected")
             return
         self.state = "stopped"
-        self.start()
+        self.start(_reconnecting=True)
 
     def _reset_engine_state(self) -> None:
         self.last_sw_count = 0
@@ -3475,7 +3585,9 @@ class MainWindow(QMainWindow):
                 params = wf.getparams()
                 wf.setpos(start_f)
                 body = wf.readframes(nf - start_f)
-            tmp = Path(tempfile.gettempdir()) / f"n3k0-seek-{os.getpid()}.wav"
+            self._cleanup_seek_tmp()
+            self._seek_seq += 1
+            tmp = Path(tempfile.gettempdir()) / f"n3k0-seek-{os.getpid()}-{self._seek_seq}.wav"
             with wave.open(str(tmp), "wb") as out_wf:
                 out_wf.setparams(params)
                 out_wf.writeframes(body)
@@ -3944,6 +4056,11 @@ class MainWindow(QMainWindow):
                 pass
         for wk in list(self._workers):
             if wk.isRunning() and not wk.wait(3000):
+                for sig in (wk.done, wk.finished):
+                    try:
+                        sig.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
                 wk.setParent(None)
         self.save_config()
         self._cancel_recording()
@@ -3951,7 +4068,7 @@ class MainWindow(QMainWindow):
         fallback_mic = self.prev_default_source or self._sel(self.in_combo, self.sources)
         if self.prev_default_source:
             self._apply_default_mic(False)
-        elif not C.IS_WIN and not self.demo:
+        elif not C.IS_WIN and not self.demo and self.vmic.owned:
             try:
                 if audio.default_device("sources") == C.VIRTUAL_MIC and fallback_mic:
                     audio.set_default_source(fallback_mic)
@@ -3960,7 +4077,7 @@ class MainWindow(QMainWindow):
         self.engine.stop()
         self._flush_pending_unlinks()
         self.echo.close()
-        if not C.IS_WIN and not self.demo:
+        if not C.IS_WIN and not self.demo and self.vmic.owned:
             moved = audio.detach_virtual_clients(fallback_mic or "")
             if moved > 0:
                 time.sleep(0.2)

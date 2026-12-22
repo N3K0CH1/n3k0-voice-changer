@@ -805,12 +805,160 @@ int main(void) {{
     rt_ring_pop_play(&play, dst, 256u, 512.0, 512u, 1024u); /* underrun! */
     assert(play.underruns >= 1u);
     assert(dst[0] > 0.45f && dst[255] == 0.0f); /* smooth ramp down over 192 samples */
+
+    /* 6) Playback avail == 1 underrun must NOT cliff-drop to 0 */
+    rt_ring_reset(&play, 256.0);
+    rt_ring_push(&play, dc, 256u, 6144u);
+    rt_ring_pop_play(&play, dst, 256u, 256.0, 512u, 1024u);
+    assert(rt_ring_count(&play) == 1u);
+    rt_ring_pop_play(&play, dst, 256u, 256.0, 512u, 1024u);
+    assert(dst[0] > 0.45f && fabsf(dst[1] - dst[0]) < 0.02f && dst[255] == 0.0f);
+
+    /* 7) Consumer-only discard advances rpos to wpos without touching wpos */
+    rt_ring_reset(&play, 512.0);
+    float ramp[400];
+    for (int i = 0; i < 400; i++) ramp[i] = (float)i;
+    rt_ring_push(&play, ramp, 400u, 6144u);
+    uint32_t wp_before = __atomic_load_n(&play.wpos, __ATOMIC_ACQUIRE);
+    rt_ring_consumer_discard(&play, 512.0);
+    assert(__atomic_load_n(&play.wpos, __ATOMIC_ACQUIRE) == wp_before);
+    assert(rt_ring_count(&play) == 0u);
+    assert(fabs(play.fill_ema - 512.0) < 1e-6);
     return 0;
 }}
 """, encoding="utf-8")
             subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", str(c_path), "-lm", "-o", str(bin_path)],
                            check=True, capture_output=True, text=True)
             subprocess.run([str(bin_path)], check=True, capture_output=True, text=True)
+
+    @unittest.skipIf(C.IS_WIN, "Linux engine virtual self-capture CLI guard")
+    def test_engine_refuses_virtual_self_capture_and_same_in_out(self):
+        if not C.ENGINE_BIN.exists():
+            self.skipTest("engine binary not built")
+        cases = [
+            (["--in", "N3K0_VoiceChanger_Mic", "--out", "N3K0_VoiceChanger_Sink"], {}),
+            (["--in", "N3K0_VoiceChanger_Sink.monitor", "--out", "N3K0_VoiceChanger_Sink"], {}),
+            (["--in", "TestPrefix_Mic", "--out", "TestPrefix_Sink"], {"N3K0_VIRTUAL_PREFIX": "Test Prefix!"}),
+            (["--in", "same_dev_name", "--out", "same_dev_name"], {}),
+            (["--in", "same_dev_name.monitor", "--out", "same_dev_name"], {}),
+        ]
+        for args, extra_env in cases:
+            env = dict(os.environ, **extra_env)
+            r = subprocess.run([str(C.ENGINE_BIN), *args], env=env, capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(r.returncode, 0, f"expected refusal for {args}: {r.stderr}")
+            self.assertIn("ERROR", r.stderr)
+
+    @unittest.skipIf(C.IS_WIN, "Linux PipeWire routing guards")
+    def test_v303_double_voice_guards_and_aec_config(self):
+        # 1) ALL_VIRTUAL_NAMES always includes default names even if prefixed
+        self.assertIn("N3K0_VoiceChanger_Mic", C.ALL_VIRTUAL_NAMES)
+        self.assertIn("N3K0_VoiceChanger_Sink", C.ALL_VIRTUAL_NAMES)
+        self.assertIn("N3K0_VoiceChanger_Sink.monitor", C.ALL_VIRTUAL_NAMES)
+        self.assertIn("N3K0_VoiceChanger_AEC", C.ALL_VIRTUAL_NAMES)
+
+        # 2) list_sink_writers classifies N3K0 vs stray writers and skips dead PIDs
+        my_pid = os.getpid()
+        fake_sinks = [{"index": 10, "name": C.VIRTUAL_SINK}]
+        fake_inputs = [
+            {"index": 1, "sink": 10, "properties": {"application.name": "N3K0 Voice Changer", "node.name": C.PW_OUT_NODE, "application.process.id": str(my_pid)}},
+            {"index": 2, "sink": 10, "properties": {"application.name": "Firefox", "node.name": "firefox", "application.process.id": str(my_pid)}},
+            {"index": 3, "sink": 10, "properties": {"application.name": "N3K0 Voice Changer", "node.name": C.PW_OUT_NODE, "application.process.id": "99999999"}},
+        ]
+        with mock.patch.object(audio, "_pid_alive", side_effect=lambda p: p != 99999999):
+            writers = audio.list_sink_writers(C.VIRTUAL_SINK, sinks=fake_sinks, sink_inputs=fake_inputs)
+        self.assertEqual(len(writers), 2)
+        self.assertTrue(writers[0]["is_n3k0"])
+        self.assertFalse(writers[1]["is_n3k0"])
+        self.assertEqual(writers[1]["app"], "Firefox")
+
+        # 3) evacuate_stray_sink_writers moves only non-N3K0 streams onto a real sink
+        with mock.patch.object(audio, "list_sink_writers", return_value=writers), \
+             mock.patch.object(audio, "sink_exists", return_value=True), \
+             mock.patch.object(audio, "pactl") as pactl_mock:
+            moved = audio.evacuate_stray_sink_writers(C.VIRTUAL_SINK, "alsa_output.real_dac")
+        self.assertEqual(moved, ["Firefox"])
+        pactl_mock.assert_called_once_with("move-sink-input", "2", "alsa_output.real_dac")
+
+        # 4) inspect_virtual_graph flags duplicate_n3k0, stray_writers, self_capture, aec_bad_mon, connected_apps
+        fake_sources = [
+            {"index": 20, "name": C.VIRTUAL_MIC},
+            {"index": 21, "name": f"{C.VIRTUAL_SINK}.monitor"},
+        ]
+        fake_so = [
+            {"index": 50, "source": 20, "properties": {"application.name": "VRChat", "node.name": "vrchat"}},
+            {"index": 51, "source": 20, "properties": {"application.name": "N3K0 Voice Changer", "node.name": C.PW_CAP_NODE}},
+            {"index": 52, "source": 21, "properties": {"application.name": "PipeWire", "node.name": f"{C.ECHO_MIC}_Mon"}},
+        ]
+        fake_si_dup = [
+            {"index": 1, "sink": 10, "properties": {"application.name": "N3K0 Voice Changer", "node.name": C.PW_OUT_NODE, "application.process.id": str(my_pid)}},
+            {"index": 4, "sink": 10, "properties": {"application.name": "N3K0 Voice Changer", "node.name": C.PW_OUT_NODE, "application.process.id": str(my_pid + 1)}},
+        ]
+        with mock.patch.object(audio, "_pactl_list_json", side_effect=[fake_sources, fake_sinks, fake_so, fake_si_dup]), \
+             mock.patch.object(audio, "_pid_alive", return_value=True):
+            g = audio.inspect_virtual_graph(my_pid)
+        self.assertEqual(g["connected_apps"], ["VRChat"])
+        self.assertTrue(g["duplicate_n3k0"])
+        self.assertTrue(g["self_capture"])
+        self.assertTrue(g["aec_bad_mon"])
+
+        # 5) _pw_relink_capture links ALL stereo output ports into a mono capture port and checks returncode
+        pw_o = "alsa_input.usb:capture_FL\nalsa_input.usb:capture_FR\n"
+        pw_i = f"{C.PW_CAP_NODE}:input_MONO\n"
+        pw_l = f"{C.PW_CAP_NODE}:input_MONO\n  |<- {C.VIRTUAL_MIC}:capture_FL\n"
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            m = mock.MagicMock()
+            m.returncode = 0
+            return m
+
+        with mock.patch("shutil.which", return_value="/usr/bin/pw-link"), \
+             mock.patch("subprocess.check_output", side_effect=[pw_o, pw_i, pw_l]), \
+             mock.patch("subprocess.run", side_effect=fake_run):
+            ok = audio._pw_relink_capture(C.PW_CAP_NODE, {C.VIRTUAL_MIC}, "alsa_input.usb")
+        self.assertTrue(ok)
+        self.assertIn(["pw-link", "-d", f"{C.VIRTUAL_MIC}:capture_FL", f"{C.PW_CAP_NODE}:input_MONO"], calls)
+        self.assertIn(["pw-link", "alsa_input.usb:capture_FL", f"{C.PW_CAP_NODE}:input_MONO"], calls)
+        self.assertIn(["pw-link", "alsa_input.usb:capture_FR", f"{C.PW_CAP_NODE}:input_MONO"], calls)
+
+        # 6) ensure_no_feedback with echo_active=True relinks engine capture -> ECHO_MIC, AEC capture -> real_mic
+        relink_calls = []
+        fake_so_fb = [
+            {"index": 60, "source": 20, "properties": {"application.name": "N3K0 Voice Changer", "node.name": C.PW_CAP_NODE, "node.dont-reconnect": "true"}},
+            {"index": 61, "source": 20, "properties": {"application.name": "PipeWire", "node.name": f"{C.ECHO_MIC}_Cap", "node.dont-reconnect": "true"}},
+        ]
+        with mock.patch.object(audio, "_pactl_list_json", side_effect=[fake_sources, fake_so_fb]), \
+             mock.patch.object(audio, "source_exists", return_value=True), \
+             mock.patch.object(audio, "_pw_relink_capture", side_effect=lambda n, b, t: (relink_calls.append((n, t)), True)[1]):
+            n_moved = audio.ensure_no_feedback("alsa_input.real_mic", echo_active=True)
+        self.assertEqual(n_moved, 2)
+        self.assertEqual(relink_calls, [(C.PW_CAP_NODE, C.ECHO_MIC), (f"{C.ECHO_MIC}_Cap", "alsa_input.real_mic")])
+
+        # 7) EchoCancel.ensure writes mono AEC config with node.dont-fallback and falls back to real sink when default is virtual
+        with tempfile.TemporaryDirectory() as td:
+            old_dir, old_conf = audio.CONFIG_DIR, audio.ECHO_CONF_PATH
+            audio.CONFIG_DIR = Path(td)
+            audio.ECHO_CONF_PATH = Path(td) / "echo-cancel-test.conf"
+            try:
+                fake_proc = mock.MagicMock()
+                fake_proc.poll.return_value = None
+                ec = audio.EchoCancel()
+                with mock.patch.object(audio, "sink_exists", return_value=False), \
+                     mock.patch.object(audio, "default_device", return_value=C.VIRTUAL_SINK), \
+                     mock.patch.object(audio, "list_devices", return_value=[("alsa_output.real_dac", "Real DAC")]), \
+                     mock.patch.object(audio, "source_exists", return_value=True), \
+                     mock.patch.object(audio, "spawn_daemon_child", return_value=fake_proc):
+                    self.assertTrue(ec.ensure("alsa_input.real_mic", ""))
+                conf_txt = audio.ECHO_CONF_PATH.read_text(encoding="utf-8")
+                self.assertIn("audio.channels = 1", conf_txt)
+                self.assertIn("audio.position = [ MONO ]", conf_txt)
+                self.assertIn("node.dont-fallback  = true", conf_txt)
+                self.assertIn('"alsa_output.real_dac"', conf_txt)
+                self.assertIn("priority.session = 0", conf_txt)
+                ec.close()
+            finally:
+                audio.CONFIG_DIR, audio.ECHO_CONF_PATH = old_dir, old_conf
 
 
 class OffscreenUITests(unittest.TestCase):
@@ -944,11 +1092,14 @@ class OffscreenUITests(unittest.TestCase):
     def test_apply_default_mic_warns_when_already_virtual_mic(self):
         win = self._make_window()
         win.demo = False
-        with mock.patch.object(audio, "default_device", return_value=C.VIRTUAL_MIC), \
-             mock.patch.object(win.toast, "show_message") as toast_mock:
-            win._apply_default_mic(True)
-            toast_mock.assert_called_once()
-            self.assertIn("already the system default", toast_mock.call_args[0][0])
+        try:
+            with mock.patch.object(audio, "default_device", return_value=C.VIRTUAL_MIC), \
+                 mock.patch.object(win.toast, "show_message") as toast_mock:
+                win._apply_default_mic(True)
+                toast_mock.assert_called_once()
+                self.assertIn("already the system default", toast_mock.call_args[0][0])
+        finally:
+            win.demo = True
 
     def test_windows_cancelled_recording_delayed_unlink_retry(self):
         win = self._make_window()
@@ -1529,6 +1680,120 @@ int main(void) {{
             subprocess.run(["gcc", "-O2", str(host_c), "-ldl", "-lm", "-o", str(host_bin)],
                            check=True, capture_output=True, text=True)
             subprocess.run([str(host_bin)], check=True, capture_output=True, text=True)
+
+    def test_v303_ui_lifecycle_and_audit_regressions(self):
+        from PySide6.QtCore import QEventLoop, Qt, QTimer
+        win = self._make_window()
+
+        # 1) _status_dict zeroes telemetry when not live
+        win._last_meter = {"f0": 150.0, "f0_out": 210.0, "lat": 85.0}
+        win.state = "stopped"
+        st = win._status_dict()
+        self.assertEqual((st["f0_in"], st["f0_out"], st["lat_ms"]), (0.0, 0.0, 0.0))
+
+        # 2) OSC / IPC control commands normalize float/bool mode and uppercase TOGGLE
+        win._handle_control_cmd("mode 1.0")
+        self.assertEqual(win.voice_mode_seg.value(), C.MODE_MASC)
+        win._handle_control_cmd("mode False")
+        self.assertEqual(win.voice_mode_seg.value(), C.MODE_FEM)
+        win._handle_control_cmd("mode True")
+        self.assertEqual(win.voice_mode_seg.value(), C.MODE_MASC)
+        win._handle_control_cmd("mode 0.0")
+        self.assertEqual(win.voice_mode_seg.value(), C.MODE_FEM)
+        was_byp = win.bypass_btn.isChecked()
+        win._handle_control_cmd("bypass TOGGLE")
+        self.assertEqual(win.bypass_btn.isChecked(), not was_byp)
+
+        # 3) MiniHUDWindow close syncs hud_btn & cfg['hud_visible']
+        win.hud_btn.setChecked(True)
+        self.assertIsNotNone(win._hud)
+        self.assertTrue(win.cfg["hud_visible"])
+        win._hud.close()
+        self.assertFalse(win.hud_btn.isChecked())
+        self.assertFalse(win.cfg["hud_visible"])
+
+        # 4) Reduced motion updates BOTH Live Stage and Voice Coach PitchGraph timer intervals
+        win.show()
+        win.switch_workspace(0)
+        win.graph.set_live(True)
+        win._on_reduced_motion(True)
+        self.assertEqual(win.graph.timer.interval(), 100)
+        win._on_reduced_motion(False)
+        self.assertEqual(win.graph.timer.interval(), 33)
+        win.switch_workspace(3)
+        win.coach_ws.pitch_graph.set_live(True)
+        win._on_reduced_motion(True)
+        self.assertEqual(win.coach_ws.pitch_graph.timer.interval(), 100)
+        win._on_reduced_motion(False)
+        self.assertEqual(win.coach_ws.pitch_graph.timer.interval(), 33)
+
+        # 5) Audition takes resolve their paired -original.wav for [A/B ready]
+        C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        orig = C.RECORD_DIR / "sample-20261222-120000-original.wav"
+        aud = C.RECORD_DIR / "audition-sample-20261222-120000-120500-123.wav"
+        orig.write_bytes(b"RIFF")
+        aud.write_bytes(b"RIFF")
+        win.test_ws.refresh_takes()
+        items = [win.test_ws.take_list.item(i) for i in range(win.test_ws.take_list.count())]
+        aud_item = next((it for it in items if aud.name in it.text()), None)
+        self.assertIsNotNone(aud_item)
+        self.assertIn("[A/B ready]", aud_item.text())
+        self.assertEqual(aud_item.data(Qt.ItemDataRole.UserRole), (str(aud), str(orig)))
+
+        # 6) _restore_param_snapshot clears custom preset selection
+        win._mode_custom_map()["MyVoice"] = {k: float(win.rows[k].value()) for k in C.PRESET_KEYS}
+        win._refresh_custom_presets()
+        idx = win.custom_combo.findData("MyVoice")
+        self.assertGreater(idx, 0)
+        win.custom_combo.setCurrentIndex(idx)
+        win._restore_param_snapshot({k: float(win.rows[k].value()) for k in C.PRESET_KEYS}, "Medium")
+        self.assertEqual(win.custom_combo.currentIndex(), 0)
+
+        # 7) stop() during in-flight restart (close_echo=False) still closes EchoCancel
+        if not C.IS_WIN:
+            win.demo = False
+            try:
+                fake_echo_close = mock.MagicMock()
+                with mock.patch.object(win, "_close_echo_async", fake_echo_close), \
+                     mock.patch.object(type(win.echo), "active", new_callable=mock.PropertyMock, return_value=True):
+                    win._desired_state = "stopped"
+                    win._run_async_stop(None, close_echo=False)
+                    loop = QEventLoop()
+                    QTimer.singleShot(300, loop.quit)
+                    loop.exec()
+                    fake_echo_close.assert_called_once()
+            finally:
+                win.demo = True
+
+        # 8) _apply_default_mic(False) falls back when prev_default_source was unplugged and clears it
+        if not C.IS_WIN:
+            win.demo = False
+            try:
+                win.prev_default_source = "alsa_input.unplugged_mic"
+                win.cfg["prev_default_source"] = "alsa_input.unplugged_mic"
+                win.sources = [("alsa_input.live_mic", "Live Mic")]
+                win._fill(win.in_combo, win.sources, "alsa_input.live_mic")
+                with mock.patch.object(audio, "default_device", return_value=C.VIRTUAL_MIC), \
+                     mock.patch.object(audio, "source_exists", side_effect=lambda n: n == "alsa_input.live_mic"), \
+                     mock.patch.object(audio, "set_default_source") as set_def:
+                    win._apply_default_mic(False)
+                set_def.assert_called_once_with("alsa_input.live_mic")
+                self.assertIsNone(win.prev_default_source)
+                self.assertEqual(win.cfg["prev_default_source"], "")
+            finally:
+                win.demo = True
+
+        # 9) shutdown() does NOT detach virtual clients or reset default mic when vmic is not owned
+        if not C.IS_WIN:
+            win2 = self._make_window()
+            win2.demo = False
+            win2.prev_default_source = None
+            with mock.patch.object(audio, "detach_virtual_clients") as detach_mock, \
+                 mock.patch.object(audio, "default_device", return_value=C.VIRTUAL_MIC), \
+                 mock.patch.object(audio, "set_default_source") as set_def_mock:
+                win2.shutdown()
+            detach_mock.assert_not_called()
+            set_def_mock.assert_not_called()
 
 
 if __name__ == "__main__":

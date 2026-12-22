@@ -90,9 +90,11 @@ class PitchGraph(QWidget):
 
     def _sync_timer(self) -> None:
         need = self.isVisible() and (self.live or bool(self.points))
-        if need and not self.timer.isActive():
-            self.timer.start(33 if not T.REDUCED_MOTION else 100)
-        elif not need and self.timer.isActive():
+        want_ms = 100 if T.REDUCED_MOTION else 33
+        if need:
+            if not self.timer.isActive() or self.timer.interval() != want_ms:
+                self.timer.start(want_ms)
+        elif self.timer.isActive():
             self.timer.stop()
 
     def set_live(self, live: bool) -> None:

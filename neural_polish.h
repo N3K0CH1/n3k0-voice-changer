@@ -27,6 +27,9 @@
 #else
 #include <dlfcn.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 #endif
 #include <pthread.h>
 
@@ -469,12 +472,47 @@ fail:
 }
 
 static void *np_load_thread(void *arg) {
+#ifdef __linux__
+    (void)setpriority(PRIO_PROCESS, 0, 0);
+#endif
     NeuralPolish *np = (NeuralPolish *)arg;
     np_load(np);
     pthread_mutex_lock(&np->load_lock);
     np->loading = 0;
     pthread_mutex_unlock(&np->load_lock);
     return NULL;
+}
+
+static void np_reset_state(NeuralPolish *np) {
+    if (!np) return;
+    np->dirty_state = 0;
+    np->mix = 0.0;
+    np->prime_left = 0;
+    memset(np->aa_hist, 0, sizeof(np->aa_hist));
+    np->aa_pos = 0;
+    np->dec_phase = 0;
+    memset(np->in16, 0, sizeof(np->in16));
+    np->in16_fill = 0;
+    memset(np->out48, 0, sizeof(np->out48));
+    np->out48_pos = 0;
+    np->out48_valid = 0;
+    memset(np->dsp_delay, 0, sizeof(np->dsp_delay));
+    np->delay_pos = 0;
+    np->lp1_z1 = np->lp1_z2 = np->lp2_z1 = np->lp2_z2 = 0.0;
+    np->hp1_z1 = np->hp1_z2 = np->hp2_z1 = np->hp2_z2 = 0.0;
+    if (np->use_pipe && np->worker_started) {
+        pthread_mutex_lock(&np->work_lock);
+        np->job_pending = 0;
+        np->job_done = 0;
+        np->out_seq = 0;
+        np->expected_seq = 0;
+        np->reset_gen++;
+        pthread_mutex_unlock(&np->work_lock);
+    } else {
+        memset(np->prev_tail, 0, sizeof(np->prev_tail));
+        np->have_tail = 0;
+        np->gpeak = 0.05f;
+    }
 }
 
 static void np_start_load_async(NeuralPolish *np) {
@@ -546,35 +584,7 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
     int active = enable && avail;
     if (!active && np->mix <= 1e-6) {
         if (np->dirty_state || np->mix != 0.0 || np->prime_left != 0) {
-            np->dirty_state = 0;
-            np->mix = 0.0;
-            np->prime_left = 0;
-            memset(np->aa_hist, 0, sizeof(np->aa_hist));
-            np->aa_pos = 0;
-            np->dec_phase = 0;
-            memset(np->in16, 0, sizeof(np->in16));
-            np->in16_fill = 0;
-            memset(np->out48, 0, sizeof(np->out48));
-            np->out48_pos = 0;
-            np->out48_valid = 0;
-            memset(np->dsp_delay, 0, sizeof(np->dsp_delay));
-            np->delay_pos = 0;
-            np->lp1_z1 = np->lp1_z2 = np->lp2_z1 = np->lp2_z2 = 0.0;
-            np->hp1_z1 = np->hp1_z2 = np->hp2_z1 = np->hp2_z2 = 0.0;
-            if (np->use_pipe && np->worker_started) {
-                /* Safely cancel queued/stale completions without racing worker-owned state */
-                pthread_mutex_lock(&np->work_lock);
-                np->job_pending = 0;
-                np->job_done = 0;
-                np->out_seq = 0;
-                np->expected_seq = 0;
-                np->reset_gen++;
-                pthread_mutex_unlock(&np->work_lock);
-            } else {
-                memset(np->prev_tail, 0, sizeof(np->prev_tail));
-                np->have_tail = 0;
-                np->gpeak = 0.05f;
-            }
+            np_reset_state(np);
         }
         return;
     }

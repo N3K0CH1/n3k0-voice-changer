@@ -703,6 +703,7 @@ static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     (void)in;
     float *o = (float *)out;
     if (!__atomic_load_n(&g_win_mon_enabled, __ATOMIC_ACQUIRE)) {
+        rt_ring_consumer_discard(&g_mon_ring, (double)(BLOCK_SIZE * 3));
         memset(o, 0, (size_t)frames * 2 * sizeof(float));
         return;
     }
@@ -1447,13 +1448,23 @@ static void engine_reset_dsp(Engine *e, const Params *p) {
     if (p->pitch_mode == PITCH_AUTO && !e->pt.ready) e->cur_st = 0.0;
 
     dn_init(&e->dn);
-    e->dn.active = (p->denoise > 0.001) ? 1 : 0;
+    int gtcrn_ok = __atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE);
+    if (gtcrn_ok) gtcrn_reset(&e->gtcrn);
+    e->dn.active = (p->denoise > 0.001 && !(p->denoise_mode == 1 && gtcrn_ok)) ? 1 : 0;
+    np_reset_state(&e->np);
     sf_init(&e->sf);
     cep_init(&e->cep, e->low_latency);
     deesser_init(&e->deess, SAMPLE_RATE);
     kw_init(&e->kw, SAMPLE_RATE);
     lim_init(&e->lim);
     n3k0_spec_init(&e->spec);
+    svf_reset(&e->hpf1);
+    svf_reset(&e->hpf2);
+    svf_reset(&e->contour);
+    svf_reset(&e->body);
+    svf_reset(&e->pres);
+    svf_reset(&e->air);
+    svf_reset(&e->comp_sc_hpf);
     svf_set_highpass(&e->comp_sc_hpf, 120.0, 0.7071, SAMPLE_RATE);
     e->hpf_mode = -1;
     double h12_start = (p->voice_mode == MODE_MASC) ? 6.0 : 10.0;
@@ -1764,13 +1775,15 @@ static void engine_process(Engine *e, const float *in, float *out) {
                 dn_delay = DN_HOP;
             }
         } else {
-            if (e->gtcrn.active || e->gtcrn.dirty_state) gtcrn_reset(&e->gtcrn);
+            if (__atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE) && (e->gtcrn.active || e->gtcrn.dirty_state))
+                gtcrn_reset(&e->gtcrn);
             dn_process(&e->dn, mono, BLOCK_SIZE, p.denoise);
             dn_delay = DN_HOP;
         }
     } else {
         if (e->dn.active) dn_reset(&e->dn);
-        if (e->gtcrn.active || e->gtcrn.dirty_state) gtcrn_reset(&e->gtcrn);
+        if (__atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE) && (e->gtcrn.active || e->gtcrn.dirty_state))
+            gtcrn_reset(&e->gtcrn);
     }
     for (int i = 0; i < BLOCK_SIZE; i++) {
         e->dn_dry_ring[e->dn_dry_pos & 2047] = raw_mono[i];
@@ -2700,8 +2713,9 @@ int main(int argc, char **argv) {
         win_store_f32(&g_win_mon_gain_bits, mon_gain);
         if (mon_on && has_mon) {
             if (!prev_mon_on) {
-                rt_ring_reset(&g_mon_ring, (double)(BLOCK_SIZE * 3));
-                rt_ring_push_zeros(&g_mon_ring, BLOCK_SIZE * 3, 6144u);
+                unsigned cur_mon = rt_ring_count(&g_mon_ring);
+                if (cur_mon < (unsigned)(BLOCK_SIZE * 3))
+                    rt_ring_push_zeros(&g_mon_ring, (unsigned)(BLOCK_SIZE * 3) - cur_mon, 6144u);
             }
             __atomic_store_n(&g_win_mon_enabled, 1, __ATOMIC_RELEASE);
             rt_ring_push(&g_mon_ring, out, BLOCK_SIZE, 6144u);
@@ -2749,42 +2763,66 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
 
     if (!strcmp(in_dev, "N3K0_VoiceChanger_Mic") || !strcmp(in_dev, "N3K0_VoiceChanger_Sink") ||
-        !strcmp(in_dev, "N3K0_VoiceChanger_Sink.monitor")) {
+        !strcmp(in_dev, "N3K0_VoiceChanger_Sink.monitor") || !strcmp(in_dev, out_dev)) {
         fprintf(stderr, "ERROR refusing to capture own virtual device '%s' (would cause feedback loop)\n", in_dev);
         return 2;
     }
-    /* Pin PipeWire-Pulse fallback streams so WirePlumber never reroutes Mic Capture onto the virtual mic */
+    {
+        char out_mon[300];
+        snprintf(out_mon, sizeof(out_mon), "%.255s.monitor", out_dev);
+        if (!strcmp(in_dev, out_mon)) {
+            fprintf(stderr, "ERROR refusing to capture own virtual device '%s' (would cause feedback loop)\n", in_dev);
+            return 2;
+        }
+        char vp[64];
+        la_sanitize_virtual_prefix(vp, sizeof(vp));
+        if (vp[0]) {
+            char v_mic[128], v_sink[128], v_mon[140];
+            snprintf(v_mic, sizeof(v_mic), "%s_Mic", vp);
+            snprintf(v_sink, sizeof(v_sink), "%s_Sink", vp);
+            snprintf(v_mon, sizeof(v_mon), "%s_Sink.monitor", vp);
+            if (!strcmp(in_dev, v_mic) || !strcmp(in_dev, v_sink) || !strcmp(in_dev, v_mon)) {
+                fprintf(stderr, "ERROR refusing to capture own virtual device '%s' (would cause feedback loop)\n", in_dev);
+                return 2;
+            }
+        }
+    }
+    /* Pin PipeWire-Pulse fallback streams so WirePlumber never reroutes or falls back Mic Capture onto the virtual mic */
     const char *prev_pp = getenv("PULSE_PROP");
     if (prev_pp && prev_pp[0]) {
-        if (!strstr(prev_pp, "node.dont-reconnect")) {
-            size_t cap = strlen(prev_pp) + 32;
+        int need_rec = !strstr(prev_pp, "node.dont-reconnect");
+        int need_fb = !strstr(prev_pp, "node.dont-fallback");
+        if (need_rec || need_fb) {
+            size_t cap = strlen(prev_pp) + 64;
             char *merged = (char *)malloc(cap);
             if (merged) {
-                snprintf(merged, cap, "%s node.dont-reconnect=true", prev_pp);
+                snprintf(merged, cap, "%s%s%s", prev_pp,
+                         need_rec ? " node.dont-reconnect=true" : "",
+                         need_fb ? " node.dont-fallback=true" : "");
                 setenv("PULSE_PROP", merged, 1);
                 free(merged);
             }
         }
     } else {
-        setenv("PULSE_PROP", "node.dont-reconnect=true", 1);
+        setenv("PULSE_PROP", "node.dont-reconnect=true node.dont-fallback=true", 1);
     }
     if (!getenv("PIPEWIRE_LATENCY")) setenv("PIPEWIRE_LATENCY", low_latency ? "128/48000" : "256/48000", 0);
 
-    /* Elevate DSP thread via RTKit (nice -15, zero root required) so heavy PC load doesn't starve audio */
-    n3k0_linux_boost_dsp_thread();
-
-    static LinuxAudio la;
-    int la_rc = linux_audio_open(&la, in_dev, out_dev, mon_dev, low_latency, echo_cancel);
-    if (la_rc != 0) return la_rc;
-    __atomic_store_n(&g_la_active, &la, __ATOMIC_RELEASE);
-
+    /* Initialise DSP engine (and any startup neural models/worker threads) BEFORE opening live RT audio streams,
+     * matching Windows startup order so startup model loads never cause audio ring underruns or inherit nice -15. */
     static Engine e;
     if (engine_init(&e, low_latency, f0_init, timbre_init, h12_init, conf_init) != 0) {
         fprintf(stderr, "ERROR cannot initialise DSP engine\n");
-        __atomic_store_n(&g_la_active, NULL, __ATOMIC_RELEASE);
-        linux_audio_close(&la);
         return 4;
     }
+
+    static LinuxAudio la;
+    int la_rc = linux_audio_open(&la, in_dev, out_dev, mon_dev, low_latency, echo_cancel);
+    if (la_rc != 0) {
+        engine_free(&e);
+        return la_rc;
+    }
+    __atomic_store_n(&g_la_active, &la, __ATOMIC_RELEASE);
     if (echo_cancel) e.extra_lat_ms = 10.0;
     e.io_lat_samples = linux_audio_io_lat_samples(&la);
 
@@ -2809,6 +2847,9 @@ int main(int argc, char **argv) {
 
     pthread_t th_in;
     int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
+
+    /* Elevate ONLY the DSP thread via RTKit (nice -15) after spawning background helper threads */
+    n3k0_linux_boost_dsp_thread();
 
     float in[BLOCK_SIZE], out[BLOCK_SIZE];
     int rc = 0;

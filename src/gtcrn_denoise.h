@@ -18,6 +18,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 #include "dsp_math.h"
 #include "ort_shared.h"
 
@@ -168,6 +171,9 @@ static int gtcrn_init(GtcrnDenoiser *g) {
 }
 
 static void *gtcrn_loader_thread(void *arg) {
+#ifdef __linux__
+    (void)setpriority(PRIO_PROCESS, 0, 0);
+#endif
     GtcrnDenoiser *g = (GtcrnDenoiser *)arg;
     gtcrn_load_session(g);
     __atomic_store_n(&g->loading, 0, __ATOMIC_RELEASE);

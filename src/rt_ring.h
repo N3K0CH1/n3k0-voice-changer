@@ -61,6 +61,21 @@ static inline void rt_ring_init(RtRing *r, double target_fill) {
     rt_ring_reset(r, target_fill);
 }
 
+/* Consumer-thread-only reset: drains queued samples by advancing rpos to wpos without touching wpos. */
+static inline void rt_ring_consumer_discard(RtRing *r, double target_fill) {
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&r->rpos, wp, __ATOMIC_RELEASE);
+    r->asrc_frac = 0.0;
+    r->asrc_ratio = 1.0;
+    r->asrc_prev = 0.0f;
+    r->fill_ema = target_fill;
+    r->excess_blocks = 0;
+    r->last_out = 0.0f;
+    r->underrun_env = 1.0;
+    r->xf_pos = 0;
+    r->xf_len = 0;
+}
+
 static inline unsigned rt_ring_count(const RtRing *r) {
     uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
     uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_ACQUIRE);
@@ -253,12 +268,6 @@ static inline unsigned rt_ring_pop_play(RtRing *r, float *dst, unsigned n, doubl
             r->last_out = y;
             dst[produced++] = y;
         }
-    } else if (avail == 1u && n > 0u) {
-        float y = r->buf[rp & RT_RING_MASK];
-        rp += 1u;
-        avail = 0u;
-        r->last_out = y;
-        dst[produced++] = y;
     }
 
     __atomic_store_n(&r->rpos, rp, __ATOMIC_RELEASE);

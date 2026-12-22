@@ -10,7 +10,7 @@ import zlib
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "3.0.2"
+VERSION = "3.0.3"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -57,10 +57,19 @@ RVC_BASE_DOWNLOADS: list[tuple[str, str, str]] = [
     ),
 ]
 
-VIRTUAL_SINK = "N3K0_VoiceChanger_Sink"
-VIRTUAL_SINK_DESC = "N3K0 Voice Changer (internal - do not select)"
-VIRTUAL_MIC = "N3K0_VoiceChanger_Mic"
-VIRTUAL_MIC_DESC = "CABLE Output (VB-Audio Virtual Cable)" if IS_WIN else "N3K0 Voice Changer Mic"
+_RAW_VP = os.environ.get("N3K0_VIRTUAL_PREFIX", "").strip()
+_VP = "".join(ch for ch in _RAW_VP if ch.isalnum() or ch in ("_", "-"))[:48]
+DEFAULT_VIRTUAL_SINK = "N3K0_VoiceChanger_Sink"
+DEFAULT_VIRTUAL_MIC = "N3K0_VoiceChanger_Mic"
+DEFAULT_ECHO_MIC = "N3K0_VoiceChanger_AEC"
+VIRTUAL_SINK = f"{_VP}_Sink" if _VP else DEFAULT_VIRTUAL_SINK
+VIRTUAL_SINK_DESC = f"{_VP} (internal - do not select)" if _VP else "N3K0 Voice Changer (internal - do not select)"
+VIRTUAL_MIC = f"{_VP}_Mic" if _VP else DEFAULT_VIRTUAL_MIC
+VIRTUAL_MIC_DESC = (
+    "CABLE Output (VB-Audio Virtual Cable)"
+    if IS_WIN
+    else (f"{_VP} Mic" if _VP else "N3K0 Voice Changer Mic")
+)
 VBCABLE_HINT = "CABLE Input"
 WIN_VIRTUAL_SINKS: tuple[tuple[str, str, str], ...] = (
     ("cable input", "cable output", "CABLE Output (VB-Audio Virtual Cable)"),
@@ -68,9 +77,19 @@ WIN_VIRTUAL_SINKS: tuple[tuple[str, str, str], ...] = (
     ("virtual drivers", "virtual microphone", "Virtual Microphone (Virtual Audio Driver)"),
     ("virtual audio driver", "virtual mic driver", "Virtual Mic Driver (Virtual Audio Driver)"),
 )
-ECHO_MIC = "N3K0_VoiceChanger_AEC"
-ECHO_MIC_DESC = "N3K0 Echo-Cancelled Mic (internal - do not select)"
-ECHO_CONF_PATH = CONFIG_DIR / "echo-cancel.conf"
+ECHO_MIC = f"{_VP}_AEC" if _VP else DEFAULT_ECHO_MIC
+ECHO_MIC_DESC = f"{_VP} AEC (internal - do not select)" if _VP else "N3K0 Echo-Cancelled Mic (internal - do not select)"
+ECHO_CONF_PATH = CONFIG_DIR / (f"echo-cancel-{_VP}.conf" if _VP else "echo-cancel.conf")
+PW_CAP_NODE = f"{_VP}_mic_capture" if _VP else "n3k0_mic_capture"
+PW_OUT_NODE = f"{_VP}_processed_voice" if _VP else "n3k0_processed_voice"
+PW_MON_NODE = f"{_VP}_voice_monitor" if _VP else "n3k0_voice_monitor"
+ALL_VIRTUAL_SINKS: frozenset[str] = frozenset({DEFAULT_VIRTUAL_SINK, VIRTUAL_SINK})
+ALL_VIRTUAL_SOURCES: frozenset[str] = frozenset({
+    DEFAULT_VIRTUAL_MIC, VIRTUAL_MIC,
+    DEFAULT_ECHO_MIC, ECHO_MIC,
+    f"{DEFAULT_VIRTUAL_SINK}.monitor", f"{VIRTUAL_SINK}.monitor",
+})
+ALL_VIRTUAL_NAMES: frozenset[str] = ALL_VIRTUAL_SINKS | ALL_VIRTUAL_SOURCES
 
 PITCH_OFF, PITCH_FIXED, PITCH_AUTO = 0, 1, 2
 MODE_FEM, MODE_MASC = 0, 1
@@ -369,11 +388,10 @@ def sanitize(data: dict | None) -> dict:
                 cfg[k] = v
     if cfg.get("preset") not in PRESETS:
         cfg["preset"] = "Medium"
-    virtual_names = {VIRTUAL_MIC, VIRTUAL_SINK, f"{VIRTUAL_SINK}.monitor", ECHO_MIC}
     in_dev = str(cfg.get("input_device") or "")
-    if in_dev in virtual_names or (IS_WIN and any(ch in in_dev.lower() for _ph, ch, _lb in WIN_VIRTUAL_SINKS)):
+    if in_dev in ALL_VIRTUAL_NAMES or (IS_WIN and any(ch in in_dev.lower() for _ph, ch, _lb in WIN_VIRTUAL_SINKS)):
         cfg["input_device"] = ""
-    if cfg.get("prev_default_source") in virtual_names:
+    if cfg.get("prev_default_source") in ALL_VIRTUAL_NAMES:
         cfg["prev_default_source"] = ""
     if old_ver < 3:
         old_sigs = {

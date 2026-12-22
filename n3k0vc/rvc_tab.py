@@ -10,7 +10,7 @@ import threading
 import urllib.request
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QMessageBox, QProgressBar,
                                QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
@@ -43,11 +43,17 @@ def _valid_base_file(path: Path) -> bool:
         return False
 
 
-class BaseModelDownloader(QThread):
-    """Streams ContentVec (+ optional FCPE) ONNX base models to C.RVC_MODELS_DIR with atomic rename."""
+class BaseModelDownloader(QObject):
+    """Streams ContentVec (+ optional FCPE) ONNX base models to C.RVC_MODELS_DIR with atomic rename.
+
+    Uses a daemon Python thread instead of QThread so a stalled DNS/TCP connect during app exit
+    cannot trigger `~QThread()` SIGABRT.
+    """
 
     progress = Signal(int, str)
     finished_ok = Signal(bool, str)
+    finished = Signal()
+    _thread_done = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -56,10 +62,41 @@ class BaseModelDownloader(QThread):
         self._resp = None
         self._ok = False
         self._msg = ""
-        self.finished.connect(self._deliver)
+        self._thread: threading.Thread | None = None
+        self._thread_done.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run_wrapper, daemon=True, name="n3k0-dl")
+        self._thread.start()
+
+    def isRunning(self) -> bool:
+        t = self._thread
+        return t is not None and t.is_alive()
+
+    def wait(self, msecs: int = 2000) -> bool:
+        t = self._thread
+        if t is None:
+            return True
+        if msecs < 0:
+            t.join()
+        else:
+            t.join(msecs / 1000.0)
+        return not t.is_alive()
+
+    def _run_wrapper(self) -> None:
+        try:
+            self.run()
+        finally:
+            try:
+                self._thread_done.emit()
+            except RuntimeError:
+                pass
 
     def _deliver(self) -> None:
         self.finished_ok.emit(self._ok, self._msg)
+        self.finished.emit()
 
     def _finish(self, ok: bool, msg: str) -> None:
         self._ok = ok
@@ -1035,13 +1072,10 @@ class PersonaTab(QWidget):
             dl = self.downloader
             dl.cancel()
             if not dl.wait(2000):
-                try:
-                    dl.progress.disconnect()
-                except (RuntimeError, TypeError):
-                    pass
-                try:
-                    dl.finished_ok.disconnect()
-                except (RuntimeError, TypeError):
-                    pass
+                for sig in (dl.progress, dl.finished_ok, dl.finished):
+                    try:
+                        sig.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
                 dl.setParent(None)
             self.downloader = None

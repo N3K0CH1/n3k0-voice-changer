@@ -59,7 +59,8 @@ void n3k0_dsp_reset(N3k0Dsp *d) {
     engine_reset_dsp(&d->eng, &saved);
     unsigned lat = n3k0_calc_lat_locked(&d->eng);
     __atomic_store_n(&d->pub_lat, lat, __ATOMIC_RELEASE);
-    __atomic_add_fetch(&d->tel_seq, 1u, __ATOMIC_ACQ_REL);
+    __atomic_add_fetch(&d->tel_seq, 1u, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
     memset(&d->tel_snap, 0, sizeof(d->tel_snap));
     d->tel_snap.in_db = -90.0;
     d->tel_snap.out_db = -90.0;
@@ -103,7 +104,8 @@ void n3k0_dsp_process_block(N3k0Dsp *d, const float *in_mono_256, float *out_mon
         e->m_in_sq = e->m_out_sq = e->m_peak = e->m_in_peak = 0.0;
         e->m_blocks = 0;
 
-        __atomic_add_fetch(&d->tel_seq, 1u, __ATOMIC_ACQ_REL);
+        __atomic_add_fetch(&d->tel_seq, 1u, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
         d->tel_snap = snap;
         __atomic_add_fetch(&d->tel_seq, 1u, __ATOMIC_RELEASE);
     }
@@ -117,15 +119,17 @@ unsigned n3k0_dsp_get_latency_samples(const N3k0Dsp *d) {
 void n3k0_dsp_get_telemetry(N3k0Dsp *d, N3k0Telemetry *out) {
     if (!d || !out) return;
     N3k0Telemetry snap;
+    memset(&snap, 0, sizeof(snap));
     for (int tries = 0; tries < 8; tries++) {
         uint32_t s1 = __atomic_load_n(&d->tel_seq, __ATOMIC_ACQUIRE);
         if (s1 & 1u) continue;
         snap = d->tel_snap;
-        uint32_t s2 = __atomic_load_n(&d->tel_seq, __ATOMIC_ACQUIRE);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint32_t s2 = __atomic_load_n(&d->tel_seq, __ATOMIC_RELAXED);
         if (s1 == s2) {
             *out = snap;
             return;
         }
     }
-    *out = d->tel_snap;
+    *out = snap;
 }

@@ -155,6 +155,12 @@ def main() -> int:
             QTimer.singleShot(350, lambda: (win.grab().save(args.screenshot), win.quit_app()))
         QTimer.singleShot(args.delay, shoot)
 
+    def _on_commit_data(_mgr) -> None:
+        win.quitting = True
+        win.shutdown()
+
+    app.commitDataRequest.connect(_on_commit_data)
+
     rc = app.exec()
     win.shutdown()
     if lock is not None:

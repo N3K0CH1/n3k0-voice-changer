@@ -1,31 +1,103 @@
 """Live GUI smoke test: real engine + virtual mic; cycles presets, modes and toggles, then quits."""
 import atexit
+import json as _json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time as _time
 
 _TMP_CFG = tempfile.mkdtemp(prefix="n3k0cfg-")
 atexit.register(shutil.rmtree, _TMP_CFG, True)
 os.environ["XDG_CONFIG_HOME"] = _TMP_CFG
 os.environ["XDG_DATA_HOME"] = _TMP_CFG
 os.environ["N3K0_IPC_NAME"] = f"n3k0-smoke-{os.getpid()}"
+_TEST_PREFIX = f"N3K0_Smoke_{os.getpid()}"
+os.environ["N3K0_VIRTUAL_PREFIX"] = _TEST_PREFIX
 if sys.platform == "win32":
     os.environ["APPDATA"] = _TMP_CFG
-# Pre-seed first_run_done so the modal first-run setup wizard never blocks automated smoke runs
-_cfg_sub = os.path.join(_TMP_CFG, "n3k0-voice-changer")
-os.makedirs(_cfg_sub, exist_ok=True)
-with open(os.path.join(_cfg_sub, "config.json"), "w", encoding="utf-8") as _fp:
-    _fp.write('{"first_run_done": true}\n')
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from PySide6.QtCore import QTimer  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
 from n3k0vc import audio, config as C  # noqa: E402
 from n3k0vc import theme  # noqa: E402
+
+# Snapshot any pre-existing user-launched instances BEFORE spawning our own dummy mic or MainWindow
+_pre_pids: set[str] = set()
+if shutil.which("pgrep"):
+    _pre = subprocess.run(["pgrep", "-f", f"voicechanger_engine|{_TEST_PREFIX}|N3K0_VoiceChanger"], capture_output=True, text=True)
+    _pre_pids = {ln.strip() for ln in _pre.stdout.splitlines() if ln.strip()}
+
+# On Linux, create an isolated dummy input loopback so smoke tests NEVER capture the user's live mic
+# or collide with a live N3K0_VoiceChanger_Sink / VRChat / Discord session!
+_DUMMY_IN_PROC = None
+_DUMMY_IN_SRC = ""
+
+
+def _cleanup_dummy_in():
+    global _DUMMY_IN_PROC
+    proc, _DUMMY_IN_PROC = _DUMMY_IN_PROC, None
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+atexit.register(_cleanup_dummy_in)
+
+if not C.IS_WIN:
+    if not shutil.which("pw-loopback"):
+        print("FAIL pw-loopback is required for isolated Linux smoke test", file=sys.stderr)
+        sys.exit(1)
+    _dummy_base = f"{_TEST_PREFIX}_DummyIn"
+    _DUMMY_IN_SRC = f"{_dummy_base}_Src"
+    _DUMMY_IN_PROC = subprocess.Popen(
+        [
+            "pw-loopback", "-n", _dummy_base,
+            "--capture-props",
+            f'media.class=Audio/Sink node.name={_dummy_base}_Sink node.description="N3K0 Smoke Dummy In" '
+            "audio.position=[FL FR] priority.session=0 priority.driver=0",
+            "--playback-props",
+            f'media.class=Audio/Source node.name={_DUMMY_IN_SRC} node.description="N3K0 Smoke Dummy Mic" '
+            "audio.position=[FL FR] priority.session=0 priority.driver=0",
+        ],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=audio.set_pdeathsig,
+    )
+    _ready = False
+    _dl = _time.monotonic() + 3.0
+    while _time.monotonic() < _dl and _DUMMY_IN_PROC.poll() is None:
+        try:
+            _out = subprocess.check_output(["pactl", "list", "short", "sources"], text=True, stderr=subprocess.DEVNULL)
+            if any(len(c) > 1 and c[1] == _DUMMY_IN_SRC for c in (ln.split("\t") for ln in _out.splitlines())):
+                _ready = True
+                break
+        except Exception:
+            break
+        _time.sleep(0.05)
+    if not _ready:
+        _cleanup_dummy_in()
+        print(f"FAIL isolated dummy mic '{_DUMMY_IN_SRC}' failed to register in PipeWire; aborting to protect live audio", file=sys.stderr)
+        sys.exit(1)
+
+# Pre-seed first_run_done (and isolated dummy mic on Linux) so smoke tests stay 100% hermetic
+_cfg_sub = os.path.join(_TMP_CFG, "n3k0-voice-changer")
+os.makedirs(_cfg_sub, exist_ok=True)
+with open(os.path.join(_cfg_sub, "config.json"), "w", encoding="utf-8") as _fp:
+    _seed = {"first_run_done": True}
+    if _DUMMY_IN_SRC:
+        _seed["input_device"] = _DUMMY_IN_SRC
+    _fp.write(_json.dumps(_seed) + "\n")
+
+from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 app = QApplication(sys.argv)
 theme.FONT_FAMILY = theme.pick_font_family()
@@ -55,15 +127,14 @@ def after(ms):
     return deco
 
 
-# Snapshot any pre-existing user-launched instances so we only fail on processes leaked by THIS test run
-_pre_pids: set[str] = set()
-if shutil.which("pgrep"):
-    _pre = subprocess.run(["pgrep", "-f", "voicechanger_engine|N3K0_VoiceChanger"], capture_output=True, text=True)
-    _pre_pids = {ln.strip() for ln in _pre.stdout.splitlines() if ln.strip()}
-
-
 @after(300)
 def _():
+    if not C.IS_WIN:
+        sel = win._sel(win.in_combo, win.sources)
+        check(sel == _DUMMY_IN_SRC, f"isolated dummy mic selected (got={sel!r}, want={_DUMMY_IN_SRC!r})")
+        if sel != _DUMMY_IN_SRC:
+            win.quit_app()
+            return
     win.start()
 
 
@@ -166,10 +237,11 @@ def _run_step(idx: int) -> None:
 _run_step(0)
 app.exec()
 win.shutdown()
+_cleanup_dummy_in()
 print("\n".join(log))
 leftover = []
 if shutil.which("pgrep"):
-    left = subprocess.run(["pgrep", "-fa", "voicechanger_engine|N3K0_VoiceChanger"], capture_output=True, text=True)
+    left = subprocess.run(["pgrep", "-fa", f"voicechanger_engine|{_TEST_PREFIX}|N3K0_VoiceChanger"], capture_output=True, text=True)
     my_pid = str(os.getpid())
     parent_pid = str(os.getppid())
     leftover = [

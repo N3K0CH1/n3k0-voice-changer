@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v3.0.2)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v3.0.3)"
         required: false
         type: string
 
@@ -94,14 +94,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          for i in 1 2 3 4 5 6 7 8 9 10; do
+          for i in $(seq 1 15); do
             if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
               gh release upload "$RELEASE_TAG" "n3k0-voice-changer-linux.tar.gz" --clobber
               exit 0
             fi
             sleep 10
           done
-          echo "Release $RELEASE_TAG not found yet; tarball is uploaded as a workflow artifact."
+          echo "ERROR: GitHub Release $RELEASE_TAG was not found after 150 s; failed to attach Linux tarball." >&2
+          exit 1
 
   build-windows:
     runs-on: windows-latest
@@ -277,6 +278,14 @@ jobs:
           python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_npp.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite pipelined output'"
           $ctlHelp = & "$bundle/n3k0vc-ctl.exe" --help | Out-String
           if ($LASTEXITCODE -ne 0 -or $ctlHelp -notmatch "n3k0vc-ctl status") { throw "n3k0vc-ctl.exe --help failed: $ctlHelp" }
+          $prevNativePref = $PSNativeCommandUseErrorActionPreference
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ctlStatus = & "$bundle/n3k0vc-ctl.exe" status 2>&1 | Out-String
+          $ctlRc = $LASTEXITCODE
+          $PSNativeCommandUseErrorActionPreference = $prevNativePref
+          if ($ctlRc -ne 1 -or $ctlStatus -notmatch "not running") {
+            throw "n3k0vc-ctl.exe status failed (rc=$ctlRc): $ctlStatus"
+          }
           $env:QT_QPA_PLATFORM = "offscreen"
           $guiProc = Start-Process -FilePath "$bundle/N3K0VoiceChanger.exe" -ArgumentList "--demo", "--screenshot", "smoke_tmp/gui.png", "--delay", "800" -Wait -PassThru
           if ($guiProc.ExitCode -ne 0) { throw "Frozen GUI --demo smoke test failed with $($guiProc.ExitCode)" }
@@ -333,7 +342,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
-          for ($i = 0; $i -lt 10; $i++) {
+          for ($i = 0; $i -lt 15; $i++) {
             gh release view "$env:RELEASE_TAG" *> $null
             if ($LASTEXITCODE -eq 0) {
               gh release upload "$env:RELEASE_TAG" "$env:ZIP_NAME" "$env:SETUP_PATH" --clobber
@@ -343,4 +352,4 @@ jobs:
             Write-Host "Waiting for release $env:RELEASE_TAG to be created..."
             Start-Sleep -Seconds 10
           }
-          Write-Host "Release not found yet; artifacts are attached to this workflow run."
+          throw "GitHub Release $env:RELEASE_TAG was not found after 150 s; failed to attach Windows artifacts."

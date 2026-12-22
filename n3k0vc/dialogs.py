@@ -135,11 +135,12 @@ class SetupWizardDialog(QDialog):
             "voice filters so they don't fight N3K0's pitch & resonance shaping:", "Muted", wrap=True))
         grid = QGridLayout()
         grid.setSpacing(8)
+        vm_label = audio.virtual_mic_display_name(force=False)
         apps = [
-            ("Discord", f"1. Input Device → {C.VIRTUAL_MIC_DESC}\n2. Turn OFF Krisp Noise Suppression\n3. Turn OFF Echo Cancellation & Auto Gain Control"),
-            ("VRChat / Games", f"1. Audio → Microphone → {C.VIRTUAL_MIC_DESC}\n2. Enable N3K0 Echo Cancellation if using speakers\n3. Optional: enable VRChat OSC in Devices & System"),
-            ("OBS Studio", f"1. Add Audio Input Capture → {C.VIRTUAL_MIC_DESC}\n2. Or load the native N3K0 CLAP plugin directly\n3. Optional: add http://127.0.0.1:18730/overlay"),
-            ("Zoom / Teams", f"1. Microphone → {C.VIRTUAL_MIC_DESC}\n2. Set Background Noise Suppression to Low/Off\n3. Disable Automatic Gain Control if voice pumps"),
+            ("Discord", f"1. Input Device → {vm_label}\n2. Turn OFF Krisp Noise Suppression\n3. Turn OFF Echo Cancellation & Auto Gain Control"),
+            ("VRChat / Games", f"1. Audio → Microphone → {vm_label}\n2. Enable N3K0 Echo Cancellation if using speakers\n3. Optional: enable VRChat OSC in Devices & System"),
+            ("OBS Studio", f"1. Add Audio Input Capture → {vm_label}\n2. Or load the native N3K0 CLAP plugin directly\n3. Optional: add http://127.0.0.1:18730/overlay"),
+            ("Zoom / Teams", f"1. Microphone → {vm_label}\n2. Set Background Noise Suppression to Low/Off\n3. Disable Automatic Gain Control if voice pumps"),
         ]
         for i, (name, body) in enumerate(apps):
             box = QFrame()

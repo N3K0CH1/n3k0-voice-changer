@@ -177,6 +177,15 @@ class TestLabWorkspace(QWidget):
         )[:20]
         for p in files:
             dry = p.with_name(p.stem + "-original.wav")
+            if not dry.exists() and p.stem.startswith("audition-"):
+                parts = p.stem[len("audition-"):].rsplit("-", 2)
+                if len(parts) == 3 and len(parts[1]) == 6 and parts[1].isdigit() and len(parts[2]) == 3 and parts[2].isdigit():
+                    base = parts[0]
+                    for cand_name in (f"{base}-original.wav", f"test-{base}-original.wav"):
+                        cand = p.with_name(cand_name)
+                        if cand.exists():
+                            dry = cand
+                            break
             tag = " [A/B ready]" if dry.exists() else ""
             item = QListWidgetItem(f"{p.name}{tag}")
             item.setData(Qt.ItemDataRole.UserRole, (str(p), str(dry) if dry.exists() else ""))

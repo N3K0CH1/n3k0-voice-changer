@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v3.0.2-7c3aed?style=for-the-badge"></a>
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v3.0.3-7c3aed?style=for-the-badge"></a>
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
   <img alt="engine" src="https://img.shields.io/badge/DSP%20%7C%20Neural%20%7C%20CLAP-HNM--PSOLA%20%2B%20GTCRN%20%2B%20FlashSR%20%2B%20RVC%20v2-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/Studio%20UI-Qt%206%20%C2%B7%206%20Themes-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
@@ -79,15 +79,15 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-3.0.2-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) or [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver) once, run the installer (no admin rights needed). Bundles ONNX Runtime **DirectML GPU** + `GTCRN` + `FlashSR` + `SwiftF0` + `n3k0vc-ctl.exe`. |
-| **Windows (portable)** | [`n3k0-voice-changer-3.0.2-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-3.0.3-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) or [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver) once, run the installer (no admin rights needed). Bundles ONNX Runtime **DirectML GPU** + `GTCRN` + `FlashSR` + `SwiftF0` + `n3k0vc-ctl.exe`. |
+| **Windows (portable)** | [`n3k0-voice-changer-3.0.3-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
 | **Linux (latest tarball)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — always points to the newest release (bundles `GTCRN`, `FlashSR`, `SwiftF0`, and ONNX Runtime `v1.32.0`). |
 
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed) or **[Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver)** (open-source), and reboot once if prompted.
    - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
-2. Run **`n3k0-voice-changer-3.0.2-windows-x64-setup.exe`** (no admin rights required).
+2. Run **`n3k0-voice-changer-3.0.3-windows-x64-setup.exe`** (no admin rights required).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
 3. Open **N3K0 Voice Changer** (the first-run Setup Wizard walks you through mic check, noise recommendation, and optional calibration), and press the power button (or `Space`).
 4. In Discord, VRChat, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** (or **`Virtual Microphone`**) as your microphone.
@@ -235,9 +235,9 @@ Enable **VRChat OSC listener** in **System** (default UDP `127.0.0.1:9001`):
 Build the standalone reentrant DSP library and CLAP 1.2 plugin for Bitwig, REAPER, FL Studio, or OBS (via CLAP host):
 ```bash
 # Direct one-liner (Linux):
-gcc -O3 -fPIC -shared -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o ~/.clap/N3K0VoiceChanger.clap
+mkdir -p ~/.clap && gcc -O3 -fPIC -shared -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o ~/.clap/N3K0VoiceChanger.clap
 
-# Or CMake (Linux / Windows / macOS):
+# Or CMake (Linux / Windows MSYS2; macOS builds libn3k0dsp + CLAP plugin):
 cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ```
 
@@ -274,7 +274,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 <summary><b>Bark DSP vs. GTCRN Neural Denoiser — which should I use?</b></summary>
 <br>
 <ul>
-  <li><b>Bark DSP (5 ms, default):</b> Ultra-lightweight (`<0.3%` CPU), great for steady PC fans and light room hiss with almost zero extra latency.</li>
+  <li><b>Bark DSP (5 ms, default):</b> Ultra-lightweight (<code>&lt;0.3%</code> CPU), great for steady PC fans and light room hiss with almost zero extra latency.</li>
   <li><b>GTCRN Neural (27 ms, bundled):</b> Runs a 524 KB ONNX speech enhancement network at 16 kHz while preserving crisp 8–24 kHz HF air — ideal if you have a loud mechanical keyboard, mouse clicks, or echoing room.</li>
 </ul>
 </details>
@@ -302,11 +302,11 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ## 🧪 Development & tests
 
 ```bash
-.venv/bin/pip install -r requirements-dev.txt   # numpy, scipy
+uv pip install --python .venv/bin/python -r requirements-dev.txt  # or: .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python tests/offline_test.py          # alignment, pitch accuracy, gate, limiter, dropouts
 .venv/bin/python tests/adaptation_test.py       # speaker adaptation (feminine & masculine voices)
 QT_QPA_PLATFORM=offscreen .venv/bin/python tests/unit_test.py  # hermetic engine, audio, config, API, CLAP & Qt UI tests
-.venv/bin/python tests/gui_smoke_test.py        # live end-to-end PipeWire GUI, mode switch & engine test
+.venv/bin/python tests/gui_smoke_test.py        # isolated live PipeWire GUI, mode switch & engine test
 ```
 
 Offline CLI mode (mono `float32` raw PCM @ 48 kHz):
@@ -322,6 +322,8 @@ Offline CLI mode (mono `float32` raw PCM @ 48 kHz):
 voicechanger_engine.c      real-time engine driver (CLI, PipeWire/WASAPI I/O, lock-free WAV recorder, pipeline)
 CMakeLists.txt             unified cross-platform CMake build (engine, libn3k0dsp, CLAP 1.2 plugin)
 src/                       modular Pure-DSP, neural & library C headers:
+  rt_ring.h                  lock-free self-healing SPSC audio ring buffer (capture, playback, monitor)
+  linux_audio.h              native libpipewire-0.3 + async libpulse Linux backend & RTKit boost
   dsp_math.h                 SIMD-friendly split-radix radix-2/4 real/complex FFT
   denoise.h                  24-band Bark Gerkmann-Hendriks SPP + Ephraim-Malah MMSE-LSA denoiser
   gtcrn_denoise.h            bundled 524 KB GTCRN neural studio denoiser (48 kHz HF-preserving, async load)
