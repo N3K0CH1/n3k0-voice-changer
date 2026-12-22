@@ -576,6 +576,33 @@ class EngineCLITests(unittest.TestCase):
             self.assertEqual(kv0["backend"], "psola")
             self.assertEqual(kv1["backend"], "cepstral")
 
+    @staticmethod
+    def _find_ort_lib() -> Path | None:
+        env_p = os.environ.get("N3K0_ORT_LIB", "").strip()
+        if env_p and Path(env_p).is_file():
+            return Path(env_p)
+        for cand in (
+            ROOT / "ort" / "libonnxruntime.so.1",
+            ROOT / "ort" / "libonnxruntime.so",
+            ROOT / "libonnxruntime.so.1",
+            ROOT / "onnxruntime.dll",
+            ROOT / "ort" / "onnxruntime.dll",
+        ):
+            if cand.is_file():
+                return cand
+        for p in sorted((ROOT / "ort").glob("libonnxruntime.so*")):
+            if p.is_file():
+                return p
+        return None
+
+    def _require_or_skip_ort(self) -> Path | None:
+        lib = self._find_ort_lib()
+        if lib is not None:
+            return lib
+        if os.environ.get("N3K0_REQUIRE_ORT") == "1":
+            self.fail("N3K0_REQUIRE_ORT=1 is set, but ONNX Runtime library was not found in ort/ or N3K0_ORT_LIB")
+        return None
+
     def test_bypass_returns_unprocessed_dry_audio(self):
         SR = 48000
         rng = np.random.default_rng(42)
@@ -599,9 +626,8 @@ class EngineCLITests(unittest.TestCase):
             corr = float(np.corrcoef(a, b)[0, 1])
             self.assertGreater(corr, 0.985, f"bypass=1 output deviated from dry input (corr={corr:.4f})")
 
-            # If ONNX Runtime is present locally, also verify bypass=1 with neural_polish=1 stays 100% dry
-            has_ort = any((ROOT / "ort").glob("libonnxruntime.so*")) or (ROOT / "onnxruntime.dll").exists()
-            if has_ort:
+            # If ONNX Runtime is present locally (or required in CI), verify bypass=1 with neural_polish=1 stays 100% dry
+            if self._require_or_skip_ort() is not None:
                 fo_np = os.path.join(td, "out_np.f32")
                 r2 = subprocess.run([
                     str(ENGINE), "--offline", fi, fo_np,
@@ -621,7 +647,7 @@ class EngineCLITests(unittest.TestCase):
         SR = 48000
         rng = np.random.default_rng(19)
         noise = (0.025 * rng.standard_normal(SR * 2)).astype(np.float32)
-        has_ort = any((ROOT / "ort").glob("libonnxruntime.so*")) or (ROOT / "onnxruntime.dll").exists()
+        ort_lib = self._require_or_skip_ort()
         with tempfile.TemporaryDirectory() as td:
             fi, fo_m = os.path.join(td, "in.f32"), os.path.join(td, "muted.f32")
             noise.tofile(fi)
@@ -633,8 +659,9 @@ class EngineCLITests(unittest.TestCase):
             ym = np.fromfile(fo_m, dtype=np.float32)[SR // 4:]
             self.assertLess(float(np.max(np.abs(ym))), 1e-4, "mute=1 did not silence output")
 
-            # If ONNX Runtime is available locally, verify bundled GTCRN attenuates noise cleanly
-            if has_ort and (ROOT / "assets" / "models" / "gtcrn_simple.onnx").exists():
+            # If ONNX Runtime is available locally (or required in CI), verify bundled GTCRN attenuates noise cleanly
+            if ort_lib is not None:
+                self.assertTrue((ROOT / "assets" / "models" / "gtcrn_simple.onnx").is_file())
                 fo0, fo1 = os.path.join(td, "o0.f32"), os.path.join(td, "o1.f32")
                 base = [
                     "--set", "pitch_mode=0", "--set", "formant=1.0", "--set", "body=0", "--set", "eq_pres=0",
@@ -1195,9 +1222,10 @@ int main(void) {{
             subprocess.run([str(host_bin)], check=True, capture_output=True, text=True)
 
     def test_gtcrn_toggle_and_async_load_zero_gap(self):
-        has_ort = any((ROOT / "ort").glob("libonnxruntime.so*")) or (ROOT / "onnxruntime.dll").exists()
-        if not (has_ort and (ROOT / "assets" / "models" / "gtcrn_simple.onnx").exists()):
-            self.skipTest("local ONNX Runtime or gtcrn_simple.onnx unavailable")
+        ort_lib = self._require_or_skip_ort()
+        if ort_lib is None:
+            self.skipTest("local ONNX Runtime unavailable")
+        self.assertTrue((ROOT / "assets" / "models" / "gtcrn_simple.onnx").is_file())
         SR = 48000
         t = np.arange(SR * 2, dtype=np.float32) / SR
         rng = np.random.default_rng(7)
@@ -1289,11 +1317,16 @@ int main(void) {{
                     "gcc", "-O2", "-I", str(ROOT), "-isystem", str(ROOT / "third_party"),
                     str(c_src), "-ldl", "-lm", "-lpthread", "-o", str(c_bin),
                 ], check=True, capture_output=True, text=True)
-                subprocess.run([str(c_bin)], cwd=str(ROOT), check=True, capture_output=True, text=True)
+                subprocess.run(
+                    [str(c_bin)],
+                    cwd=str(ROOT),
+                    env=dict(os.environ, N3K0_ORT_LIB=str(ort_lib)),
+                    check=True, capture_output=True, text=True,
+                )
 
     def test_rvc_synthetic_onnx_runtime_load_infer_reset(self):
-        has_ort = any((ROOT / "ort").glob("libonnxruntime.so*")) or (ROOT / "onnxruntime.dll").exists()
-        if not has_ort:
+        ort_lib = self._require_or_skip_ort()
+        if ort_lib is None:
             self.skipTest("local ONNX Runtime library unavailable")
 
         # Pure-Python minimal ONNX opset-13 protobuf builder (no `onnx` package needed)
