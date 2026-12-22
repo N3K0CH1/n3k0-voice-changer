@@ -282,7 +282,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           $ctlStatus = & "$bundle/n3k0vc-ctl.exe" status 2>&1 | Out-String
           $ctlRc = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
           $PSNativeCommandUseErrorActionPreference = $prevNativePref
+          Write-Host "n3k0vc-ctl status (rc=$ctlRc): $($ctlStatus.Trim())"
           if ($ctlRc -ne 1 -or $ctlStatus -notmatch "not running") {
             throw "n3k0vc-ctl.exe status failed (rc=$ctlRc): $ctlStatus"
           }
