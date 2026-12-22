@@ -10,7 +10,7 @@ mkdir -p "$APPDIR/usr/share/n3k0" "$APPDIR/usr/lib/clap"
 cd "$ROOT"
 ./build.sh
 gcc -O3 -fPIC -shared -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o "$APPDIR/usr/lib/clap/N3K0VoiceChanger.clap"
-cp -a app.py voicechanger_engine n3k0vc assets bin requirements.txt LICENSE "$APPDIR/usr/share/n3k0/"
+cp -a app.py voicechanger_engine n3k0vc assets bin requirements.txt LICENSE THIRD_PARTY_LICENSES.md "$APPDIR/usr/share/n3k0/"
 find "$APPDIR/usr/share/n3k0" -type d -name '__pycache__' -exec rm -rf {} +
 if [[ -d ort ]]; then
   cp -a ort "$APPDIR/usr/share/n3k0/"

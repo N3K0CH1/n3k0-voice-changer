@@ -1,0 +1,64 @@
+name: Bug Report
+description: Report a bug, audio glitch, crash, or platform issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! For audio routing or latency bugs, exporting a **Diagnostics ZIP** from **System → Diagnostics** helps tremendously (it strips sensitive personal info automatically).
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating System & Audio Backend
+      options:
+        - Linux (PipeWire)
+        - Linux (PulseAudio)
+        - Windows 11 (WASAPI + VB-Cable / Virtual-Audio-Driver)
+        - Windows 10 (WASAPI + VB-Cable / Virtual-Audio-Driver)
+        - CLAP 1.2 Plugin (DAW / OBS)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App Version
+      placeholder: "e.g., v3.0.5 (shown in top-right badge)"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Processing Mode
+      options:
+        - Pure DSP (HNM-PSOLA v2)
+        - Hybrid (Pure DSP + FlashSR)
+        - Pure DSP + GTCRN Neural Denoiser
+        - Singing / Cepstral (Off · singing)
+        - Persona / Neural Mode (RVC v2 ONNX)
+        - CLAP Plugin
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug, audio artifact, or unexpected behavior clearly.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open N3K0 Voice Changer
+        2. Select preset / mode ...
+        3. Press Start ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Diagnostics
+      description: Paste any terminal output, error messages, or attach a Diagnostics ZIP exported from the System tab.
+      render: text

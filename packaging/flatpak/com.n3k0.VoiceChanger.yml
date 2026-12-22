@@ -29,6 +29,7 @@ modules:
       - find /app/share/n3k0-voice-changer -type d -name '__pycache__' -exec rm -rf {} +
       - install -Dm755 N3K0VoiceChanger.clap /app/lib/clap/N3K0VoiceChanger.clap
       - install -Dm644 LICENSE /app/share/licenses/com.n3k0.VoiceChanger/LICENSE
+      - install -Dm644 THIRD_PARTY_LICENSES.md /app/share/licenses/com.n3k0.VoiceChanger/THIRD_PARTY_LICENSES.md
       - install -Dm644 assets/icon.svg /app/share/icons/hicolor/scalable/apps/com.n3k0.VoiceChanger.svg
       - |
         cat <<'EOF' > /app/share/applications/com.n3k0.VoiceChanger.desktop

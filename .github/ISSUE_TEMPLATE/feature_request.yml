@@ -1,0 +1,32 @@
+name: Feature Request
+description: Suggest a DSP improvement, UI enhancement, or integration
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What are you trying to accomplish, and what's missing today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How would you like it to work?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Pure-DSP Voice Engine / Audio Quality
+        - Persona / Neural Mode (RVC v2 / ONNX)
+        - Studio UI / Themes / Visualizers
+        - Linux / Windows Audio Routing & Virtual Mic
+        - Integrations (CLI / HTTP API / OBS / VRChat OSC / CLAP)
+        - Packaging / Installer
+    validations:
+      required: false

@@ -10,7 +10,7 @@ import zlib
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "3.0.4"
+VERSION = "3.0.5"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -44,16 +44,18 @@ else:
 RVC_VOICES_DIR = RVC_MODELS_DIR / "voices"
 RVC_VEC_FILENAME = "vec-768-layer-12.onnx"
 RVC_FCPE_FILENAME = "fcpe.onnx"
-RVC_BASE_DOWNLOADS: list[tuple[str, str, str]] = [
+RVC_BASE_DOWNLOADS: list[tuple[str, str, str, str]] = [
     (
         RVC_VEC_FILENAME,
-        "https://huggingface.co/ozada/onnx_rvc/resolve/main/vec-768-layer-12.onnx",
+        "https://huggingface.co/ozada/onnx_rvc/resolve/73aba2944d5e02d7b64b99cb9fb6efb6d0ad0eea/vec-768-layer-12.onnx",
         "ContentVec v2 speech encoder (~378 MB, MIT)",
+        "b3886e7dff1495cda514f94f4680a7b1261e05d6929f5c764cdb17934b413c2a",
     ),
     (
         RVC_FCPE_FILENAME,
-        "https://huggingface.co/Scicom-intl/fcpe-onnx/resolve/main/fcpe.onnx",
+        "https://huggingface.co/Scicom-intl/fcpe-onnx/resolve/11b6e6f968224227acd682cee8397ebe5b1821e5/fcpe.onnx",
         "Optional FCPE pitch extractor (~48 MB, MIT — SwiftF0 is already bundled!)",
+        "1a36aeb24b8695dce42fb18c432deb2ca9cd46567afb1a12e0e16301d524b925",
     ),
 ]
 

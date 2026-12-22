@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.0.5 (2026-12-22)
+
+Public open-source release readiness update adding complete third-party license notices and release bundling, SHA-256 verification for optional Persona base-model downloads, least-privilege SHA-pinned CI workflows with mandatory ONNX Runtime test coverage, community/security documentation, and populated package-manager checksums.
+
+### Supply Chain, Licensing & CI Hardening
+- **Third-Party License Notices & Release Bundling (`THIRD_PARTY_LICENSES.md`, `.github/workflows/build.yml`, `packaging/`):** Added `THIRD_PARTY_LICENSES.md` with full attribution notices and a GPL-3.0 Section 7 runtime-linking clarification for DirectML, ONNX Runtime, and MSVC/platform runtimes; bundled upstream ONNX Runtime (`LICENSE`, `ThirdPartyNotices.txt`) and Microsoft DirectML (`LICENSE.txt`, `ThirdPartyNotices.txt`) license files inside Linux and Windows release archives.
+- **Pinned & SHA-256-Verified RVC Base Downloads (`n3k0vc/config.py`, `n3k0vc/rvc_tab.py`, `tests/unit_test.py`):** Pinned `vec-768-layer-12.onnx` and `fcpe.onnx` download URLs to immutable HuggingFace commit SHAs and enforced streaming SHA-256 verification before installing downloaded files, backed by new unit test coverage.
+- **CI Security & Mandatory ONNX Runtime Tests (`.github/workflows/test.yml`, `.github/workflows/build.yml`, `tests/unit_test.py`):** Installed SHA-256-verified ONNX Runtime on both Linux and Windows CI runners with `N3K0_REQUIRE_ORT=1` (0 ORT skips across all 4 neural test paths), pinned all third-party GitHub Actions to commit SHAs, and isolated `contents: write` strictly to a dedicated `attach-release` job.
+
+### Open-Source Readiness & Packaging
+- **Community & Security Docs:** Added `SECURITY.md`, `CONTRIBUTING.md`, `packaging/README.md`, and structured `.github/ISSUE_TEMPLATE/` + `PULL_REQUEST_TEMPLATE.md`; updated `README.md`, `docs/banner.svg`, `install-linux.sh`, `n3k0vc/__init__.py`, and `--demo` device labels for public distribution.
+- **Populated Package Manifests (`packaging/`):** Updated `packaging/scoop/n3k0-voice-changer.json`, `packaging/winget/N3K0CH1.N3K0VoiceChanger.yaml`, and `packaging/aur/PKGBUILD` to `3.0.5` with verified release SHA-256 checksums.
+
 ## 3.0.4 (2026-12-22)
 
 Round 7 post-v3.0.3 audit polish release eliminating the GTCRN neural denoiser toggle gap, making CLAP plugin processing wait-free with timed automation events, moving large Persona file imports off the GUI thread, hardening `$XDG_RUNTIME_DIR` IPC and SHA-256 release verification, and adding fast/Qt test splitting plus synthetic RVC runtime coverage.

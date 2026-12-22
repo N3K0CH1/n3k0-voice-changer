@@ -1,0 +1,77 @@
+# Third-Party Licenses & Notices
+
+**N3K0 Voice Changer** is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](LICENSE) for the full text.
+
+---
+
+## GPL-3.0 System & Runtime Linking Clarification
+
+As an additional permission under Section 7 of the GNU General Public License version 3, the copyright holder(s) of N3K0 Voice Changer grant permission to dynamically load, interface with, and distribute alongside binary releases the unmodified runtime libraries required for hardware acceleration and platform execution on Windows and Linux — specifically **Microsoft DirectML (`DirectML.dll`)**, **Microsoft Visual C++ Redistributable runtime DLLs (`vcruntime140*.dll`, `msvcp140*.dll`)**, **ONNX Runtime**, **PipeWire / PulseAudio**, **D-Bus / RTKit**, and **WASAPI** — provided that all other terms of the GPL-3.0-or-later and the respective upstream third-party licenses are respected.
+
+---
+
+## Bundled & Linked Components
+
+### 1. Vendored Source / Headers
+
+| Component | License | Copyright / Upstream |
+|---|---|---|
+| **miniaudio** (`third_party/miniaudio.h`, v0.11.26) | Public Domain (Unlicense) / MIT-0 | Copyright © David Reid — <https://github.com/mackron/miniaudio> |
+| **ONNX Runtime C API headers** (`third_party/ort/*.h`) | MIT License | Copyright © Microsoft Corporation — <https://github.com/microsoft/onnxruntime> |
+| **CLAP 1.2 ABI definitions** (`plugins/clap/n3k0_clap.c`) | MIT License | Copyright © Alexandre Bique & CLAP contributors — <https://github.com/free-audio/clap> |
+
+### 2. Bundled Neural Models (`assets/models/`)
+
+| Model | License | Copyright / Upstream |
+|---|---|---|
+| **FlashSR** (`assets/models/flashsr.onnx`, 487 KB) | Apache License 2.0 | YatharthS — <https://huggingface.co/YatharthS/FlashSR> |
+| **GTCRN** (`assets/models/gtcrn_simple.onnx`, 524 KB) | MIT License (ONNX export: Apache-2.0) | Copyright © 2024 Rong Xiaobin — <https://github.com/Xiaobin-Rong/gtcrn> / <https://github.com/k2-fsa/sherpa-onnx> |
+| **SwiftF0** (`assets/models/swiftf0.onnx`, 132 KB) | MIT License | Lars Nieradzik — <https://github.com/lars76/swift-f0> |
+
+### 3. Runtime & Packaged Libraries (Release Archives)
+
+| Component | Platform | License | Upstream |
+|---|---|---|---|
+| **PySide6 / Qt 6** | Linux & Windows | LGPL-3.0-only (Qt Company) | <https://doc.qt.io/qtforpython-6/> |
+| **ONNX Runtime** (`libonnxruntime.so` / `onnxruntime.dll`) | Linux & Windows | MIT License | <https://github.com/microsoft/onnxruntime> |
+| **Microsoft DirectML** (`DirectML.dll`) | Windows | Microsoft Software License Terms (redistributable unmodified; see bundled `licenses/DirectML-LICENSE.txt`) | <https://www.nuget.org/packages/Microsoft.AI.DirectML> |
+| **Microsoft Visual C++ Runtime** (`vcruntime140*.dll`, `msvcp140*.dll`) | Windows | Microsoft Software License Terms (app-local redistributable runtime required by official `onnxruntime.dll`) | <https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files> |
+| **webrtc-audio-processing** | Windows | BSD-3-Clause | <https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing> |
+| **Abseil C++ (`abseil-cpp`)** | Windows | Apache License 2.0 | <https://github.com/abseil/abseil-cpp> |
+| **MinGW-w64 / GCC Runtime** (`libgcc`, `libstdc++`, `libwinpthread`) | Windows | GPL-3.0-with-GCC-exception / MIT | <https://www.mingw-w64.org/> |
+| **PyInstaller** (Windows freeze bootloader) | Windows | GPL-2.0-or-later with Bootloader Exception | <https://pyinstaller.org/> |
+
+### 4. Optional On-Demand Downloads (Persona / Neural Mode)
+
+Not bundled in the repository or release archives; optionally downloaded by the user from inside the *Persona* workspace (SHA-256 verified against pinned commits):
+
+| Model | License | Upstream |
+|---|---|---|
+| **ContentVec v2** (`vec-768-layer-12.onnx`) | MIT License | <https://github.com/auspicious3000/contentvec> (ONNX mirror: <https://huggingface.co/ozada/onnx_rvc>) |
+| **FCPE** (`fcpe.onnx`, optional) | MIT License | <https://github.com/CNChTu/FCPE> (ONNX mirror: <https://huggingface.co/Scicom-intl/fcpe-onnx>) |
+
+---
+
+## Standard Permissive License Notices
+
+### MIT License (ONNX Runtime, GTCRN, SwiftF0, CLAP, ContentVec, FCPE)
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+### Apache License 2.0 (FlashSR, Abseil C++, sherpa-onnx ONNX export)
+
+> Licensed under the Apache License, Version 2.0 (the "License"); you may not use these components except in compliance with the License. You may obtain a copy of the License at <https://www.apache.org/licenses/LICENSE-2.0>. Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+
+### BSD 3-Clause License (webrtc-audio-processing)
+
+> Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met: (1) Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer; (2) Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution; (3) Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+
+### LGPL-3.0 Notice (PySide6 / Qt 6)
+
+> PySide6 and Qt 6 are licensed under the GNU Lesser General Public License version 3 (<https://www.gnu.org/licenses/lgpl-3.0.html>). Users may relink or replace the Qt/PySide6 shared libraries in the application directory or run the Python GUI directly against a system-installed PySide6 environment.

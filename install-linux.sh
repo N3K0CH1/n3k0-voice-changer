@@ -2,9 +2,9 @@
 # Installs or updates N3K0 Voice Changer to ~/.local/share/n3k0-voice-changer
 # and adds a desktop menu entry.
 #
-# Usage (public repo):
+# Usage:
 #   curl -fsSL https://raw.githubusercontent.com/N3K0CH1/n3k0-voice-changer/main/install-linux.sh | bash
-# Or with GitHub CLI (works for private repos too):
+# Or with GitHub CLI:
 #   gh api repos/N3K0CH1/n3k0-voice-changer/contents/install-linux.sh -H "Accept: application/vnd.github.raw" | bash
 set -euo pipefail
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"

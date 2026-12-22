@@ -2227,6 +2227,66 @@ class OffscreenUITests(unittest.TestCase):
             self.assertEqual(win.cfg["rvc_voice_path"], str(dst_v))
             self.assertTrue(win.persona_tab.import_btn.isEnabled())
 
+    def test_rvc_base_downloader_verifies_sha256(self):
+        import hashlib
+        import io
+        from n3k0vc import rvc_tab
+
+        payload = b"N3K0-SYNTHETIC-MODEL-DATA" * 128
+        good_sha = hashlib.sha256(payload).hexdigest()
+        bad_sha = "0" * 64
+
+        class FakeResp:
+            def __init__(self, data: bytes):
+                self._buf = io.BytesIO(data)
+                self.headers = {"Content-Length": str(len(data))}
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def close(self) -> None:
+                self._buf.close()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                self.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            m_dir = Path(td) / "rvc"
+            v_dir = m_dir / "voices"
+            fname = "fake_vec.onnx"
+            with mock.patch.object(C, "RVC_MODELS_DIR", m_dir), \
+                 mock.patch.object(C, "RVC_VOICES_DIR", v_dir), \
+                 mock.patch.dict(rvc_tab.MIN_BASE_SIZES, {fname: 64}, clear=False):
+                # 1) Mismatched SHA-256 must fail, delete .part, and never create dst
+                with mock.patch.object(C, "RVC_BASE_DOWNLOADS", [(fname, "https://example.invalid/m.onnx", "test", bad_sha)]), \
+                     mock.patch("urllib.request.urlopen", return_value=FakeResp(payload)):
+                    dl = rvc_tab.BaseModelDownloader()
+                    results = []
+                    dl.finished_ok.connect(lambda ok, msg: results.append((ok, msg)))
+                    dl.run()
+                    dl._deliver()
+                    self.assertEqual(len(results), 1)
+                    self.assertFalse(results[0][0])
+                    self.assertIn("SHA-256 checksum mismatch", results[0][1])
+                    self.assertFalse((m_dir / fname).exists())
+                    self.assertFalse((m_dir / fname).with_suffix(".onnx.part").exists())
+
+                # 2) Matching SHA-256 succeeds and atomically installs dst
+                with mock.patch.object(C, "RVC_BASE_DOWNLOADS", [(fname, "https://example.invalid/m.onnx", "test", good_sha)]), \
+                     mock.patch("urllib.request.urlopen", return_value=FakeResp(payload)):
+                    dl2 = rvc_tab.BaseModelDownloader()
+                    results2 = []
+                    dl2.finished_ok.connect(lambda ok, msg: results2.append((ok, msg)))
+                    dl2.run()
+                    dl2._deliver()
+                    self.assertEqual(len(results2), 1)
+                    self.assertTrue(results2[0][0], results2[0][1])
+                    self.assertTrue((m_dir / fname).is_file())
+                    self.assertEqual((m_dir / fname).read_bytes(), payload)
+
 
 if __name__ == "__main__":
     argv = list(sys.argv)

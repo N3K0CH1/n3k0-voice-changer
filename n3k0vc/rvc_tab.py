@@ -5,6 +5,7 @@ timbre with a different voice identity (they will NOT sound like your own voice)
 """
 from __future__ import annotations
 
+import hashlib
 import shutil
 import stat
 import threading
@@ -129,7 +130,7 @@ class BaseModelDownloader(QObject):
             return
 
         total_files = len(C.RVC_BASE_DOWNLOADS)
-        for idx, (fname, url, desc) in enumerate(C.RVC_BASE_DOWNLOADS):
+        for idx, (fname, url, desc, expected_sha256) in enumerate(C.RVC_BASE_DOWNLOADS):
             if self._cancel:
                 self._finish(False, "Download cancelled")
                 return
@@ -147,6 +148,7 @@ class BaseModelDownloader(QObject):
                     try:
                         total = int(resp.headers.get("Content-Length") or 0)
                         done = 0
+                        hasher = hashlib.sha256()
                         with open(tmp, "wb") as fp:
                             while True:
                                 if self._cancel:
@@ -155,6 +157,7 @@ class BaseModelDownloader(QObject):
                                 if not chunk:
                                     break
                                 fp.write(chunk)
+                                hasher.update(chunk)
                                 done += len(chunk)
                                 mb_done = done / (1024 * 1024)
                                 if total > 0:
@@ -175,6 +178,13 @@ class BaseModelDownloader(QObject):
                             raise OSError(f"incomplete download ({done} / {total} bytes)")
                         if done < min_sz:
                             raise OSError(f"downloaded file unexpectedly small ({done} bytes)")
+                        if expected_sha256:
+                            got_sha = hasher.hexdigest().lower()
+                            if got_sha != expected_sha256.lower():
+                                raise OSError(
+                                    f"SHA-256 checksum mismatch for {fname} "
+                                    f"(expected {expected_sha256[:12]}…, got {got_sha[:12]}…)"
+                                )
                     finally:
                         with self._lock:
                             self._resp = None

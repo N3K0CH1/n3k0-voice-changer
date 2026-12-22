@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/N3K0CH1/n3k0-voice-changer/security/advisories/new
+    about: Report a security issue privately instead of opening a public issue.

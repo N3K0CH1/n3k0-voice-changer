@@ -1,9 +1,9 @@
 ; Inno Setup script for N3K0 Voice Changer (Windows x64).
 ; Build from repo root with:
-;   ISCC.exe /DAppVersion=3.0.4 installer\n3k0vc.iss
+;   ISCC.exe /DAppVersion=3.0.5 installer\n3k0vc.iss
 
 #ifndef AppVersion
-  #define AppVersion "3.0.4"
+  #define AppVersion "3.0.5"
 #endif
 
 #define AppName "N3K0 Voice Changer"
