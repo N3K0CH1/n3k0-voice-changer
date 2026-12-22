@@ -13,6 +13,6 @@ Scope: user
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/N3K0CH1/n3k0-voice-changer/releases/download/v3.0.5/n3k0-voice-changer-3.0.5-windows-x64-setup.exe
-    # Fill InstallerSha256 from the v3.0.5 GitHub Actions Build Release log before submitting to winget-pkgs.
+    InstallerSha256: 54F12E283F467E76C9E5B5238213443745DC89E6C9033015F1300DE26F4C6B4C
 ManifestType: singleton
 ManifestVersion: 1.6.0

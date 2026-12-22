@@ -10,8 +10,7 @@ depends=('python' 'pyside6' 'qt6-svg' 'pipewire' 'pipewire-pulse' 'libpulse')
 makedepends=('gcc')
 optdepends=('ffmpeg: offline MP3/FLAC/OGG/M4A file testing' 'onnxruntime: neural GTCRN, FlashSR & RVC v2')
 source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/n3k0-voice-changer-linux.tar.gz")
-# Replace 'SKIP' with the SHA-256 checksum logged by the v$pkgver GitHub Actions release build before uploading to AUR.
-sha256sums=('SKIP')
+sha256sums=('7d7929669eed8b6deab16195c32e6eeb557ee22c8b734201b5235bda589827b2')
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"
