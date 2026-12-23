@@ -1711,6 +1711,12 @@ class OffscreenUITests(unittest.TestCase):
             raise unittest.SkipTest(f"PySide6 not available: {exc}")
         cls.QApplication = QApplication
         cls.app = QApplication.instance() or QApplication(["unit_test"])
+        from n3k0vc import theme
+        theme.FONT_FAMILY = theme.pick_font_family()
+        theme.MONO_FAMILY = theme.pick_mono_family()
+        theme.set_theme("auto", 0)
+        cls.app.setFont(theme.font(10))
+        cls.app.setStyleSheet(theme.stylesheet((C.ASSETS / "chevron.svg").as_posix()))
 
     def _make_window(self, td: str | None = None):
         from n3k0vc import theme
@@ -1727,6 +1733,7 @@ class OffscreenUITests(unittest.TestCase):
         C.LOCK_PATH = base / "instance.lock"
         C.ECHO_CONF_PATH = base / "echo-cancel.conf"
         theme.set_theme("auto", 0)
+        self.app.setStyleSheet(theme.stylesheet((C.ASSETS / "chevron.svg").as_posix()))
         win = MainWindow(demo=True)
         win.demo_timer.stop()
 
@@ -2539,8 +2546,13 @@ class OffscreenUITests(unittest.TestCase):
         self.app.processEvents()
 
         # 1) All 6 workspaces fit 1140x740 cleanly with ZERO Live Stage scrollbar & Mute kept in Compact Mode
-        self.assertLessEqual(win.minimumSizeHint().width(), 1140)
-        self.assertLessEqual(win.minimumSizeHint().height(), 740)
+        from PySide6.QtGui import QFontInfo
+        msh = win.minimumSizeHint()
+        diag = (f"min={msh.width()}x{msh.height()} topbar={win.topbar.minimumSizeHint().width()} "
+                f"stage={win.ws_stack.widget(0).minimumSizeHint().width()} "
+                f"bottom={win.bottom_strip.minimumSizeHint().width()} font={QFontInfo(win.font()).family()}")
+        self.assertLessEqual(msh.width(), 1140, diag)
+        self.assertLessEqual(msh.height(), 740, diag)
         for idx in range(6):
             win.switch_workspace(idx)
             self.app.processEvents()

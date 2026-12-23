@@ -478,8 +478,8 @@ class MainWindow(QMainWindow):
         self.topbar.setObjectName("TopBar")
         self.topbar.setFixedHeight(54)
         top = QHBoxLayout(self.topbar)
-        top.setContentsMargins(12, 6, 12, 6)
-        top.setSpacing(6)
+        top.setContentsMargins(10, 6, 10, 6)
+        top.setSpacing(5)
 
         top.addWidget(Logo(34))
         tcol = QVBoxLayout()
@@ -498,7 +498,7 @@ class MainWindow(QMainWindow):
             (1, "Hybrid", "Pure DSP + FlashSR neural air (48 kHz, +40 ms)"),
             (2, "Persona", "RVC v2 ONNX neural voice identity (replaces vocal timbre)"),
         ])
-        self.engine_mode_pill.setFixedWidth(188)
+        self.engine_mode_pill.setFixedWidth(176)
         self.engine_mode_pill.setFixedHeight(32)
         self.engine_mode_pill.changed.connect(self._on_engine_mode_pill)
         top.addWidget(self.engine_mode_pill)
@@ -509,7 +509,7 @@ class MainWindow(QMainWindow):
             (C.MODE_FEM, "♀ Feminine", "Shift voice toward a natural feminine range"),
             (C.MODE_MASC, "♂ Masculine", "Shift voice toward a natural masculine range"),
         ])
-        self.voice_mode_seg.setFixedWidth(178)
+        self.voice_mode_seg.setFixedWidth(166)
         self.voice_mode_seg.setFixedHeight(32)
         self.voice_mode_seg.changed.connect(self._on_voice_mode)
         top.addWidget(self.voice_mode_seg)
@@ -529,7 +529,7 @@ class MainWindow(QMainWindow):
         mon_grp.addWidget(self.mon_chip)
         self.mon_menu_btn = QPushButton("▾")
         self.mon_menu_btn.setObjectName("IconBtn")
-        self.mon_menu_btn.setFixedSize(24, 30)
+        self.mon_menu_btn.setFixedSize(22, 28)
         self.mon_menu_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.mon_menu_btn.setToolTip("Quick Monitor output device & volume")
         self.mon_menu_btn.clicked.connect(self._open_monitor_quick_menu)

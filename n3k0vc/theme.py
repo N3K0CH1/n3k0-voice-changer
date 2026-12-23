@@ -119,7 +119,7 @@ def accent_gradient(x1: float, y1: float, x2: float, y2: float) -> QLinearGradie
 
 def pick_font_family() -> str:
     families = set(QFontDatabase.families())
-    for fam in ("Inter", "Inter Variable", "Segoe UI", "Noto Sans", "Cantarell", "DejaVu Sans"):
+    for fam in ("Inter", "Inter Variable", "Segoe UI", "Noto Sans", "Cantarell", "Ubuntu", "Liberation Sans", "DejaVu Sans"):
         if fam in families:
             return fam
     return QFont().defaultFamily()
@@ -203,7 +203,7 @@ def stylesheet(chevron: str = "") -> str:
     spin_up_rule = f'QSpinBox::up-arrow {{ image: url("{spin_up_svg}"); width: 10px; height: 10px; }}' if spin_up_svg else ""
     spin_dn_rule = f'QSpinBox::down-arrow {{ image: url("{spin_dn_svg}"); width: 10px; height: 10px; }}' if spin_dn_svg else ""
     return f"""
-* {{ font-family: "{FONT_FAMILY}"; color: {p.text}; }}
+* {{ font-family: "{FONT_FAMILY}", "Segoe UI", "Inter", "Noto Sans", "Ubuntu", "Liberation Sans", sans-serif; color: {p.text}; }}
 QMainWindow, #Root {{ background: transparent; }}
 QDialog, QMessageBox, QInputDialog {{ background: {p.bg_top}; color: {p.text}; }}
 QLabel:disabled {{ color: {p.faint}; }}
@@ -214,12 +214,6 @@ QToolTip {{
 #TopBar {{
     background: {p.topbar_bg};
     border-bottom: 1px solid {p.card_border};
-}}
-#TopBar QPushButton {{
-    padding: 4px 9px;
-}}
-#TopBar QPushButton#IconBtn {{
-    padding: 0;
 }}
 #NavRail {{
     background: {p.rail_bg};
@@ -369,6 +363,11 @@ QPushButton#NavBtn:checked, QToolButton#NavBtn:checked {{
 }}
 QPushButton#Link {{ background: transparent; border: none; color: {p.accent_hi}; padding: 2px 6px; font-weight: 600; }}
 QPushButton#Link:hover {{ color: {p.accent2_hi}; }}
+#TopBar QPushButton#Chip, #TopBar QPushButton#MuteChip, #TopBar QPushButton#AccentChip {{
+    padding: 4px 8px;
+}}
+#TopBar QPushButton#IconBtn {{ padding: 0; }}
+#TopBar QPushButton#Link {{ padding: 2px 4px; }}
 
 QLineEdit {{
     background: {p.well}; border: 1px solid {p.card_border}; border-radius: 8px;
