@@ -499,8 +499,11 @@ static void la_pw_on_cap(void *data) {
                 unsigned nframes = sz / (unsigned)sizeof(float);
                 if (nframes > 0u) {
                     __atomic_store_n(&la->cap_quantum, nframes, __ATOMIC_RELAXED);
+                    unsigned max_keep = nframes * 3u;
+                    if (max_keep < 6144u) max_keep = 6144u;
+                    if (max_keep >= RT_RING_CAP) max_keep = RT_RING_CAP - 1u;
                     const float *src = (const float *)((const uint8_t *)sd->data + off);
-                    rt_ring_push(&la->in_ring, src, nframes, 6144u);
+                    rt_ring_push(&la->in_ring, src, nframes, max_keep);
                     if (rt_ring_count(&la->in_ring) >= 256u) la_wake_fd(la->wake_fd);
                 }
             }
@@ -527,18 +530,7 @@ static void la_pw_on_out(void *data) {
             uint32_t qmax = nf > cq ? nf : cq;
             double tgt = la->out_target;
             if ((double)qmax + 256.0 > tgt) tgt = (double)qmax + 256.0;
-            float tmp[256];
-            uint32_t done = 0u;
-            while (done < nf) {
-                uint32_t chunk = nf - done;
-                if (chunk > 256u) chunk = 256u;
-                rt_ring_pop_play(&la->out_ring, tmp, chunk, tgt, 512u, 1024u);
-                for (uint32_t i = 0u; i < chunk; i++) {
-                    dst[2u * (done + i)] = tmp[i];
-                    dst[2u * (done + i) + 1u] = tmp[i];
-                }
-                done += chunk;
-            }
+            rt_ring_pop_play_stereo(&la->out_ring, dst, nf, 1.0f, tgt, 512u, 1024u);
             if (sd->chunk) {
                 sd->chunk->offset = 0u;
                 sd->chunk->stride = 8;
@@ -571,19 +563,7 @@ static void la_pw_on_mon(void *data) {
                 uint32_t qmax = nf > cq ? nf : cq;
                 double tgt = la->mon_target;
                 if ((double)qmax + 256.0 > tgt) tgt = (double)qmax + 256.0;
-                float tmp[256];
-                uint32_t done = 0u;
-                while (done < nf) {
-                    uint32_t chunk = nf - done;
-                    if (chunk > 256u) chunk = 256u;
-                    rt_ring_pop_play(&la->mon_ring, tmp, chunk, tgt, 512u, 1024u);
-                    for (uint32_t i = 0u; i < chunk; i++) {
-                        float v = tmp[i] * gain;
-                        dst[2u * (done + i)] = v;
-                        dst[2u * (done + i) + 1u] = v;
-                    }
-                    done += chunk;
-                }
+                rt_ring_pop_play_stereo(&la->mon_ring, dst, nf, gain, tgt, 512u, 1024u);
             }
             if (sd->chunk) {
                 sd->chunk->offset = 0u;
@@ -698,6 +678,7 @@ static int la_open_pipewire(LinuxAudio *la, const char *in_dev, const char *out_
 
     /* Wait up to 2.5 s for both capture and playback to enter STREAMING */
     int64_t deadline = la_now_ms() + 2500LL;
+    int64_t single_err_deadline = 0;
     while (la_now_ms() < deadline) {
         int cs = __atomic_load_n(&la->pw_cap.state, __ATOMIC_ACQUIRE);
         int os = __atomic_load_n(&la->pw_out.state, __ATOMIC_ACQUIRE);
@@ -709,7 +690,14 @@ static int la_open_pipewire(LinuxAudio *la, const char *in_dev, const char *out_
             /* PipeWire daemon itself unreachable -> signal caller to fall back to PulseAudio async */
             break;
         }
-        if (cs == N3K0_PW_STATE_ERROR || os == N3K0_PW_STATE_ERROR) break;
+        if (cs == N3K0_PW_STATE_ERROR || os == N3K0_PW_STATE_ERROR) {
+            int other = (cs == N3K0_PW_STATE_ERROR) ? os : cs;
+            if (other == N3K0_PW_STATE_STREAMING || other == N3K0_PW_STATE_PAUSED) break;
+            /* Give the peer stream up to 200 ms to also report ERROR when PipeWire daemon is absent */
+            int64_t now = la_now_ms();
+            if (single_err_deadline == 0) single_err_deadline = now + 200LL;
+            else if (now >= single_err_deadline) break;
+        }
         usleep(10000);
     }
 
@@ -720,10 +708,10 @@ static int la_open_pipewire(LinuxAudio *la, const char *in_dev, const char *out_
         rc = 3; /* PipeWire works, virtual output missing */
     } else if (os == N3K0_PW_STATE_STREAMING && cs != N3K0_PW_STATE_STREAMING) {
         rc = 2; /* PipeWire works, mic missing */
-    } else if (os == N3K0_PW_STATE_ERROR && cs != N3K0_PW_STATE_ERROR) {
-        rc = 3; /* virtual output stream errored while capture still negotiating */
-    } else if (cs == N3K0_PW_STATE_ERROR && os != N3K0_PW_STATE_ERROR) {
-        rc = 2; /* capture stream errored while virtual output still negotiating */
+    } else if (os == N3K0_PW_STATE_ERROR && cs == N3K0_PW_STATE_PAUSED) {
+        rc = 3; /* PipeWire daemon reachable, virtual output missing */
+    } else if (cs == N3K0_PW_STATE_ERROR && os == N3K0_PW_STATE_PAUSED) {
+        rc = 2; /* PipeWire daemon reachable, mic missing */
     } else if (cs == N3K0_PW_STATE_PAUSED || os == N3K0_PW_STATE_PAUSED) {
         /* Connected to PipeWire daemon, target node not found */
         rc = (cs != N3K0_PW_STATE_STREAMING) ? 2 : 3;
@@ -787,13 +775,12 @@ static void la_pa_write_out_cb(void *st, size_t nbytes, void *ud) {
     LinuxAudio *la = (LinuxAudio *)ud;
     uint32_t nf = (uint32_t)(nbytes / 8u);
     if (nf == 0u) return;
-    float tmp[256], stereo[512];
+    float stereo[4096];
     uint32_t done = 0u;
     while (done < nf) {
         uint32_t chunk = nf - done;
-        if (chunk > 256u) chunk = 256u;
-        rt_ring_pop_play(&la->out_ring, tmp, chunk, la->out_target, 512u, 1024u);
-        for (uint32_t i = 0u; i < chunk; i++) stereo[2u * i] = stereo[2u * i + 1u] = tmp[i];
+        if (chunk > 2048u) chunk = 2048u;
+        rt_ring_pop_play_stereo(&la->out_ring, stereo, chunk, 1.0f, la->out_target, 512u, 1024u);
         if (la->pa.st_write(st, stereo, (size_t)chunk * 8u, NULL, 0, N3K0_PA_SEEK_REL) < 0) break;
         done += chunk;
     }
@@ -805,19 +792,32 @@ static void la_pa_write_mon_cb(void *st, size_t nbytes, void *ud) {
     if (nf == 0u) return;
     int en = __atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE);
     float gain = la_load_f32(&la->mon_gain_bits);
-    float tmp[256], stereo[512];
+    float stereo[4096];
     uint32_t done = 0u;
     while (done < nf) {
         uint32_t chunk = nf - done;
-        if (chunk > 256u) chunk = 256u;
+        if (chunk > 2048u) chunk = 2048u;
         if (!en) {
             memset(stereo, 0, (size_t)chunk * 8u);
         } else {
-            rt_ring_pop_play(&la->mon_ring, tmp, chunk, la->mon_target, 512u, 1024u);
-            for (uint32_t i = 0u; i < chunk; i++) stereo[2u * i] = stereo[2u * i + 1u] = tmp[i] * gain;
+            rt_ring_pop_play_stereo(&la->mon_ring, stereo, chunk, gain, la->mon_target, 512u, 1024u);
         }
         if (la->pa.st_write(st, stereo, (size_t)chunk * 8u, NULL, 0, N3K0_PA_SEEK_REL) < 0) break;
         done += chunk;
+    }
+}
+
+static void la_pa_shrink_cb(void *st, int success, void *ud) {
+    LinuxAudio *la = (LinuxAudio *)ud;
+    __atomic_store_n(&la->pa_shrink_pending, 0, __ATOMIC_RELEASE);
+    if (!success || !la->pa.st_get_attr) return;
+    const N3k0PaBufAttr *at = la->pa.st_get_attr(st);
+    if (!at) return;
+    uint32_t want = __atomic_load_n(&la->pa_want_tlength, __ATOMIC_ACQUIRE);
+    /* Only adopt server's floor if our explicit shrink operation succeeded and server clamped it higher */
+    if (at->tlength > want + want / 2u) {
+        __atomic_store_n(&la->pa_want_tlength, at->tlength, __ATOMIC_RELEASE);
+        __atomic_store_n(&la->pa_tlength_inflated, 0, __ATOMIC_RELEASE);
     }
 }
 
@@ -826,15 +826,8 @@ static void la_pa_attr_cb(void *st, void *ud) {
     if (!la->pa.st_get_attr) return;
     const N3k0PaBufAttr *at = la->pa.st_get_attr(st);
     if (!at) return;
+    if (__atomic_load_n(&la->pa_shrink_pending, __ATOMIC_ACQUIRE)) return;
     uint32_t want = __atomic_load_n(&la->pa_want_tlength, __ATOMIC_ACQUIRE);
-    if (__atomic_exchange_n(&la->pa_shrink_pending, 0, __ATOMIC_ACQ_REL)) {
-        /* If server clamped our shrink request above target, adopt its floor to avoid renegotiation loops */
-        if (at->tlength > want + want / 2u) {
-            __atomic_store_n(&la->pa_want_tlength, at->tlength, __ATOMIC_RELEASE);
-            __atomic_store_n(&la->pa_tlength_inflated, 0, __ATOMIC_RELEASE);
-        }
-        return;
-    }
     if (at->tlength > want + want / 2u) {
         __atomic_store_n(&la->pa_inflated_ms, la_now_ms(), __ATOMIC_RELEASE);
         __atomic_store_n(&la->pa_tlength_inflated, 1, __ATOMIC_RELEASE);
@@ -1065,6 +1058,40 @@ static void la_sync_monitor(LinuxAudio *la, int mon_on, float mon_gain) {
     la_store_f32(&la->mon_gain_bits, mon_gain);
 
     int want = (mon_on && la->mon_dev[0] != '\0');
+    /* Tear down dead monitor streams (e.g. unplugged USB headset) so we can cleanly retry */
+    if (la->mon_open) {
+        int dead = 0;
+        if (la->backend == LA_PIPEWIRE) {
+            int ms = __atomic_load_n(&la->pw_mon.state, __ATOMIC_ACQUIRE);
+            if (ms == N3K0_PW_STATE_ERROR) dead = 1;
+        } else if (la->backend == LA_PULSE_ASYNC && la->pa_ml && la->pa_mon) {
+            la->pa.ml_lock(la->pa_ml);
+            int ps = la->pa.st_get_state(la->pa_mon);
+            la->pa.ml_unlock(la->pa_ml);
+            if (ps == N3K0_PA_ST_FAILED || ps == N3K0_PA_ST_TERMINATED) dead = 1;
+        }
+        if (dead) {
+            if (la->backend == LA_PIPEWIRE && la->pw_loop) {
+                la->pw.tloop_lock(la->pw_loop);
+                if (la->pw_mon.stream) {
+                    la->pw.stream_destroy(la->pw_mon.stream);
+                    la->pw_mon.stream = NULL;
+                }
+                la->pw.tloop_unlock(la->pw_loop);
+            } else if (la->backend == LA_PULSE_ASYNC && la->pa_ml) {
+                la->pa.ml_lock(la->pa_ml);
+                if (la->pa_mon) {
+                    la->pa.st_disconnect(la->pa_mon);
+                    la->pa.st_unref(la->pa_mon);
+                    la->pa_mon = NULL;
+                }
+                la->pa.ml_unlock(la->pa_ml);
+            }
+            rt_ring_reset(&la->mon_ring, la->mon_target);
+            la->mon_open = 0;
+            la->mon_retry_ms = la_now_ms() + 1000LL;
+        }
+    }
     if (!want) {
         if (la->mon_open) {
             if (la->backend == LA_PIPEWIRE && la->pw_loop) {
@@ -1138,13 +1165,25 @@ static void la_sync_monitor(LinuxAudio *la, int mon_on, float mon_gain) {
 }
 
 static void linux_audio_push_out(LinuxAudio *la, const float *out_src, int mon_on, float mon_gain) {
-    rt_ring_push(&la->out_ring, out_src, 256u, 6144u);
+    uint32_t pq = __atomic_load_n(&la->live_quantum, __ATOMIC_RELAXED);
+    uint32_t cq = __atomic_load_n(&la->cap_quantum, __ATOMIC_RELAXED);
+    uint32_t qmax = pq > cq ? pq : cq;
+    unsigned max_keep = qmax * 3u;
+    if (max_keep < 6144u) max_keep = 6144u;
+    if (max_keep >= RT_RING_CAP) max_keep = RT_RING_CAP - 1u;
+    rt_ring_push(&la->out_ring, out_src, 256u, max_keep);
     la_sync_monitor(la, mon_on, mon_gain);
-    if (mon_on && la->mon_open) rt_ring_push(&la->mon_ring, out_src, 256u, 6144u);
+    if (mon_on && la->mon_open) {
+        int mon_live = (la->backend == LA_PIPEWIRE)
+                           ? (__atomic_load_n(&la->pw_mon.state, __ATOMIC_ACQUIRE) == N3K0_PW_STATE_STREAMING)
+                           : 1;
+        if (mon_live) rt_ring_push(&la->mon_ring, out_src, 256u, max_keep);
+    }
 
     /* PulseAudio fallback: shrink tlength back down after 2 s of clean playback post-underrun */
     if (la->backend == LA_PULSE_ASYNC && la->pa.st_set_attr &&
-        __atomic_load_n(&la->pa_tlength_inflated, __ATOMIC_ACQUIRE)) {
+        __atomic_load_n(&la->pa_tlength_inflated, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&la->pa_shrink_pending, __ATOMIC_ACQUIRE)) {
         uint32_t u = __atomic_load_n(&la->out_ring.underruns, __ATOMIC_RELAXED);
         int64_t now = la_now_ms();
         int64_t inf_ms = __atomic_load_n(&la->pa_inflated_ms, __ATOMIC_ACQUIRE);
@@ -1160,10 +1199,11 @@ static void linux_audio_push_out(LinuxAudio *la, const float *out_src, int mon_o
             N3k0PaBufAttr attr = {maxl, want, blk_out, blk_out, (uint32_t)-1};
             __atomic_store_n(&la->pa_shrink_pending, 1, __ATOMIC_RELEASE);
             la->pa.ml_lock(la->pa_ml);
-            void *op = la->pa.st_set_attr(la->pa_out, &attr, NULL, NULL);
+            void *op = la->pa.st_set_attr(la->pa_out, &attr, la_pa_shrink_cb, la);
             if (op) la->pa.op_unref(op);
-            la->pa.ml_unlock(la->pa_ml);
+            else __atomic_store_n(&la->pa_shrink_pending, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&la->pa_tlength_inflated, 0, __ATOMIC_RELEASE);
+            la->pa.ml_unlock(la->pa_ml);
             la->pa_clean_since_ms = now;
         }
     }

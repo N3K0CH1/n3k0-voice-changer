@@ -1,7 +1,8 @@
 # WIP manifest template: Flathub/Flatpak builds must additionally layer:
 #   - io.qt.PySide.BaseApp (or a python3-pyside6 module) on top of org.kde.Platform
-#   - pipewire-utils (pw-loopback / pw-play) and pulseaudio-utils (pactl) inside the sandbox
+#   - pipewire-utils (pw-loopback / pw-play / pw-link) and pulseaudio-utils (pactl) inside the sandbox
 #   - optional onnxruntime shared library for GTCRN, FlashSR, and RVC v2 Persona mode
+#   - RT scheduling inside Flatpak uses org.freedesktop.portal.Realtime via xdg-desktop-portal (not system RealtimeKit1)
 app-id: com.n3k0.VoiceChanger
 runtime: org.kde.Platform
 runtime-version: '6.8'

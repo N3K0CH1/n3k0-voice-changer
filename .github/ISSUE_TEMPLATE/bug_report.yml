@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting an issue! For audio routing or latency bugs, exporting a **Diagnostics ZIP** from **System → Diagnostics** helps tremendously (it strips sensitive personal info automatically).
+        Thanks for reporting an issue! For audio routing or latency bugs, pasting or saving a **Sanitized Diagnostics Report** from **System → Diagnostics** helps tremendously (it strips home paths and OS usernames automatically).
   - type: dropdown
     id: platform
     attributes:
@@ -23,7 +23,7 @@ body:
     id: version
     attributes:
       label: App Version
-      placeholder: "e.g., v3.0.5 (shown in top-right badge)"
+      placeholder: "e.g., v3.1.0 (shown in top-right badge)"
     validations:
       required: true
   - type: dropdown
@@ -60,5 +60,5 @@ body:
     id: logs
     attributes:
       label: Logs / Diagnostics
-      description: Paste any terminal output, error messages, or attach a Diagnostics ZIP exported from the System tab.
+      description: Paste any terminal output, error messages, or the Sanitized Diagnostics Report from the System tab.
       render: text

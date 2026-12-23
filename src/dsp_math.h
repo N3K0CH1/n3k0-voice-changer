@@ -336,9 +336,15 @@ static void deesser_block(DeEsser *d, double *buf, int n, double sib_db, double 
     }
 
     if (sib_db >= -0.05) {
-        d->gr_db = 0.0;
-        if (fabs(sib_db) < 0.05) return;
-        svf_set_bell(&d->dyn_eq, d->cur_fc, 1.5, sib_db, sr);
+        /* Smoothly ramp any residual dynamic reduction back to target (prevents click crossing 0 dB) */
+        double tgt_db = (fabs(sib_db) < 0.05) ? 0.0 : sib_db;
+        d->gr_db += 0.45 * (tgt_db - d->gr_db);
+        if (fabs(tgt_db) < 0.05 && fabs(d->gr_db) < 0.02) {
+            d->gr_db = 0.0;
+            svf_reset(&d->dyn_eq);
+            return;
+        }
+        svf_set_bell(&d->dyn_eq, d->cur_fc, 1.5, d->gr_db, sr);
         for (int i = 0; i < n; i++) buf[i] = svf_run(&d->dyn_eq, buf[i]);
         return;
     }
@@ -404,11 +410,14 @@ static void lim_init(PeakLimiter *l) {
 }
 
 static inline double lim_run(PeakLimiter *l, double x, double ceil_lin, double rel_c) {
-    /* 4x Catmull-Rom midpoint peak estimate between x2 and x1 */
-    double mid = 0.5625 * (l->x1 + l->x2) - 0.0625 * (x + l->x3);
+    /* 4x Catmull-Rom inter-sample peak estimate across both (x2..x1) and (x1..x) at 0 extra latency */
+    double mid_prev = 0.5625 * (l->x1 + l->x2) - 0.0625 * (x + l->x3);
+    double x_next = 2.0 * x - l->x1;
+    double mid_cur = 0.5625 * (x + l->x1) - 0.0625 * (l->x2 + x_next);
     double pk = fabs(x);
-    double am = fabs(mid);
-    if (am > pk) pk = am;
+    double am1 = fabs(mid_prev), am2 = fabs(mid_cur);
+    if (am1 > pk) pk = am1;
+    if (am2 > pk) pk = am2;
     l->x3 = l->x2;
     l->x2 = l->x1;
     l->x1 = x;
@@ -465,7 +474,7 @@ static void n3k0_spec_update_band(float *dst_db, const double *pow_spec, int nb,
         double sum = 0.0;
         for (int k = k0; k <= k1; k++) sum += pow_spec[k];
         double avg = sum / (double)(k1 - k0 + 1);
-        double db = 10.0 * log10(avg + 1e-12) - 20.0 * log10((double)(nb - 1));
+        double db = 10.0 * log10(avg + 1e-12) - 20.0 * log10((double)(nb - 1) * 0.5);
         if (db < -90.0) db = -90.0;
         if (db > 0.0) db = 0.0;
         dst_db[b] = (float)(0.60 * dst_db[b] + 0.40 * db);

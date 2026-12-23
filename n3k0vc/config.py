@@ -1,16 +1,18 @@
-"""Presets, parameter metadata, share codes, and persistent settings (v3.0.0)."""
+"""Presets, parameter metadata, share codes, and persistent settings (v3.1.0)."""
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import math
 import os
+import re
 import sys
 import zlib
 from pathlib import Path
 
 APP_NAME = "N3K0 Voice Changer"
-VERSION = "3.0.5"
+VERSION = "3.1.0"
 IS_WIN = sys.platform == "win32"
 
 if getattr(sys, "frozen", False):
@@ -29,9 +31,27 @@ if IS_WIN:
 else:
     CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "n3k0-voice-changer"
 
+def _default_music_dir() -> Path:
+    if not IS_WIN:
+        xdg_music = os.environ.get("XDG_MUSIC_DIR", "").strip()
+        if xdg_music:
+            return Path(os.path.expandvars(xdg_music)).expanduser()
+        uds = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "user-dirs.dirs"
+        try:
+            if uds.is_file():
+                for ln in uds.read_text(encoding="utf-8", errors="replace").splitlines():
+                    m = re.match(r'^\s*XDG_MUSIC_DIR\s*=\s*"([^"]+)"', ln)
+                    if m:
+                        raw = m.group(1).replace("$HOME", str(Path.home()))
+                        return Path(raw).expanduser()
+        except OSError:
+            pass
+    return Path.home() / "Music"
+
+
 CONFIG_PATH = CONFIG_DIR / "config.json"
 LOCK_PATH = CONFIG_DIR / "instance.lock"
-RECORD_DIR = Path.home() / "Music" / "N3K0 Voice Changer"
+RECORD_DIR = _default_music_dir() / "N3K0 Voice Changer"
 RECORD_SECONDS = 8
 
 if IS_WIN:
@@ -251,6 +271,7 @@ DEFAULTS: dict = {
     "hud_opacity": 0.92,
     "hud_clickthrough": False,
     "hud_visible": False,
+    "hud_pos": [],
     "full_width": 1360,
     "global_hotkeys": False,
     "hotkeys": dict(DEFAULT_HOTKEYS),
@@ -329,10 +350,15 @@ def decode_share_code(code: str) -> dict | None:
 
 
 def export_full_profile(path: Path, cfg: dict) -> None:
-    """Save a portable `.n3k0profile` full settings & custom presets backup (without local device IDs)."""
+    """Save a portable `.n3k0profile` full settings & custom presets backup (without local device IDs or paths)."""
     skip = {"input_device", "monitor_device", "prev_default_source", "geometry", "rvc_voice_path",
             "rvc_voice2_path", "rvc_index_path"}
-    snap = {k: v for k, v in cfg.items() if k not in skip}
+    snap = {k: copy.deepcopy(v) for k, v in cfg.items() if k not in skip}
+    pp = snap.get("persona_profiles")
+    if isinstance(pp, dict):
+        for entry in pp.values():
+            if isinstance(entry, dict):
+                entry.pop("rvc_index_path", None)
     bundle = {"format": "n3k0profile", "version": VERSION, "settings": snap}
     path.write_text(json.dumps(bundle, indent=2, allow_nan=False), encoding="utf-8")
 
@@ -341,7 +367,13 @@ def import_full_profile(path: Path) -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and data.get("format") == "n3k0profile" and isinstance(data.get("settings"), dict):
-            return data["settings"]
+            snap = copy.deepcopy(data["settings"])
+            pp = snap.get("persona_profiles")
+            if isinstance(pp, dict):
+                for entry in pp.values():
+                    if isinstance(entry, dict):
+                        entry.pop("rvc_index_path", None)
+            return snap
     except Exception:
         pass
     return None
@@ -356,6 +388,7 @@ def sanitize(data: dict | None) -> dict:
     cfg["hotkeys"] = dict(DEFAULT_HOTKEYS)
     cfg["app_profiles"] = {}
     cfg["coach_history"] = []
+    cfg["hud_pos"] = []
     old_ver = 6
     raw_data: dict = {}
     if isinstance(data, dict):
@@ -387,7 +420,7 @@ def sanitize(data: dict | None) -> dict:
                 if fv is not None:
                     cfg[k] = fv
             elif type(v) is type(dv):
-                cfg[k] = v
+                cfg[k] = copy.deepcopy(v) if isinstance(v, (dict, list)) else v
     if cfg.get("preset") not in PRESETS:
         cfg["preset"] = "Medium"
     in_dev = str(cfg.get("input_device") or "")
@@ -466,6 +499,14 @@ def sanitize(data: dict | None) -> dict:
     cfg["full_width"] = int(max(960, min(4096, int(cfg["full_width"]))))
     cfg["last_workspace"] = int(max(0, min(5, int(cfg.get("last_workspace", 0)))))
     cfg["hud_opacity"] = float(max(0.45, min(1.0, float(cfg.get("hud_opacity", 0.92)))))
+    hp = cfg.get("hud_pos")
+    if (isinstance(hp, list) and len(hp) == 2
+            and not isinstance(hp[0], bool) and not isinstance(hp[1], bool)
+            and isinstance(hp[0], (int, float)) and isinstance(hp[1], (int, float))
+            and math.isfinite(float(hp[0])) and math.isfinite(float(hp[1]))):
+        cfg["hud_pos"] = [int(max(-8192, min(16384, int(hp[0])))), int(max(-8192, min(16384, int(hp[1]))))]
+    else:
+        cfg["hud_pos"] = []
     cfg["osc_port"] = int(max(1024, min(65535, int(cfg.get("osc_port", 9001)))))
     cfg["ws_port"] = int(max(1024, min(65535, int(cfg.get("ws_port", 18730)))))
     cfg["record_seconds"] = int(max(3, min(30, int(cfg.get("record_seconds", 8)))))
@@ -606,6 +647,12 @@ def load() -> dict:
                 raw = data
         except Exception as exc:
             print(f"config: ignoring unreadable {CONFIG_PATH}: {exc}", file=sys.stderr)
+            try:
+                bak = CONFIG_PATH.with_suffix(".json.corrupt.bak")
+                if not bak.exists():
+                    bak.write_bytes(CONFIG_PATH.read_bytes())
+            except OSError:
+                pass
     return sanitize(raw)
 
 

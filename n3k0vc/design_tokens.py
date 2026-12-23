@@ -65,6 +65,9 @@ class ThemePalette:
     male_band: str
     female_band: str
     target_line: str
+    # WCAG-verified Primary button hover gradient stops (always >= 4.5:1 / >= 7.0:1 AAA with on_accent)
+    accent_hover: str = ""
+    accent2_hover: str = ""
 
 
 def _rel_lum(col: str, under: str = "#000000") -> float:
@@ -97,62 +100,88 @@ def _shift_hsl(hex_col: str, dh: float = 0.0, ds: float = 0.0, dl: float = 0.0) 
     return out.name()
 
 
+def _ensure_contrast(bg_hex: str, fg_hex: str, min_ratio: float = 4.6) -> str:
+    """Nudge `bg_hex` lightness away from `fg_hex` until contrast_ratio(fg, bg) >= min_ratio."""
+    if contrast_ratio(fg_hex, bg_hex) >= min_ratio:
+        return bg_hex
+    c = QColor(bg_hex)
+    if not c.isValid():
+        c = QColor("#7c3aed")
+    h, s, l, _a = c.getHslF()
+    if h < 0:
+        h = 0.0
+    step = -0.025 if fg_hex.lower() == "#ffffff" else 0.025
+    cur_l = l
+    best = bg_hex
+    for _ in range(36):
+        cur_l = max(0.05, min(0.95, cur_l + step))
+        cand = QColor.fromHslF(h, s, cur_l).name()
+        best = cand
+        if contrast_ratio(fg_hex, cand) >= min_ratio:
+            return cand
+    return best
+
+
 # --------------------------------------------------------------------------- 6 Built-in Themes
 THEMES: dict[str, ThemePalette] = {
     "midnight": ThemePalette(
         name="midnight", label="Feminine Midnight", is_light=False, high_contrast=False,
         bg_top="#0b0d15", bg_bottom="#150f24",
-        rail_bg="#0e101b", topbar_bg="rgba(16, 18, 30, 0.88)",
-        card_bg="rgba(255,255,255,0.048)", card_border="rgba(255,255,255,0.095)",
-        card_specular="rgba(255,255,255,0.075)",
+        rail_bg="#0e101b", topbar_bg="rgba(16, 18, 30, 0.90)",
+        card_bg="rgba(255,255,255,0.050)", card_border="rgba(255,255,255,0.098)",
+        card_specular="rgba(255,255,255,0.095)",
         surface="#1c2032", surface_hi="#262b42", well="#10131f", track="#2b3048",
         popup="#1e2236", pressed="#313752",
         text="#f1f3fa", muted="#a4acc4", faint="#848da8",
         accent="#7c3aed", accent_hi="#b49bff", accent2="#db2777", accent2_hi="#f472b6",
+        accent_hover="#6d28d9", accent2_hover="#be185d",
         accent_text="#f0e4ff", on_accent="#ffffff", input_col="#38bdf8", input_hi="#60a5fa",
-        green="#22c55e", amber="#f59e0b", red="#ef4444",
+        green="#22c55e", amber="#f59e0b", red="#f87171",
         chart_grid="rgba(255,255,255,0.07)", male_band="#38bdf8", female_band="#ec4899", target_line="#fde68a",
     ),
     "abyss": ThemePalette(
         name="abyss", label="Masculine Abyss", is_light=False, high_contrast=False,
         bg_top="#091019", bg_bottom="#0d1e32",
-        rail_bg="#0b131e", topbar_bg="rgba(12, 20, 32, 0.90)",
-        card_bg="rgba(255,255,255,0.048)", card_border="rgba(255,255,255,0.095)",
-        card_specular="rgba(255,255,255,0.075)",
+        rail_bg="#0b131e", topbar_bg="rgba(12, 20, 32, 0.92)",
+        card_bg="rgba(255,255,255,0.050)", card_border="rgba(255,255,255,0.098)",
+        card_specular="rgba(255,255,255,0.095)",
         surface="#152233", surface_hi="#1e3047", well="#0c1522", track="#23364f",
         popup="#172538", pressed="#273c57",
         text="#eef4fc", muted="#9cb0c9", faint="#7e94b0",
         accent="#2563eb", accent_hi="#60a5fa", accent2="#0369a1", accent2_hi="#22d3ee",
+        accent_hover="#1d4ed8", accent2_hover="#075985",
         accent_text="#cfe9ff", on_accent="#ffffff", input_col="#f59e0b", input_hi="#fb923c",
-        green="#22c55e", amber="#f59e0b", red="#ef4444",
+        green="#22c55e", amber="#f59e0b", red="#f87171",
         chart_grid="rgba(255,255,255,0.07)", male_band="#38bdf8", female_band="#ec4899", target_line="#fde68a",
     ),
     "daylight": ThemePalette(
         name="daylight", label="Studio Daylight", is_light=True, high_contrast=False,
         bg_top="#f4f6fb", bg_bottom="#ebeef7",
-        rail_bg="#e8ecf5", topbar_bg="rgba(255, 255, 255, 0.92)",
-        card_bg="#ffffff", card_border="rgba(15, 23, 42, 0.11)",
+        rail_bg="#e8ecf5", topbar_bg="rgba(255, 255, 255, 0.94)",
+        card_bg="#ffffff", card_border="rgba(15, 23, 42, 0.12)",
         card_specular="rgba(255,255,255,0.95)",
         surface="#eef1f8", surface_hi="#e2e7f3", well="#e6ebf5", track="#cbd3e6",
         popup="#ffffff", pressed="#d6ddeb",
         text="#111827", muted="#4b5563", faint="#5c6678",
         accent="#7c3aed", accent_hi="#6d28d9", accent2="#db2777", accent2_hi="#be185d",
+        accent_hover="#6d28d9", accent2_hover="#be185d",
         accent_text="#ffffff", on_accent="#ffffff", input_col="#0284c7", input_hi="#0369a1",
-        green="#15803d", amber="#b45309", red="#dc2626",
-        chart_grid="rgba(15,23,42,0.08)", male_band="#0284c7", female_band="#db2777", target_line="#b45309",
+        green="#166534", amber="#92400e", red="#dc2626",
+        chart_grid="rgba(15,23,42,0.08)", male_band="#0284c7", female_band="#db2777", target_line="#92400e",
     ),
     "oled": ThemePalette(
         name="oled", label="OLED Pure Black", is_light=False, high_contrast=False,
         bg_top="#000000", bg_bottom="#030308",
-        rail_bg="#050509", topbar_bg="rgba(6, 6, 10, 0.94)",
-        card_bg="#0b0c13", card_border="rgba(255,255,255,0.12)",
-        card_specular="rgba(255,255,255,0.08)",
+        rail_bg="#050509", topbar_bg="rgba(6, 6, 10, 0.96)",
+        card_bg="#0b0c13", card_border="rgba(255,255,255,0.13)",
+        card_specular="rgba(255,255,255,0.09)",
         surface="#12141f", surface_hi="#1b1e2e", well="#06070c", track="#24283c",
         popup="#131522", pressed="#25293e",
         text="#f5f7ff", muted="#a8b0c8", faint="#8892ad",
         accent="#7c3aed", accent_hi="#b49bff", accent2="#db2777", accent2_hi="#f472b6",
+        accent_hover="#6d28d9", accent2_hover="#be185d",
         accent_text="#f2e7ff", on_accent="#ffffff", input_col="#38bdf8", input_hi="#60a5fa",
-        green="#22c55e", amber="#f59e0b", red="#ef4444",
+        green="#22c55e", amber="#f59e0b", red="#f87171",
         chart_grid="rgba(255,255,255,0.08)", male_band="#38bdf8", female_band="#ec4899", target_line="#fde68a",
     ),
     "high_contrast": ThemePalette(
@@ -164,11 +193,12 @@ THEMES: dict[str, ThemePalette] = {
         surface="#161616", surface_hi="#242424", well="#000000", track="#404040",
         popup="#121212", pressed="#333333",
         text="#ffffff", muted="#e2e8f0", faint="#cbd5e1",
-        # Okabe-Ito color-blind-safe high-contrast hues
-        accent="#cc79a7", accent_hi="#f0a6d0", accent2="#e69f00", accent2_hi="#ffbe3b",
+        # Okabe-Ito color-blind-safe AAA (>= 7.0:1 vs #000000 & #0c0c0c!)
+        accent="#d682b2", accent_hi="#f0a6d0", accent2="#e69f00", accent2_hi="#ffbe3b",
+        accent_hover="#e8a4cb", accent2_hover="#ffbe3b",
         accent_text="#ffffff", on_accent="#000000", input_col="#56b4e9", input_hi="#8cd0f7",
-        green="#00d26a", amber="#ffbe3b", red="#ff5c5c",
-        chart_grid="rgba(255,255,255,0.22)", male_band="#56b4e9", female_band="#cc79a7", target_line="#f0e442",
+        green="#00d26a", amber="#ffbe3b", red="#ff7a7a",
+        chart_grid="rgba(255,255,255,0.22)", male_band="#56b4e9", female_band="#d682b2", target_line="#f0e442",
     ),
 }
 
@@ -178,10 +208,14 @@ def build_custom_palette(voice_mode: int, fem_hex: str, masc_hex: str) -> ThemeP
     primary = masc_hex if int(voice_mode) == 1 else fem_hex
     if not QColor(primary).isValid():
         primary = base.accent
-    accent_hi = _shift_hsl(primary, dl=0.14)
-    accent2 = _shift_hsl(primary, dh=0.10, ds=0.05)
-    accent2_hi = _shift_hsl(accent2, dl=0.12)
     on_acc = "#000000" if contrast_ratio("#000000", primary) > contrast_ratio("#ffffff", primary) else "#ffffff"
+    primary = _ensure_contrast(primary, on_acc, 4.6)
+    accent_hi = _ensure_contrast(_shift_hsl(primary, dl=0.18), base.surface_hi, 4.6)
+    accent2 = _ensure_contrast(_shift_hsl(primary, dh=0.10, ds=0.05), on_acc, 4.6)
+    accent2_hi = _ensure_contrast(_shift_hsl(accent2, dl=0.16), base.surface_hi, 4.6)
+    hover_dl = -0.07 if on_acc == "#ffffff" else 0.08
+    accent_hover = _ensure_contrast(_shift_hsl(primary, dl=hover_dl), on_acc, 4.6)
+    accent2_hover = _ensure_contrast(_shift_hsl(accent2, dl=hover_dl), on_acc, 4.6)
     return ThemePalette(
         name="custom", label="Custom Accent", is_light=False, high_contrast=False,
         bg_top=base.bg_top, bg_bottom=base.bg_bottom, rail_bg=base.rail_bg, topbar_bg=base.topbar_bg,
@@ -190,6 +224,7 @@ def build_custom_palette(voice_mode: int, fem_hex: str, masc_hex: str) -> ThemeP
         popup=base.popup, pressed=base.pressed,
         text=base.text, muted=base.muted, faint=base.faint,
         accent=primary, accent_hi=accent_hi, accent2=accent2, accent2_hi=accent2_hi,
+        accent_hover=accent_hover, accent2_hover=accent2_hover,
         accent_text="#ffffff", on_accent=on_acc, input_col=base.input_col, input_hi=base.input_hi,
         green=base.green, amber=base.amber, red=base.red,
         chart_grid=base.chart_grid, male_band=base.male_band, female_band=base.female_band,
@@ -202,13 +237,34 @@ def resolve_palette(theme_name: str, voice_mode: int,
     mode = 1 if int(voice_mode) == 1 else 0
     if theme_name == "auto":
         return THEMES["abyss"] if mode == 1 else THEMES["midnight"]
+    if theme_name == "midnight":
+        p = THEMES["midnight"]
+        if mode == 1:
+            return ThemePalette(
+                **{**p.__dict__, "accent": "#2563eb", "accent_hi": "#60a5fa",
+                   "accent2": "#0369a1", "accent2_hi": "#22d3ee",
+                   "accent_hover": "#1d4ed8", "accent2_hover": "#075985",
+                   "accent_text": "#cfe9ff", "input_col": "#f59e0b", "input_hi": "#fb923c"}
+            )
+        return p
+    if theme_name == "abyss":
+        p = THEMES["abyss"]
+        if mode == 0:
+            return ThemePalette(
+                **{**p.__dict__, "accent": "#7c3aed", "accent_hi": "#c4b5fd",
+                   "accent2": "#db2777", "accent2_hi": "#f472b6",
+                   "accent_hover": "#6d28d9", "accent2_hover": "#be185d",
+                   "accent_text": "#f0e4ff", "input_col": "#38bdf8", "input_hi": "#60a5fa"}
+            )
+        return p
     if theme_name == "daylight":
         p = THEMES["daylight"]
         if mode == 1:
             return ThemePalette(
                 **{**p.__dict__, "accent": "#1d4ed8", "accent_hi": "#1e40af",
-                   "accent2": "#0369a1", "accent2_hi": "#0e7490", "on_accent": "#ffffff",
-                   "input_col": "#d97706", "input_hi": "#b45309"}
+                   "accent2": "#0369a1", "accent2_hi": "#0e7490",
+                   "accent_hover": "#1e40af", "accent2_hover": "#075985",
+                   "on_accent": "#ffffff", "input_col": "#b45309", "input_hi": "#92400e"}
             )
         return p
     if theme_name == "oled":
@@ -216,8 +272,20 @@ def resolve_palette(theme_name: str, voice_mode: int,
         if mode == 1:
             return ThemePalette(
                 **{**p.__dict__, "accent": "#2563eb", "accent_hi": "#60a5fa",
-                   "accent2": "#0369a1", "accent2_hi": "#22d3ee", "on_accent": "#ffffff",
-                   "accent_text": "#cfe9ff", "input_col": "#f59e0b", "input_hi": "#fb923c"}
+                   "accent2": "#0369a1", "accent2_hi": "#22d3ee",
+                   "accent_hover": "#1d4ed8", "accent2_hover": "#075985",
+                   "on_accent": "#ffffff", "accent_text": "#cfe9ff",
+                   "input_col": "#f59e0b", "input_hi": "#fb923c"}
+            )
+        return p
+    if theme_name == "high_contrast":
+        p = THEMES["high_contrast"]
+        if mode == 1:
+            return ThemePalette(
+                **{**p.__dict__, "accent": "#56b4e9", "accent_hi": "#8cd0f7",
+                   "accent2": "#e69f00", "accent2_hi": "#ffbe3b",
+                   "accent_hover": "#8cd0f7", "accent2_hover": "#ffbe3b",
+                   "on_accent": "#000000", "input_col": "#f0e442", "input_hi": "#fff380"}
             )
         return p
     if theme_name == "custom":

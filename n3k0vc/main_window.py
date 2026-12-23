@@ -1,4 +1,4 @@
-"""Main studio window of N3K0 Voice Changer v3.0 (6-workspace architecture)."""
+"""Main studio window of N3K0 Voice Changer v3.1 (6-workspace architecture)."""
 from __future__ import annotations
 
 import ctypes
@@ -22,7 +22,7 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import (QAction, QCloseEvent, QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut,
                            QUndoCommand, QUndoStack)
-from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QFrame,
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QDialog, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QSystemTrayIcon,
                                QToolButton, QVBoxLayout, QWidget)
@@ -206,23 +206,47 @@ class _SnapshotUndoCmd(QUndoCommand):
     """Atomic multi-parameter undo/redo command (presets, imports, resets)."""
 
     def __init__(self, win: "MainWindow", desc: str, before: dict[str, float], after: dict[str, float],
-                 preset_before: str, preset_after: str) -> None:
+                 preset_before: str, preset_after: str,
+                 flags_before: dict | None = None, flags_after: dict | None = None) -> None:
         super().__init__(desc)
         self._win = win
         self._before = before
         self._after = after
         self._pb = preset_before
         self._pa = preset_after
+        self._fb = flags_before
+        self._fa = flags_after
         self._first = True
 
     def redo(self) -> None:
         if self._first:
             self._first = False
             return
-        self._win._restore_param_snapshot(self._after, self._pa)
+        self._win._restore_param_snapshot(self._after, self._pa, self._fa)
 
     def undo(self) -> None:
-        self._win._restore_param_snapshot(self._before, self._pb)
+        self._win._restore_param_snapshot(self._before, self._pb, self._fb)
+
+
+def _vdivider(height: int = 22) -> QFrame:
+    f = QFrame()
+    f.setObjectName("Divider")
+    f.setFixedSize(1, height)
+    return f
+
+
+def _osc_bool(val, fallback: bool) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return float(val) != 0.0
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("0", "0.0", "false", "off", "no", ""):
+            return False
+        if s in ("1", "1.0", "true", "on", "yes"):
+            return True
+    return fallback
 
 
 class MainWindow(QMainWindow):
@@ -281,6 +305,7 @@ class MainWindow(QMainWindow):
         self._calib_end_t = 0.0
         self._calib_vbins = 0
         self._calib_dialog: CalibrationDialog | None = None
+        self._calib_snapshot: dict | None = None
         self._np_state = 0
         self._np_unavailable = False
         self._np_warn_ts = 0.0
@@ -290,6 +315,11 @@ class MainWindow(QMainWindow):
         self._warnings_log: list[str] = []
         self._graph_warn_ts = 0.0
         self._reconnect_tries = 0
+        self._active_in_dev = ""
+        self._active_mon_dev = ""
+        self._quiet_bypass = False
+        self._suppress_mode_toast = False
+        self._rec_finalize_tries = 0
         self._workers: set[audio.AsyncWorker] = set()
         self._lifecycle_busy = False
         self._desired_state: str | None = None
@@ -328,8 +358,8 @@ class MainWindow(QMainWindow):
         self.save_timer.timeout.connect(self.save_config)
         self.rec_timer = QTimer(self, interval=1000)
         self.rec_timer.timeout.connect(self._rec_tick)
-        self.win_play_timer = QTimer(self, singleShot=True, interval=300)
-        self.win_play_timer.timeout.connect(lambda: self.play_sample(auto_play=True))
+        self.win_play_timer = QTimer(self, singleShot=True, interval=120)
+        self.win_play_timer.timeout.connect(self._poll_rec_finalized)
         self.win_play_end_timer = QTimer(self, singleShot=True)
         self.win_play_end_timer.timeout.connect(self._on_win_play_ended)
         self._play_progress_timer = QTimer(self, interval=50)
@@ -377,6 +407,10 @@ class MainWindow(QMainWindow):
             self.compact_btn.setChecked(True)
             self.compact_btn.blockSignals(False)
             self._on_compact(True, save=False)
+        elif not demo:
+            last_ws = int(self.cfg.get("last_workspace", 0))
+            if 0 <= last_ws <= 5 and not (self.simple_btn.isChecked() and last_ws in (1, 3)):
+                self.switch_workspace(last_ws)
         if C.IS_WIN and not demo and bool(self.cfg.get("global_hotkeys", False)):
             self._set_global_hotkeys(True)
         if bool(self.cfg.get("hud_visible", False)) and not demo:
@@ -442,12 +476,12 @@ class MainWindow(QMainWindow):
         # ---- 1. Persistent Top Command Bar
         self.topbar = QFrame()
         self.topbar.setObjectName("TopBar")
-        self.topbar.setFixedHeight(56)
+        self.topbar.setFixedHeight(54)
         top = QHBoxLayout(self.topbar)
         top.setContentsMargins(12, 6, 12, 6)
-        top.setSpacing(7)
+        top.setSpacing(6)
 
-        top.addWidget(Logo(36))
+        top.addWidget(Logo(34))
         tcol = QVBoxLayout()
         tcol.setSpacing(0)
         self.title_lbl = label(C.APP_NAME, "AppTitle")
@@ -455,14 +489,16 @@ class MainWindow(QMainWindow):
         tcol.addWidget(self.title_lbl)
         tcol.addWidget(self.subtitle_lbl)
         top.addLayout(tcol)
-        top.addSpacing(4)
+
+        self._top_div1 = _vdivider(24)
+        top.addWidget(self._top_div1)
 
         self.engine_mode_pill = Segmented([
             (0, "Pure DSP", "Preserves your own voice identity · lowest latency (~85 ms)"),
             (1, "Hybrid", "Pure DSP + FlashSR neural air (48 kHz, +40 ms)"),
             (2, "Persona", "RVC v2 ONNX neural voice identity (replaces vocal timbre)"),
         ])
-        self.engine_mode_pill.setFixedWidth(220)
+        self.engine_mode_pill.setFixedWidth(188)
         self.engine_mode_pill.setFixedHeight(32)
         self.engine_mode_pill.changed.connect(self._on_engine_mode_pill)
         top.addWidget(self.engine_mode_pill)
@@ -473,18 +509,32 @@ class MainWindow(QMainWindow):
             (C.MODE_FEM, "♀ Feminine", "Shift voice toward a natural feminine range"),
             (C.MODE_MASC, "♂ Masculine", "Shift voice toward a natural masculine range"),
         ])
-        self.voice_mode_seg.setFixedWidth(202)
+        self.voice_mode_seg.setFixedWidth(178)
         self.voice_mode_seg.setFixedHeight(32)
         self.voice_mode_seg.changed.connect(self._on_voice_mode)
         top.addWidget(self.voice_mode_seg)
 
+        self._top_div2 = _vdivider(24)
+        top.addWidget(self._top_div2)
+
+        mon_grp = QHBoxLayout()
+        mon_grp.setContentsMargins(0, 0, 0, 0)
+        mon_grp.setSpacing(2)
         self.mon_chip = QPushButton(" Monitor")
         self.mon_chip.setObjectName("AccentChip")
         self.mon_chip.setCheckable(True)
         self.mon_chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.mon_chip.setToolTip("Hear myself through headphones (M)")
         self.mon_chip.toggled.connect(self._on_mon_chip)
-        top.addWidget(self.mon_chip)
+        mon_grp.addWidget(self.mon_chip)
+        self.mon_menu_btn = QPushButton("▾")
+        self.mon_menu_btn.setObjectName("IconBtn")
+        self.mon_menu_btn.setFixedSize(24, 30)
+        self.mon_menu_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.mon_menu_btn.setToolTip("Quick Monitor output device & volume")
+        self.mon_menu_btn.clicked.connect(self._open_monitor_quick_menu)
+        mon_grp.addWidget(self.mon_menu_btn)
+        top.addLayout(mon_grp)
 
         self.bypass_btn = QPushButton("A/B Bypass")
         self.bypass_btn.setObjectName("Chip")
@@ -501,6 +551,9 @@ class MainWindow(QMainWindow):
         self.mute_btn.setToolTip("Instant click-free virtual mic mute")
         self.mute_btn.toggled.connect(self._on_mute)
         top.addWidget(self.mute_btn)
+
+        self._top_div3 = _vdivider(24)
+        top.addWidget(self._top_div3)
 
         self.hud_btn = QPushButton("HUD")
         self.hud_btn.setObjectName("AccentChip")
@@ -593,8 +646,9 @@ class MainWindow(QMainWindow):
         self.persona_tab.toastRequested.connect(lambda msg, col, ms: self.toast.show_message(msg, col, ms))
         self.ws_stack.addWidget(self._scroll(self.persona_tab)) # 2
 
-        self.coach_ws = CoachWorkspace(self.cfg)
-        self.coach_ws.bypassRequested.connect(self.bypass_btn.setChecked)
+        self.coach_ws = CoachWorkspace(self.cfg, bypass_getter=self.bypass_btn.isChecked)
+        self.coach_ws.bypassRequested.connect(self._on_coach_bypass)
+        self.coach_ws.startEngineRequested.connect(self.start)
         self.coach_ws.historyUpdated.connect(self._schedule_save)
         self.coach_ws.toastRequested.connect(lambda msg, col, ms: self.toast.show_message(msg, col, ms))
         self.ws_stack.addWidget(self._scroll(self.coach_ws))    # 3
@@ -607,6 +661,8 @@ class MainWindow(QMainWindow):
         self.test_ws.processFileRequested.connect(self.process_audio_file)
         self.test_ws.openFolderRequested.connect(self.open_folder)
         self.test_ws.takeSelected.connect(self._on_take_selected)
+        self.test_ws.deleteTakeRequested.connect(self._on_delete_take)
+        self.test_ws.presetRequested.connect(self.apply_preset)
         self.test_ws.recordDurationChanged.connect(lambda _s: self._schedule_save())
         self.test_ws.fileDropped.connect(lambda p: self._run_offline_file(Path(p), label_prefix="test"))
         self.test_ws.waveform.seekRequested.connect(self._on_waveform_seek)
@@ -658,6 +714,7 @@ class MainWindow(QMainWindow):
         self.system_ws.checkUpdateRequested.connect(self._check_updates)
         self.system_ws.hudOpacityChanged.connect(self._on_hud_opacity)
         self.system_ws.hudClickthroughChanged.connect(self._on_hud_clickthrough)
+        self.system_ws.toastRequested.connect(lambda msg, col, ms: self.toast.show_message(msg, col, ms))
         self.ws_stack.addWidget(self.system_ws)                 # 5
 
         # ---- 3. Persistent Bottom I/O & Telemetry Strip
@@ -666,12 +723,12 @@ class MainWindow(QMainWindow):
         self.bottom_strip.setFixedHeight(44)
         bl = QHBoxLayout(self.bottom_strip)
         bl.setContentsMargins(14, 4, 14, 4)
-        bl.setSpacing(10)
+        bl.setSpacing(8)
 
         bl.addWidget(label("Mic", "Muted"))
         self.in_meter = LevelMeter(T.CYAN, T.INPUT_HI, draggable_marker=True)
         self.in_meter.setMinimumWidth(85)
-        self.in_meter.setMaximumWidth(200)
+        self.in_meter.setMaximumWidth(190)
         self.in_meter.setToolTip("Mic level (drag the yellow gate threshold directly; click red LED to clear clip)")
         self.in_meter.gateDragged.connect(self._on_meter_gate_dragged)
         bl.addWidget(self.in_meter, 1)
@@ -682,19 +739,29 @@ class MainWindow(QMainWindow):
         bl.addWidget(label("Out", "Muted"))
         self.out_meter = LevelMeter(T.VIOLET, T.PINK)
         self.out_meter.setMinimumWidth(85)
-        self.out_meter.setMaximumWidth(200)
+        self.out_meter.setMaximumWidth(190)
         self.out_meter.setToolTip("Virtual mic output RMS + true-peak (-0.5 dBTP limiter)")
         bl.addWidget(self.out_meter, 1)
         self.out_db = label("–", "MonoMuted")
         self.out_db.setFixedWidth(44)
         bl.addWidget(self.out_db)
 
-        self.gate_lbl = label("○  ready", "Muted")
-        bl.addWidget(self.gate_lbl, 2)
+        self._bot_div1 = _vdivider(20)
+        bl.addWidget(self._bot_div1)
+
+        self.gate_lbl = label("○  ready", "StatusPill")
+        self.gate_lbl.setMinimumWidth(90)
+        self.gate_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        bl.addWidget(self.gate_lbl)
+        self.telemetry_lbl = label("", "MonoMuted")
+        bl.addWidget(self.telemetry_lbl, 2)
         self.level_hint = label("", "Faint")
         bl.addWidget(self.level_hint)
         self.lat_lbl = label("", "MonoMuted")
         bl.addWidget(self.lat_lbl)
+
+        self._bot_div2 = _vdivider(20)
+        bl.addWidget(self._bot_div2)
 
         self.undo_btn = QPushButton()
         self.undo_btn.setObjectName("IconBtn")
@@ -738,7 +805,7 @@ class MainWindow(QMainWindow):
         hero = Card()
         hl = QHBoxLayout()
         hl.setSpacing(14)
-        self.power = PowerButton(82)
+        self.power = PowerButton(80)
         self.power.setToolTip("Start / stop voice changer (Space)")
         self.power.clicked.connect(self.toggle)
         hl.addWidget(self.power)
@@ -761,6 +828,20 @@ class MainWindow(QMainWindow):
         hl.addLayout(sc, 1)
         hero.body.addLayout(hl)
         left.addWidget(hero)
+
+        self.stage_persona_banner = QFrame()
+        self.stage_persona_banner.setObjectName("NoticeBanner")
+        spb = QHBoxLayout(self.stage_persona_banner)
+        spb.setContentsMargins(12, 8, 10, 8)
+        spb.setSpacing(8)
+        spb.addWidget(label("Persona (RVC v2) active — Pure-DSP controls below are bypassed.", "Muted", wrap=True), 1)
+        open_p = QPushButton("Open")
+        open_p.setObjectName("AccentChip")
+        open_p.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        open_p.clicked.connect(lambda: self.switch_workspace(2))
+        spb.addWidget(open_p)
+        self.stage_persona_banner.hide()
+        left.addWidget(self.stage_persona_banner)
 
         voice = Card("Voice", "presets 1 · 2 · 3")
         prow = QHBoxLayout()
@@ -815,39 +896,39 @@ class MainWindow(QMainWindow):
         self.mode.changed.connect(self._on_mode)
         voice.body.addWidget(self.mode)
         for key in ("formant", "target_hz", "pitch_st"):
-            voice.body.addWidget(self._param_row(key))
-
-        self.adapt = ToggleRow(
-            "Adapt to my voice",
-            "Learns your baseline pitch & vocal-tract length so presets fit deep, medium, or high voices.",
-            True,
-        )
-        self.adapt.toggle.toggled.connect(self._on_adapt)
-        voice.body.addWidget(self.adapt)
-
-        self.neural_toggle = ToggleRow(
-            "Neural Polish (FlashSR)",
-            "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).",
-            False,
-        )
-        self.neural_toggle.toggle.toggled.connect(self._on_neural)
-        voice.body.addWidget(self.neural_toggle)
-
-        dn_hdr = QHBoxLayout()
-        dn_hdr.setSpacing(8)
-        dn_hdr.addWidget(label("Pre-Denoiser", "Muted"))
-        self.denoise_mode_seg = Segmented([
-            (C.DENOISE_BARK, "Bark DSP · 5 ms", "Ultra-fast spectral denoiser for PC fans & hum"),
-            (C.DENOISE_GTCRN, "GTCRN Neural · 27 ms", "Bundled 524 KB ONNX studio denoiser — kills keyboards & room echo"),
-        ])
-        self.denoise_mode_seg.setFixedHeight(28)
-        self.denoise_mode_seg.changed.connect(self._on_denoise_mode)
-        dn_hdr.addWidget(self.denoise_mode_seg, 1)
-        voice.body.addLayout(dn_hdr)
-        voice.body.addWidget(self._param_row("denoise"))
+            voice.body.addWidget(self._param_row(key, label_width=108))
 
         self.mode_hint = label("", "Faint", wrap=True)
         voice.body.addWidget(self.mode_hint)
+
+        # Compact 1-line Quick Pre-Denoiser bar (works even in Simple Mode; full slider lives in Studio)
+        qd = QHBoxLayout()
+        qd.setSpacing(5)
+        qd.addWidget(label("Denoiser", "Muted"))
+        self._qd_btns: dict[str, QPushButton] = {}
+        for qid, qtxt, qtip in (
+            ("off", "Off", "Disable pre-denoiser (lowest latency)"),
+            ("bark", "Bark 5ms", "Fast pure-DSP spectral denoiser for fans & hum"),
+            ("gtcrn", "GTCRN", "Bundled neural studio denoiser (27 ms) — kills keyboard clacks"),
+        ):
+            qb = QPushButton(qtxt)
+            qb.setObjectName("AccentChip")
+            qb.setCheckable(True)
+            qb.setFixedHeight(26)
+            qb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            qb.setToolTip(qtip)
+            qb.clicked.connect(lambda _c, mode_id=qid: self._on_quick_denoise(mode_id))
+            qd.addWidget(qb)
+            self._qd_btns[qid] = qb
+        qd.addStretch(1)
+        self._qd_tune = QPushButton("Tune →")
+        self._qd_tune.setObjectName("Link")
+        self._qd_tune.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._qd_tune.setToolTip("Open Input Cleanup, EQ & Dynamics in Voice Studio")
+        self._qd_tune.clicked.connect(self._jump_to_studio)
+        qd.addWidget(self._qd_tune)
+        voice.body.addLayout(qd)
+
         left.addWidget(voice)
         left.addStretch(1)
 
@@ -923,6 +1004,14 @@ class MainWindow(QMainWindow):
         self.res_bar = ResonanceBar()
         self.res_bar.setToolTip("Live vocal-tract resonance zone and formant frequencies (F1 / F2)")
         prof.body.addWidget(self.res_bar)
+
+        self.adapt = ToggleRow(
+            "Adapt to my voice",
+            "Learns your baseline pitch & vocal-tract length so presets fit deep, medium, or high voices.",
+            True,
+        )
+        self.adapt.toggle.toggled.connect(self._on_adapt)
+        prof.body.addWidget(self.adapt)
         right.addWidget(prof)
 
         chain_card = Card("Signal chain", "click any module to jump to its controls")
@@ -957,47 +1046,70 @@ class MainWindow(QMainWindow):
         vis = QHBoxLayout()
         vis.setSpacing(12)
 
-        eq_card = Card("Parametric EQ & Live 32-Band Spectrum", "drag nodes or double-click to reset")
+        eq_card = Card("Parametric EQ & Live 32-Band Spectrum", "drag nodes or double-click to reset to 0 dB")
         self.eq_canvas = ParametricEQCanvas()
         self.eq_canvas.bandChanged.connect(self._on_eq_canvas_dragged)
-        eq_card.body.addWidget(self.eq_canvas)
+        eq_card.body.addWidget(self.eq_canvas, 1)
         vis.addWidget(eq_card, 13)
 
         ac_card = Card("Resonance & Vocal Weight", "real-time F1×F2 vowel cloud + H1*−H2*")
         self.studio_vowel = VowelSpaceWidget()
         self.studio_weight = VocalWeightMeter()
-        ac_card.body.addWidget(self.studio_vowel)
+        ac_card.body.addWidget(self.studio_vowel, 1)
         ac_card.body.addWidget(self.studio_weight)
         vis.addWidget(ac_card, 9)
-        lay.addLayout(vis)
+        lay.addLayout(vis, 3)
 
-        # Bottom row: Tone & Character | Dynamics & Leveling
+        # Bottom row: Tone & Character | Input Cleanup, Dynamics & Polish
         bot = QHBoxLayout()
         bot.setSpacing(12)
 
         tc = Card("Tone & Character Shaping", "acoustic cues beyond pitch")
+        rst = QPushButton("Reset to preset")
+        rst.setObjectName("AccentChip")
+        rst.clicked.connect(self.reset_to_preset)
+        tc.header.addWidget(rst)
+        tc.body.addWidget(label("Tone EQ (synced with graph above)", "Faint"))
         for k in C.TONE_KEYS:
-            tc.body.addWidget(self._param_row(k))
+            tc.body.addWidget(self._param_row(k, label_width=154))
+        tc.body.addSpacing(4)
+        tc.body.addWidget(label("Voice Character & Pitch Limits", "Faint"))
         for k in C.CHARACTER_KEYS:
-            tc.body.addWidget(self._param_row(k))
+            tc.body.addWidget(self._param_row(k, label_width=154))
+        tc.body.addWidget(self._param_row("max_st", label_width=154))
         self.auto_cep_toggle = ToggleRow(
             "Zero-PSOLA bypass when pitch shift ≈ 0",
-            "Automatically switches to True-Envelope Cepstral when pitch change is near zero (−50 ms latency).",
+            "Switches to True-Envelope Cepstral when pitch change is near zero (−50 ms latency).",
             False,
         )
         self.auto_cep_toggle.toggle.toggled.connect(lambda v: self._send_flag("auto_cep", v))
         tc.body.addWidget(self.auto_cep_toggle)
-        rrow = QHBoxLayout()
-        rrow.addWidget(label("Click any readout to type exact values · Shift+drag for fine tuning", "Faint"))
-        rrow.addStretch(1)
-        rst = QPushButton("Reset to preset")
-        rst.clicked.connect(self.reset_to_preset)
-        rrow.addWidget(rst)
-        tc.body.addLayout(rrow)
+        tc.body.addWidget(label("Click any value pill to type exact numbers · Shift+drag for fine tuning", "Faint"))
         tc.body.addStretch(1)
         bot.addWidget(tc, 1)
 
-        dc = Card("Dynamics, Gate & Gain Staging", "transparent optical comp + true-peak limiter")
+        dc = Card("Input Cleanup, Dynamics & Polish", "pre-denoiser, FlashSR air, gate & true-peak limiter")
+        dn_hdr = QHBoxLayout()
+        dn_hdr.setSpacing(8)
+        dn_hdr.addWidget(label("Pre-Denoiser", "Muted"))
+        self.denoise_mode_seg = Segmented([
+            (C.DENOISE_BARK, "Bark DSP · 5 ms", "Ultra-fast spectral denoiser for PC fans & hum"),
+            (C.DENOISE_GTCRN, "GTCRN Neural · 27 ms", "Bundled 524 KB ONNX studio denoiser — kills keyboards & room echo"),
+        ])
+        self.denoise_mode_seg.setFixedHeight(28)
+        self.denoise_mode_seg.changed.connect(self._on_denoise_mode)
+        dn_hdr.addWidget(self.denoise_mode_seg, 1)
+        dc.body.addLayout(dn_hdr)
+        dc.body.addWidget(self._param_row("denoise", label_width=136))
+
+        self.neural_toggle = ToggleRow(
+            "Neural Polish (FlashSR)",
+            "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).",
+            False,
+        )
+        self.neural_toggle.toggle.toggled.connect(self._on_neural)
+        dc.body.addWidget(self.neural_toggle)
+
         self.autogate = ToggleRow(
             "Automatic noise gate",
             "Tracks ambient noise floor and sets the 10 ms look-ahead gate just above it.",
@@ -1005,7 +1117,7 @@ class MainWindow(QMainWindow):
         )
         self.autogate.toggle.toggled.connect(self._on_autogate)
         dc.body.addWidget(self.autogate)
-        dc.body.addWidget(self._param_row("gate"))
+        dc.body.addWidget(self._param_row("gate", label_width=136))
         self.autolevel = ToggleRow(
             "Automatic level (K-weighted LUFS)",
             "Keeps quiet and loud speech consistent around −20 LUFS.",
@@ -1013,18 +1125,18 @@ class MainWindow(QMainWindow):
         )
         self.autolevel.toggle.toggled.connect(lambda v: self._send_flag("auto_level", v))
         dc.body.addWidget(self.autolevel)
-        for k in ("comp", "max_st", "input_gain", "makeup", "wet"):
-            dc.body.addWidget(self._param_row(k))
+        for k in ("comp", "input_gain", "makeup", "wet"):
+            dc.body.addWidget(self._param_row(k, label_width=136))
         dc.body.addStretch(1)
         bot.addWidget(dc, 1)
 
-        lay.addLayout(bot)
+        lay.addLayout(bot, 4)
         return self._scroll(inner)
 
-    def _param_row(self, key: str) -> ParamRow:
+    def _param_row(self, key: str, label_width: int = 166) -> ParamRow:
         title, lo, hi, step, fmt, tip, origin = C.PARAMS[key]
         val = float(self.cfg[key])
-        row = ParamRow(key, title, lo, hi, step, fmt, val, tip, origin)
+        row = ParamRow(key, title, lo, hi, step, fmt, val, tip, origin, label_width=label_width)
         row.changed.connect(self._on_param)
         row.reset.connect(self._reset_param)
         self.rows[key] = row
@@ -1043,6 +1155,9 @@ class MainWindow(QMainWindow):
     # ================================================================== workspace navigation & theming
     def switch_workspace(self, idx: int) -> None:
         idx = max(0, min(5, int(idx)))
+        prev = self.ws_stack.currentIndex()
+        if prev == 3 and idx != 3 and hasattr(self, "coach_ws"):
+            self.coach_ws.stop_if_active()
         if idx != 0 and hasattr(self, "compact_btn") and self.compact_btn.isChecked():
             self.compact_btn.setChecked(False)
         self.ws_stack.setCurrentIndex(idx)
@@ -1058,9 +1173,111 @@ class MainWindow(QMainWindow):
         self.cfg["last_workspace"] = idx
         # Only stream 32-band Bark FFT spectrum when Voice Studio is visible (zero idle IPC overhead!)
         self.engine.send("spectrum", 1.0 if idx == 1 else 0.0)
+        if idx == 3 and hasattr(self, "coach_ws"):
+            self._sync_coach_context()
         if idx == 4:
             self.test_ws.refresh_takes()
         self._refresh_nav_icons()
+
+    def _jump_to_studio(self) -> None:
+        if self.simple_btn.isChecked():
+            self.simple_btn.setChecked(False)
+        self.switch_workspace(1)
+
+    def _on_quick_denoise(self, mode_id: str) -> None:
+        if mode_id == "off":
+            self.rows["denoise"].set_value(0.0, emit=True)
+            self.toast.show_message("Pre-Denoiser off (lowest latency)", T.TEXT, 1800)
+        elif mode_id == "bark":
+            if self.denoise_mode_seg.value() != C.DENOISE_BARK:
+                self.denoise_mode_seg.set_value(C.DENOISE_BARK, animate=False, emit=True)
+            if self.rows["denoise"].value() < 0.05:
+                self.rows["denoise"].set_value(0.50, emit=True)
+        elif mode_id == "gtcrn":
+            if self.denoise_mode_seg.value() != C.DENOISE_GTCRN:
+                self.denoise_mode_seg.set_value(C.DENOISE_GTCRN, animate=False, emit=True)
+            if self.rows["denoise"].value() < 0.05:
+                self.rows["denoise"].set_value(0.85, emit=True)
+        self._sync_stage_denoise_ui()
+
+    def _sync_stage_denoise_ui(self) -> None:
+        if not hasattr(self, "_qd_btns"):
+            return
+        dn_on = self.rows["denoise"].value() > 0.01
+        active_id = "off" if not dn_on else ("gtcrn" if self.denoise_mode_seg.value() == C.DENOISE_GTCRN else "bark")
+        for qid, qb in self._qd_btns.items():
+            qb.blockSignals(True)
+            qb.setChecked(qid == active_id)
+            qb.blockSignals(False)
+
+    def _open_monitor_quick_menu(self) -> None:
+        menu = QMenu(self)
+        act_tog = menu.addAction("Hear myself (M)")
+        act_tog.setCheckable(True)
+        act_tog.setChecked(self.mon_toggle.toggle.isChecked())
+        act_tog.triggered.connect(lambda v: self.mon_toggle.toggle.setChecked(bool(v)))
+        menu.addSeparator()
+        vol_menu = menu.addMenu(f"Monitor volume ({self.rows['mon_gain'].value():+.1f} dB)")
+        cur_vol = self.rows["mon_gain"].value()
+        for db in (-18.0, -12.0, -6.0, -3.0, 0.0, 3.0):
+            a = vol_menu.addAction(f"{db:+.0f} dB")
+            a.setCheckable(True)
+            a.setChecked(abs(cur_vol - db) < 1.6)
+            a.triggered.connect(lambda _c, v=db: self.rows["mon_gain"].set_value(v, emit=True))
+        if self.sinks:
+            sink_menu = menu.addMenu("Output device")
+            cur_sink = self._sel(self.mon_combo, self.sinks)
+            for idx, (sname, sdesc) in enumerate(self.sinks):
+                a = sink_menu.addAction(sdesc)
+                a.setCheckable(True)
+                a.setChecked(sname == cur_sink)
+                a.triggered.connect(lambda _c, i=idx: self._select_monitor_sink(i))
+        menu.addSeparator()
+        menu.addAction("Audio Device Settings…", lambda: self.switch_workspace(5))
+        menu.exec(self.mon_menu_btn.mapToGlobal(QPoint(0, self.mon_menu_btn.height())))
+
+    def _select_monitor_sink(self, idx: int) -> None:
+        if 0 <= idx < self.mon_combo.count():
+            self.mon_combo.setCurrentIndex(idx)
+            self._devices_changed()
+
+    def _on_coach_bypass(self, on: bool) -> None:
+        self._quiet_bypass = True
+        try:
+            self.bypass_btn.setChecked(bool(on))
+        finally:
+            self._quiet_bypass = False
+
+    def _sync_coach_context(self) -> None:
+        if hasattr(self, "coach_ws"):
+            self.coach_ws.update_context(
+                live=(self.state == "live"),
+                auto_formant=self.adapt.toggle.isChecked(),
+                persona_active=self.persona_tab.enable_row.toggle.isChecked(),
+                connected_apps=self._connected_apps,
+            )
+
+    def _refresh_signal_chain_idle(self) -> None:
+        if not hasattr(self, "signal_chain"):
+            return
+        rvc_on = self.persona_tab.enable_row.toggle.isChecked()
+        dn_on = self.rows["denoise"].value() > 0.01
+        dn_lbl = "GTCRN 27ms" if self.denoise_mode_seg.value() == C.DENOISE_GTCRN else "Bark 5ms"
+        eng_lbl = "RVC v2" if rvc_on else ("TRUE-ENV CEP" if self.mode.value() == C.PITCH_OFF else "HNM-PSOLA")
+        live = self.state == "live"
+        lat = float(self._last_meter.get("lat", 0.0)) if live else 0.0
+        voiced = live and float(self._last_meter.get("gate", 0.0)) > 0.5
+        self.signal_chain.update_state(
+            live,
+            self.echo.active if live else self.echo_toggle.toggle.isChecked(),
+            dn_lbl, dn_on,
+            eng_lbl, f"{lat:.0f} ms" if (live and lat > 0) else "ready",
+            not rvc_on, voiced,
+            (self._np_state == 1) if live else (self.neural_toggle.toggle.isChecked() and not rvc_on),
+            (f"{len(self._connected_apps)} app(s)" if self._connected_apps else "live") if live else "standby",
+            bypassed=self.bypass_btn.isChecked(),
+            muted=self._muted,
+        )
 
     def _refresh_nav_icons(self) -> None:
         cur = self.ws_stack.currentIndex()
@@ -1078,26 +1295,28 @@ class MainWindow(QMainWindow):
         self._schedule_save()
 
     def _apply_simple_mode(self, on: bool) -> None:
-        self.simple_btn.setText("Pro" if on else "Simple")
+        if on and hasattr(self, "coach_ws"):
+            self.coach_ws.stop_if_active()
         for idx in (1, 3):  # hide Voice Studio & Coach in Simple mode
             self.nav_btns[idx].setVisible(not on)
+        if hasattr(self, "_qd_tune"):
+            self._qd_tune.setVisible(not on)
         if on and self.ws_stack.currentIndex() in (1, 3):
             self.switch_workspace(0)
 
     def _on_chain_stage_clicked(self, stage_id: str) -> None:
         if stage_id in ("mic", "aec", "out"):
             self.switch_workspace(5)
-        elif stage_id in ("studio", "gate"):
-            if self.simple_btn.isChecked():
-                self.simple_btn.setChecked(False)
-            self.switch_workspace(1)
+        elif stage_id in ("studio", "gate", "denoise"):
+            self._jump_to_studio()
         elif stage_id == "polish":
             self.neural_toggle.toggle.toggle()
         elif stage_id == "engine":
             target = 2 if self.persona_tab.enable_row.toggle.isChecked() else 1
-            if target == 1 and self.simple_btn.isChecked():
-                self.simple_btn.setChecked(False)
-            self.switch_workspace(target)
+            if target == 1:
+                self._jump_to_studio()
+            else:
+                self.switch_workspace(target)
 
     def _set_graph_span(self, sec: int) -> None:
         self.graph.set_span(float(sec))
@@ -1113,8 +1332,12 @@ class MainWindow(QMainWindow):
             self.rows["target_hz"].set_value(hz, emit=True)
 
     def _sync_graph_target(self) -> None:
-        rvc_auto = self.persona_tab.enable_row.toggle.isChecked() and self.persona_tab.auto_pitch.toggle.isChecked()
-        if rvc_auto or self.mode.value() == C.PITCH_AUTO:
+        rvc_on = self.persona_tab.enable_row.toggle.isChecked()
+        rvc_auto = rvc_on and self.persona_tab.auto_pitch.toggle.isChecked()
+        self.graph.target_range = (80.0, 320.0) if rvc_auto else (85.0, 260.0)
+        if rvc_on:
+            self.graph.target = self._effective_engine_target_hz() if rvc_auto else None
+        elif self.mode.value() == C.PITCH_AUTO:
             self.graph.target = self._effective_engine_target_hz()
         else:
             self.graph.target = None
@@ -1158,33 +1381,64 @@ class MainWindow(QMainWindow):
             val = 0
         self.engine_mode_pill.set_value(val, animate=False, emit=False)
         self.studio_persona_banner.setVisible(val == 2)
+        self.stage_persona_banner.setVisible(val == 2)
         self.eq_canvas.set_flashsr(val == 1)
 
     def _on_engine_mode_pill(self, mode: int) -> None:
-        if mode == 0:
-            if self.persona_tab.enable_row.toggle.isChecked():
-                self.persona_tab.enable_row.toggle.setChecked(False)
-            if self.neural_toggle.toggle.isChecked():
-                self.neural_toggle.toggle.setChecked(False)
-        elif mode == 1:
-            if self.persona_tab.enable_row.toggle.isChecked():
-                self.persona_tab.enable_row.toggle.setChecked(False)
-            if not self.neural_toggle.toggle.isChecked():
-                self.neural_toggle.toggle.setChecked(True)
-        elif mode == 2:
-            if not self.persona_tab.enable_row.toggle.isChecked():
-                self.persona_tab.enable_row.toggle.setChecked(True)
+        self._suppress_mode_toast = True
+        try:
+            if mode == 0:
+                changed = False
+                if self.persona_tab.enable_row.toggle.isChecked():
+                    self.persona_tab.enable_row.toggle.setChecked(False)
+                    changed = True
+                if self.neural_toggle.toggle.isChecked():
+                    self.neural_toggle.toggle.setChecked(False)
+                    changed = True
+                if changed:
+                    self.toast.show_message("Pure DSP mode (lowest latency)", T.TEXT, 1800)
+            elif mode == 1:
+                changed = False
+                if self.persona_tab.enable_row.toggle.isChecked():
+                    self.persona_tab.enable_row.toggle.setChecked(False)
+                    changed = True
+                if not self.neural_toggle.toggle.isChecked():
+                    self.neural_toggle.toggle.setChecked(True)
+                    changed = True
+                if changed:
+                    self.toast.show_message(
+                        "Neural Polish unavailable – using pure DSP" if self._np_unavailable
+                        else "Hybrid DSP + FlashSR Neural Polish on (+40 ms)",
+                        T.AMBER if self._np_unavailable else T.PINK_HI, 2200,
+                    )
+            elif mode == 2:
                 if not self.persona_tab.enable_row.toggle.isChecked():
-                    # Missing ContentVec or .onnx -> jump directly to Persona workspace to set it up!
-                    self.switch_workspace(2)
+                    self.persona_tab.enable_row.toggle.setChecked(True)
+                    if self.persona_tab.enable_row.toggle.isChecked():
+                        self.toast.show_message(
+                            "Persona / Neural Mode enabled (RVC v2 — different voice identity)", T.AMBER, 2600
+                        )
+                    else:
+                        # Missing ContentVec or .onnx -> jump directly to Persona workspace to set it up!
+                        self.switch_workspace(2)
+        finally:
+            self._suppress_mode_toast = False
         self._sync_engine_mode_pill()
 
     # ================================================================== shortcuts & tray
     def _shortcuts(self) -> None:
+        def _any_combo_open() -> bool:
+            combos = (
+                self.in_combo, self.mon_combo, self.custom_combo,
+                self.persona_tab.voice_combo, self.persona_tab.voice2_combo,
+                self.coach_ws.goal_combo, self.coach_ws.passage_combo,
+                self.system_ws.theme_combo,
+            )
+            return any(cb.view().isVisible() for cb in combos)
+
         def guard(fn, skip_controls: bool = False):
             def run() -> None:
-                combos = (self.in_combo, self.mon_combo, self.custom_combo, self.persona_tab.voice_combo)
-                if any(cb.view().isVisible() for cb in combos):
+                if _any_combo_open():
                     return
                 fw = self.focusWidget()
                 if isinstance(fw, (QLineEdit, QAbstractSpinBox)):
@@ -1193,6 +1447,20 @@ class MainWindow(QMainWindow):
                     return
                 fn()
             return run
+
+        def smart_undo(is_redo: bool) -> None:
+            if _any_combo_open():
+                return
+            fw = self.focusWidget()
+            if isinstance(fw, QLineEdit):
+                fw.redo() if is_redo else fw.undo()
+                return
+            if isinstance(fw, QAbstractSpinBox):
+                le = fw.lineEdit()
+                if le is not None:
+                    le.redo() if is_redo else le.undo()
+                return
+            self.undo_stack.redo() if is_redo else self.undo_stack.undo()
 
         QShortcut(QKeySequence("Space"), self, activated=guard(self.toggle, skip_controls=True))
         for seq, fn in (
@@ -1203,8 +1471,8 @@ class MainWindow(QMainWindow):
             ("3", lambda: self.apply_preset("Strong")),
         ):
             QShortcut(QKeySequence(seq), self, activated=guard(fn))
-        QShortcut(QKeySequence.StandardKey.Undo, self, activated=guard(self.undo_stack.undo))
-        QShortcut(QKeySequence.StandardKey.Redo, self, activated=guard(self.undo_stack.redo))
+        QShortcut(QKeySequence.StandardKey.Undo, self, activated=lambda: smart_undo(False))
+        QShortcut(QKeySequence.StandardKey.Redo, self, activated=lambda: smart_undo(True))
         QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.quit_app)
 
     def _badged_tray_icon(self) -> QIcon:
@@ -1291,9 +1559,28 @@ class MainWindow(QMainWindow):
             self._hud.presetRequested.connect(self.apply_preset)
             self._hud.bypassToggled.connect(self.bypass_btn.setChecked)
             self._hud.monitorToggled.connect(self.mon_toggle.toggle.setChecked)
+            self._hud.muteToggled.connect(self.mute_btn.setChecked)
             self._hud.openMainRequested.connect(self._show_window)
+            self._hud.positionChanged.connect(self._on_hud_moved)
             self._hud.closed.connect(self._on_hud_closed)
+            hp = self.cfg.get("hud_pos")
+            if isinstance(hp, list) and len(hp) == 2:
+                try:
+                    hx, hy = int(hp[0]), int(hp[1])
+                    sc = QApplication.screenAt(QPoint(hx, hy)) or QApplication.primaryScreen()
+                    if sc is not None:
+                        ag = sc.availableGeometry()
+                        hx = max(ag.left(), min(ag.right() - self._hud.width(), hx))
+                        hy = max(ag.top(), min(ag.bottom() - self._hud.height(), hy))
+                    self._hud.move(hx, hy)
+                except (TypeError, ValueError):
+                    pass
         return self._hud
+
+    def _on_hud_moved(self, x: int, y: int) -> None:
+        if not self.quitting and not self.demo:
+            self.cfg["hud_pos"] = [int(x), int(y)]
+            self._schedule_save()
 
     def _on_hud_closed(self) -> None:
         if self.quitting:
@@ -1332,14 +1619,16 @@ class MainWindow(QMainWindow):
             return
         mode_s = "Persona" if self._rvc_active_state == 1 else ("Masc" if self.voice_mode_seg.value() == 1 else "Fem")
         lat = float(self._last_meter.get("lat", 0.0))
+        out_db = float(self._last_meter.get("out", -90.0))
         self._hud.sync_state(
             self.state == "live", mode_s, self.cfg["preset"],
             self.bypass_btn.isChecked(), self.mon_toggle.toggle.isChecked(), f0_out, lat,
-            muted=self._muted,
+            muted=self._muted, out_db=out_db,
         )
 
     def _status_dict(self) -> dict:
         live = self.state == "live"
+        persona_on = self.persona_tab.enable_row.toggle.isChecked()
         return {
             "version": C.VERSION,
             "state": self.state,
@@ -1349,8 +1638,8 @@ class MainWindow(QMainWindow):
             "bypass": self.bypass_btn.isChecked(),
             "muted": self._muted,
             "monitor": self.mon_toggle.toggle.isChecked(),
-            "flashsr": self.neural_toggle.toggle.isChecked(),
-            "persona": self.persona_tab.enable_row.toggle.isChecked(),
+            "flashsr": self.neural_toggle.toggle.isChecked() and not persona_on,
+            "persona": persona_on,
             "f0_in": float(self._last_meter.get("f0", 0.0)) if live else 0.0,
             "f0_out": float(self._last_meter.get("f0_out", 0.0)) if live else 0.0,
             "lat_ms": float(self._last_meter.get("lat", 0.0)) if live else 0.0,
@@ -1362,7 +1651,7 @@ class MainWindow(QMainWindow):
 
     def _start_integrations(self) -> None:
         self._refresh_status_snapshot()
-        self._ipc = LocalIPCServer(lambda: dict(self._status_snap), self)
+        self._ipc = LocalIPCServer(lambda: dict(self._status_snap), self, command_handler=self._handle_control_cmd)
         self._ipc.commandReceived.connect(self._handle_control_cmd)
         self._ipc.start()
         if self.cfg.get("ws_enable"):
@@ -1370,16 +1659,37 @@ class MainWindow(QMainWindow):
         if self.cfg.get("osc_enable"):
             self._on_osc_toggled(True, int(self.cfg.get("osc_port", 9001)))
 
+    def _handle_api_cmd_sync(self, cmd: str, done_ev, box: dict) -> None:
+        try:
+            ok, msg = self._handle_control_cmd(cmd)
+            self._refresh_status_snapshot()
+            box["ok"] = ok
+            box["msg"] = msg
+        except Exception as exc:
+            box["ok"] = False
+            box["msg"] = str(exc)
+        finally:
+            done_ev.set()
+
     def _on_api_toggled(self, on: bool, port: int) -> None:
         self.cfg["ws_enable"] = bool(on)
         self.cfg["ws_port"] = int(port)
         if self._api is None:
             self._api = LocalAPIServer(lambda: dict(self._status_snap), self)
             self._api.commandReceived.connect(self._handle_control_cmd)
+            self._api.commandWithResult.connect(self._handle_api_cmd_sync)
+            self._api.enable_sync_dispatch(True)
         if on:
             ok = self._api.start(port)
             if ok:
-                self.toast.show_message(f"Local HTTP API & OBS Overlay active on 127.0.0.1:{port}", T.GREEN, 3000)
+                self.toast.show_message(f"Local HTTP API & OBS Overlay active on 127.0.0.1:{self._api.port}", T.GREEN, 3000)
+            elif self._api.port > 0:
+                self.cfg["ws_enable"] = True
+                self.cfg["ws_port"] = self._api.port
+                self.system_ws.api_port.blockSignals(True)
+                self.system_ws.api_port.setValue(self._api.port)
+                self.system_ws.api_port.blockSignals(False)
+                self.toast.show_message(f"Port {port} busy — keeping active port {self._api.port}", T.AMBER, 3500)
             else:
                 self.cfg["ws_enable"] = False
                 self.system_ws.api_toggle.toggle.blockSignals(True)
@@ -1400,7 +1710,14 @@ class MainWindow(QMainWindow):
         if on:
             ok = self._osc.start(port)
             if ok:
-                self.toast.show_message(f"VRChat OSC listening on UDP 127.0.0.1:{port}", T.GREEN, 3000)
+                self.toast.show_message(f"VRChat OSC listening on UDP 127.0.0.1:{self._osc.port}", T.GREEN, 3000)
+            elif self._osc.port > 0:
+                self.cfg["osc_enable"] = True
+                self.cfg["osc_port"] = self._osc.port
+                self.system_ws.osc_port.blockSignals(True)
+                self.system_ws.osc_port.setValue(self._osc.port)
+                self.system_ws.osc_port.blockSignals(False)
+                self.toast.show_message(f"OSC port {port} busy — keeping active port {self._osc.port}", T.AMBER, 3500)
             else:
                 self.cfg["osc_enable"] = False
                 self.system_ws.osc_toggle.toggle.blockSignals(True)
@@ -1416,11 +1733,20 @@ class MainWindow(QMainWindow):
         if addr == "/n3k0/preset" and args and isinstance(args[0], str):
             self._handle_control_cmd(f"preset {args[0]}")
         elif addr == "/n3k0/bypass":
-            val = bool(args[0]) if args else (not self.bypass_btn.isChecked())
+            val = _osc_bool(args[0], not self.bypass_btn.isChecked()) if args else (not self.bypass_btn.isChecked())
             self.bypass_btn.setChecked(val)
         elif addr == "/n3k0/mute":
-            val = bool(args[0]) if args else (not self.mute_btn.isChecked())
+            val = _osc_bool(args[0], not self.mute_btn.isChecked()) if args else (not self.mute_btn.isChecked())
             self.mute_btn.setChecked(val)
+        elif addr == "/n3k0/monitor":
+            val = _osc_bool(args[0], not self.mon_toggle.toggle.isChecked()) if args else (not self.mon_toggle.toggle.isChecked())
+            self.mon_toggle.toggle.setChecked(val)
+        elif addr == "/n3k0/persona":
+            val = _osc_bool(args[0], not self.persona_tab.enable_row.toggle.isChecked()) if args else (not self.persona_tab.enable_row.toggle.isChecked())
+            self.persona_tab.enable_row.toggle.setChecked(val)
+        elif addr == "/n3k0/toggle":
+            if not args or _osc_bool(args[0], True):
+                self.toggle()
         elif addr == "/n3k0/mode" and args:
             self._handle_control_cmd(f"mode {args[0]}")
         elif addr == "/avatar/change" and args and isinstance(args[0], str):
@@ -1429,56 +1755,93 @@ class MainWindow(QMainWindow):
             if isinstance(mapped, str):
                 self._handle_control_cmd(f"preset {mapped}")
 
-    def _handle_control_cmd(self, raw: str) -> None:
+    def _handle_control_cmd(self, raw: str) -> tuple[bool, str]:
         parts = raw.strip().split()
         if not parts:
-            return
+            return False, "empty command"
         cmd = parts[0].lower()
         arg = parts[1] if len(parts) > 1 else ""
         arg_l = arg.lower()
         if cmd == "focus":
             self._show_window()
-        elif cmd == "toggle":
+            return True, ""
+        if cmd == "toggle":
             self.toggle()
-        elif cmd == "start":
+            return True, ""
+        if cmd == "start":
             self.start()
-        elif cmd == "stop":
+            return True, ""
+        if cmd == "stop":
             self.stop()
-        elif cmd == "bypass":
+            return True, ""
+        if cmd == "bypass":
             self.bypass_btn.setChecked(not self.bypass_btn.isChecked() if arg_l in ("", "toggle") else arg_l in ("1", "on", "true"))
-        elif cmd == "monitor":
+            return True, ""
+        if cmd == "monitor":
             self.mon_toggle.toggle.setChecked(not self.mon_toggle.toggle.isChecked() if arg_l in ("", "toggle") else arg_l in ("1", "on", "true"))
-        elif cmd == "mute":
+            return True, ""
+        if cmd == "mute":
             self.mute_btn.setChecked(not self.mute_btn.isChecked() if arg_l in ("", "toggle") else arg_l in ("1", "on", "true"))
-        elif cmd == "mode":
+            return True, ""
+        if cmd == "flashsr":
+            want = not self.neural_toggle.toggle.isChecked() if arg_l in ("", "toggle") else arg_l in ("1", "on", "true")
+            self.neural_toggle.toggle.setChecked(want)
+            return True, ""
+        if cmd == "mode":
             if arg_l in ("fem", "feminine", "0", "0.0", "false"):
                 self.voice_mode_seg.set_value(C.MODE_FEM, animate=True, emit=True)
             elif arg_l in ("masc", "masculine", "1", "1.0", "true"):
                 self.voice_mode_seg.set_value(C.MODE_MASC, animate=True, emit=True)
             else:
                 self._toggle_voice_mode()
-        elif cmd == "preset" and arg:
-            pname = " ".join(parts[1:])
-            if pname in self._cur_presets():
-                self.apply_preset(pname)
-            elif pname in self._mode_custom_map():
-                idx = self.custom_combo.findData(pname)
+            return True, ""
+        if cmd == "preset":
+            if not arg:
+                return False, "missing preset name"
+            pname = " ".join(parts[1:]).strip()
+            pl = pname.lower()
+            builtin = {k.lower(): k for k in self._cur_presets()}
+            if pl in builtin:
+                self.apply_preset(builtin[pl])
+                return True, ""
+            cmap = {k.lower(): k for k in self._mode_custom_map()}
+            if pl in cmap:
+                real_name = cmap[pl]
+                idx = self.custom_combo.findData(real_name)
                 if idx >= 0:
                     self.custom_combo.setCurrentIndex(idx)
                     self._apply_custom_preset()
-        elif cmd == "persona":
+                    return True, ""
+            return False, f"unknown preset: {pname}"
+        if cmd == "persona":
             want = not self.persona_tab.enable_row.toggle.isChecked() if arg_l in ("", "toggle") else arg_l in ("1", "on", "true")
             self.persona_tab.enable_row.toggle.setChecked(want)
-        elif cmd == "hud":
+            ok = (self.persona_tab.enable_row.toggle.isChecked() == want)
+            return (True, "") if ok else (False, "persona model not ready")
+        if cmd == "hud":
             self.hud_btn.setChecked(not self.hud_btn.isChecked() if arg_l in ("", "toggle") else arg_l in ("1", "on", "show", "true"))
-        elif cmd == "workspace" and arg.isdigit():
-            self.switch_workspace(int(arg))
+            return True, ""
+        if cmd == "workspace" and arg.isdigit():
+            widx = int(arg)
+            if not (0 <= widx <= 5):
+                return False, f"workspace out of range: {widx}"
+            if widx in (1, 3) and self.simple_btn.isChecked():
+                self.simple_btn.setChecked(False)
+            self.switch_workspace(widx)
+            return True, ""
+        return False, f"unknown command: {cmd}"
 
     # ================================================================== dialogs (Setup Wizard, Calibration, Diagnostics)
     def _open_setup_wizard(self) -> None:
         if self.quitting:
             return
-        wiz = SetupWizardDialog(self.sources, self._sel(self.in_combo, self.sources), self)
+        wiz = SetupWizardDialog(
+            self.sources,
+            self._sel(self.in_combo, self.sources),
+            self,
+            ws_port=int(self.cfg.get("ws_port", 18730)),
+            current_denoise=(self.denoise_mode_seg.value(), self.rows["denoise"].value()),
+        )
         wiz.deviceSelected.connect(self._wizard_select_mic)
         wiz.recommendDenoise.connect(self._wizard_set_denoise)
         wiz.launchCalibrationRequested.connect(self._wizard_launch_calib)
@@ -1488,6 +1851,9 @@ class MainWindow(QMainWindow):
 
     def _wizard_select_mic(self, mic_name: str) -> None:
         idx = self.in_combo.findData(mic_name)
+        if idx < 0:
+            self._refresh_devices(force=True)
+            idx = self.in_combo.findData(mic_name)
         if idx >= 0:
             self.in_combo.setCurrentIndex(idx)
             self._devices_changed()
@@ -1495,8 +1861,13 @@ class MainWindow(QMainWindow):
     def _wizard_set_denoise(self, mode: int, strength: float) -> None:
         self.denoise_mode_seg.set_value(mode, animate=False, emit=True)
         self.rows["denoise"].set_value(strength, emit=True)
+        self._sync_stage_denoise_ui()
 
     def _wizard_launch_calib(self) -> None:
+        if not self.adapt.toggle.isChecked():
+            self.adapt.toggle.setChecked(True)
+        if self.mode.value() != C.PITCH_AUTO:
+            self.mode.set_value(C.PITCH_AUTO, animate=False, emit=True)
         if self.state != "live":
             self._pending_wizard_calib = True
             self.start()
@@ -1504,6 +1875,7 @@ class MainWindow(QMainWindow):
             self.start_calibration()
 
     def _open_diagnostics(self) -> None:
+        self.save_config()
         rep = build_diagnostics_report(self.cfg, self.state, self._last_meter, self._connected_apps, self._warnings_log)
         DiagnosticsDialog(rep, self).exec()
 
@@ -1533,11 +1905,15 @@ class MainWindow(QMainWindow):
         self._apply_voice_mode_ui(int(cfg.get("voice_mode", C.MODE_FEM)))
         self._sync_eq_canvas()
         self._sync_engine_mode_pill()
+        self._sync_stage_denoise_ui()
         self._update_mode_ui()
         self._update_presets()
         self._refresh_custom_presets()
+        self.test_ws.sync_preset(str(cfg.get("preset", "Medium")))
         self.rows["gate"].setEnabled(not cfg["auto_gate"])
         self._update_profile({})
+        self._sync_coach_context()
+        self._refresh_signal_chain_idle()
 
     def _sync_eq_canvas(self) -> None:
         self.eq_canvas.set_gains({k: self.rows[k].value() for k in C.TONE_KEYS if k in self.rows})
@@ -1607,6 +1983,8 @@ class MainWindow(QMainWindow):
         self._sync_eq_canvas()
         self._update_presets()
         self._refresh_custom_presets()
+        self.test_ws.sync_preset(self.cfg["preset"])
+        self.coach_ws.sync_voice_mode(mode)
         self._update_mode_ui()
         self._sync_hud()
         self._refresh_status_snapshot()
@@ -1629,7 +2007,7 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(T.stylesheet((C.ASSETS / "chevron.svg").as_posix()))
-        self.subtitle_lbl.setText("Real-time masculine voice studio" if masc else "Real-time feminine voice studio")
+        self.subtitle_lbl.setText("Masculine voice studio" if masc else "Feminine voice studio")
         self.in_meter.ca, self.in_meter.cb = T.CYAN, T.INPUT_HI
         self.out_meter.ca, self.out_meter.cb = T.VIOLET, T.PINK
         self.legend_you.setStyleSheet(f"color: {T.CYAN}; font-size: 9pt; font-weight: 700;")
@@ -1659,6 +2037,9 @@ class MainWindow(QMainWindow):
         self.gate_lbl.setStyleSheet(f"color: {T.GREEN if voiced_now else T.MUTED};")
         self._render_connected_apps()
         self.persona_tab.refresh_theme()
+        self.toast.refresh_theme()
+        if self._calib_dialog is not None:
+            self._calib_dialog.refresh_theme()
         if self._hud is not None:
             self._hud.update()
             self._sync_hud()
@@ -1754,23 +2135,40 @@ class MainWindow(QMainWindow):
             self._update_presets()
         if key == "target_hz":
             self._sync_graph_target()
+        if key == "denoise":
+            self._sync_stage_denoise_ui()
+            self._refresh_signal_chain_idle()
         self._update_mode_ui()
         self._schedule_save()
 
-    def _restore_param_snapshot(self, snap: dict[str, float], preset_name: str) -> None:
+    def _restore_param_snapshot(self, snap: dict[str, float], preset_name: str, flags: dict | None = None) -> None:
         self.cfg["preset"] = preset_name
+        out_snap = dict(snap)
+        if isinstance(flags, dict):
+            pm = flags.get("pitch_mode")
+            if isinstance(pm, int) and pm in (C.PITCH_OFF, C.PITCH_FIXED, C.PITCH_AUTO):
+                self.mode.set_value(pm, animate=False, emit=False)
+                out_snap["pitch_mode"] = float(pm)
+            af = flags.get("auto_formant")
+            if isinstance(af, bool):
+                self.adapt.toggle.blockSignals(True)
+                self.adapt.toggle.setChecked(af)
+                self.adapt.toggle.sync()
+                self.adapt.toggle.blockSignals(False)
+                out_snap["auto_formant"] = 1.0 if af else 0.0
         for k, v in snap.items():
             if k in self.rows:
                 self.rows[k].set_value(v, emit=False)
                 self._param_prev[k] = v
-        out_snap = dict(snap)
         if "target_hz" in out_snap:
             out_snap["target_hz"] = self._effective_engine_target_hz()
         self.engine.send_batch(out_snap)
         self._clear_custom_selection()
         self._sync_eq_canvas()
         self._update_presets()
+        self.test_ws.sync_preset(preset_name)
         self._update_mode_ui()
+        self._sync_coach_context()
         self._sync_hud()
         self._refresh_status_snapshot()
         self._schedule_save()
@@ -1791,6 +2189,7 @@ class MainWindow(QMainWindow):
         self._clear_custom_selection()
         self._sync_eq_canvas()
         self._update_presets()
+        self.test_ws.sync_preset(name)
         self._update_mode_ui()
         self._sync_hud()
         self._refresh_status_snapshot()
@@ -1820,6 +2219,9 @@ class MainWindow(QMainWindow):
             self._update_presets()
         if key == "target_hz":
             self._sync_graph_target()
+        if key == "denoise":
+            self._sync_stage_denoise_ui()
+            self._refresh_signal_chain_idle()
         self._update_mode_ui()
         self._schedule_save()
 
@@ -1931,6 +2333,8 @@ class MainWindow(QMainWindow):
         if isinstance(vm_raw, int) and not isinstance(vm_raw, bool) and vm_raw in (C.MODE_FEM, C.MODE_MASC):
             if vm_raw != self.voice_mode_seg.value():
                 self.voice_mode_seg.set_value(vm_raw, animate=False, emit=True)
+        flags_before = {"pitch_mode": self.mode.value(), "auto_formant": self.adapt.toggle.isChecked()}
+        before = {k: self.rows[k].value() for k in C.PRESET_KEYS}
         pm_raw = data.get("pitch_mode")
         if isinstance(pm_raw, int) and not isinstance(pm_raw, bool) and pm_raw in (C.PITCH_OFF, C.PITCH_FIXED, C.PITCH_AUTO):
             self.mode.set_value(pm_raw, animate=False)
@@ -1944,7 +2348,6 @@ class MainWindow(QMainWindow):
             self.engine.send("auto_formant", 1.0 if af_raw else 0.0)
         if self.mode.value() != C.PITCH_AUTO or not self.adapt.toggle.isChecked():
             self._calib_end_t = 0.0
-        before = {k: self.rows[k].value() for k in C.PRESET_KEYS}
         for k, fv in valid_params.items():
             self.rows[k].set_value(fv)
             self._param_prev[k] = fv
@@ -1953,11 +2356,16 @@ class MainWindow(QMainWindow):
             out_batch["target_hz"] = self._effective_engine_target_hz()
         self.engine.send_batch(out_batch)
         after = {k: self.rows[k].value() for k in C.PRESET_KEYS}
-        self.undo_stack.push(_SnapshotUndoCmd(self, f"Import {source_label}", before, after, self.cfg["preset"], self.cfg["preset"]))
+        flags_after = {"pitch_mode": self.mode.value(), "auto_formant": self.adapt.toggle.isChecked()}
+        self.undo_stack.push(_SnapshotUndoCmd(
+            self, f"Import {source_label}", before, after, self.cfg["preset"], self.cfg["preset"],
+            flags_before, flags_after,
+        ))
         self._clear_custom_selection()
         self._sync_eq_canvas()
         self._update_presets()
         self._update_mode_ui()
+        self._sync_coach_context()
         self._sync_hud()
         self._schedule_save()
         self.toast.show_message(f"Imported {len(valid_params)} settings from {source_label}", T.GREEN, 2500)
@@ -2034,9 +2442,11 @@ class MainWindow(QMainWindow):
             self.toast.show_message("Invalid .n3k0profile backup file", T.RED, 3500)
             return
         machine_local = {
-            "input_device", "monitor_device", "prev_default_source", "geometry",
-            "rvc_voice_path", "rvc_voice2_path", "rvc_index_path", "rvc_voice2", "config_version",
+            "input_device", "monitor_device", "prev_default_source", "geometry", "hud_pos",
+            "rvc_voice_path", "rvc_voice2_path", "rvc_index_path", "rvc_voice2",
         }
+        old_ws_on, old_ws_port = bool(self.cfg.get("ws_enable", False)), int(self.cfg.get("ws_port", 18730))
+        old_osc_on, old_osc_port = bool(self.cfg.get("osc_enable", False)), int(self.cfg.get("osc_port", 9001))
         merged = dict(self.cfg)
         for k, v in settings.items():
             if k in C.DEFAULTS and k not in machine_local:
@@ -2063,6 +2473,7 @@ class MainWindow(QMainWindow):
             self.system_ws.theme_combo.blockSignals(True)
             self.system_ws.theme_combo.setCurrentIndex(tidx)
             self.system_ws.theme_combo.blockSignals(False)
+        self.system_ws.refresh_accent_swatches()
         for tog, key in (
             (self.system_ws.reduced_motion, "reduced_motion"),
             (self.system_ws.hud_clickthrough, "hud_clickthrough"),
@@ -2085,8 +2496,12 @@ class MainWindow(QMainWindow):
         self.system_ws.api_port.setValue(int(self.cfg.get("ws_port", 18730)))
         self.system_ws.api_port.blockSignals(False)
         if not self.demo:
-            self._on_api_toggled(bool(self.cfg.get("ws_enable", False)), int(self.cfg.get("ws_port", 18730)))
-            self._on_osc_toggled(bool(self.cfg.get("osc_enable", False)), int(self.cfg.get("osc_port", 9001)))
+            new_ws_on, new_ws_port = bool(self.cfg.get("ws_enable", False)), int(self.cfg.get("ws_port", 18730))
+            new_osc_on, new_osc_port = bool(self.cfg.get("osc_enable", False)), int(self.cfg.get("osc_port", 9001))
+            if new_ws_on != old_ws_on or (new_ws_on and new_ws_port != old_ws_port):
+                self._on_api_toggled(new_ws_on, new_ws_port)
+            if new_osc_on != old_osc_on or (new_osc_on and new_osc_port != old_osc_port):
+                self._on_osc_toggled(new_osc_on, new_osc_port)
             self._on_tray_toggle(bool(self.cfg.get("tray", True)))
             new_defmic = bool(self.cfg.get("set_default_mic", False))
             if (new_defmic != old_defmic and self.state == "live") or (not new_defmic and self.prev_default_source):
@@ -2143,12 +2558,15 @@ class MainWindow(QMainWindow):
         self._sync_engine_mode_pill()
         self._sync_graph_target()
         self._refresh_hero_status()
+        self._refresh_signal_chain_idle()
+        self._sync_coach_context()
         self._refresh_status_snapshot()
-        self.toast.show_message(
-            "Persona / Neural Mode enabled (RVC v2 — different voice identity)" if on else "Switched back to Pure DSP mode",
-            T.AMBER if on else T.TEXT,
-            2600,
-        )
+        if not self._suppress_mode_toast:
+            self.toast.show_message(
+                "Persona / Neural Mode enabled (RVC v2 — different voice identity)" if on else "Switched back to Pure DSP mode",
+                T.AMBER if on else T.TEXT,
+                2600,
+            )
 
     def _on_rvc_load(self, voice: str, vec: str, fcpe: str, index: str) -> None:
         if any(("|" in p or "\n" in p or "\r" in p) for p in (voice, vec, fcpe, index)):
@@ -2180,6 +2598,11 @@ class MainWindow(QMainWindow):
             self.status_title.setStyleSheet(f"color: {T.RED};")
             self.status_detail.setText("Virtual microphone is muted — click Mute in the top bar to unmute")
             return
+        if self.bypass_btn.isChecked():
+            self.status_title.setText("Live · Bypassed")
+            self.status_title.setStyleSheet(f"color: {T.AMBER};")
+            self.status_detail.setText("A/B Bypass active — streaming your unprocessed original voice")
+            return
         if self._rvc_active_state == 1 or (self.persona_tab.enable_row.toggle.isChecked() and self._rvc_active_state == 3):
             self.status_title.setText("Live · Persona")
             self.status_title.setStyleSheet(f"color: {T.AMBER};")
@@ -2205,20 +2628,26 @@ class MainWindow(QMainWindow):
             self.right_widget.hide()
             self.title_lbl.hide()
             self.subtitle_lbl.hide()
+            self._top_div1.hide()
+            self._top_div2.hide()
+            self._top_div3.hide()
             self.engine_mode_pill.hide()
             self.mon_chip.hide()
-            self.mute_btn.hide()
+            self.mon_menu_btn.hide()
             self.hud_btn.hide()
             self.ver_btn.hide()
+            self._bot_div1.hide()
+            self._bot_div2.hide()
             self.gate_lbl.hide()
+            self.telemetry_lbl.hide()
             self.level_hint.hide()
             self.undo_btn.hide()
             self.redo_btn.hide()
             self.bypass_btn.setText("A/B")
             self.voice_mode_seg.set_labels(["♀", "♂"])
-            self.voice_mode_seg.setFixedWidth(96)
-            self.in_meter.setMinimumWidth(60)
-            self.out_meter.setMinimumWidth(60)
+            self.voice_mode_seg.setFixedWidth(84)
+            self.in_meter.setMinimumWidth(54)
+            self.out_meter.setMinimumWidth(54)
             self.left_scroll.setMinimumWidth(340)
             self.left_scroll.setMaximumWidth(16777215)
             self._invalidate_nested_layouts()
@@ -2231,18 +2660,24 @@ class MainWindow(QMainWindow):
             self.right_widget.show()
             self.title_lbl.show()
             self.subtitle_lbl.show()
+            self._top_div1.show()
+            self._top_div2.show()
+            self._top_div3.show()
             self.engine_mode_pill.show()
             self.mon_chip.show()
-            self.mute_btn.show()
+            self.mon_menu_btn.show()
             self.hud_btn.show()
             self.ver_btn.show()
+            self._bot_div1.show()
+            self._bot_div2.show()
             self.gate_lbl.show()
+            self.telemetry_lbl.show()
             self.level_hint.show()
             self.undo_btn.show()
             self.redo_btn.show()
             self.bypass_btn.setText("A/B Bypass")
             self.voice_mode_seg.set_labels(["♀ Feminine", "♂ Masculine"])
-            self.voice_mode_seg.setFixedWidth(202)
+            self.voice_mode_seg.setFixedWidth(178)
             self.in_meter.setMinimumWidth(85)
             self.out_meter.setMinimumWidth(85)
             self.left_scroll.setMinimumWidth(380)
@@ -2272,12 +2707,22 @@ class MainWindow(QMainWindow):
     def _on_hotkey_toggle(self, on: bool) -> None:
         if C.IS_WIN:
             ok = self._set_global_hotkeys(on)
-            if on and not ok:
-                self.toast.show_message("Could not register one or more global hotkeys (already in use)", T.AMBER, 3500)
+            if on and not self._hotkeys_registered:
+                self.hotkey_toggle.toggle.blockSignals(True)
+                self.hotkey_toggle.toggle.setChecked(False)
+                self.hotkey_toggle.toggle.sync()
+                self.hotkey_toggle.toggle.blockSignals(False)
+                self.toast.show_message("Could not register global hotkeys (already claimed by another app)", T.AMBER, 3500)
+            elif on and not ok:
+                self.toast.show_message("Some global hotkeys could not be registered (already in use)", T.AMBER, 3500)
             elif on:
                 self.toast.show_message("Global hotkeys active: Ctrl+Alt+Space / B / M / U / P / 1-3 / G", T.GREEN, 2600)
         elif on:
-            self.toast.show_message("On Linux Wayland, bind compositor keys to `n3k0vc-ctl`", T.AMBER, 3500)
+            self.hotkey_toggle.toggle.blockSignals(True)
+            self.hotkey_toggle.toggle.setChecked(False)
+            self.hotkey_toggle.toggle.sync()
+            self.hotkey_toggle.toggle.blockSignals(False)
+            self.toast.show_message("On Linux Wayland, bind desktop shortcuts to `n3k0vc-ctl`", T.AMBER, 3800)
         self._schedule_save()
 
     def _set_global_hotkeys(self, enable: bool) -> bool:
@@ -2376,6 +2821,7 @@ class MainWindow(QMainWindow):
                 return
             if err or not isinstance(data, dict):
                 self.upd_lbl.setText(f"Installed: v{C.VERSION} (could not check — offline or rate-limited)")
+                self.toast.show_message("Could not check GitHub for updates (offline or rate-limited)", T.AMBER, 3000)
                 return
             tag = str(data.get("tag_name") or "").lstrip("vV")
             if not tag:
@@ -2408,7 +2854,13 @@ class MainWindow(QMainWindow):
         self.engine.send("pitch_mode", float(mode))
         if mode != C.PITCH_AUTO:
             self._calib_end_t = 0.0
+        if self._calib_dialog is not None:
+            self._calib_dialog.set_warning(
+                "Pitch learning paused — switch back to Auto · speech to finish calibration."
+                if mode != C.PITCH_AUTO else ""
+            )
         self._update_mode_ui()
+        self._refresh_signal_chain_idle()
         self._schedule_save()
 
     def _on_denoise_mode(self, mode: int) -> None:
@@ -2416,6 +2868,8 @@ class MainWindow(QMainWindow):
         self.engine.send("denoise_mode", float(mode))
         if mode == C.DENOISE_GTCRN and self.rows["denoise"].value() < 0.05:
             self.rows["denoise"].set_value(0.85, emit=True)
+        self._sync_stage_denoise_ui()
+        self._refresh_signal_chain_idle()
         lbl = "GTCRN Neural Studio Denoiser (27 ms)" if mode == C.DENOISE_GTCRN else "Bark Pure-DSP Denoiser (5 ms)"
         self.toast.show_message(lbl, T.PINK_HI if mode == C.DENOISE_GTCRN else T.TEXT, 2200)
         self._schedule_save()
@@ -2446,19 +2900,27 @@ class MainWindow(QMainWindow):
         self._send_flag("auto_formant", on)
         if not on:
             self._calib_end_t = 0.0
+        if self._calib_dialog is not None:
+            self._calib_dialog.set_warning(
+                "Voice adaptation paused — turn Adapt to my voice back on to finish calibration."
+                if not on else ""
+            )
+        self._sync_coach_context()
         self.toast.show_message("Adapting to your voice" if on else "Using fixed preset amounts", T.TEXT, 1600)
 
     def _on_neural(self, on: bool) -> None:
         self._send_flag("neural_polish", on)
         self._sync_engine_mode_pill()
+        self._refresh_signal_chain_idle()
         self._refresh_status_snapshot()
-        if on and self._np_unavailable:
-            self._np_warn_ts = time.monotonic()
-            self.toast.show_message("Neural Polish unavailable – using pure DSP", T.AMBER, 3000)
-        else:
-            self.toast.show_message(
-                "Hybrid DSP + FlashSR Neural Polish on (+40 ms)" if on else "Pure DSP mode (lowest latency)",
-                T.PINK_HI if on else T.TEXT, 1800)
+        if not self._suppress_mode_toast:
+            if on and self._np_unavailable:
+                self._np_warn_ts = time.monotonic()
+                self.toast.show_message("Neural Polish unavailable – using pure DSP", T.AMBER, 3000)
+            else:
+                self.toast.show_message(
+                    "Hybrid DSP + FlashSR Neural Polish on (+40 ms)" if on else "Pure DSP mode (lowest latency)",
+                    T.PINK_HI if on else T.TEXT, 1800)
 
     def _on_autogate(self, on: bool) -> None:
         self.rows["gate"].setEnabled(not on)
@@ -2470,15 +2932,21 @@ class MainWindow(QMainWindow):
 
     def _on_bypass(self, on: bool) -> None:
         self.engine.send("bypass", 1.0 if on else 0.0)
+        self._refresh_hero_status()
+        self._refresh_signal_chain_idle()
         self._sync_tray_state()
         self._sync_hud()
         self._refresh_status_snapshot()
-        self.toast.show_message("Bypass on – you hear your real voice" if on else "Bypass off", T.AMBER if on else T.TEXT, 1400)
+        if not self._quiet_bypass:
+            if hasattr(self, "coach_ws"):
+                self.coach_ws.on_external_bypass_changed(bool(on))
+            self.toast.show_message("Bypass on – you hear your real voice" if on else "Bypass off", T.AMBER if on else T.TEXT, 1400)
 
     def _on_mute(self, on: bool) -> None:
         self._muted = bool(on)
         self.engine.send("mute", 1.0 if on else 0.0)
         self._refresh_hero_status()
+        self._refresh_signal_chain_idle()
         self._sync_tray_state()
         self._sync_hud()
         self._refresh_status_snapshot()
@@ -2512,9 +2980,41 @@ class MainWindow(QMainWindow):
         self.toast.show_message("Voice profile cleared – just keep talking", T.TEXT)
         self._schedule_save()
 
-    def _on_calib_closed(self, dlg: CalibrationDialog) -> None:
+    def _on_calib_closed(self, res: int, dlg: CalibrationDialog) -> None:
         if self._calib_dialog is dlg:
             self._calib_dialog = None
+        snap, self._calib_snapshot = self._calib_snapshot, None
+        if self.quitting:
+            return
+        if res == int(QDialog.DialogCode.Accepted):
+            f0, vtl, h12, conf = dlg.learned_profile()
+            updated = False
+            if math.isfinite(f0) and f0 > 40.0:
+                self.cfg["f0_est"] = round(f0, 1)
+                updated = True
+            if math.isfinite(vtl) and vtl > 400.0:
+                self.cfg["timbre_est"] = round(vtl, 0)
+                updated = True
+            if math.isfinite(h12) and vtl > 400.0:
+                self.cfg["h12_est"] = round(h12, 1)
+            if math.isfinite(conf) and conf > 0.0:
+                self.cfg["profile_conf"] = round(conf, 2)
+            if updated:
+                self._update_profile({})
+                self._schedule_save()
+                self.toast.show_message("Calibration saved to your voice profile", T.GREEN, 2400)
+        elif snap is not None:
+            self.cfg.update(snap)
+            self._awaiting_relearn_epoch = None
+            self._update_profile({})
+            self._schedule_save()
+            if self.state == "live" and not self.demo:
+                if float(snap.get("f0_est") or 0.0) > 0.0 or float(snap.get("timbre_est") or 0.0) > 0.0:
+                    self.restart()
+                else:
+                    self._awaiting_relearn_epoch = self._last_rep + 1
+                    self.engine.send("relearn", 1.0)
+            self.toast.show_message("Calibration cancelled — previous profile restored", T.MUTED, 2200)
 
     def start_calibration(self) -> None:
         if self.demo:
@@ -2530,6 +3030,12 @@ class MainWindow(QMainWindow):
             self._calib_dialog.raise_()
             self._calib_dialog.activateWindow()
             return
+        self._calib_snapshot = {
+            "f0_est": float(self.cfg.get("f0_est", 0.0)),
+            "timbre_est": float(self.cfg.get("timbre_est", 0.0)),
+            "h12_est": self.cfg.get("h12_est"),
+            "profile_conf": float(self.cfg.get("profile_conf", 0.0)),
+        }
         self.relearn()
         self._calib_vbins = 0
         self._calib_end_t = time.monotonic() + 18.0
@@ -2537,15 +3043,17 @@ class MainWindow(QMainWindow):
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dlg.relearnRequested.connect(self.relearn)
         self._calib_dialog = dlg
-        dlg.finished.connect(lambda _r, d=dlg: self._on_calib_closed(d))
+        dlg.finished.connect(lambda r, d=dlg: self._on_calib_closed(r, d))
         dlg.show()
 
     # ================================================================== devices & connected apps
     def _on_combo_popup(self) -> None:
-        if not self.demo and self.state in ("stopped", "error"):
+        if not self.demo and not self._lifecycle_busy:
             self._refresh_devices(force=True)
 
     def _refresh_devices(self, force: bool = False) -> None:
+        cur_in = self._sel(self.in_combo, self.sources) or self.cfg["input_device"]
+        cur_mon = self._sel(self.mon_combo, self.sinks) or self.cfg["monitor_device"]
         if self.demo:
             self.sources = [("demo_mic", "USB Studio Microphone")]
             self.sinks = [("demo_out", "Studio Headphones")]
@@ -2554,9 +3062,9 @@ class MainWindow(QMainWindow):
             self.sinks = audio.list_devices("sinks", force=(False if C.IS_WIN else force))
             if C.IS_WIN and hasattr(self, "vmic_lbl"):
                 self.vmic_lbl.setText(audio.virtual_mic_display_name(force=False))
-        self._fill(self.in_combo, self.sources, self.cfg["input_device"],
+        self._fill(self.in_combo, self.sources, cur_in,
                    "" if self.demo else audio.default_device("sources"))
-        self._fill(self.mon_combo, self.sinks, self.cfg["monitor_device"],
+        self._fill(self.mon_combo, self.sinks, cur_mon,
                    "" if self.demo else audio.default_device("sinks"))
         if not self.sources:
             self.toast.show_message("No microphone found – plug one in and press ↻ in System", T.AMBER, 5000)
@@ -2634,6 +3142,7 @@ class MainWindow(QMainWindow):
         else:
             self.apps_badge_lbl.setText("")
             self.system_ws.connected_lbl.setText("Connected apps: none listening yet")
+        self._sync_coach_context()
         self._refresh_status_snapshot()
 
     @staticmethod
@@ -2659,8 +3168,8 @@ class MainWindow(QMainWindow):
         return items[i][0] if 0 <= i < len(items) else ""
 
     def _devices_changed(self) -> None:
-        old_in = self.cfg.get("input_device", "")
-        old_mon = self.cfg.get("monitor_device", "")
+        old_in = self._active_in_dev if self.state in ("starting", "live") else self.cfg.get("input_device", "")
+        old_mon = self._active_mon_dev if self.state in ("starting", "live") else self.cfg.get("monitor_device", "")
         new_in = self._sel(self.in_combo, self.sources) or old_in
         new_mon = self._sel(self.mon_combo, self.sinks) or old_mon
         if new_in == old_in and new_mon == old_mon:
@@ -2672,6 +3181,7 @@ class MainWindow(QMainWindow):
             self.restart()
 
     def _on_audio_option_changed(self) -> None:
+        self._refresh_signal_chain_idle()
         self._schedule_save()
         if self.state in ("starting", "live"):
             self.restart()
@@ -2948,10 +3458,14 @@ class MainWindow(QMainWindow):
             for k, v in params.items():
                 args += ["--set", f"{k}={v:.6f}"]
             try:
+                self._active_in_dev = mic
+                self._active_mon_dev = mon
                 self.engine.start(args)
                 if v_p and c_p:
                     self.persona_tab.mark_cli_loaded()
             except OSError as oexc:
+                self._active_in_dev = ""
+                self._active_mon_dev = ""
                 self._close_echo_async()
                 if self.prev_default_source:
                     self._apply_default_mic(False)
@@ -3054,6 +3568,8 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             self.lat_lbl.setText(f"≈ {lat or '?'} ms")
         self._set_state("live")
+        if self.persona_tab.enable_row.toggle.isChecked():
+            self.persona_tab.request_load_if_ready()
         if self.defmic.toggle.isChecked():
             self._apply_default_mic(True)
         self._poll_connected_apps()
@@ -3083,7 +3599,7 @@ class MainWindow(QMainWindow):
             self._set_state("reconnecting", f"Audio device disconnected — retrying ({self._reconnect_tries}/3)…")
             self.toast.show_message(
                 "Audio device disconnected — auto-reconnecting…", T.AMBER, 3000,
-                "Cancel", lambda: self.stop() if self.state == "reconnecting" else None,
+                "Cancel", lambda: self.stop() if self.state in ("reconnecting", "starting") else None,
             )
             self.reconnect_timer.start()
             return
@@ -3093,8 +3609,15 @@ class MainWindow(QMainWindow):
     def _attempt_reconnect(self) -> None:
         if self.quitting or self.state != "reconnecting":
             return
+        saved_mic = self.cfg.get("input_device", "")
         self._refresh_devices(force=True)
-        if not self._sel(self.in_combo, self.sources):
+        if saved_mic and self._reconnect_tries < 3 and not any(n == saved_mic for n, _d in self.sources):
+            self._reconnect_tries += 1
+            self._set_state("reconnecting", f"Waiting for saved microphone to return ({self._reconnect_tries}/3)…")
+            self.reconnect_timer.start()
+            return
+        chosen = self._sel(self.in_combo, self.sources)
+        if not chosen:
             if self._reconnect_tries < 3:
                 self._reconnect_tries += 1
                 self._set_state("reconnecting", f"Waiting for microphone to return ({self._reconnect_tries}/3)…")
@@ -3103,6 +3626,9 @@ class MainWindow(QMainWindow):
                 self._reconnect_tries = 0
                 self._set_state("error", "Microphone stayed disconnected")
             return
+        if saved_mic and chosen != saved_mic:
+            desc = next((d for n, d in self.sources if n == chosen), chosen)
+            self.toast.show_message(f"Saved microphone stayed offline — switched to {desc}", T.AMBER, 4200)
         self.state = "stopped"
         self.start(_reconnecting=True)
 
@@ -3114,6 +3640,9 @@ class MainWindow(QMainWindow):
         self._np_state = 0
         self._np_unavailable = False
         self._rvc_active_state = 0
+        self._active_in_dev = ""
+        self._active_mon_dev = ""
+        self._last_meter = {}
         self._connected_apps = []
         self._render_connected_apps()
         self.apps_timer.stop()
@@ -3151,6 +3680,7 @@ class MainWindow(QMainWindow):
             self.out_db.setText("–")
             self.gate_lbl.setText("○  ready")
             self.gate_lbl.setStyleSheet(f"color: {T.MUTED};")
+            self.telemetry_lbl.setText("")
             self.level_hint.setText("")
             self.power.set_level(0.0)
             self.res_bar.set_values(float(self.cfg.get("timbre_est", 0.0)), 0.0, 0.0)
@@ -3158,16 +3688,13 @@ class MainWindow(QMainWindow):
             self.coach_ws.feed_telemetry({}, False)
             if state not in ("starting", "stopping", "reconnecting"):
                 self.lat_lbl.setText("")
-            self.signal_chain.update_state(
-                False, self.echo_toggle.toggle.isChecked(),
-                "GTCRN" if self.denoise_mode_seg.value() == 1 else "Bark",
-                self.rows["denoise"].value() > 0.01,
-                "HNM-PSOLA", "ready", True, False, self.neural_toggle.toggle.isChecked(), "standby",
-            )
+            self._refresh_signal_chain_idle()
         else:
             self.persona_tab._engine_live = True
             self.coach_ws._engine_live = True
             self._refresh_hero_status()
+            self._refresh_signal_chain_idle()
+        self._sync_coach_context()
         if state == "error":
             self.toast.show_message(detail, T.RED, 6000)
         self._update_profile({})
@@ -3245,11 +3772,9 @@ class MainWindow(QMainWindow):
         voiced = g("gate", 0) > 0.5
         gr_db = g("gr", 0.0)
         gr_str = f" · GR {gr_db:.1f} dB" if math.isfinite(gr_db) and gr_db < -0.3 else ""
-        self.gate_lbl.setText(
-            ("● voice" if voiced else "○ silence")
-            + f" · noise {g('noise', -90):.0f} dB · lvl {g('lvl', 0):+.1f} dB{gr_str}"
-        )
+        self.gate_lbl.setText("●  voice" if voiced else "○  silence")
         self.gate_lbl.setStyleSheet(f"color: {T.GREEN if voiced else T.MUTED};")
+        self.telemetry_lbl.setText(f"noise {g('noise', -90):.0f} dB · lvl {g('lvl', 0):+.1f} dB{gr_str}")
 
         pready = g("pready", 0.0)
         sw_count = int(g("sw", 0.0)) if math.isfinite(g("sw", 0.0)) else self.last_sw_count
@@ -3288,6 +3813,8 @@ class MainWindow(QMainWindow):
                 "GTCRN 27ms" if dn_mode == 1 else "Bark 5ms", dn_on,
                 badge, f"{lat:.0f} ms", rvc_st != 1, voiced, np_st == 1,
                 f"{len(self._connected_apps)} app(s)" if self._connected_apps else "live",
+                bypassed=self.bypass_btn.isChecked(),
+                muted=self._muted,
             )
             if peak > -1.0:
                 self.level_hint.setText("Hitting limiter – lower Mic gain")
@@ -3296,7 +3823,7 @@ class MainWindow(QMainWindow):
             else:
                 self.level_hint.setText("")
             self._update_profile({} if awaiting_reset else m)
-            if not self.demo and not awaiting_reset:
+            if not self.demo and not awaiting_reset and self._calib_dialog is None:
                 changed = False
                 tprog = float(g("tprog", 0.0)) if math.isfinite(g("tprog", 0.0)) else 0.0
                 f0e, tim, h12 = float(g("f0est", 0.0)), float(g("timbre", 0.0)), float(g("h12", 0.0))
@@ -3329,21 +3856,22 @@ class MainWindow(QMainWindow):
             tprog = (float(self.cfg.get("profile_conf", 0.0)) or 0.6) if tim > 0 else 0.0
         mode = self.mode.value()
         adapt = self.adapt.toggle.isChecked()
+        rvc_auto = self.persona_tab.enable_row.toggle.isChecked() and self.persona_tab.auto_pitch.toggle.isChecked()
         self.p_val.setText(f"{f0e:.0f} Hz" if f0e > 0 else "–")
         self.t_val.setText(f"{tim:.0f} Hz" if tim > 0 else "–")
         if f0e > 0:
             pw = pitch_word(f0e)
-            if live and mode == C.PITCH_FIXED:
+            if live and not rvc_auto and mode == C.PITCH_FIXED:
                 self.p_word.setText(f"{pw} · paused (fixed shift)")
-            elif live and mode == C.PITCH_OFF:
+            elif live and not rvc_auto and mode == C.PITCH_OFF:
                 self.p_word.setText(f"{pw} · paused (singing mode)")
             else:
                 self.p_word.setText(pw)
         elif not live:
             self.p_word.setText("not learned yet")
-        elif mode == C.PITCH_FIXED:
+        elif not rvc_auto and mode == C.PITCH_FIXED:
             self.p_word.setText("paused (fixed shift)")
-        elif mode == C.PITCH_OFF:
+        elif not rvc_auto and mode == C.PITCH_OFF:
             self.p_word.setText("paused (singing mode)")
         else:
             self.p_word.setText(f"learning… {pprog:.0%}")
@@ -3416,7 +3944,9 @@ class MainWindow(QMainWindow):
             try:
                 p.unlink(missing_ok=True)
             except OSError:
-                pass
+                if p not in self._pending_unlinks:
+                    self._pending_unlinks.append(p)
+                QTimer.singleShot(400, lambda pp=p: self._unlink_with_retry(pp, 2))
 
     def _stop_playback(self) -> None:
         self.win_play_timer.stop()
@@ -3488,6 +4018,8 @@ class MainWindow(QMainWindow):
             self.last_dry_recording = self._prev_dry_recording
             self._prev_dry_recording = None
         secs = int(self.cfg.get("record_seconds", C.RECORD_SECONDS))
+        self.test_ws.dur_spin.setEnabled(True)
+        self.test_ws.waveform.set_interactive(True)
         self.rec_btn.setText(f"Record {secs} s")
         self.rec_btn.setObjectName("Primary")
         self.rec_btn.style().unpolish(self.rec_btn)
@@ -3524,6 +4056,8 @@ class MainWindow(QMainWindow):
         self._prev_recording = self.last_recording
         self._prev_dry_recording = self.last_dry_recording
         self.rec_left = int(self.cfg.get("record_seconds", C.RECORD_SECONDS))
+        self.test_ws.dur_spin.setEnabled(False)
+        self.test_ws.waveform.set_interactive(False)
         self.rec_btn.setObjectName("Danger")
         self.rec_btn.style().unpolish(self.rec_btn)
         self.rec_btn.style().polish(self.rec_btn)
@@ -3550,12 +4084,71 @@ class MainWindow(QMainWindow):
         self._prev_recording = None
         self._prev_dry_recording = None
         secs = int(self.cfg.get("record_seconds", C.RECORD_SECONDS))
+        self.test_ws.dur_spin.setEnabled(True)
+        self.test_ws.waveform.set_interactive(True)
         self.rec_btn.setText(f"Record {secs} s")
         self.rec_btn.setObjectName("Primary")
         self.rec_btn.style().unpolish(self.rec_btn)
         self.rec_btn.style().polish(self.rec_btn)
         self.rec_lbl.setText(f"Finalizing {self.last_recording.name if self.last_recording else 'take'}…")
+        self._rec_finalize_tries = 15
         self.win_play_timer.start()
+
+    def _poll_rec_finalized(self) -> None:
+        if self.quitting:
+            return
+        target = self.last_recording
+        ready = False
+        if target and target.exists():
+            try:
+                with wave.open(str(target), "rb") as wf:
+                    ready = wf.getnframes() > 0
+            except Exception:
+                ready = False
+        if not ready and self._rec_finalize_tries > 1:
+            self._rec_finalize_tries -= 1
+            self.win_play_timer.start()
+            return
+        self._rec_finalize_tries = 0
+        self.play_sample(auto_play=True)
+
+    def _on_delete_take(self, wet_s: str, dry_s: str) -> None:
+        if self.rec_win_active:
+            self.toast.show_message("Wait for the recording to finish before deleting", T.AMBER)
+            return
+        if self._file_worker and self._file_worker.isRunning():
+            self.toast.show_message("Wait for audio processing to finish before deleting", T.AMBER)
+            return
+        self._stop_playback()
+        wet_p = Path(wet_s) if wet_s else None
+        dry_p = Path(dry_s) if dry_s else None
+        deleted_any = False
+        owned_dry: Path | None = None
+        if wet_p and wet_p.exists():
+            try:
+                wet_p.unlink()
+                deleted_any = True
+            except OSError as exc:
+                self.toast.show_message(f"Could not delete {wet_p.name}: {exc}", T.RED, 3500)
+                return
+            # Only delete dry pair if it is owned exclusively by this take (not shared by an audition take!)
+            owned_dry = wet_p.with_name(wet_p.stem + "-original.wav")
+            if dry_p and dry_p == owned_dry and dry_p.exists():
+                try:
+                    dry_p.unlink()
+                except OSError:
+                    pass
+        if owned_dry and self.last_dry_recording == owned_dry and not owned_dry.exists():
+            self.last_dry_recording = None
+        if wet_p and self.last_recording == wet_p:
+            self.last_recording = None
+            if dry_p and self.last_dry_recording == dry_p and not dry_p.exists():
+                self.last_dry_recording = None
+            self.test_ws.waveform.set_waveforms([], [], 0.0)
+        self.test_ws.refresh_takes()
+        if deleted_any and wet_p:
+            self.rec_lbl.setText(f"Deleted {wet_p.name}")
+            self.toast.show_message(f"Deleted {wet_p.name}", T.TEXT, 1800)
 
     def _on_take_selected(self, wet_s: str, dry_s: str) -> None:
         if self.rec_win_active:
@@ -3563,6 +4156,7 @@ class MainWindow(QMainWindow):
         self._stop_playback()
         self.last_recording = Path(wet_s) if wet_s else None
         self.last_dry_recording = Path(dry_s) if dry_s else None
+        self.test_ws.load_waveforms(self.last_recording, self.last_dry_recording)
         if self.last_recording:
             self.rec_lbl.setText(f"Selected take: {self.last_recording.name}")
 
@@ -3573,7 +4167,7 @@ class MainWindow(QMainWindow):
         target = self.last_dry_recording if dry else self.last_recording
         if not target or not target.exists():
             return
-        self.play_sample(auto_play=False, dry=dry, start_frac=max(0.0, min(0.98, float(frac))))
+        self.play_sample(auto_play=False, dry=dry, start_frac=max(0.0, min(0.98, float(frac))), seek=True)
 
     def _slice_wav_from(self, src: Path, start_frac: float) -> Path | None:
         try:
@@ -3607,11 +4201,11 @@ class MainWindow(QMainWindow):
             pass
         return 10_000
 
-    def play_sample(self, auto_play: bool = False, dry: bool = False, start_frac: float = 0.0) -> bool:
+    def play_sample(self, auto_play: bool = False, dry: bool = False, start_frac: float = 0.0, seek: bool = False) -> bool:
         if not auto_play and self.rec_win_active:
             self.toast.show_message("Wait for the recording to finish", T.AMBER)
             return False
-        if not auto_play and start_frac <= 0.0 and self._is_playing() and self._playing_dry == dry:
+        if not auto_play and not seek and start_frac <= 0.0 and self._is_playing() and self._playing_dry == dry:
             self._stop_playback()
             return False
         self._stop_playback()
@@ -3621,22 +4215,37 @@ class MainWindow(QMainWindow):
                 self.rec_lbl.setText("Recording failed – no audio was saved")
                 self.toast.show_message("Recording failed – no audio was saved", T.RED, 3500)
                 return False
-            pat = "*-original.wav" if dry else "*.wav"
-            files = sorted(
-                (p for p in (C.RECORD_DIR.glob(pat) if C.RECORD_DIR.exists() else [])
-                 if p not in self._pending_unlinks and (dry or not p.name.endswith("-original.wav"))),
-                key=lambda p: p.stat().st_mtime,
-            )
-            if not files:
-                self.toast.show_message(
-                    "No original recording yet – record a sample first" if dry else "Nothing recorded yet", T.AMBER
-                )
-                return False
-            target = files[-1]
-            if dry:
-                self.last_dry_recording = target
-            else:
-                self.last_recording = target
+            if dry and self.last_recording and self.last_recording.exists():
+                paired = self.test_ws.find_paired_dry(self.last_recording)
+                if paired is not None:
+                    self.last_dry_recording = paired
+                    target = paired
+                else:
+                    self.toast.show_message("The selected take does not have a paired original recording", T.AMBER, 2800)
+                    return False
+            if not target or not target.exists():
+                pat = "*-original.wav" if dry else "*.wav"
+                dated: list[tuple[float, Path]] = []
+                for p in (C.RECORD_DIR.glob(pat) if C.RECORD_DIR.exists() else []):
+                    if p in self._pending_unlinks or (not dry and p.name.endswith("-original.wav")):
+                        continue
+                    try:
+                        dated.append((p.stat().st_mtime, p))
+                    except OSError:
+                        continue
+                dated.sort(key=lambda item: item[0])
+                files = [p for _mt, p in dated]
+                if not files:
+                    self.toast.show_message(
+                        "No original recording yet – record a sample first" if dry else "Nothing recorded yet", T.AMBER
+                    )
+                    return False
+                target = files[-1]
+                if dry:
+                    self.last_dry_recording = target
+                else:
+                    self.last_recording = target
+                    self.last_dry_recording = self.test_ws.find_paired_dry(target)
         wf = self.test_ws.waveform
         if auto_play and self.last_recording and self.last_recording.exists():
             self.test_ws.load_waveforms(self.last_recording, self.last_dry_recording)
@@ -3719,15 +4328,19 @@ class MainWindow(QMainWindow):
             return
         dry = self.last_dry_recording
         if not dry or not dry.exists():
-            files = sorted(
-                (p for p in (C.RECORD_DIR.glob("*-original.wav") if C.RECORD_DIR.exists() else [])
-                 if p not in self._pending_unlinks),
-                key=lambda p: p.stat().st_mtime,
-            )
-            if not files:
+            dated: list[tuple[float, Path]] = []
+            for p in (C.RECORD_DIR.glob("*-original.wav") if C.RECORD_DIR.exists() else []):
+                if p in self._pending_unlinks:
+                    continue
+                try:
+                    dated.append((p.stat().st_mtime, p))
+                except OSError:
+                    continue
+            dated.sort(key=lambda item: item[0])
+            if not dated:
                 self.toast.show_message("Record a sample first to use Re-Audition Dry Take!", T.AMBER, 3200)
                 return
-            dry = files[-1]
+            dry = dated[-1][1]
             self.last_dry_recording = dry
         self._run_offline_file(dry, label_prefix="audition")
 
@@ -3863,8 +4476,23 @@ class MainWindow(QMainWindow):
                 rc, err_txt = _run_cancellable(cmd, is_engine=True)
                 if rc != 0:
                     raise RuntimeError(err_txt.strip() or f"engine exited with {rc}")
-                kv = dict(tok.split("=", 1) for tok in err_txt.split() if "=" in tok)
-                lat = int(kv.get("latency_samples", 0))
+                ready_kv: dict[str, str] = {}
+                done_kv: dict[str, str] = {}
+                for line in err_txt.splitlines():
+                    ls = line.strip()
+                    if ls.startswith("READY "):
+                        ready_kv = dict(tok.split("=", 1) for tok in ls.split()[1:] if "=" in tok)
+                    elif ls.startswith("DONE "):
+                        done_kv = dict(tok.split("=", 1) for tok in ls.split()[1:] if "=" in tok)
+                lat = 0
+                for cand in (done_kv.get("final_latency"), ready_kv.get("latency_samples")):
+                    if cand is not None:
+                        try:
+                            lat = max(0, int(cand))
+                            break
+                        except ValueError:
+                            pass
+                used_backend = done_kv.get("backend", "")
                 raw_out = fo.read_bytes()
                 total_out = len(raw_out) // 4
                 floats = struct.unpack(f"<{total_out}f", raw_out[:total_out * 4])
@@ -3881,7 +4509,7 @@ class MainWindow(QMainWindow):
                 if not reuse_orig:
                     shutil.copy2(tmp_orig, orig_wav)
                 shutil.copy2(tmp_out, out_wav)
-            return out_wav, orig_wav
+            return out_wav, orig_wav, used_backend
 
         w = audio.AsyncWorker(run_job, self)
         self._file_worker = w
@@ -3901,10 +4529,14 @@ class MainWindow(QMainWindow):
                 return
             if self.rec_win_active:
                 return
-            path_out, path_orig = res
+            path_out, path_orig, used_backend = res
             self.last_recording = path_out
             self.last_dry_recording = path_orig
             self.rec_lbl.setText(f"Processed {path_out.name} (+ original)")
+            if rvc_armed and used_backend and used_backend != "rvc":
+                self.toast.show_message(
+                    "Persona model failed to initialize offline — processed with Pure DSP fallback", T.AMBER, 4200
+                )
             self.play_sample(auto_play=True, dry=False)
 
         w.done.connect(on_done)
@@ -3961,7 +4593,7 @@ class MainWindow(QMainWindow):
             f_in = self._demo_f0(t - now + 30, masc)
             f_out = f_in * 2 ** (st / 12) if f_in else 0.0
             self.graph.points.append((t, f_in, f_out))
-            self.coach_ws.pitch_graph.points.append((t, f_out if not masc else f_in, f_out if not masc else f_in))
+            self.coach_ws.pitch_graph.points.append((t, f_in, f_in))
         # Seed 2D vowel cloud trail
         demo_vowels = [(340, 2450), (520, 1980), (740, 1340), (420, 1080), (580, 1860)]
         for f1, f2 in demo_vowels:
@@ -4030,6 +4662,10 @@ class MainWindow(QMainWindow):
         for tm in (self.autostart_timer, self.win_play_timer, self.win_play_end_timer,
                    self._play_progress_timer, self.save_timer, self.apps_timer, self.reconnect_timer):
             tm.stop()
+        if hasattr(self, "demo_timer"):
+            self.demo_timer.stop()
+        if hasattr(self, "coach_ws"):
+            self.coach_ws.stop_if_active()
         if self._hud is not None:
             self._hud.close()
         if self._ipc is not None:

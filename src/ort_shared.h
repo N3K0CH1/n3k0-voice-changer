@@ -254,10 +254,15 @@ static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryI
     const char *lib_cands[] = {
         "ort/libonnxruntime.so.1",
         "libonnxruntime.so.1",
+        "_internal/libonnxruntime.so.1",
+        "_internal/ort/libonnxruntime.so.1",
+        "../share/n3k0-voice-changer/ort/libonnxruntime.so.1",
         "ort/libonnxruntime.so",
         "libonnxruntime.so",
+        "_internal/libonnxruntime.so",
+        "../share/n3k0-voice-changer/ort/libonnxruntime.so",
     };
-    for (int i = 0; i < 4 && !lib; i++) {
+    for (int i = 0; i < (int)(sizeof(lib_cands) / sizeof(lib_cands[0])) && !lib; i++) {
         char cand[1280];
         if (dir[0]) {
             snprintf(cand, sizeof(cand), "%s/%s", dir, lib_cands[i]);

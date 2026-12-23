@@ -6,7 +6,7 @@ Contributions, bug reports, DSP research, and packaging improvements are welcome
 
 ### Linux (PipeWire)
 
-Requirements: `gcc`, Python ≥ 3.10 (`python3-venv` or `uv`), PipeWire (`pipewire`, `pw-loopback`, `pactl`, `pw-play`), and optionally `cmake` for the `libn3k0dsp` / CLAP build.
+Requirements: `gcc`, Python ≥ 3.10 (`python3-venv` or `uv`), PipeWire (`pipewire`, `pw-loopback`, `pw-link`, `pactl`, `pw-play`), and optionally `cmake` for the `libn3k0dsp` / CLAP build.
 
 ```bash
 git clone https://github.com/N3K0CH1/n3k0-voice-changer.git
@@ -16,7 +16,7 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
 ```
 
-To also run ONNX Runtime tests locally (`GTCRN`, `FlashSR`, `RVC`), extract `libonnxruntime.so*` (v1.32.0+) into `./ort/` or point `N3K0_ORT_LIB` to a system `libonnxruntime.so`.
+To also run ONNX Runtime tests locally (`GTCRN`, `FlashSR`, `RVC`), extract `libonnxruntime.so*` (ORT C API ≥ 20 / v1.20+; release tarballs bundle `v1.32.0`) into `./ort/` or point `N3K0_ORT_LIB` to a system `libonnxruntime.so`.
 
 ### Windows (MSYS2 UCRT64)
 

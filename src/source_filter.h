@@ -19,7 +19,7 @@
 #include "dsp_math.h"
 
 #define SF_WIN 1024
-#define SF_N 1024
+#define SF_N 2048
 #define SF_HOP 256
 #define SF_NB (SF_N / 2 + 1)
 #define SF_LAT (SF_WIN - SF_HOP)
@@ -179,6 +179,7 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
         s->xbuf[n] = s->hist[n] * s->win[n];
         e += s->hist[n] * s->hist[n];
     }
+    memset(s->xbuf + SF_WIN, 0, sizeof(double) * (SF_N - SF_WIN));
     double rms = sqrt(e / SF_WIN);
     n3k0_rfft_fwd(&s->rfft, s->xbuf, s->xre, s->xim);
 

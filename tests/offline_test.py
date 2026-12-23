@@ -116,16 +116,20 @@ def median_f0(y, onsets, lat):
     return float(np.median(vals)) if vals else 0.0
 
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+from n3k0vc import config as _C  # noqa: E402
+
 FLAT = dict(formant=1.0, pitch_mode=0, body=0, eq_pres=0, eq_sib=0, eq_air=0, comp=0, gate=-90, wet=1,
             auto_formant=0, auto_gate=0, auto_level=0, intonation=1.0, warp=0.0, light=0.0,
             breath=0.0, fric=1.0)
 PRESETS = {
-    "light": dict(formant=1.13, pitch_mode=2, target_hz=165, max_st=6, body=-2, eq_pres=1, eq_sib=0,
-                  eq_air=1, comp=0.25, intonation=1.15, warp=0.5, light=0.25, breath=0.25, fric=1.0),
-    "medium": dict(formant=1.19, pitch_mode=2, target_hz=185, max_st=8, body=-3, eq_pres=1.5,
-                   eq_sib=-0.5, eq_air=1.5, comp=0.28, intonation=1.25, warp=0.5, light=0.3, breath=0.3, fric=1.0),
-    "strong": dict(formant=1.25, pitch_mode=2, target_hz=205, max_st=10, body=-4, eq_pres=2, eq_sib=-1,
-                   eq_air=2, comp=0.32, intonation=1.30, warp=0.5, light=0.35, breath=0.4, fric=1.03),
+    name.lower(): dict(
+        pitch_mode=2,
+        **{k: _C.PRESETS[name][k] for k in _C.PRESET_KEYS if k != "pitch_st"},
+    )
+    for name in ("Light", "Medium", "Strong")
 }
 
 def main():

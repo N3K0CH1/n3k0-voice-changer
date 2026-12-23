@@ -129,6 +129,25 @@ static void gtcrn_init_tables(GtcrnDenoiser *g) {
     for (int k = 0; k < GT_FIR_TAPS; k++) g->fir[k] = (float)(g->fir[k] / sum);
 }
 
+static int gtcrn_validate_tensor_f32(const OrtApi *api, const OrtValue *val, size_t expect_elems) {
+    if (!api || !val) return 0;
+    OrtTensorTypeAndShapeInfo *info = NULL;
+    OrtStatus *st = api->GetTensorTypeAndShape(val, &info);
+    if (st || !info) {
+        if (st) api->ReleaseStatus(st);
+        return 0;
+    }
+    ONNXTensorElementDataType etype = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+    size_t n_el = 0;
+    OrtStatus *s1 = api->GetTensorElementType(info, &etype);
+    OrtStatus *s2 = api->GetTensorShapeElementCount(info, &n_el);
+    api->ReleaseTensorTypeAndShapeInfo(info);
+    int ok = (!s1 && !s2 && etype == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && n_el == expect_elems);
+    if (s1) api->ReleaseStatus(s1);
+    if (s2) api->ReleaseStatus(s2);
+    return ok;
+}
+
 static int gtcrn_load_session(GtcrnDenoiser *g) {
     gtcrn_init_tables(g);
     char model_path[1024];
@@ -152,6 +171,57 @@ static int gtcrn_load_session(GtcrnDenoiser *g) {
     if (st) {
         g->api->ReleaseStatus(st);
         g->api->ReleaseSessionOptions(g->opts);
+        g->opts = NULL;
+        n3k0_ort_release();
+        __atomic_store_n(&g->init_tried, 1, __ATOMIC_RELEASE);
+        return -1;
+    }
+    /* Warmup Run() on the loader thread + strict output type/shape validation so the RT audio thread
+     * never pays cold ORT arena/kernel allocation or reads OOB from a mismatched model. */
+    gtcrn_reset(g);
+    const int64_t sh_mix[4] = {1, GT_NB, 1, 2};
+    const int64_t sh_conv[5] = {2, 1, 16, 16, 33};
+    const int64_t sh_tra[5] = {2, 3, 1, 1, 16};
+    const int64_t sh_inter[4] = {2, 1, 33, 16};
+    OrtValue *wins[4] = {NULL, NULL, NULL, NULL};
+    OrtValue *wouts[4] = {NULL, NULL, NULL, NULL};
+    int wok = 1;
+    OrtStatus *wst = NULL;
+    if (wok && (wst = g->api->CreateTensorWithDataAsOrtValue(g->mem_info, g->mix_in, sizeof(g->mix_in), sh_mix, 4,
+                                                             ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &wins[0])))
+        wok = 0;
+    if (wok && (wst = g->api->CreateTensorWithDataAsOrtValue(g->mem_info, g->conv_cache, sizeof(g->conv_cache),
+                                                             sh_conv, 5, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &wins[1])))
+        wok = 0;
+    if (wok && (wst = g->api->CreateTensorWithDataAsOrtValue(g->mem_info, g->tra_cache, sizeof(g->tra_cache), sh_tra, 5,
+                                                             ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &wins[2])))
+        wok = 0;
+    if (wok && (wst = g->api->CreateTensorWithDataAsOrtValue(g->mem_info, g->inter_cache, sizeof(g->inter_cache),
+                                                             sh_inter, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &wins[3])))
+        wok = 0;
+    static const char *w_in_names[4] = {"mix", "conv_cache", "tra_cache", "inter_cache"};
+    static const char *w_out_names[4] = {"enh", "conv_cache_out", "tra_cache_out", "inter_cache_out"};
+    if (wok) {
+        wst = g->api->Run(g->sess, NULL, w_in_names, (const OrtValue *const *)wins, 4, w_out_names, 4, wouts);
+        if (wst) wok = 0;
+    }
+    if (wst) g->api->ReleaseStatus(wst);
+    if (wok) {
+        wok = gtcrn_validate_tensor_f32(g->api, wouts[0], (size_t)(GT_NB * 2)) &&
+              gtcrn_validate_tensor_f32(g->api, wouts[1], (size_t)GT_CONV_LEN) &&
+              gtcrn_validate_tensor_f32(g->api, wouts[2], (size_t)GT_TRA_LEN) &&
+              gtcrn_validate_tensor_f32(g->api, wouts[3], (size_t)GT_INTER_LEN);
+    }
+    for (int k = 0; k < 4; k++) {
+        if (wins[k]) g->api->ReleaseValue(wins[k]);
+        if (wouts[k]) g->api->ReleaseValue(wouts[k]);
+    }
+    if (!wok) {
+        fprintf(stderr, "WARN GTCRN warmup/shape validation failed; falling back to Bark DSP\n");
+        fflush(stderr);
+        g->api->ReleaseSession(g->sess);
+        g->api->ReleaseSessionOptions(g->opts);
+        g->sess = NULL;
         g->opts = NULL;
         n3k0_ort_release();
         __atomic_store_n(&g->init_tried, 1, __ATOMIC_RELEASE);
@@ -339,20 +409,20 @@ static void gtcrn_run_frame(GtcrnDenoiser *g, const float *in48, float *out48) {
 
 /* Pre-prime GTCRN from the most recent 2*GT_HOP48 + GT_FIR_TAPS samples in a 2048-sample ring
  * so mid-stream toggles and async load completions start at full COLA with zero silence gap! */
-static void gtcrn_prime(GtcrnDenoiser *g, const float *ring2048, unsigned ring_pos) {
+static void gtcrn_prime(GtcrnDenoiser *g, const float *ring2048, uint64_t ring_pos) {
     if (!__atomic_load_n(&g->available, __ATOMIC_ACQUIRE) || !ring2048 || ring_pos == 0u) return;
     gtcrn_reset(g);
-    const unsigned hist_need = (unsigned)(2 * GT_HOP48);
+    const uint64_t hist_need = (uint64_t)(2 * GT_HOP48);
     /* Fill dec_hist with the GT_FIR_TAPS samples immediately preceding frame 1 so FIR has zero edge transient */
     for (int k = 0; k < GT_FIR_TAPS; k++) {
-        unsigned back = hist_need + (unsigned)(GT_FIR_TAPS - k);
+        uint64_t back = hist_need + (uint64_t)(GT_FIR_TAPS - k);
         g->dec_hist[k] = (back <= ring_pos) ? ring2048[(ring_pos - back) & 2047u] : 0.0f;
     }
     float chunk[GT_HOP48];
     for (int f = 0; f < 2; f++) {
-        unsigned start_back = (unsigned)((2 - f) * GT_HOP48);
+        uint64_t start_back = (uint64_t)((2 - f) * GT_HOP48);
         for (int i = 0; i < GT_HOP48; i++) {
-            unsigned back = start_back - (unsigned)i;
+            uint64_t back = start_back - (uint64_t)i;
             chunk[i] = (back <= ring_pos) ? ring2048[(ring_pos - back) & 2047u] : 0.0f;
         }
         gtcrn_run_frame(g, chunk, g->out48_buf);

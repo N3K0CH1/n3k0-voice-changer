@@ -129,6 +129,7 @@ typedef struct {
     int low_latency;     /* 1 = PSOLA lag=2 (shorter Viterbi fallback lag) */
     double silence_thr;  /* adaptive linear RMS floor (replaces hardcoded 0.0008) */
     double morph;        /* 0.0 .. 1.0 optional dual-voice Persona morphing blend */
+    int dsp_preroll_hold;/* 1 = keep RVC mix at 1.0 while Pure-DSP OLA pre-rolls on exit */
 } RvcCtl;
 
 typedef struct {
@@ -246,8 +247,11 @@ typedef struct {
     int job_n16;
     int job_chunk_ms;
     RvcCtl job_ctl;
-    float done_out48[RVC_MAX_CHUNK48];
-    int done_n48;
+    float done_out48[2][RVC_MAX_CHUNK48];
+    int done_n48[2];
+    int done_r;
+    int done_w;
+    int done_cnt;
 
     /* Worker-owned scratch & SOLA state */
     float *w_feats;      /* [RVC_MAX_FRAMES * RVC_MAX_DIM] */
@@ -411,8 +415,7 @@ static int rvc_faiss_skip_flat(FILE *fp, int64_t file_size, int32_t *out_d, int6
     if (out_d) *out_d = d;
     if (out_ntotal) *out_ntotal = ntotal;
     if (out_vecs) {
-        int64_t keep = ntotal > RVC_INDEX_MAX_ROWS ? RVC_INDEX_MAX_ROWS : ntotal;
-        size_t stride = (keep > 0 && ntotal > keep) ? (size_t)(ntotal / keep) : 1;
+        size_t stride = (ntotal > RVC_INDEX_MAX_ROWS) ? (size_t)(ntotal / RVC_INDEX_MAX_ROWS + 1) : 1;
         size_t rows_cap = (size_t)((ntotal + (int64_t)stride - 1) / (int64_t)stride);
         if (rows_cap > RVC_INDEX_MAX_ROWS) rows_cap = RVC_INDEX_MAX_ROWS;
         float *buf = (float *)malloc(rows_cap * (size_t)d * sizeof(float));
@@ -667,12 +670,15 @@ static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
         }
     }
     free(dict);
-    if ((!is_f32 && !is_f16) || !c_order || rows <= 0 || cols != expect_dim) {
+    if ((!is_f32 && !is_f16) || !c_order || rows <= 0 || rows > 50000000L || cols != expect_dim) {
         fprintf(stderr, "WARN RVC index unsupported format (rows=%ld cols=%ld expect_dim=%d)\n", rows, cols, expect_dim);
         fflush(stderr);
         fclose(fp);
         return 0;
     }
+    long total_rows = rows;
+    size_t stride = (total_rows > RVC_INDEX_MAX_ROWS) ? (size_t)(total_rows / RVC_INDEX_MAX_ROWS + 1) : 1;
+    rows = (long)(((uint64_t)total_rows + (uint64_t)stride - 1u) / (uint64_t)stride);
     if (rows > RVC_INDEX_MAX_ROWS) rows = RVC_INDEX_MAX_ROWS;
     size_t elems = (size_t)rows * (size_t)cols;
     float *raw = (float *)malloc(elems * sizeof(float));
@@ -682,16 +688,34 @@ static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
         return 0;
     }
     int ok = 1;
-    if (is_f32) {
-        if (fread(raw, sizeof(float), elems, fp) != elems) ok = 0;
-    } else {
-        uint16_t *tmp = (uint16_t *)malloc(elems * sizeof(uint16_t));
-        if (!tmp || fread(tmp, sizeof(uint16_t), elems, fp) != elems) {
-            ok = 0;
+    if (stride == 1) {
+        if (is_f32) {
+            if (fread(raw, sizeof(float), elems, fp) != elems) ok = 0;
         } else {
-            for (size_t i = 0; i < elems; i++) raw[i] = rvc_f16_to_f32(tmp[i]);
+            uint16_t *tmp = (uint16_t *)malloc(elems * sizeof(uint16_t));
+            if (!tmp || fread(tmp, sizeof(uint16_t), elems, fp) != elems) {
+                ok = 0;
+            } else {
+                for (size_t i = 0; i < elems; i++) raw[i] = rvc_f16_to_f32(tmp[i]);
+            }
+            free(tmp);
         }
-        free(tmp);
+    } else {
+        size_t elem_sz = is_f32 ? sizeof(float) : sizeof(uint16_t);
+        int64_t skip_bytes = (int64_t)(stride - 1) * (int64_t)cols * (int64_t)elem_sz;
+        uint16_t *tmp16 = is_f32 ? NULL : (uint16_t *)malloc((size_t)cols * sizeof(uint16_t));
+        if (!is_f32 && !tmp16) ok = 0;
+        for (long r_i = 0; ok && r_i < rows; r_i++) {
+            float *dst = raw + (size_t)r_i * (size_t)cols;
+            if (is_f32) {
+                if (fread(dst, sizeof(float), (size_t)cols, fp) != (size_t)cols) { ok = 0; break; }
+            } else {
+                if (fread(tmp16, sizeof(uint16_t), (size_t)cols, fp) != (size_t)cols) { ok = 0; break; }
+                for (long d = 0; d < cols; d++) dst[d] = rvc_f16_to_f32(tmp16[d]);
+            }
+            if (r_i + 1 < rows && rvc_seek64(fp, skip_bytes, SEEK_CUR) != 0) { ok = 0; break; }
+        }
+        free(tmp16);
     }
     fclose(fp);
     if (!ok) {
@@ -1653,6 +1677,8 @@ static void rvc_apply_index(const RvcEngine *r, float *feats, const float *f0, i
 
     float qnorm[RVC_MAX_DIM];
     float retr[RVC_MAX_DIM];
+    float prev_raw[RVC_MAX_DIM];
+    int have_prev = 0;
     for (int t = start_f; t < T; t++) {
         float *ft = feats + (size_t)t * (size_t)D;
         double rate = index_rate;
@@ -1660,52 +1686,58 @@ static void rvc_apply_index(const RvcEngine *r, float *feats, const float *f0, i
             rate *= (1.0 - 2.0 * protect);
             if (rate <= 0.01) continue;
         }
-        double qs = 0.0;
-        for (int d = 0; d < D; d++) qs += (double)ft[d] * (double)ft[d];
-        float qinv = (float)(1.0 / sqrt(qs + 1e-12));
-        for (int d = 0; d < D; d++) qnorm[d] = ft[d] * qinv;
+        /* ContentVec 20 ms embeddings are duplicated across adjacent 10 ms frames: reuse exact retrieval */
+        if (!have_prev || memcmp(ft, prev_raw, (size_t)D * sizeof(float)) != 0) {
+            memcpy(prev_raw, ft, (size_t)D * sizeof(float));
+            have_prev = 0;
+            double qs = 0.0;
+            for (int d = 0; d < D; d++) qs += (double)ft[d] * (double)ft[d];
+            float qinv = (float)(1.0 / sqrt(qs + 1e-12));
+            for (int d = 0; d < D; d++) qnorm[d] = ft[d] * qinv;
 
-        float best_s[8];
-        int best_i[8];
-        for (int k = 0; k < K; k++) { best_s[k] = -1e9f; best_i[k] = -1; }
-        const int d4 = D & ~3;
-        for (int i = 0; i < rows; i += stride) {
-            const float *rn = r->idx_norm + (size_t)i * (size_t)D;
-            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
-            for (int d = 0; d < d4; d += 4) {
-                s0 += qnorm[d]     * rn[d];
-                s1 += qnorm[d + 1] * rn[d + 1];
-                s2 += qnorm[d + 2] * rn[d + 2];
-                s3 += qnorm[d + 3] * rn[d + 3];
-            }
-            float dot = (s0 + s1) + (s2 + s3);
-            for (int d = d4; d < D; d++) dot += qnorm[d] * rn[d];
-            if (dot > best_s[K - 1]) {
-                int p = K - 1;
-                while (p > 0 && dot > best_s[p - 1]) {
-                    best_s[p] = best_s[p - 1];
-                    best_i[p] = best_i[p - 1];
-                    p--;
+            float best_s[8];
+            int best_i[8];
+            for (int k = 0; k < K; k++) { best_s[k] = -1e9f; best_i[k] = -1; }
+            const int d4 = D & ~3;
+            for (int i = 0; i < rows; i += stride) {
+                const float *rn = r->idx_norm + (size_t)i * (size_t)D;
+                float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+                for (int d = 0; d < d4; d += 4) {
+                    s0 += qnorm[d]     * rn[d];
+                    s1 += qnorm[d + 1] * rn[d + 1];
+                    s2 += qnorm[d + 2] * rn[d + 2];
+                    s3 += qnorm[d + 3] * rn[d + 3];
                 }
-                best_s[p] = dot;
-                best_i[p] = i;
+                float dot = (s0 + s1) + (s2 + s3);
+                for (int d = d4; d < D; d++) dot += qnorm[d] * rn[d];
+                if (dot > best_s[K - 1]) {
+                    int p = K - 1;
+                    while (p > 0 && dot > best_s[p - 1]) {
+                        best_s[p] = best_s[p - 1];
+                        best_i[p] = best_i[p - 1];
+                        p--;
+                    }
+                    best_s[p] = dot;
+                    best_i[p] = i;
+                }
             }
-        }
-        double wsum = 0.0;
-        double ws[8];
-        for (int k = 0; k < K; k++) {
-            if (best_i[k] < 0) { ws[k] = 0.0; continue; }
-            double dist = fmax(1.0 - (double)best_s[k], 1e-4);
-            ws[k] = 1.0 / (dist * dist);
-            wsum += ws[k];
-        }
-        if (wsum <= 1e-12) continue;
-        memset(retr, 0, (size_t)D * sizeof(float));
-        for (int k = 0; k < K; k++) {
-            if (best_i[k] < 0 || ws[k] <= 0.0) continue;
-            float w = (float)(ws[k] / wsum);
-            const float *src = r->idx_raw + (size_t)best_i[k] * (size_t)D;
-            for (int d = 0; d < D; d++) retr[d] += w * src[d];
+            double wsum = 0.0;
+            double ws[8];
+            for (int k = 0; k < K; k++) {
+                if (best_i[k] < 0) { ws[k] = 0.0; continue; }
+                double dist = fmax(1.0 - (double)best_s[k], 1e-4);
+                ws[k] = 1.0 / (dist * dist);
+                wsum += ws[k];
+            }
+            if (wsum <= 1e-12) continue;
+            memset(retr, 0, (size_t)D * sizeof(float));
+            for (int k = 0; k < K; k++) {
+                if (best_i[k] < 0 || ws[k] <= 0.0) continue;
+                float w = (float)(ws[k] / wsum);
+                const float *src = r->idx_raw + (size_t)best_i[k] * (size_t)D;
+                for (int d = 0; d < D; d++) retr[d] += w * src[d];
+            }
+            have_prev = 1;
         }
         float a = (float)rate, b = 1.0f - a;
         for (int d = 0; d < D; d++) ft[d] = b * ft[d] + a * retr[d];
@@ -2262,13 +2294,16 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
     if (ctl->rms_mix > 0.01 && chunk_rms > 1e-5) {
         const int hop48 = 480; /* 10 ms @ 48 kHz */
         const int hop16 = 160; /* 10 ms @ 16 kHz */
+        const int rms_off16 = -(RVC_CVEC_OFFSET48 / 3) + (best_off / 3);
         int nsub = chunk48 / hop48;
         if (nsub < 1) nsub = 1;
         double prev_g = 1.0;
         for (int s = 0; s < nsub; s++) {
             int i0 = s * hop48;
             int i1 = (s + 1 == nsub) ? chunk48 : (i0 + hop48);
-            int m0 = act_start16 + s * hop16;
+            int m0 = act_start16 + s * hop16 + rms_off16;
+            if (m0 > n16 - hop16) m0 = n16 - hop16;
+            if (m0 < 0) m0 = 0;
             int m1 = m0 + hop16;
             if (m1 > n16) m1 = n16;
             double in_sq = 0.0, out_sq = 0.0;
@@ -2372,8 +2407,15 @@ static void *rvc_worker_loop(void *arg) {
 
         pthread_mutex_lock(&r->work_lock);
         if (my_gen == r->reset_gen && !r->work_stop) {
-            memcpy(r->done_out48, local_out, (size_t)chunk48 * sizeof(float));
-            r->done_n48 = chunk48;
+            if (r->done_cnt >= 2) {
+                r->done_r = (r->done_r + 1) & 1;
+                r->done_cnt--;
+            }
+            int slot = r->done_w & 1;
+            memcpy(r->done_out48[slot], local_out, (size_t)chunk48 * sizeof(float));
+            r->done_n48[slot] = chunk48;
+            r->done_w = (slot + 1) & 1;
+            r->done_cnt++;
             __atomic_store_n(&r->job_ready, 1, __ATOMIC_RELEASE);
         }
         pthread_mutex_unlock(&r->work_lock);
@@ -2480,6 +2522,7 @@ static void rvc_request_load_async2(RvcEngine *r, const char *voice, const char 
     pthread_mutex_lock(&r->work_lock);
     r->reset_gen++;
     r->job_pending = 0;
+    r->done_r = r->done_w = r->done_cnt = 0;
     __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&r->work_lock);
 
@@ -2503,6 +2546,7 @@ static void rvc_unload_async(RvcEngine *r) {
     __atomic_store_n(&r->ready, 0, __ATOMIC_RELEASE);
     pthread_mutex_lock(&r->work_lock);
     r->job_pending = 0;
+    r->done_r = r->done_w = r->done_cnt = 0;
     __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
     r->reset_gen++;
     pthread_mutex_unlock(&r->work_lock);
@@ -2586,6 +2630,7 @@ static void rvc_reset_stream(RvcEngine *r) {
     if (r->use_async && r->work_started) {
         pthread_mutex_lock(&r->work_lock);
         r->job_pending = 0;
+        r->done_r = r->done_w = r->done_cnt = 0;
         __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
         r->reset_gen++;
         pthread_mutex_unlock(&r->work_lock);
@@ -2631,20 +2676,23 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
         return 0;
     }
 
-    /* Harvest completed async worker output once per 256-sample block so minor jitter
-     * never turns into a full-chunk dropout or gets overwritten by the next chunk. */
+    /* Harvest completed async worker chunks (2-slot queue prevents fast-GPU overwrite). */
     if (r->use_async && r->work_started && __atomic_load_n(&r->job_ready, __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&r->work_lock);
-        if (r->job_ready && r->done_n48 > 0) {
-            for (int s = 0; s < r->done_n48; s++) {
+        while (r->done_cnt > 0) {
+            int slot = r->done_r & 1;
+            int dn = r->done_n48[slot];
+            for (int s = 0; s < dn; s++) {
                 if (r->out_count < RVC_OUT_CAP) {
-                    r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->done_out48[s];
+                    r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->done_out48[slot][s];
                     r->out_count++;
                 }
             }
-            __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
+            r->done_r = (slot + 1) & 1;
+            r->done_cnt--;
             if (r->prime_wait48 <= 0) r->primed = 1;
         }
+        __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&r->work_lock);
     }
 
@@ -2701,16 +2749,20 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
 
                 if (r->use_async && r->work_started) {
                     pthread_mutex_lock(&r->work_lock);
-                    if (r->job_ready && r->done_n48 > 0) {
-                        for (int s = 0; s < r->done_n48; s++) {
+                    while (r->done_cnt > 0) {
+                        int slot = r->done_r & 1;
+                        int dn = r->done_n48[slot];
+                        for (int s = 0; s < dn; s++) {
                             if (r->out_count < RVC_OUT_CAP) {
-                                r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->done_out48[s];
+                                r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->done_out48[slot][s];
                                 r->out_count++;
                             }
                         }
-                        __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
+                        r->done_r = (slot + 1) & 1;
+                        r->done_cnt--;
                         if (r->prime_wait48 <= 0) r->primed = 1;
                     }
+                    __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
                     if (!r->job_pending) {
                         memcpy(r->job_in16, r->hist16, (size_t)win16 * sizeof(float));
                         memcpy(r->job_f0, wf0, sizeof(wf0));
@@ -2798,8 +2850,8 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
             rv = (float)((double)r->last_rv * r->underrun_env);
         }
 
-        /* Keep Pure DSP live until the first async RVC chunk is actually primed (eliminates ~280 ms mute gap) */
-        double tgt = (active && r->primed && r->pending_chunk_ms == 0) ? 1.0 : 0.0;
+        /* Keep Pure DSP live until the first async RVC chunk is primed, and hold RVC at 1.0 during exit pre-roll */
+        double tgt = (ctl->dsp_preroll_hold || (active && r->primed && r->pending_chunk_ms == 0)) ? 1.0 : 0.0;
         r->mix += 0.0025 * (tgt - r->mix);
         if (r->mix < 1e-6 && tgt == 0.0) r->mix = 0.0;
         if (r->mix > 1.0 - 1e-6 && tgt == 1.0) r->mix = 1.0;

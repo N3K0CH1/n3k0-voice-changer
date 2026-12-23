@@ -10,3 +10,4 @@ aec_win.h       export-ignore
 build_win.sh    export-ignore
 installer/      export-ignore
 n3k0vc.spec     export-ignore
+packaging/      export-ignore

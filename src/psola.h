@@ -429,7 +429,7 @@ static void ps_marks(Psola *s) {
             double cm = ps_xcorr_at(s, pr, bc - 1, L, rn);
             double cp = ps_xcorr_at(s, pr, bc + 1, L, rn);
             double den = cm - 2.0 * best + cp;
-            double frac = (fabs(den) > 1e-12) ? clampd(0.5 * (cm - cp) / den, -0.5, 0.5) : 0.0;
+            double frac = (den < -1e-12) ? clampd(0.5 * (cm - cp) / den, -0.5, 0.5) : 0.0;
             double pos = fmax((double)bc + frac + (lm->pos - (double)pr), lm->pos + 0.6 * T);
 
             double s2 = 0.0, s3 = 0.0;

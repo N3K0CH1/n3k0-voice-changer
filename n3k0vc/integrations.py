@@ -60,9 +60,11 @@ class LocalIPCServer(QObject):
 
     commandReceived = Signal(str)
 
-    def __init__(self, status_provider: Callable[[], dict], parent: QObject | None = None) -> None:
+    def __init__(self, status_provider: Callable[[], dict], parent: QObject | None = None,
+                 command_handler: Callable[[str], tuple[bool, str]] | None = None) -> None:
         super().__init__(parent)
         self._status_provider = status_provider
+        self._command_handler = command_handler
         self._server = QLocalServer(self)
         self._server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self._server.newConnection.connect(self._on_conn)
@@ -114,6 +116,12 @@ class LocalIPCServer(QObject):
         if raw == "status":
             resp = json.dumps(self._status_provider())
             sock.write((resp + "\n").encode("utf-8"))
+        elif self._command_handler is not None:
+            ok, msg = self._command_handler(raw)
+            payload = {"ok": bool(ok)}
+            if msg:
+                payload["msg" if ok else "error"] = msg
+            sock.write((json.dumps(payload) + "\n").encode("utf-8"))
         else:
             self.commandReceived.emit(raw)
             sock.write(b'{"ok":true}\n')
@@ -157,21 +165,35 @@ _OBS_OVERLAY_HTML = """<!doctype html>
 <style>
 body{margin:0;background:transparent;font-family:Inter,system-ui,sans-serif;color:#f1f3fa;overflow:hidden}
 .pill{display:inline-flex;align-items:center;gap:12px;padding:10px 18px;border-radius:16px;
-background:rgba(15,17,28,0.82);border:1px solid rgba(255,255,255,0.14);backdrop-filter:blur(10px)}
-.dot{width:11px;height:11px;border-radius:50%;background:#22c55e;box-shadow:0 0 10px #22c55e}
+background:rgba(15,17,28,0.86);border:1px solid rgba(255,255,255,0.14);backdrop-filter:blur(10px)}
+.dot{width:11px;height:11px;border-radius:50%;background:#22c55e;box-shadow:0 0 10px #22c55e;flex-shrink:0}
 .dot.off{background:#64748b;box-shadow:none}.dot.byp{background:#f59e0b;box-shadow:0 0 10px #f59e0b}
-.dot.mute{background:#ef4444;box-shadow:0 0 10px #ef4444}
-.title{font-weight:700;font-size:15px}.sub{font-family:monospace;font-size:13px;color:#b49bff}
+.dot.mute,.dot.err{background:#f87171;box-shadow:0 0 10px #f87171}
+.title{font-weight:700;font-size:15px;letter-spacing:-0.01em}
+.sub{font-family:ui-monospace,monospace;font-size:12.5px;color:#c4b5fd}
 </style></head><body>
 <div class="pill"><div id="d" class="dot off"></div><div><div id="t" class="title">N3K0 Voice Changer</div>
 <div id="s" class="sub">Connecting…</div></div></div>
 <script>
 async function poll(){try{const r=await fetch('/status');if(!r.ok)throw new Error();const j=await r.json();
-const d=document.getElementById('d');d.className='dot '+(j.muted?'mute':(j.bypass?'byp':(j.live?'':'off')));
-document.getElementById('t').textContent=(j.mode||'Feminine')+' · '+(j.preset||'Medium')+(j.persona?' (Persona)':'');
-document.getElementById('s').textContent=j.muted?'Muted':(j.live?((j.f0_out>0?Math.round(j.f0_out)+' Hz':'silent')+' · '+Math.round(j.lat_ms||0)+' ms'):'Stopped');
+const d=document.getElementById('d');const st=j.state||'stopped';
+d.className='dot '+(j.muted?'mute':(st==='error'?'err':(j.bypass||st==='reconnecting'||st==='starting'?'byp':(j.live?'':'off'))));
+const tag=j.persona?' · Persona':(j.flashsr?' · Hybrid':'');
+document.getElementById('t').textContent=(j.mode||'Feminine')+' · '+(j.preset||'Medium')+tag;
+let sub='Stopped';
+if(j.muted)sub='Muted';
+else if(st==='reconnecting')sub='Reconnecting…';
+else if(st==='starting')sub='Starting…';
+else if(st==='error')sub='Engine error';
+else if(j.live&&j.bypass)sub='Bypassed (original voice)';
+else if(j.live)sub=(j.f0_out>0?Math.round(j.f0_out)+' Hz':'silent')+' · '+Math.round(j.lat_ms||0)+' ms';
+document.getElementById('s').textContent=sub;
 }catch(e){document.getElementById('d').className='dot off';document.getElementById('s').textContent='Disconnected';}}setInterval(poll,250);poll();
 </script></body></html>"""
+
+
+class _LocalHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = (os.name != "nt")
 
 
 class LocalAPIServer(QObject):
@@ -179,20 +201,43 @@ class LocalAPIServer(QObject):
     NOTE: `status_provider` MUST return a thread-safe plain dict (never touch QWidgets from worker threads!)."""
 
     commandReceived = Signal(str)
+    commandWithResult = Signal(str, object, object)  # (cmd, threading.Event, result_box)
 
     def __init__(self, status_provider: Callable[[], dict], parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._status_provider = status_provider
         self._srv: ThreadingHTTPServer | None = None
         self._th: threading.Thread | None = None
+        self._use_sync_cmd = False
         self.port = 0
 
+    def enable_sync_dispatch(self, enabled: bool = True) -> None:
+        self._use_sync_cmd = bool(enabled)
+
+    @staticmethod
+    def _shutdown_async(srv: ThreadingHTTPServer, th: threading.Thread | None) -> None:
+        def _run() -> None:
+            try:
+                srv.shutdown()
+                srv.server_close()
+            except Exception:
+                pass
+            if th is not None and th.is_alive():
+                th.join(timeout=1.0)
+        threading.Thread(target=_run, daemon=True, name="n3k0-http-stop").start()
+
     def start(self, port: int) -> bool:
-        self.stop()
+        target_port = int(port)
+        if self._srv is not None and target_port > 0 and self.port == target_port:
+            return True
         outer = self
-        allowed_origins = {f"http://127.0.0.1:{int(port)}", f"http://localhost:{int(port)}"}
+        allowed_origins: set[str] = set()
 
         class Handler(BaseHTTPRequestHandler):
+            def setup(self):
+                self.request.settimeout(5.0)
+                super().setup()
+
             def log_message(self, _fmt, *_args):
                 return
 
@@ -249,27 +294,47 @@ class LocalAPIServer(QObject):
                     self._send(400, b'{"ok":false}', "application/json")
                     return
                 try:
-                    outer.commandReceived.emit(cmd)
+                    if outer._use_sync_cmd:
+                        done_ev = threading.Event()
+                        box: dict = {"ok": True, "msg": ""}
+                        outer.commandWithResult.emit(cmd, done_ev, box)
+                        if done_ev.wait(timeout=0.5):
+                            ok = bool(box.get("ok", True))
+                            payload = {"ok": ok}
+                            if box.get("msg"):
+                                payload["msg" if ok else "error"] = str(box["msg"])
+                            self._send(200 if ok else 400, json.dumps(payload).encode("utf-8"), "application/json")
+                            return
+                    else:
+                        outer.commandReceived.emit(cmd)
                 except RuntimeError:
                     self._send(503, b'{"ok":false}', "application/json")
                     return
                 self._send(200, b'{"ok":true}', "application/json")
 
+        # Bind the new port FIRST so a busy port leaves any existing server untouched
         try:
-            self._srv = ThreadingHTTPServer(("127.0.0.1", int(port)), Handler)
-            self._srv.daemon_threads = True
-            self.port = int(port)
-            self._th = threading.Thread(target=self._srv.serve_forever, daemon=True, name="n3k0-http")
-            self._th.start()
-            return True
+            new_srv = _LocalHTTPServer(("127.0.0.1", target_port), Handler)
+            new_srv.daemon_threads = True
         except OSError:
-            self._srv = None
-            self.port = 0
             return False
+        bound_port = int(new_srv.server_address[1])
+        allowed_origins.update({f"http://127.0.0.1:{bound_port}", f"http://localhost:{bound_port}"})
+        old_srv, old_th = self._srv, self._th
+        self._srv = new_srv
+        self.port = bound_port
+        self._th = threading.Thread(
+            target=new_srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True, name="n3k0-http"
+        )
+        self._th.start()
+        if old_srv is not None:
+            self._shutdown_async(old_srv, old_th)
+        return True
 
     def stop(self) -> None:
         srv, self._srv = self._srv, None
         th, self._th = self._th, None
+        self.port = 0
         if srv is not None:
             try:
                 srv.shutdown()
@@ -278,12 +343,11 @@ class LocalAPIServer(QObject):
                 pass
         if th is not None and th.is_alive():
             th.join(timeout=1.0)
-        self.port = 0
 
 
 # --------------------------------------------------------------------------- VRChat UDP OSC Listener
-def _parse_osc_packet(data: bytes) -> tuple[str, list]:
-    """Minimal zero-dependency OSC 1.0 message parser (handles strings, ints, floats, bools)."""
+def _parse_osc_message(data: bytes) -> tuple[str, list]:
+    """Parse a single OSC 1.0 message (strings, ints, floats, bools)."""
     end = data.find(b"\x00")
     if end <= 0 or not data.startswith(b"/"):
         return "", []
@@ -326,6 +390,33 @@ def _parse_osc_packet(data: bytes) -> tuple[str, list]:
     return addr, args
 
 
+def _parse_osc_packets(data: bytes, _depth: int = 0) -> list[tuple[str, list]]:
+    """Parse an OSC 1.0 message OR recursive `#bundle` packet into `(address, args)` pairs."""
+    if _depth > 8 or not data:
+        return []
+    if data.startswith(b"#bundle\x00"):
+        if len(data) < 16:
+            return []
+        pos = 16  # 8-byte "#bundle\0" + 8-byte timetag
+        out: list[tuple[str, list]] = []
+        while pos + 4 <= len(data):
+            sz = struct.unpack(">I", data[pos:pos + 4])[0]
+            pos += 4
+            if sz == 0 or pos + sz > len(data):
+                break
+            out.extend(_parse_osc_packets(data[pos:pos + sz], _depth + 1))
+            pos += sz
+        return out
+    addr, args = _parse_osc_message(data)
+    return [(addr, args)] if addr else []
+
+
+def _parse_osc_packet(data: bytes) -> tuple[str, list]:
+    """Minimal zero-dependency OSC 1.0 message parser (handles single messages and bundles)."""
+    pkts = _parse_osc_packets(data)
+    return pkts[0] if pkts else ("", [])
+
+
 class VRChatOSCListener(QObject):
     """Listens on 127.0.0.1:<port> for VRChat `/avatar/change` and `/n3k0/*` OSC commands."""
 
@@ -334,18 +425,21 @@ class VRChatOSCListener(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._sock: socket.socket | None = None
-        self._stop = False
+        self._stop_ev = threading.Event()
         self._th: threading.Thread | None = None
         self.port = 0
 
     def start(self, port: int = 9001) -> bool:
-        self.stop()
+        target_port = int(port)
+        if self._sock is not None and target_port > 0 and self.port == target_port:
+            return True
         sock: socket.socket | None = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind(("127.0.0.1", int(port)))
-            sock.settimeout(0.4)
+            if os.name != "nt":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", target_port))
+            sock.settimeout(0.25)
         except OSError:
             if sock is not None:
                 try:
@@ -353,32 +447,34 @@ class VRChatOSCListener(QObject):
                 except OSError:
                     pass
             return False
+        # Only stop the previous listener after the new port bound cleanly
+        self.stop()
         self._sock = sock
-        self._stop = False
-        self.port = int(port)
-        self._th = threading.Thread(target=self._loop, args=(sock,), daemon=True, name="n3k0-osc")
+        self._stop_ev = threading.Event()
+        self.port = int(sock.getsockname()[1])
+        self._th = threading.Thread(target=self._loop, args=(sock, self._stop_ev), daemon=True, name="n3k0-osc")
         self._th.start()
         return True
 
-    def _loop(self, sock: socket.socket) -> None:
-        while not self._stop:
+    def _loop(self, sock: socket.socket, stop_ev: threading.Event) -> None:
+        while not stop_ev.is_set():
             try:
                 pkt, _addr = sock.recvfrom(4096)
             except socket.timeout:
                 continue
             except OSError:
                 break
-            addr, args = _parse_osc_packet(pkt)
-            if addr:
+            for addr, args in _parse_osc_packets(pkt):
                 try:
                     self.oscEvent.emit(addr, args)
                 except RuntimeError:
-                    break
+                    return
 
     def stop(self) -> None:
-        self._stop = True
+        self._stop_ev.set()
         sock, self._sock = self._sock, None
         th, self._th = self._th, None
+        self.port = 0
         if sock is not None:
             try:
                 sock.close()
@@ -386,4 +482,3 @@ class VRChatOSCListener(QObject):
                 pass
         if th is not None and th.is_alive():
             th.join(timeout=1.0)
-        self.port = 0

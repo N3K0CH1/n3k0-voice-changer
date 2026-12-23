@@ -58,8 +58,9 @@ class BaseModelDownloader(QObject):
     finished = Signal()
     _thread_done = Signal()
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, verify_existing: bool = False) -> None:
         super().__init__(parent)
+        self._verify_existing = bool(verify_existing)
         self._cancel = False
         self._lock = threading.Lock()
         self._resp = None
@@ -136,8 +137,28 @@ class BaseModelDownloader(QObject):
                 return
             dst = C.RVC_MODELS_DIR / fname
             if _valid_base_file(dst):
-                self._emit_progress(int(100 * (idx + 1) / total_files), f"Already installed: {fname}")
-                continue
+                if self._verify_existing and expected_sha256:
+                    self._emit_progress(int(100 * idx / total_files), f"Verifying SHA-256 of {fname}…")
+                    h = hashlib.sha256()
+                    try:
+                        with open(dst, "rb") as fh:
+                            while not self._cancel:
+                                blk = fh.read(524288)
+                                if not blk:
+                                    break
+                                h.update(blk)
+                    except OSError:
+                        h = None
+                    if self._cancel:
+                        self._finish(False, "Verification cancelled")
+                        return
+                    if h is not None and h.hexdigest().lower() == expected_sha256.lower():
+                        self._emit_progress(int(100 * (idx + 1) / total_files), f"Verified OK: {fname}")
+                        continue
+                    # Corrupt existing file — re-download fresh copy cleanly
+                else:
+                    self._emit_progress(int(100 * (idx + 1) / total_files), f"Already installed: {fname}")
+                    continue
             tmp = dst.with_suffix(".onnx.part")
             min_sz = MIN_BASE_SIZES.get(fname, 1_000_000)
             try:
@@ -234,19 +255,18 @@ class PersonaTab(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
 
-        # ---- Unmistakable Identity Notice Banner
+        # ---- Compact, Unmistakable Identity Notice Banner
         banner = QFrame()
         banner.setObjectName("NoticeBanner")
         bl = QVBoxLayout(banner)
-        bl.setContentsMargins(14, 10, 14, 10)
-        bl.setSpacing(3)
+        bl.setContentsMargins(13, 8, 13, 8)
+        bl.setSpacing(2)
         self.banner_title = label("Persona / Neural Mode (RVC v2 ONNX) — Different Voice Identity", wrap=True)
-        self.banner_title.setStyleSheet(f"color: {T.AMBER}; font-weight: 700; font-size: 10.2pt;")
+        self.banner_title.setStyleSheet(f"color: {T.AMBER}; font-weight: 700; font-size: 9.8pt;")
         bl.addWidget(self.banner_title)
         bl.addWidget(label(
-            "Replaces your vocal timbre with a chosen neural voice model — it will NOT sound like your own voice. "
-            "Your accent, phrasing, melody, breaths, and laughs stay intact. Bundled SwiftF0 (132 KB, 2.4 ms CPU) "
-            "and native FAISS .index retrieval are built in; keep Persona off to use the Pure-DSP voice changer.",
+            "Replaces your vocal timbre with a neural voice model (will NOT sound like your own voice). "
+            "Bundled SwiftF0 pitch + native FAISS .index retrieval included; keep off for Pure DSP.",
             "Muted", wrap=True))
         outer.addWidget(banner)
 
@@ -256,6 +276,18 @@ class PersonaTab(QWidget):
 
         # ---- Left Column: Voice Library, Base Models, Morph Voice B
         left_card = Card("Persona Voice Library", "drag & drop .onnx, .index, or .npy files")
+        self.import_btn = QPushButton("Import .onnx…")
+        self.import_btn.clicked.connect(self._import_voice)
+        self.folder_btn = QPushButton("Folder")
+        self.folder_btn.clicked.connect(self._open_voices_folder)
+        self.reload_btn = QPushButton("↻")
+        self.reload_btn.setObjectName("IconBtn")
+        self.reload_btn.setFixedWidth(32)
+        self.reload_btn.setToolTip("Rescan Persona voices folder")
+        self.reload_btn.clicked.connect(self.refresh_models)
+        left_card.header.addWidget(self.import_btn)
+        left_card.header.addWidget(self.folder_btn)
+        left_card.header.addWidget(self.reload_btn)
         cols.addWidget(left_card, 11)
 
         self.enable_row = ToggleRow(
@@ -281,7 +313,7 @@ class PersonaTab(QWidget):
         base_box = QFrame()
         base_box.setObjectName("SubCard")
         bbl = QVBoxLayout(base_box)
-        bbl.setContentsMargins(12, 9, 12, 9)
+        bbl.setContentsMargins(11, 8, 11, 8)
         bbl.setSpacing(6)
         brow = QHBoxLayout()
         self.base_lbl = label("Base models (ContentVec + bundled SwiftF0): checking…", "Muted", wrap=True)
@@ -299,52 +331,44 @@ class PersonaTab(QWidget):
         bbl.addWidget(self.dl_bar)
         left_card.body.addWidget(base_box)
 
-        # Primary Voice + Feature Index (.index / .npy) + Morph Voice B
+        # Primary Voice + Feature Index (.index / .npy) + Morph Voice B (full width combos — zero clipping!)
         g = QGridLayout()
         g.setHorizontalSpacing(10)
-        g.setVerticalSpacing(8)
-        g.addWidget(label("Primary Persona (.onnx)", "Muted"), 0, 0)
+        g.setVerticalSpacing(7)
+        g.addWidget(label("Primary Persona", "Muted"), 0, 0)
         self.voice_combo = QComboBox()
         self.voice_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.voice_combo.setMinimumContentsLength(14)
+        self.voice_combo.setMinimumContentsLength(16)
         self.voice_combo.activated.connect(lambda _i: self._on_voice_selected())
-        g.addWidget(self.voice_combo, 0, 1)
-        vbtns = QHBoxLayout()
-        vbtns.setSpacing(6)
-        self.import_btn = QPushButton("Import .onnx…")
-        self.import_btn.clicked.connect(self._import_voice)
-        vbtns.addWidget(self.import_btn)
-        self.folder_btn = QPushButton("Folder")
-        self.folder_btn.clicked.connect(self._open_voices_folder)
-        vbtns.addWidget(self.folder_btn)
-        self.reload_btn = QPushButton("↻")
-        self.reload_btn.setObjectName("IconBtn")
-        self.reload_btn.setFixedWidth(34)
-        self.reload_btn.setToolTip("Rescan Persona voices folder")
-        self.reload_btn.clicked.connect(self.refresh_models)
-        vbtns.addWidget(self.reload_btn)
-        g.addLayout(vbtns, 0, 2)
+        g.addWidget(self.voice_combo, 0, 1, 1, 2)
 
-        g.addWidget(label("Feature index (.index / .npy)", "Muted"), 1, 0)
+        g.addWidget(label("Feature index", "Muted"), 1, 0)
         self.index_lbl = label("None (optional)", "Faint", wrap=True)
         g.addWidget(self.index_lbl, 1, 1)
         ibtns = QHBoxLayout()
-        ibtns.setSpacing(6)
+        ibtns.setSpacing(5)
         self.idx_browse = QPushButton("Browse…")
         self.idx_browse.setToolTip("Native FAISS .index (Flat/IVFFlat) or NumPy .npy feature matrix")
         self.idx_browse.clicked.connect(self._browse_index)
         ibtns.addWidget(self.idx_browse)
-        self.idx_clear = QPushButton("Clear")
+        self.idx_clear = QPushButton("×")
+        self.idx_clear.setObjectName("IconBtn")
+        self.idx_clear.setFixedWidth(30)
+        self.idx_clear.setToolTip("Clear feature index")
         self.idx_clear.clicked.connect(self._clear_index)
         ibtns.addWidget(self.idx_clear)
         g.addLayout(ibtns, 1, 2)
 
-        g.addWidget(label("Morph Voice B (optional)", "Muted"), 2, 0)
+        g.addWidget(label("Morph Voice B", "Muted"), 2, 0)
         self.voice2_combo = QComboBox()
         self.voice2_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.voice2_combo.setMinimumContentsLength(12)
         self.voice2_combo.activated.connect(lambda _i: self._on_voice2_selected())
         g.addWidget(self.voice2_combo, 2, 1)
-        self.v2_clear = QPushButton("None")
+        self.v2_clear = QPushButton("×")
+        self.v2_clear.setObjectName("IconBtn")
+        self.v2_clear.setFixedWidth(30)
+        self.v2_clear.setToolTip("Clear Morph Voice B")
         self.v2_clear.clicked.connect(self._clear_voice2)
         g.addWidget(self.v2_clear, 2, 2)
         g.setColumnStretch(1, 1)
@@ -352,11 +376,12 @@ class PersonaTab(QWidget):
 
         # Quick Persona Cards strip (scrollable)
         self.cards_wrap = QScrollArea()
+        self.cards_wrap.setFrameShape(QFrame.Shape.NoFrame)
         self.cards_wrap.setWidgetResizable(True)
-        self.cards_wrap.setMinimumHeight(110)
+        self.cards_wrap.setMinimumHeight(96)
         self._cards_inner = QWidget()
         self._cards_grid = QGridLayout(self._cards_inner)
-        self._cards_grid.setContentsMargins(2, 2, 2, 2)
+        self._cards_grid.setContentsMargins(0, 2, 0, 2)
         self._cards_grid.setSpacing(8)
         self.cards_wrap.setWidget(self._cards_inner)
         left_card.body.addWidget(self.cards_wrap, 1)
@@ -389,7 +414,7 @@ class PersonaTab(QWidget):
              "Blend smoothly between Primary Persona (0%) and Morph Voice B (100%) in real time.", None),
         ]
         for key, title, lo, hi, step, fmt, val, tip, orig in rvc_specs:
-            row = ParamRow(key, title, lo, hi, step, fmt, val, tip, orig)
+            row = ParamRow(key, title, lo, hi, step, fmt, val, tip, orig, label_width=134)
             row.changed.connect(self._on_param)
             row.reset.connect(self._on_param_reset)
             self.rvc_rows[key] = row
@@ -399,12 +424,12 @@ class PersonaTab(QWidget):
         # Compute device + Chunk latency + Speaker ID
         hw = QGridLayout()
         hw.setHorizontalSpacing(10)
-        hw.setVerticalSpacing(8)
-        hw.addWidget(label("Compute device", "Muted"), 0, 0)
+        hw.setVerticalSpacing(7)
+        hw.addWidget(label("Compute", "Muted"), 0, 0)
         self.ep_seg = Segmented([
-            (0, "Auto GPU", "Prefer DirectML / CUDA / ROCm / WebGPU / CoreML, fall back to CPU"),
+            (0, "Auto", "Prefer DirectML / CUDA / ROCm / WebGPU / CoreML, fall back to CPU"),
             (1, "CPU", "Force CPU execution"),
-            (2, "GPU", "Prefer GPU accelerator"),
+            (2, "GPU Only", "Require GPU accelerator"),
         ])
         self.ep_seg.changed.connect(self._on_ep_changed)
         hw.addWidget(self.ep_seg, 0, 1)
@@ -424,7 +449,7 @@ class PersonaTab(QWidget):
         sid_row.setSpacing(10)
         self.sid_spin = QSpinBox()
         self.sid_spin.setRange(0, 63)
-        self.sid_spin.setFixedWidth(74)
+        self.sid_spin.setFixedWidth(84)
         self.sid_spin.valueChanged.connect(self._on_sid_changed)
         sid_row.addWidget(self.sid_spin)
         sid_row.addWidget(label("0 for single-speaker models", "Faint"))
@@ -442,12 +467,25 @@ class PersonaTab(QWidget):
         self.status_lbl.style().polish(self.status_lbl)
 
     def refresh_theme(self) -> None:
-        self.banner_title.setStyleSheet(f"color: {T.AMBER}; font-weight: 700; font-size: 10.2pt;")
+        self.banner_title.setStyleSheet(f"color: {T.AMBER}; font-weight: 700; font-size: 9.8pt;")
         vec, _fcpe = self.base_paths()
         if not (self.downloader and self.downloader.isRunning()):
             self.base_lbl.setStyleSheet(f"color: {T.GREEN}; font-weight: 600;" if _valid_base_file(vec) else f"color: {T.AMBER};")
         if not self._engine_live:
             self.reset_engine_state()
+        else:
+            st = self._last_rvc_state
+            if st == 3:
+                self.status_lbl.setStyleSheet(f"color: {T.AMBER}; font-weight: 600;")
+            elif st == 1:
+                col = T.GREEN if "real-time" in self.status_lbl.text() else T.AMBER
+                self.status_lbl.setStyleSheet(f"color: {col}; font-weight: 600;")
+            elif st == 2:
+                self.status_lbl.setStyleSheet(f"color: {T.MUTED};")
+            elif st == -1:
+                self.status_lbl.setStyleSheet(f"color: {T.RED}; font-weight: 600;")
+            else:
+                self.status_lbl.setStyleSheet(f"color: {T.FAINT};")
 
     # ---- Drag & drop .onnx / .index / .npy
     def dragEnterEvent(self, e) -> None:
@@ -467,8 +505,8 @@ class PersonaTab(QWidget):
                 continue
             if src.suffix.lower() not in (".onnx", ".index", ".npy"):
                 continue
-            if "|" in src.name:
-                self.toastRequested.emit(f"Skipped '{src.name}': filename cannot contain '|'", T.AMBER, 3500)
+            if any(ch in src.name for ch in ("|", "\n", "\r")):
+                self.toastRequested.emit(f"Skipped '{src.name}': filename cannot contain '|' or newlines", T.AMBER, 3500)
                 continue
             files.append(src)
         if files:
@@ -551,7 +589,7 @@ class PersonaTab(QWidget):
                 self.configDirty.emit()
                 self.toastRequested.emit(f"Imported {imported} Persona file(s)", T.GREEN, 3000)
             if self.enable_row.toggle.isChecked() and self._engine_live:
-                self.request_load_if_ready()
+                self.request_load_if_ready(force=True)
 
         w.done.connect(_on_done)
         w.start()
@@ -622,10 +660,13 @@ class PersonaTab(QWidget):
         self.auto_pitch.toggle.sync()
         self.auto_pitch.toggle.blockSignals(False)
         self.rvc_rows["rvc_pitch_st"].setEnabled(not ap)
+        self.rvc_rows["rvc_pitch_st"].setVisible(not ap)
         self.rvc_rows["rvc_target_hz"].setEnabled(ap)
+        self.rvc_rows["rvc_target_hz"].setVisible(ap)
 
         for k, row in self.rvc_rows.items():
             row.set_value(float(self.cfg.get(k, row.value())), emit=False)
+        self._refresh_auto_pitch_desc()
 
         self.ep_seg.set_value(int(self.cfg.get("rvc_ep", 0)), animate=False, emit=False)
         self.chunk_seg.set_value(int(self.cfg.get("rvc_chunk_ms", 160)), animate=False, emit=False)
@@ -659,9 +700,18 @@ class PersonaTab(QWidget):
             if item.widget():
                 item.widget().deleteLater()
         if not self._voices:
-            self._cards_grid.addWidget(
-                label("No .onnx voices imported yet. Drag & drop any RVC v2 .onnx file here or click Import .onnx…",
-                      "Muted", wrap=True), 0, 0)
+            dz = QFrame()
+            dz.setObjectName("DropZone")
+            dzl = QVBoxLayout(dz)
+            dzl.setContentsMargins(16, 14, 16, 14)
+            dzl.setSpacing(4)
+            t = label("Drop any RVC v2 .onnx voice (or .index / .npy) here", "CardTitle", wrap=True)
+            t.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            s = label("Or click Import .onnx… in the top-right corner to add a Persona voice.", "Muted", wrap=True)
+            s.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            dzl.addWidget(t)
+            dzl.addWidget(s)
+            self._cards_grid.addWidget(dz, 0, 0)
             return
         cur = self.current_voice_path()
         for i, vp in enumerate(self._voices):
@@ -739,29 +789,42 @@ class PersonaTab(QWidget):
                 self.voice_combo.setCurrentIndex(idx)
         self.voice_combo.blockSignals(False)
 
-        # Populate Morph Voice B combo
+        # Populate Morph Voice B combo (excluding the currently active primary voice)
+        cur_primary = self.current_voice_path()
         saved2 = str(self.cfg.get("rvc_voice2_path") or "")
+        if saved2 and saved2 == cur_primary:
+            saved2 = ""
+            self.cfg["rvc_voice2_path"] = ""
+            self.cfg["rvc_morph"] = 0.0
         self.voice2_combo.blockSignals(True)
         self.voice2_combo.clear()
         self.voice2_combo.addItem("None (single Persona)", "")
         for p in voices:
-            self.voice2_combo.addItem(p.stem, str(p))
+            if str(p) != cur_primary:
+                self.voice2_combo.addItem(p.stem, str(p))
         if saved2:
             i2 = self.voice2_combo.findData(saved2)
             if i2 >= 0:
                 self.voice2_combo.setCurrentIndex(i2)
         self.voice2_combo.blockSignals(False)
-        self.rvc_rows["rvc_morph"].setEnabled(bool(self.current_voice2_path()))
+        has_v2 = bool(self.current_voice2_path())
+        self.rvc_rows["rvc_morph"].setEnabled(has_v2)
 
         cur_vp = self.current_voice_path()
+        was_enabled = self.enable_row.toggle.isChecked() or bool(self.cfg.get("rvc_enable"))
         missing_saved = bool(saved and (not saved_p or not saved_p.is_file()))
         if missing_saved:
-            self.cfg["rvc_voice_path"] = ""
+            if voices:
+                self.cfg["rvc_voice_path"] = str(voices[0])
+                cur_vp = str(voices[0])
+                self._restore_persona_profile(cur_vp)
+            else:
+                self.cfg["rvc_voice_path"] = ""
         elif not self.cfg.get("rvc_voice_path") and voices:
             self.cfg["rvc_voice_path"] = str(voices[0])
             cur_vp = str(voices[0])
         prereqs_ok = has_vec and bool(cur_vp) and Path(cur_vp).is_file()
-        if (missing_saved or not prereqs_ok) and (self.enable_row.toggle.isChecked() or self.cfg.get("rvc_enable")):
+        if (missing_saved or not prereqs_ok) and was_enabled:
             self.enable_row.toggle.blockSignals(True)
             self.enable_row.toggle.setChecked(False)
             self.enable_row.toggle.sync()
@@ -797,10 +860,11 @@ class PersonaTab(QWidget):
             self.dl_btn.setEnabled(False)
             self.dl_btn.setText("Cancelling…")
             return
+        verify = self.dl_btn.text().lower().startswith("re-check")
         self.dl_bar.setValue(0)
         self.dl_bar.show()
         self.dl_btn.setText("Cancel")
-        dl = BaseModelDownloader(self)
+        dl = BaseModelDownloader(self, verify_existing=verify)
         self.downloader = dl
         dl.progress.connect(self._on_dl_progress)
         dl.finished_ok.connect(self._on_dl_done)
@@ -830,8 +894,8 @@ class PersonaTab(QWidget):
         if not path:
             return
         src = Path(path)
-        if "|" in src.name:
-            self.toastRequested.emit("Voice filename cannot contain '|'", T.AMBER, 3500)
+        if any(ch in src.name for ch in ("|", "\n", "\r")):
+            self.toastRequested.emit("Voice filename cannot contain '|' or newlines", T.AMBER, 3500)
             return
         self._start_import_files([src], single_voice=True)
 
@@ -855,8 +919,8 @@ class PersonaTab(QWidget):
         )
         if not path:
             return
-        if "|" in path:
-            self.toastRequested.emit("Index file path cannot contain '|'", T.AMBER, 3500)
+        if any(ch in path for ch in ("|", "\n", "\r")):
+            self.toastRequested.emit("Index file path cannot contain '|' or newlines", T.AMBER, 3500)
             return
         self.cfg["rvc_index_path"] = path
         self._update_index_label()
@@ -878,6 +942,25 @@ class PersonaTab(QWidget):
         vp = self.current_voice_path()
         self.cfg["rvc_voice_path"] = vp
         self._restore_persona_profile(vp)
+        # Keep Voice B distinct from Primary Voice A
+        cur_v2 = self.current_voice2_path()
+        self.voice2_combo.blockSignals(True)
+        self.voice2_combo.clear()
+        self.voice2_combo.addItem("None (single Persona)", "")
+        for p in self._voices:
+            if str(p) != vp:
+                self.voice2_combo.addItem(p.stem, str(p))
+        if cur_v2 and cur_v2 != vp:
+            i2 = self.voice2_combo.findData(cur_v2)
+            if i2 >= 0:
+                self.voice2_combo.setCurrentIndex(i2)
+        else:
+            self.cfg["rvc_voice2_path"] = ""
+            if self.cfg.get("rvc_morph", 0.0) > 0.0:
+                self.cfg["rvc_morph"] = 0.0
+                self.rvc_rows["rvc_morph"].set_value(0.0, emit=True)
+        self.voice2_combo.blockSignals(False)
+        self.rvc_rows["rvc_morph"].setEnabled(bool(self.current_voice2_path()))
         self._rebuild_cards()
         self.configDirty.emit()
         if self.enable_row.toggle.isChecked() and self._engine_live:
@@ -892,6 +975,9 @@ class PersonaTab(QWidget):
             self.voice2_combo.blockSignals(False)
             v2 = ""
         self.cfg["rvc_voice2_path"] = v2
+        if not v2:
+            self.cfg["rvc_morph"] = 0.0
+            self.rvc_rows["rvc_morph"].set_value(0.0, emit=True)
         self.rvc_rows["rvc_morph"].setEnabled(bool(v2))
         self.configDirty.emit()
         if self.enable_row.toggle.isChecked() and self._engine_live:
@@ -927,12 +1013,12 @@ class PersonaTab(QWidget):
                 return
             for pstr in (vp, str(vec), str(fcpe) if _valid_base_file(fcpe) else "",
                          self.current_index_path(), self.current_voice2_path()):
-                if "|" in pstr:
+                if any(ch in pstr for ch in ("|", "\n", "\r")):
                     self.enable_row.toggle.blockSignals(True)
                     self.enable_row.toggle.setChecked(False)
                     self.enable_row.toggle.sync()
                     self.enable_row.toggle.blockSignals(False)
-                    self.toastRequested.emit("Model path cannot contain '|' character", T.AMBER, 4000)
+                    self.toastRequested.emit("Model path cannot contain '|' or newline characters", T.AMBER, 4000)
                     return
         self.cfg["rvc_enable"] = bool(on)
         self.paramChanged.emit("rvc_enable", 1.0 if on else 0.0)
@@ -958,7 +1044,9 @@ class PersonaTab(QWidget):
     def _on_auto_pitch(self, on: bool) -> None:
         self.cfg["rvc_auto_pitch"] = bool(on)
         self.rvc_rows["rvc_pitch_st"].setEnabled(not on)
+        self.rvc_rows["rvc_pitch_st"].setVisible(not on)
         self.rvc_rows["rvc_target_hz"].setEnabled(on)
+        self.rvc_rows["rvc_target_hz"].setVisible(on)
         self._refresh_auto_pitch_desc()
         self.paramChanged.emit("rvc_auto_pitch", 1.0 if on else 0.0)
         self.paramChanged.emit("rvc_target_hz", float(self.cfg.get("rvc_target_hz", 185.0)))
@@ -1098,10 +1186,24 @@ class PersonaTab(QWidget):
             self.status_lbl.setStyleSheet(f"color: {T.MUTED};")
             self.unload_btn.show()
         elif rvc_state == -1:
+            was_armed = self.enable_row.toggle.isChecked() or bool(self.cfg.get("rvc_enable"))
             self._loaded_key = None
             self.status_lbl.setText("Status: Persona load failed (check .onnx compatibility) — using Pure DSP")
             self.status_lbl.setStyleSheet(f"color: {T.RED}; font-weight: 600;")
             self.unload_btn.hide()
+            if was_armed:
+                self.enable_row.toggle.blockSignals(True)
+                self.enable_row.toggle.setChecked(False)
+                self.enable_row.toggle.sync()
+                self.enable_row.toggle.blockSignals(False)
+                self.cfg["rvc_enable"] = False
+                self.paramChanged.emit("rvc_enable", 0.0)
+                self.enableChanged.emit(False)
+                self.configDirty.emit()
+                self.toastRequested.emit(
+                    "Persona model failed to load (check ONNX compatibility) — switched back to Pure DSP",
+                    T.RED, 5000,
+                )
         else:
             self.status_lbl.setText("Status: inactive (using Pure DSP)")
             self.status_lbl.setStyleSheet(f"color: {T.FAINT};")

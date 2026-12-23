@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v3.0.5-7c3aed?style=for-the-badge"></a>
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v3.1.0-7c3aed?style=for-the-badge"></a>
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
   <img alt="engine" src="https://img.shields.io/badge/DSP%20%7C%20Neural%20%7C%20CLAP-HNM--PSOLA%20%2B%20GTCRN%20%2B%20FlashSR%20%2B%20RVC%20v2-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/Studio%20UI-Qt%206%20%C2%B7%206%20Themes-38bdf8?style=for-the-badge&logo=qt&logoColor=white">
@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="#-download--quick-start"><b>Download</b></a> ·
-  <a href="#-whats-new-in-v30">What's New in v3.0</a> ·
+  <a href="#-whats-new-in-v31">What's New in v3.1</a> ·
   <a href="#-features">Features</a> ·
   <a href="#-how-it-works">How it works</a> ·
   <a href="#-benchmarks--presets">Benchmarks</a> ·
@@ -37,9 +37,14 @@
 
 ---
 
-## 🌟 What's New in v3.0
+## 🌟 What's New in v3.1
 
-- **6-Workspace Studio Architecture:** Slim left navigation rail (**Stage · Studio · Persona · Coach · Test Lab · System**), persistent top command bar (`Pure DSP | Hybrid | Persona`, `♀ | ♂`, `Monitor`, `A/B Bypass`, click-free `Mute`, floating `HUD`, `Compact`), persistent bottom meter strip with draggable noise-gate marker + `Undo`/`Redo`, and a 1-click **Simple Mode**.
+- **Streamlined Zero-Scroll Studio UX & Visual Polish:** Rebalanced **Live Stage** (zero vertical scroll at `1140×740`, 1-click Quick Pre-Denoiser pill, Adapt toggle integrated right inside *Your voice profile*, Persona-active bypass notice), balanced **Voice Studio** (`Tone & Character` + `Input Cleanup, Dynamics & Polish` with translucent non-overlapping EQ node pills), Quick Monitor output/volume popover in the top bar, steady monospace telemetry with fixed `#StatusPill`, upgraded **Mini-HUD** with Mute + live output level meter + saved position, theme-tinted crisp vector combo/spinbox arrows, and full WCAG AA/AAA hover & dark/light toast contrast across all 6 themes.
+- **Click-Free Mode Transitions & Rock-Solid DSP/CLAP Engine:** Smooth 5.33 ms raised-cosine crossfades on Bark denoiser, FlashSR, and RVC→DSP exit with exact dry-buffer alignment (`dry_aligned`), hardened CLAP 1.2 restart/state persistence (`clap.state` save/load, `request_restart()`), monotonic `CLOCK_MONOTONIC` PipeWire/PA watchdogs, and race-free async audio/RVC/GTCRN lifecycles.
+- **Seamless Cross-Feature Integrations:** Synchronous HTTP `/cmd` dispatch & accurate `n3k0vc-ctl` exit codes, recursive OSC `#bundle` parsing + `/n3k0/persona` / `/n3k0/monitor` / `/n3k0/toggle`, Cancel-restorable 2-phase Calibration, Take History delete + Quick Preset audition strip + drag-to-scrub waveforms in Test Lab, safe Coach auto-bypass restoration, and XDG `XDG_MUSIC_DIR` + redacted Diagnostics copy/save.
+
+### Highlights from the v3.0 Engine & Architecture
+- **6-Workspace Studio Architecture:** Slim left navigation rail (**Stage · Studio · Persona · Coach · Test Lab · System**), persistent top command bar (`Pure DSP | Hybrid | Persona`, `♀ | ♂`, `Monitor ▾`, `A/B Bypass`, click-free `Mute`, floating `HUD`, `Compact`), persistent bottom meter strip with draggable noise-gate marker + `Undo`/`Redo`, and a 1-click **Simple Mode**.
 - **6 Built-In WCAG-Verified Themes:** *Midnight Studio*, *Deep Abyss*, *Studio Daylight* (crisp light theme), *Pure OLED*, *High Contrast AAA*, and *Custom Accent Picker*, plus *Reduced Motion*.
 - **HNM-PSOLA v2 + SIMD Split-Radix FFT:** **−26% to −29% lower CPU** (`~1.5%` on desktop CPU), cleaner Harmonic + Noise separation on voiced/unvoiced mixtures, and tighter live latency (**≈85 ms** speech, **≈37 ms** singing).
 - **Bundled GTCRN Neural Studio Denoiser (`524 KB` ONNX):** Pre-PSOLA 48 kHz HF-preserving neural speech enhancer (`27 ms` algorithmic latency, **zero extra downloads**) that obliterates mechanical keyboards, room reverb, and loud PC fans (**+0.346 UTMOS over Bark / +0.965 over raw**).
@@ -64,14 +69,14 @@
 |---|---|
 | 🎨 **6-Workspace Studio & 6 Themes** | Dedicated **Live Stage**, **Voice Studio**, **Persona / Neural**, **Voice Coach**, **Test & Audition Lab**, and **System** workspaces across 6 WCAG-verified themes (*Midnight Studio*, *Deep Abyss*, *Studio Daylight*, *Pure OLED*, *High Contrast AAA*, *Custom Accent*), plus **Simple Mode**, **Compact Mode**, and a floating click-through **Mini-HUD**. |
 | 🎙️ **Pure-DSP HNM-PSOLA v2 Engine** | Pitch-synchronous **Harmonic+Noise bidirectional interpolated TD-PSOLA** with **16-tap Blackman-sinc** 4-tier anti-aliasing, auto-polarity GCI onset pitch marks, low-F0 masculine cushion (`70 Hz`), SIMD split-radix FFT (**~1.5% CPU**, −29% vs v2.0), minimum-phase source-filter EQ, and cycle-locked breath (**≈85 ms** speech / **≈37 ms** singing). |
-| 🧹 **Dual Pre-PSOLA Denoiser (Bark + Bundled GTCRN)** | Choose between ultra-fast **24-band Bark DSP (`5 ms`, `<0.3%` CPU)** for fans/hum or the bundled **`524 KB` GTCRN Neural Studio Denoiser (`27 ms`, 48 kHz HF-preserving)** to eliminate mechanical keyboards, mouse clicks, and room noise before pitch tracking (**+0.346 UTMOS over Bark / +0.965 over raw**). |
+| 🧹 **Dual Pre-PSOLA Denoiser (Bark + Bundled GTCRN)** | Choose between ultra-fast **22-band Bark DSP (`5 ms`, `<0.3%` CPU)** for fans/hum or the bundled **`524 KB` GTCRN Neural Studio Denoiser (`27 ms`, 48 kHz HF-preserving)** to eliminate mechanical keyboards, mouse clicks, and room noise before pitch tracking (**+0.346 UTMOS over Bark / +0.965 over raw**). |
 | ✨ **Optional Neural Polish (FlashSR)** | Toggle **Hybrid** mode in the top command bar (bundled `487 KB` Apache-2.0 model + ONNX Runtime, zero extra downloads) on a pipelined worker thread with exact dry/wet delay compensation to restore crisp `8.2–24 kHz` studio air. |
 | 🎭 **Optional Persona / Neural Workspace (RVC v2 ONNX)** | Native C + ONNX Runtime engine (**DirectML GPU on Windows** for AMD/NVIDIA/Intel, **CUDA / MIGraphX / ROCm on Linux**, CPU fallback) with bundled **SwiftF0** (`132 KB`, `2.4 ms`), native pure-C **FAISS `.index`** & `.npy` retrieval, **real-time Voice A ↔ B morphing**, drag-and-drop import, and per-voice profiles. *Clearly separated and labeled as replacing vocal timbre with a different voice identity.* |
 | 📊 **Pro Real-Time Visualizers** | Interactive **Live Pitch Graph** (5s / 10s / 30s span + draggable target line), **32-Band Bark FFT + Draggable 4-Band Parametric EQ**, **2D `F1 × F2` Vowel Space**, **`H1*−H2*` Vocal Weight Meter**, **Resonance Zone Bar**, and **Clickable Signal Chain Strip**. |
 | 🧠 **Speaker Adaptation & Voice Coach** | Automatically learns any speaker's pitch (Viterbi histogram) and vocal-tract size (LPC F3/F4 VTL), includes a guided **2-phase Calibration Dialog** with vowel lock rings, a **Voice Coach** training mode with session history, and deterministic **Fixed shift** mode when adaptation is off. |
 | 🧪 **Test & Audition Lab** | Sample-aligned simultaneous **Original + Changed** capture with dual waveform display, live playhead, Take History Bank, **Re-Audition Dry Take** instant offline re-processing, and drag-and-drop offline audio file testing (`.wav`/`.mp3`/`.flac`/`.ogg`/`.m4a`). |
 | 🔌 **Automation, Gaming & DAW Ecosystem** | **`n3k0vc-ctl` CLI**, **Local HTTP REST API** + transparent **OBS Browser Source Overlay (`/overlay`)**, **VRChat UDP OSC** (`/avatar/change` auto-presets & `/n3k0/*`), **Discord Share Codes (`n3k0://preset/...`)**, **`.n3k0profile`** backup/restore, **hotplug auto-reconnect**, **Undo/Redo**, **connected-apps badge**, and a **native CLAP 1.2 audio plugin**. |
-| 🖥️ **Cross-Platform Desktop App** | Native **Linux (PipeWire + WebRTC AEC)** and **Windows 10/11 (WASAPI + allocation-free WebRTC AEC3 + VB-Cable / Virtual-Audio-Driver)** builds with non-blocking async lifecycle, status-badged tray icon, Windows global hotkeys, first-run Setup Wizard, and Diagnostics bundle export. |
+| 🖥️ **Cross-Platform Desktop App** | Native **Linux (PipeWire + WebRTC AEC)** and **Windows 10/11 (WASAPI + allocation-free WebRTC AEC3 + VB-Cable / Virtual-Audio-Driver)** builds with non-blocking async lifecycle, status-badged tray icon, Windows global hotkeys, first-run Setup Wizard, and sanitized Diagnostics Report (Copy / Save). |
 
 ---
 
@@ -79,15 +84,15 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-3.0.5-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) or [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver) once, run the installer (no admin rights needed). Bundles ONNX Runtime **DirectML GPU** + `GTCRN` + `FlashSR` + `SwiftF0` + `n3k0vc-ctl.exe`. |
-| **Windows (portable)** | [`n3k0-voice-changer-3.0.5-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-3.1.0-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) or [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver) once, run the installer (no admin rights needed). Bundles ONNX Runtime **DirectML GPU** + `GTCRN` + `FlashSR` + `SwiftF0` + `n3k0vc-ctl.exe`. |
+| **Windows (portable)** | [`n3k0-voice-changer-3.1.0-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
 | **Linux (latest tarball)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — always points to the newest release (bundles `GTCRN`, `FlashSR`, `SwiftF0`, and ONNX Runtime `v1.32.0`). |
 
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed) or **[Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver)** (open-source), and reboot once if prompted.
    - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
-2. Run **`n3k0-voice-changer-3.0.5-windows-x64-setup.exe`** (no admin rights required).
+2. Run **`n3k0-voice-changer-3.1.0-windows-x64-setup.exe`** (no admin rights required).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
 3. Open **N3K0 Voice Changer** (the first-run Setup Wizard walks you through mic check, noise recommendation, and optional calibration), and press the power button (or `Space`).
 4. In Discord, VRChat, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** (or **`Virtual Microphone`**) as your microphone.
@@ -213,6 +218,7 @@ bin/n3k0vc-ctl mute toggle       # Click-free virtual mic mute
 bin/n3k0vc-ctl preset Strong     # Switch preset (Light / Medium / Strong / custom name)
 bin/n3k0vc-ctl mode toggle       # Switch Feminine ↔ Masculine
 bin/n3k0vc-ctl persona toggle    # Toggle Persona / Neural Mode
+bin/n3k0vc-ctl flashsr toggle    # Toggle Hybrid FlashSR Neural Polish
 bin/n3k0vc-ctl hud toggle        # Show / hide floating Mini-HUD
 ```
 
@@ -223,8 +229,8 @@ Enable **Local HTTP API & OBS Overlay** in **System** (`127.0.0.1:18730` by defa
 - **Remote Command:** `POST http://127.0.0.1:18730/cmd` with `{"cmd":"preset Medium"}`
 
 ### VRChat UDP OSC
-Enable **VRChat OSC listener** in **System** (default UDP `127.0.0.1:9001`):
-- Supports `/n3k0/preset <name>`, `/n3k0/bypass <bool>`, `/n3k0/mute <bool>`, `/n3k0/mode <fem|masc|toggle>`, and `/avatar/change <avatar_id>` (auto-switches mapped presets in `app_profiles`).
+Enable **VRChat OSC listener** in **System** (default UDP `127.0.0.1:9001`, supports OSC `#bundle` packets):
+- Supports `/n3k0/preset <name>`, `/n3k0/bypass <bool>`, `/n3k0/mute <bool>`, `/n3k0/monitor <bool>`, `/n3k0/persona <bool>`, `/n3k0/toggle`, `/n3k0/mode <fem|masc|toggle>`, and `/avatar/change <avatar_id>` (auto-switches mapped presets in `app_profiles`).
 
 ### Native CLAP 1.2 DAW Plugin (`N3K0VoiceChanger.clap`)
 Build the standalone reentrant DSP library and CLAP 1.2 plugin for Bitwig, REAPER, FL Studio, or OBS (via CLAP host):
@@ -250,7 +256,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 | `Ctrl+Q` | Quit |
 | `Ctrl+Alt+B / M / U / P / 1-3 / G / Space` | Global in-game hotkeys (Windows, enable in *System*) |
 
-*Tips: Click any slider's numeric readout to type an exact value; hold `Shift` while dragging for 5× fine precision; double-click any slider (or EQ node) to reset to preset default; drag the dashed target line directly on the pitch graph or the yellow gate threshold directly on the Mic meter!*
+*Tips: Click any slider's numeric readout to type an exact value; hold `Shift` while dragging for ~6.7× fine precision; double-click any slider to reset to preset default (or double-click any EQ node to reset to `0 dB`); drag the dashed target line directly on the pitch graph or the yellow gate threshold directly on the Mic meter!*
 
 ---
 
@@ -321,7 +327,7 @@ src/                       modular Pure-DSP, neural & library C headers:
   rt_ring.h                  lock-free self-healing SPSC audio ring buffer (capture, playback, monitor)
   linux_audio.h              native libpipewire-0.3 + async libpulse Linux backend & RTKit boost
   dsp_math.h                 SIMD-friendly split-radix radix-2/4 real/complex FFT
-  denoise.h                  24-band Bark Gerkmann-Hendriks SPP + Ephraim-Malah MMSE-LSA denoiser
+  denoise.h                  22-band Bark Gerkmann-Hendriks SPP + Ephraim-Malah MMSE-LSA denoiser
   gtcrn_denoise.h            bundled 524 KB GTCRN neural studio denoiser (48 kHz HF-preserving, async load)
   psola.h                    HNM-PSOLA v2 (16-tap Blackman-sinc, GCI pitch marking, harmonic/noise split)
   source_filter.h            minimum-phase STFT source-filter (Fant warp, H1*–H2*, breath, fricatives)

@@ -16,8 +16,10 @@ Examples (great for Wayland compositor shortcuts, Stream Deck, or shell scripts)
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -94,7 +96,7 @@ def main() -> int:
             if not getattr(sys, "frozen", False):
                 venv_py = ROOT / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
                 if venv_py.is_file() and Path(sys.executable).resolve() != venv_py.resolve():
-                    os.execv(str(venv_py), [str(venv_py), str(Path(__file__).resolve()), *sys.argv[1:]])
+                    return subprocess.call([str(venv_py), str(Path(__file__).resolve()), *sys.argv[1:]])
             print("Error: PySide6 is not available in this Python environment.", file=sys.stderr)
             return 1
         _app = QCoreApplication(sys.argv[:1])
@@ -104,6 +106,12 @@ def main() -> int:
         return 1
     if resp:
         print(resp)
+        try:
+            parsed = json.loads(resp)
+            if isinstance(parsed, dict) and parsed.get("ok") is False:
+                return 1
+        except Exception:
+            pass
     return 0
 
 

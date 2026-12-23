@@ -170,6 +170,13 @@ typedef struct {
     void (*flush)(const clap_plugin_t *plugin, const clap_input_events_t *in, const clap_output_events_t *out);
 } clap_plugin_params_t;
 
+#define CLAP_PARAM_RESCAN_VALUES (1u << 0)
+typedef struct {
+    void (*rescan)(const clap_host_t *host, uint32_t flags);
+    void (*clear)(const clap_host_t *host, clap_id param_id, uint32_t flags);
+    void (*request_flush)(const clap_host_t *host);
+} clap_host_params_t;
+
 typedef struct clap_plugin_factory {
     uint32_t (*get_plugin_count)(const struct clap_plugin_factory *factory);
     const clap_plugin_descriptor_t *(*get_plugin_descriptor)(const struct clap_plugin_factory *factory, uint32_t idx);
@@ -220,9 +227,10 @@ typedef struct {
     const clap_host_t *host;
     N3k0Dsp *dsp;
     uint64_t pvals_bits[P_COUNT]; /* atomic IEEE-754 double bits (lock-free audio<->main sync) */
-    uint32_t pvals_dirty_mask;    /* atomic bitmask set by par_flush, drained lock-free in plug_process */
+    uint32_t pvals_dirty_mask;    /* atomic bitmask set by par_flush/state_load, drained lock-free in plug_process */
     uint32_t reported_lat;        /* atomic reported latency (samples) */
-    int lat_dirty;                /* atomic flag requesting host_latency->changed on main thread */
+    int lat_dirty;                /* atomic flag requesting host restart/latency update on main thread */
+    int is_active;                /* main-thread active state per CLAP 1.2 contract */
     float in_fifo[256];
     float out_fifo[256];
     int fill;
@@ -251,7 +259,7 @@ static const clap_plugin_descriptor_t kDesc = {
     .url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .manual_url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .support_url = "https://github.com/N3K0CH1/n3k0-voice-changer/issues",
-    .version = "3.0.5",
+    .version = "3.1.0",
     .description = "Real-time adaptive voice feminization & masculinization DSP plugin",
     .features = kFeatures,
 };
@@ -344,6 +352,86 @@ static void par_flush(const clap_plugin_t *p, const clap_input_events_t *in, con
 }
 static const clap_plugin_params_t kParamsExt = {par_count, par_info, par_get_val, par_v2t, par_t2v, par_flush};
 
+/* CLAP 1.2 state extension (clap.state) for DAW project/preset persistence */
+typedef struct clap_istream {
+    void *ctx;
+    int64_t (*read)(const struct clap_istream *stream, void *buffer, uint64_t size);
+} clap_istream_t;
+typedef struct clap_ostream {
+    void *ctx;
+    int64_t (*write)(const struct clap_ostream *stream, const void *buffer, uint64_t size);
+} clap_ostream_t;
+typedef struct clap_plugin_state {
+    bool (*save)(const clap_plugin_t *plugin, const clap_ostream_t *stream);
+    bool (*load)(const clap_plugin_t *plugin, const clap_istream_t *stream);
+} clap_plugin_state_t;
+
+typedef struct {
+    char magic[4];     /* "N3K0" */
+    uint32_t version;  /* 1 */
+    uint32_t count;    /* P_COUNT */
+    uint32_t reserved; /* 0 */
+    double vals[P_COUNT];
+} N3k0ClapStateBlob;
+
+static bool state_write_all(const clap_ostream_t *s, const void *buf, size_t n) {
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t done = 0;
+    while (done < n) {
+        int64_t wr = s->write(s, p + done, (uint64_t)(n - done));
+        if (wr <= 0) return false;
+        done += (size_t)wr;
+    }
+    return true;
+}
+
+static bool state_read_all(const clap_istream_t *s, void *buf, size_t n) {
+    uint8_t *p = (uint8_t *)buf;
+    size_t done = 0;
+    while (done < n) {
+        int64_t rd = s->read(s, p + done, (uint64_t)(n - done));
+        if (rd <= 0) return false;
+        done += (size_t)rd;
+    }
+    return true;
+}
+
+static bool st_save(const clap_plugin_t *p, const clap_ostream_t *stream) {
+    const N3k0ClapInst *inst = (const N3k0ClapInst *)p->plugin_data;
+    if (!inst || !stream || !stream->write) return false;
+    N3k0ClapStateBlob blob;
+    memset(&blob, 0, sizeof(blob));
+    memcpy(blob.magic, "N3K0", 4);
+    blob.version = 1u;
+    blob.count = (uint32_t)P_COUNT;
+    for (int i = 0; i < P_COUNT; i++) blob.vals[i] = clap_load_f64(&inst->pvals_bits[i]);
+    return state_write_all(stream, &blob, sizeof(blob));
+}
+
+static bool st_load(const clap_plugin_t *p, const clap_istream_t *stream) {
+    N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
+    if (!inst || !stream || !stream->read) return false;
+    N3k0ClapStateBlob blob;
+    if (!state_read_all(stream, &blob, sizeof(blob))) return false;
+    if (memcmp(blob.magic, "N3K0", 4) != 0 || blob.version != 1u || blob.count != (uint32_t)P_COUNT) return false;
+    uint32_t mask = 0u;
+    for (int i = 0; i < P_COUNT; i++) {
+        double v = isfinite(blob.vals[i]) ? blob.vals[i] : kParams[i].def;
+        if (v < kParams[i].lo) v = kParams[i].lo;
+        if (v > kParams[i].hi) v = kParams[i].hi;
+        clap_store_f64(&inst->pvals_bits[i], v);
+        mask |= (1u << i);
+    }
+    __atomic_fetch_or(&inst->pvals_dirty_mask, mask, __ATOMIC_RELEASE);
+    if (inst->host && inst->host->get_extension) {
+        const clap_host_params_t *hp =
+            (const clap_host_params_t *)inst->host->get_extension(inst->host, "clap.params");
+        if (hp && hp->rescan) hp->rescan(inst->host, CLAP_PARAM_RESCAN_VALUES);
+    }
+    return true;
+}
+static const clap_plugin_state_t kStateExt = {st_save, st_load};
+
 static bool plug_init(const clap_plugin_t *p) { (void)p; return true; }
 static void plug_destroy(const clap_plugin_t *p) {
     N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
@@ -362,14 +450,25 @@ static bool plug_activate(const clap_plugin_t *p, double sr, uint32_t min_f, uin
     __atomic_store_n(&inst->pvals_dirty_mask, 0u, __ATOMIC_RELEASE);
     /* Reset after setting all params so backend, latency, smoothers & dn.active match immediately! */
     n3k0_dsp_reset(inst->dsp);
-    __atomic_store_n(&inst->reported_lat, 256u + n3k0_dsp_get_latency_samples(inst->dsp), __ATOMIC_RELEASE);
+    uint32_t prev_lat = __atomic_load_n(&inst->reported_lat, __ATOMIC_ACQUIRE);
+    uint32_t new_lat = 256u + n3k0_dsp_get_latency_samples(inst->dsp);
+    __atomic_store_n(&inst->reported_lat, new_lat, __ATOMIC_RELEASE);
     __atomic_store_n(&inst->lat_dirty, 0, __ATOMIC_RELEASE);
+    inst->is_active = 1;
+    if (new_lat != prev_lat && inst->host && inst->host->get_extension) {
+        const clap_host_latency_t *hl =
+            (const clap_host_latency_t *)inst->host->get_extension(inst->host, "clap.latency");
+        if (hl && hl->changed) hl->changed(inst->host);
+    }
     inst->fill = 0;
     memset(inst->in_fifo, 0, sizeof(inst->in_fifo));
     memset(inst->out_fifo, 0, sizeof(inst->out_fifo));
     return true;
 }
-static void plug_deactivate(const clap_plugin_t *p) { (void)p; }
+static void plug_deactivate(const clap_plugin_t *p) {
+    N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
+    if (inst) inst->is_active = 0;
+}
 static bool plug_start(const clap_plugin_t *p) { (void)p; return true; }
 static void plug_stop(const clap_plugin_t *p) { (void)p; }
 static void plug_reset(const clap_plugin_t *p) {
@@ -379,9 +478,19 @@ static void plug_reset(const clap_plugin_t *p) {
         memset(inst->in_fifo, 0, sizeof(inst->in_fifo));
         memset(inst->out_fifo, 0, sizeof(inst->out_fifo));
         if (inst->dsp) {
+            /* Drain any pending par_flush/state updates and re-sync RT params before lock-free reset */
+            (void)__atomic_exchange_n(&inst->pvals_dirty_mask, 0u, __ATOMIC_ACQ_REL);
+            for (int k = 0; k < P_COUNT; k++) {
+                n3k0_dsp_set_param_rt(inst->dsp, kParams[k].key, clap_load_f64(&inst->pvals_bits[k]));
+            }
             n3k0_dsp_reset(inst->dsp);
-            __atomic_store_n(&inst->reported_lat, 256u + n3k0_dsp_get_latency_samples(inst->dsp), __ATOMIC_RELEASE);
-            __atomic_store_n(&inst->lat_dirty, 0, __ATOMIC_RELEASE);
+            uint32_t new_lat = 256u + n3k0_dsp_get_latency_samples(inst->dsp);
+            if (new_lat != __atomic_load_n(&inst->reported_lat, __ATOMIC_RELAXED)) {
+                if (!__atomic_exchange_n(&inst->lat_dirty, 1, __ATOMIC_ACQ_REL) &&
+                    inst->host && inst->host->request_callback) {
+                    inst->host->request_callback(inst->host);
+                }
+            }
         }
     }
 }
@@ -447,7 +556,7 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
             inst->fill = 0;
             uint32_t new_lat = 256u + n3k0_dsp_get_latency_samples(inst->dsp);
             if (new_lat != __atomic_load_n(&inst->reported_lat, __ATOMIC_RELAXED)) {
-                __atomic_store_n(&inst->reported_lat, new_lat, __ATOMIC_RELEASE);
+                /* Hold reported_lat stable while active per CLAP 1.2 contract; request main-thread restart */
                 if (!__atomic_exchange_n(&inst->lat_dirty, 1, __ATOMIC_ACQ_REL) &&
                     inst->host && inst->host->request_callback) {
                     inst->host->request_callback(inst->host);
@@ -466,14 +575,17 @@ static const void *plug_ext(const clap_plugin_t *p, const char *id) {
     if (strcmp(id, "clap.audio-ports") == 0) return &kAudioPorts;
     if (strcmp(id, "clap.latency") == 0) return &kLatency;
     if (strcmp(id, "clap.params") == 0) return &kParamsExt;
+    if (strcmp(id, "clap.state") == 0) return &kStateExt;
     return NULL;
 }
 static void plug_main(const clap_plugin_t *p) {
     N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
-    if (!inst || !inst->host || !inst->host->get_extension) return;
+    if (!inst || !inst->host) return;
     if (__atomic_exchange_n(&inst->lat_dirty, 0, __ATOMIC_ACQ_REL)) {
-        const clap_host_latency_t *hl = (const clap_host_latency_t *)inst->host->get_extension(inst->host, "clap.latency");
-        if (hl && hl->changed) hl->changed(inst->host);
+        /* CLAP 1.2: latency->changed() is only legal during activate(); while active, request_restart(). */
+        if (inst->is_active && inst->host->request_restart) {
+            inst->host->request_restart(inst->host);
+        }
     }
 }
 

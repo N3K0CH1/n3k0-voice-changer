@@ -20,6 +20,7 @@ from .config import (ALL_VIRTUAL_NAMES, ALL_VIRTUAL_SINKS, ALL_VIRTUAL_SOURCES, 
                      VIRTUAL_MIC, VIRTUAL_MIC_DESC, VIRTUAL_SINK, VIRTUAL_SINK_DESC, WIN_VIRTUAL_SINKS, _VP)
 
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
+IS_FLATPAK = (not IS_WIN) and (bool(os.environ.get("FLATPAK_ID")) or os.path.exists("/.flatpak-info"))
 _WIN_JOB = None
 
 
@@ -233,14 +234,17 @@ def _pw_relink_capture(capture_node: str, bad_sources: set[str], real_mic: str) 
     return (unlinked > 0) or (linked > 0)
 
 
+_WIN_DEV_LOCK = threading.Lock()
 _WIN_DEV_CACHE: tuple[float, dict[str, list[tuple[str, str]]]] = (0.0, {"sources": [], "sinks": []})
 
 
 def _win_raw_devices(force: bool = False) -> dict[str, list[tuple[str, str]]]:
     global _WIN_DEV_CACHE
     now = time.monotonic()
-    if not force and now - _WIN_DEV_CACHE[0] < 1.5 and (_WIN_DEV_CACHE[1]["sources"] or _WIN_DEV_CACHE[1]["sinks"]):
-        return _WIN_DEV_CACHE[1]
+    with _WIN_DEV_LOCK:
+        cached_ts, cached_val = _WIN_DEV_CACHE
+    if not force and now - cached_ts < 1.5 and (cached_val["sources"] or cached_val["sinks"]):
+        return cached_val
     if not ENGINE_BIN.exists():
         return {"sources": [], "sinks": []}
     try:
@@ -252,7 +256,8 @@ def _win_raw_devices(force: bool = False) -> dict[str, list[tuple[str, str]]]:
             "sources": [(a, b) for a, b in data.get("sources", []) if a],
             "sinks": [(a, b) for a, b in data.get("sinks", []) if a],
         }
-        _WIN_DEV_CACHE = (time.monotonic(), res)
+        with _WIN_DEV_LOCK:
+            _WIN_DEV_CACHE = (time.monotonic(), res)
         return res
     except Exception:
         return {"sources": [], "sinks": []}
@@ -368,7 +373,7 @@ def _parse_pid(val) -> int | None:
 
 
 def _pid_alive(pid: int | None) -> bool:
-    if pid is None or pid <= 0 or IS_WIN:
+    if pid is None or pid <= 0 or IS_WIN or IS_FLATPAK:
         return True
     try:
         os.kill(pid, 0)
@@ -500,7 +505,8 @@ def inspect_virtual_graph(my_engine_pid: int | None = None) -> dict:
     n3k0_writers = [w for w in writers if w["is_n3k0"]]
     stray_writers = [w for w in writers if not w["is_n3k0"]]
     duplicate_n3k0 = len(n3k0_writers) > 1 or (
-        my_engine_pid is not None
+        not IS_FLATPAK
+        and my_engine_pid is not None
         and any(w["pid"] is not None and w["pid"] != my_engine_pid for w in n3k0_writers)
     )
     return {

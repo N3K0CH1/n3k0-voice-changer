@@ -273,6 +273,93 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(args3[0], 7)
         self.assertAlmostEqual(args3[1], 1.5, places=5)
 
+    def test_v31_wcag_theme_contrast_matrix_and_config_immutability(self):
+        from n3k0vc import design_tokens as DT
+
+        # 1) Full WCAG AA / AAA contrast matrix across ALL built-in themes x BOTH voice modes
+        for tname in ("midnight", "abyss", "daylight", "oled", "high_contrast"):
+            for vm in (C.MODE_FEM, C.MODE_MASC):
+                p = DT.resolve_palette(tname, vm)
+                min_ratio = 7.0 if tname == "high_contrast" else 4.5
+                for bg_name in ("bg_top", "surface", "popup"):
+                    bg = getattr(p, bg_name)
+                    if bg.startswith("#"):
+                        self.assertGreaterEqual(
+                            DT.contrast_ratio(p.text, bg), min_ratio,
+                            f"{tname}/m{vm}: text {p.text} on {bg_name} {bg}",
+                        )
+                for acc_name in ("accent", "accent2", "accent_hover", "accent2_hover"):
+                    acc = getattr(p, acc_name)
+                    self.assertGreaterEqual(
+                        DT.contrast_ratio(p.on_accent, acc), min_ratio,
+                        f"{tname}/m{vm}: on_accent {p.on_accent} on {acc_name} {acc}",
+                    )
+                self.assertGreaterEqual(
+                    DT.contrast_ratio(p.red, p.popup), min_ratio,
+                    f"{tname}/m{vm}: red {p.red} on popup {p.popup}",
+                )
+                self.assertGreaterEqual(
+                    DT.contrast_ratio(p.amber, p.well), 4.5,
+                    f"{tname}/m{vm}: amber {p.amber} on well {p.well}",
+                )
+                self.assertGreaterEqual(
+                    DT.contrast_ratio(p.target_line, p.well), 4.5,
+                    f"{tname}/m{vm}: target_line {p.target_line} on well {p.well}",
+                )
+        # Midnight & Abyss distinguish Feminine vs Masculine palettes
+        self.assertNotEqual(DT.resolve_palette("midnight", 0).accent, DT.resolve_palette("midnight", 1).accent)
+        self.assertNotEqual(DT.resolve_palette("abyss", 0).accent, DT.resolve_palette("abyss", 1).accent)
+        # Extreme custom accents stay WCAG AA compliant (including accent_hi / accent2_hi on surface_hi & popup)
+        for hx in ("#ffffff", "#000000", "#ffff00", "#777777", "#ff00ff", "#2563eb", "#0000ff", "#111111"):
+            for vm in (C.MODE_FEM, C.MODE_MASC):
+                cp = DT.build_custom_palette(vm, hx, hx)
+                self.assertGreaterEqual(DT.contrast_ratio(cp.on_accent, cp.accent), 4.5)
+                self.assertGreaterEqual(DT.contrast_ratio(cp.on_accent, cp.accent_hover), 4.5)
+                self.assertGreaterEqual(DT.contrast_ratio(cp.accent_hi, cp.surface_hi), 4.5)
+                self.assertGreaterEqual(DT.contrast_ratio(cp.accent2_hi, cp.surface_hi), 4.5)
+                self.assertGreaterEqual(DT.contrast_ratio(cp.accent_hi, cp.popup), 4.5)
+                self.assertGreaterEqual(DT.contrast_ratio(cp.accent2_hi, cp.popup), 4.5)
+        # Daylight #LiveBadge green contrast >= 4.5:1
+        day = DT.resolve_palette("daylight", 0)
+        self.assertGreaterEqual(DT.contrast_ratio(day.green, "#def6e7"), 4.5)
+
+        # 2) sanitize() & export_full_profile() never mutate caller dict and strip machine-local paths
+        raw_cfg = {
+            "formant": 1.19,
+            "mode_profiles": {"0": {"formant": 1.2}},
+            "rvc_voice_path": "/home/user/v.onnx",
+            "rvc_index_path": "/home/user/v.index",
+        }
+        snap = json.dumps(raw_cfg, sort_keys=True)
+        out = C.sanitize(raw_cfg)
+        self.assertEqual(json.dumps(raw_cfg, sort_keys=True), snap)
+        out["mode_profiles"]["0"]["formant"] = 99.0
+        self.assertEqual(raw_cfg["mode_profiles"]["0"]["formant"], 1.2)
+        with tempfile.TemporaryDirectory() as td:
+            bp = Path(td) / "test.n3k0profile"
+            C.export_full_profile(bp, raw_cfg)
+            self.assertEqual(json.dumps(raw_cfg, sort_keys=True), snap)
+            imp = C.import_full_profile(bp)
+            self.assertIsNotNone(imp)
+            self.assertNotIn("rvc_voice_path", imp)
+            self.assertNotIn("rvc_index_path", imp)
+
+    def test_v31_osc_bundle_recursive_parser(self):
+        import struct
+        from n3k0vc.integrations import _parse_osc_packets
+
+        m1 = b"/n3k0/bypass\x00\x00\x00\x00,T\x00\x00"
+        m2 = b"/n3k0/preset\x00\x00\x00\x00,s\x00\x00Strong\x00\x00"
+        m3 = b"/n3k0/mute\x00\x00,s\x00\x000\x00\x00\x00"
+        inner_bundle = b"#bundle\x00" + b"\x00" * 8 + struct.pack(">I", len(m2)) + m2 + struct.pack(">I", len(m3)) + m3
+        outer_bundle = (
+            b"#bundle\x00" + b"\x00" * 8
+            + struct.pack(">I", len(m1)) + m1
+            + struct.pack(">I", len(inner_bundle)) + inner_bundle
+        )
+        pkts = _parse_osc_packets(outer_bundle)
+        self.assertEqual(pkts, [("/n3k0/bypass", [True]), ("/n3k0/preset", ["Strong"]), ("/n3k0/mute", ["0"])])
+
 
 class AudioHelperTests(unittest.TestCase):
     @unittest.skipIf(C.IS_WIN, "Linux PipeWire helper")
@@ -683,7 +770,6 @@ class EngineCLITests(unittest.TestCase):
                 self.assertTrue(np.all(np.isfinite(y1)))
                 self.assertLess(float(np.sqrt(np.mean(y1 ** 2))), float(np.sqrt(np.mean(y0 ** 2))) * 0.45)
 
-    @unittest.skipIf(C.IS_WIN, "Linux gcc native FAISS C parser test")
     def test_faiss_index_parser_handles_synthetic_flat_binary(self):
         import shutil
         import struct
@@ -718,7 +804,7 @@ class EngineCLITests(unittest.TestCase):
             p_bad2.write_bytes(b"XXXX" + b"\x00" * 128)
 
             harness_c = Path(td) / "faiss_test.c"
-            harness_bin = Path(td) / "faiss_test"
+            harness_bin = Path(td) / ("faiss_test.exe" if C.IS_WIN else "faiss_test")
             harness_c.write_text(f"""
 #include <assert.h>
 #include <math.h>
@@ -751,20 +837,21 @@ int main(void) {{
     return 0;
 }}
 """, encoding="utf-8")
+            extra_flags = ["-DWIN32_LEAN_AND_MEAN"] if C.IS_WIN else []
+            libs = ["-lm"] if C.IS_WIN else ["-lm", "-ldl", "-lpthread"]
             subprocess.run([
-                "gcc", "-O2", "-isystem", str(ROOT / "third_party"),
-                str(harness_c), "-lm", "-ldl", "-lpthread", "-o", str(harness_bin),
+                "gcc", "-O2", *extra_flags, "-isystem", str(ROOT / "third_party"),
+                str(harness_c), *libs, "-o", str(harness_bin),
             ], check=True, capture_output=True, text=True)
             subprocess.run([str(harness_bin)], check=True, capture_output=True, text=True)
 
-    @unittest.skipIf(C.IS_WIN, "Linux gcc RtRing stall-recovery C harness")
     def test_rt_ring_self_healing_stall_recovery(self):
         import shutil
         if not shutil.which("gcc"):
             self.skipTest("gcc not installed")
         with tempfile.TemporaryDirectory() as td:
             c_path = Path(td) / "ring_test.c"
-            bin_path = Path(td) / "ring_test"
+            bin_path = Path(td) / ("ring_test.exe" if C.IS_WIN else "ring_test")
             c_path.write_text(f"""
 #include <assert.h>
 #include <math.h>
@@ -834,11 +921,15 @@ int main(void) {{
     assert(dst[0] > 0.45f && dst[255] == 0.0f); /* smooth ramp down over 192 samples */
 
     /* 6) Playback avail == 1 underrun must NOT cliff-drop to 0 */
-    rt_ring_reset(&play, 256.0);
+    rt_ring_reset(&play, 512.0);
     rt_ring_push(&play, dc, 256u, 6144u);
-    rt_ring_pop_play(&play, dst, 256u, 256.0, 512u, 1024u);
+    rt_ring_pop_play(&play, dst, 256u, 512.0, 512u, 1024u);
+    rt_ring_consumer_discard(&play, 512.0);
+    play.last_out = 0.5f;
+    play.underrun_env = 1.0;
+    rt_ring_push(&play, dc, 1u, 6144u);
     assert(rt_ring_count(&play) == 1u);
-    rt_ring_pop_play(&play, dst, 256u, 256.0, 512u, 1024u);
+    rt_ring_pop_play(&play, dst, 256u, 512.0, 512u, 1024u);
     assert(dst[0] > 0.45f && fabsf(dst[1] - dst[0]) < 0.02f && dst[255] == 0.0f);
 
     /* 7) Consumer-only discard advances rpos to wpos without touching wpos */
@@ -863,6 +954,20 @@ int main(void) {{
     assert(rt_ring_pop_cap(&cap, dst, 256u, 6100u, 8000u, 0) == 256u);
     assert(rt_ring_push(&cap, blk256, 256u, 6000u) == 112u); /* partial push: 6000 - 5888 = 112 */
     assert(cap.producer_drops == 2u);
+
+    /* 9) Playback stereo ASRC with callback n > target_fill (e.g. WASAPI 960 vs 768) must NOT starve/underrun */
+    RtRing st_ring;
+    rt_ring_init(&st_ring, 768.0);
+    float stereo_out[960 * 2];
+    float chunk960[960];
+    for (int i = 0; i < 960; i++) chunk960[i] = 0.2f * sinf(2.0f * 3.14159265f * 200.0f * (float)i / 48000.0f);
+    rt_ring_push(&st_ring, chunk960, 960u, 6144u);
+    rt_ring_push(&st_ring, chunk960, 960u, 6144u);
+    for (int b = 0; b < 400; b++) {{
+        rt_ring_push(&st_ring, chunk960, 960u, 6144u);
+        assert(rt_ring_pop_play_stereo(&st_ring, stereo_out, 960u, 1.0f, 768.0, 512u, 1024u) == 960u);
+    }}
+    assert(st_ring.underruns == 0u);
     return 0;
 }}
 """, encoding="utf-8")
@@ -1093,15 +1198,52 @@ typedef struct {{
     clap_version_t clap_version;
     bool (*init)(const char *); void (*deinit)(void); const void *(*get_factory)(const char *);
 }} clap_plugin_entry_t;
+typedef struct clap_istream {{ void *ctx; int64_t (*read)(const struct clap_istream *, void *, uint64_t); }} clap_istream_t;
+typedef struct clap_ostream {{ void *ctx; int64_t (*write)(const struct clap_ostream *, const void *, uint64_t); }} clap_ostream_t;
+typedef struct {{
+    bool (*save)(const clap_plugin_t *, const clap_ostream_t *);
+    bool (*load)(const clap_plugin_t *, const clap_istream_t *);
+}} clap_plugin_state_t;
 
-static int g_cb_req = 0, g_lat_changed = 0;
+typedef struct {{
+    void (*rescan)(const clap_host_t *, uint32_t);
+    void (*clear)(const clap_host_t *, clap_id, uint32_t);
+    void (*request_flush)(const clap_host_t *);
+}} clap_host_params_t;
+
+static int g_cb_req = 0, g_lat_changed = 0, g_restart_req = 0, g_rescan_req = 0;
 static void h_lat_changed(const clap_host_t *h) {{ (void)h; g_lat_changed++; }}
+static void h_par_rescan(const clap_host_t *h, uint32_t f) {{ (void)h; if (f & 1u) g_rescan_req++; }}
+static void h_par_clear(const clap_host_t *h, clap_id id, uint32_t f) {{ (void)h; (void)id; (void)f; }}
 static const clap_host_latency_t kHLat = {{ h_lat_changed }};
+static const clap_host_params_t kHPar = {{ h_par_rescan, h_par_clear, NULL }};
 static const void *h_ext(const clap_host_t *h, const char *id) {{
-    (void)h; return strcmp(id, "clap.latency") == 0 ? (const void *)&kHLat : NULL;
+    (void)h;
+    if (strcmp(id, "clap.latency") == 0) return (const void *)&kHLat;
+    if (strcmp(id, "clap.params") == 0) return (const void *)&kHPar;
+    return NULL;
 }}
 static void h_noop(const clap_host_t *h) {{ (void)h; }}
+static void h_restart(const clap_host_t *h) {{ (void)h; g_restart_req++; }}
 static void h_cb(const clap_host_t *h) {{ (void)h; g_cb_req++; }}
+
+typedef struct {{ uint8_t buf[512]; size_t len, pos; }} MemStream;
+static int64_t ms_write(const clap_ostream_t *s, const void *buf, uint64_t sz) {{
+    MemStream *m = (MemStream *)s->ctx;
+    if (m->len + sz > sizeof(m->buf)) return -1;
+    memcpy(m->buf + m->len, buf, (size_t)sz);
+    m->len += (size_t)sz;
+    return (int64_t)sz;
+}}
+static int64_t ms_read(const clap_istream_t *s, void *buf, uint64_t sz) {{
+    MemStream *m = (MemStream *)s->ctx;
+    size_t rem = m->len - m->pos;
+    if (rem == 0) return 0;
+    size_t n = (size_t)sz < rem ? (size_t)sz : rem;
+    memcpy(buf, m->buf + m->pos, n);
+    m->pos += n;
+    return (int64_t)n;
+}}
 
 typedef struct {{ clap_event_param_value_t items[4]; uint32_t count; }} EvList;
 static uint32_t ev_size(const clap_input_events_t *l) {{ return ((const EvList *)l->ctx)->count; }}
@@ -1120,7 +1262,7 @@ int main(void) {{
     const clap_plugin_descriptor_t *d = f->get_plugin_descriptor(f, 0);
     assert(d && strcmp(d->version, "{C.VERSION}") == 0);
 
-    clap_host_t host = {{{{1,2,0}}, NULL, "test", "n3k0", "", "1.0", h_ext, h_noop, h_noop, h_cb}};
+    clap_host_t host = {{{{1,2,0}}, NULL, "test", "n3k0", "", "1.0", h_ext, h_restart, h_noop, h_cb}};
     const clap_plugin_t *p = f->create_plugin(f, &host, d->id);
     assert(p && p->init(p));
     assert(!p->activate(p, 44100.0, 64, 1024));
@@ -1128,7 +1270,8 @@ int main(void) {{
 
     const clap_plugin_params_t *par = (const clap_plugin_params_t *)p->get_extension(p, "clap.params");
     const clap_plugin_latency_t *lat = (const clap_plugin_latency_t *)p->get_extension(p, "clap.latency");
-    assert(par && lat);
+    const clap_plugin_state_t *st_ext = (const clap_plugin_state_t *)p->get_extension(p, "clap.state");
+    assert(par && lat && st_ext);
     uint32_t lat0 = lat->get(p);
     assert(lat0 > 256u);
     uint32_t npar = par->count(p);
@@ -1190,10 +1333,16 @@ int main(void) {{
         assert(p->process(p, &pr2) == 1);
         for (int i = 0; i < 512; i++) assert(isfinite(outL[i]) && isfinite(outR[i]));
     }}
+    /* Strict CLAP 1.2: active latency change triggers request_restart(); DAW restarts & gets hl->changed() */
     assert(g_cb_req > 0);
     p->on_main_thread(p);
+    assert(g_restart_req > 0);
+    p->stop_processing(p);
+    p->deactivate(p);
+    assert(p->activate(p, 48000.0, 64, 1024));
     assert(g_lat_changed > 0);
     assert(lat->get(p) != lat0);
+    assert(p->start_processing(p));
 
     /* 4) Single-channel NaN guard + odd frames_count (137, 333, 1, 0) */
     const uint32_t odd_n[4] = {{137u, 333u, 1u, 0u}};
@@ -1208,7 +1357,29 @@ int main(void) {{
         for (uint32_t i = 0; i < nf; i++) assert(isfinite(outL[i]) && isfinite(outR[i]));
     }}
 
+    /* 5) reset() preserves real-time host parameters; clap.state save/load into 2nd concurrent instance */
     p->reset(p);
+    assert(par->get_value(p, 1, &pv) && fabs(pv - 0.0) < 1e-6);
+    MemStream ms = {{{{0}}, 0, 0}};
+    clap_ostream_t os_s = {{&ms, ms_write}};
+    assert(st_ext->save(p, &os_s));
+    assert(ms.len > 16);
+
+    const clap_plugin_t *p2 = f->create_plugin(f, &host, d->id);
+    assert(p2 && p2->init(p2) && p2->activate(p2, 48000.0, 64, 1024));
+    clap_istream_t is_s = {{&ms, ms_read}};
+    assert(st_ext->load(p2, &is_s));
+    assert(g_rescan_req > 0);
+    double pv2 = -1.0;
+    assert(par->get_value(p2, 1, &pv2) && fabs(pv2 - 0.0) < 1e-6);
+    assert(par->get_value(p2, 6, &pv2) && fabs(pv2 - 1.0) < 1e-6);
+    assert(p2->start_processing(p2));
+    clap_process_t pr_p2 = {{0, 256, NULL, &ib, &ob, 1, 1, NULL, NULL}};
+    assert(p2->process(p2, &pr_p2) == 1);
+    p2->stop_processing(p2);
+    p2->deactivate(p2);
+    p2->destroy(p2);
+
     p->stop_processing(p);
     p->deactivate(p);
     p->destroy(p);
@@ -1463,6 +1634,70 @@ int main(void) {{
             else:
                 os.environ["N3K0_IPC_NAME"] = old_ipc
 
+    def test_v31_mode_switch_clicklessness_and_version_sync(self):
+        # 1) Verify version string is synchronized across Python, CMake, CLAP, Installer, Packaging & README
+        ver = C.VERSION
+        checks = [
+            (ROOT / "CMakeLists.txt", f"VERSION {ver}"),
+            (ROOT / "plugins" / "clap" / "n3k0_clap.c", f'"{ver}"'),
+            (ROOT / "installer" / "n3k0vc.iss", f'AppVersion "{ver}"'),
+            (ROOT / "packaging" / "aur" / "PKGBUILD", f"pkgver={ver}"),
+            (ROOT / "packaging" / "scoop" / "n3k0-voice-changer.json", f'"version": "{ver}"'),
+            (ROOT / "packaging" / "winget" / "N3K0CH1.N3K0VoiceChanger.yaml", f"PackageVersion: {ver}"),
+            (ROOT / "README.md", f"v{ver}"),
+        ]
+        in_git = (ROOT / ".git").exists()
+        for fp, needle in checks:
+            if not fp.exists() and not in_git and fp.relative_to(ROOT).parts[0] in ("installer", "packaging"):
+                continue
+            txt = fp.read_text(encoding="utf-8")
+            self.assertIn(needle, txt, f"{fp.name} missing expected version marker {needle!r}")
+
+        # 2) Mid-stream Bark toggle, voice_mode flip & FlashSR toggle must have zero NaNs and zero silence dropouts
+        SR = 48000
+        t = np.arange(SR * 2, dtype=np.float32) / SR
+        sig = (0.20 * np.sin(2.0 * np.pi * 175.0 * t) + 0.08 * np.sin(2.0 * np.pi * 525.0 * t)).astype(np.float32)
+        with tempfile.TemporaryDirectory() as td:
+            fi, fo = os.path.join(td, "in.f32"), os.path.join(td, "out.f32")
+            sig.tofile(fi)
+            base_args = [
+                str(ENGINE), "--offline", fi, fo,
+                "--set", "auto_gate=0", "--set", "gate=-90", "--set", "auto_level=0", "--set", "comp=0",
+                "--set", "denoise_mode=0", "--set", "denoise=0.0",
+                "--set-at", "0.5:denoise=0.85", "--set-at", "1.0:voice_mode=1", "--set-at", "1.4:denoise=0.0",
+            ]
+            r = subprocess.run(base_args, capture_output=True, text=True, check=True)
+            self.assertIn("DONE ", r.stderr)
+            y = np.fromfile(fo, dtype=np.float32)
+            self.assertTrue(np.all(np.isfinite(y)))
+            seg = y[int(0.4 * SR):int(1.8 * SR)]
+            best = cur = 0
+            for v in (np.abs(seg) < 1e-6):
+                cur = cur + 1 if v else 0
+                if cur > best:
+                    best = cur
+            self.assertLess(best, 32, f"Bark/voice_mode mid-stream switch injected {best} zero samples")
+
+            if self._require_or_skip_ort() is not None:
+                fo2 = os.path.join(td, "out_np.f32")
+                r2 = subprocess.run([
+                    str(ENGINE), "--offline", fi, fo2,
+                    "--set", "pitch_mode=0", "--set", "auto_gate=0", "--set", "gate=-90", "--set", "auto_level=0",
+                    "--set", "neural_polish=0", "--set-at", "0.6:neural_polish=1", "--set-at", "1.3:neural_polish=0",
+                ], capture_output=True, text=True, check=True)
+                self.assertIn("Neural Polish ready", r2.stderr)
+                y2 = np.fromfile(fo2, dtype=np.float32)
+                self.assertGreaterEqual(len(y2), SR * 2)
+                self.assertTrue(np.all(np.isfinite(y2)))
+                seg2 = y2[int(0.4 * SR):int(1.8 * SR)]
+                self.assertGreater(float(np.sqrt(np.mean(seg2 ** 2))), 0.02)
+                best2 = cur2 = 0
+                for v in (np.abs(seg2) < 1e-6):
+                    cur2 = cur2 + 1 if v else 0
+                    if cur2 > best2:
+                        best2 = cur2
+                self.assertLess(best2, 32, f"FlashSR mid-stream switch injected {best2} zero samples")
+
 
 class OffscreenUITests(unittest.TestCase):
     """Headless Qt UI tests exercising MainWindow(demo=True) with QT_QPA_PLATFORM=offscreen."""
@@ -1482,20 +1717,25 @@ class OffscreenUITests(unittest.TestCase):
         from n3k0vc.main_window import MainWindow
         owned_td = tempfile.TemporaryDirectory() if td is None else None
         base = Path(owned_td.name if owned_td is not None else td)
-        old_vals = (C.CONFIG_DIR, C.CONFIG_PATH, C.RECORD_DIR, C.RVC_MODELS_DIR, C.RVC_VOICES_DIR)
+        old_vals = (C.CONFIG_DIR, C.CONFIG_PATH, C.RECORD_DIR, C.RVC_MODELS_DIR, C.RVC_VOICES_DIR,
+                    C.LOCK_PATH, C.ECHO_CONF_PATH, theme.ACTIVE_MODE, theme.ACTIVE_THEME_NAME)
         C.CONFIG_DIR = base
         C.CONFIG_PATH = base / "config.json"
         C.RECORD_DIR = base / "recordings"
         C.RVC_MODELS_DIR = base / "models" / "rvc"
         C.RVC_VOICES_DIR = base / "models" / "rvc" / "voices"
-        theme.ACTIVE_MODE = 0
+        C.LOCK_PATH = base / "instance.lock"
+        C.ECHO_CONF_PATH = base / "echo-cancel.conf"
+        theme.set_theme("auto", 0)
         win = MainWindow(demo=True)
         win.demo_timer.stop()
 
         def cleanup():
             win.shutdown()
             win.close()
-            C.CONFIG_DIR, C.CONFIG_PATH, C.RECORD_DIR, C.RVC_MODELS_DIR, C.RVC_VOICES_DIR = old_vals
+            (C.CONFIG_DIR, C.CONFIG_PATH, C.RECORD_DIR, C.RVC_MODELS_DIR, C.RVC_VOICES_DIR,
+             C.LOCK_PATH, C.ECHO_CONF_PATH, old_mode, old_theme) = old_vals
+            theme.set_theme(old_theme, old_mode)
             if owned_td is not None:
                 owned_td.cleanup()
 
@@ -2286,6 +2526,187 @@ class OffscreenUITests(unittest.TestCase):
                     self.assertTrue(results2[0][0], results2[0][1])
                     self.assertTrue((m_dir / fname).is_file())
                     self.assertEqual((m_dir / fname).read_bytes(), payload)
+
+    def test_v31_layout_zero_clipping_coach_calib_takes_and_integrations(self):
+        import urllib.request
+        from PySide6.QtCore import QEventLoop, QTimer
+        from PySide6.QtWidgets import QDialog
+        from n3k0vc.dialogs import CalibrationDialog, build_diagnostics_report
+
+        win = self._make_window()
+        win.show()
+        win.resize(1140, 740)
+        self.app.processEvents()
+
+        # 1) All 6 workspaces fit 1140x740 cleanly with ZERO Live Stage scrollbar & Mute kept in Compact Mode
+        self.assertLessEqual(win.minimumSizeHint().width(), 1140)
+        self.assertLessEqual(win.minimumSizeHint().height(), 740)
+        for idx in range(6):
+            win.switch_workspace(idx)
+            self.app.processEvents()
+            pm = win.grab()
+            self.assertFalse(pm.isNull())
+            if idx == 0:
+                self.assertEqual(win.left_scroll.verticalScrollBar().maximum(), 0)
+        win.switch_workspace(0)
+        win.compact_btn.setChecked(True)
+        self.app.processEvents()
+        self.assertTrue(win.mute_btn.isVisibleTo(win))
+        self.assertLessEqual(win.width(), 470)
+        win.compact_btn.setChecked(False)
+        self.app.processEvents()
+
+        # 2) Coach preserves pre-session bypass, updates connected-apps notice, respects manual bypass & auto-stops on leaving WS 3
+        win.switch_workspace(3)
+        win.bypass_btn.setChecked(True)
+        win.coach_ws._toggle_session()
+        self.assertTrue(win.coach_ws._active)
+        win.switch_workspace(0)
+        self.assertFalse(win.coach_ws._active)
+        self.assertTrue(win.bypass_btn.isChecked(), "Coach cleared user's pre-existing bypass!")
+
+        win.bypass_btn.setChecked(False)
+        win.switch_workspace(3)
+        win.coach_ws._toggle_session()
+        self.assertTrue(win.bypass_btn.isChecked())
+        self.assertTrue(win.coach_ws.notice_bar.isVisibleTo(win), "Coach bypass safety banner did not show immediately")
+        win.switch_workspace(0)
+        self.assertFalse(win.coach_ws._active)
+        self.assertFalse(win.bypass_btn.isChecked(), "Coach failed to restore bypass=False on exit!")
+
+        # Manual bypass toggle during Coach clears _coach_forced_bypass so stopping Coach respects user's override
+        win.switch_workspace(3)
+        win.coach_ws._toggle_session()
+        self.assertTrue(win.bypass_btn.isChecked())
+        win.bypass_btn.setChecked(False)
+        win.bypass_btn.setChecked(True)
+        win.switch_workspace(0)
+        self.assertTrue(win.bypass_btn.isChecked())
+        win.bypass_btn.setChecked(False)
+
+        # 3) Calibration Cancel restores snapshotted voice profile AND restarts live engine cleanly
+        win.cfg.update(f0_est=122.5, timbre_est=1255.0, h12_est=6.4, profile_conf=0.92)
+        win.demo = False
+        try:
+            with mock.patch.object(win, "restart") as restart_mock:
+                win.start_calibration()
+                self.assertIsNotNone(win._calib_dialog)
+                self.assertEqual(win.cfg["f0_est"], 0.0)
+                win._calib_dialog.reject()
+                self.app.processEvents()
+                restart_mock.assert_called_once()
+            self.assertAlmostEqual(win.cfg["f0_est"], 122.5, places=1)
+            self.assertAlmostEqual(win.cfg["timbre_est"], 1255.0, places=0)
+            self.assertAlmostEqual(win.cfg["h12_est"], 6.4, places=1)
+        finally:
+            win.demo = True
+
+        # 4) Diagnostics redacts home path and OS username
+        fake_home = str(Path.home())
+        rep = build_diagnostics_report(win.cfg, "live", {}, [], [f"ERR loading {fake_home}/secret.onnx"])
+        self.assertNotIn(fake_home, rep)
+        self.assertIn("<HOME>/secret.onnx", rep)
+
+        # 5) Test Lab: deleting an audition take preserves shared -original.wav; play_sample(dry=True) never plays another take's dry
+        C.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        base_wet = C.RECORD_DIR / "sample-20261223-100000-000.wav"
+        base_dry = C.RECORD_DIR / "sample-20261223-100000-000-original.wav"
+        aud_wet = C.RECORD_DIR / "audition-sample-20261223-100000-000-100500-123.wav"
+        unpaired = C.RECORD_DIR / "solo.wav"
+        for f in (base_wet, base_dry, aud_wet, unpaired):
+            f.write_bytes(b"RIFF")
+        win._on_delete_take(str(aud_wet), str(base_dry))
+        self.assertFalse(aud_wet.exists())
+        self.assertTrue(base_dry.exists(), "Deleting audition take deleted shared -original.wav!")
+        win.last_recording = unpaired
+        win.last_dry_recording = None
+        with mock.patch.object(win.toast, "show_message") as tm:
+            self.assertFalse(win.play_sample(dry=True))
+            self.assertIn("paired original", tm.call_args[0][0])
+
+        # 6) Control commands return (ok, msg), support case-insensitive presets, flashsr & workspace exits Simple Mode
+        win.simple_btn.setChecked(True)
+        ok_p, _ = win._handle_control_cmd("preset strong")
+        self.assertTrue(ok_p)
+        self.assertEqual(win.cfg["preset"], "Strong")
+        ok_f, _ = win._handle_control_cmd("flashsr on")
+        self.assertTrue(ok_f)
+        self.assertTrue(win.neural_toggle.toggle.isChecked())
+        ok_w, _ = win._handle_control_cmd("workspace 1")
+        self.assertTrue(ok_w)
+        self.assertFalse(win.simple_btn.isChecked())
+        self.assertEqual(win.ws_stack.currentIndex(), 1)
+        ok_bad, err_msg = win._handle_control_cmd("bogus_cmd")
+        self.assertFalse(ok_bad)
+        self.assertIn("unknown", err_msg)
+
+        # 7) Synchronous HTTP /cmd updates /status before returning
+        win.demo = False
+        try:
+            win._on_api_toggled(True, 0)
+            self.assertIsNotNone(win._api)
+            port = win._api.port
+            self.assertGreater(port, 0)
+            out_box: list[tuple[int, dict, dict]] = []
+            loop = QEventLoop()
+
+            def _http_probe():
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/cmd",
+                    data=b'{"cmd":"preset Light"}',
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=3) as r1:
+                    c1 = r1.status
+                    j1 = json.loads(r1.read().decode("utf-8"))
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=3) as r2:
+                    j2 = json.loads(r2.read().decode("utf-8"))
+                out_box.append((c1, j1, j2))
+
+            import threading
+            t = threading.Thread(target=_http_probe, daemon=True)
+            t.start()
+            poll = QTimer()
+            poll.setInterval(15)
+            poll.timeout.connect(lambda: loop.quit() if not t.is_alive() else None)
+            poll.start()
+            QTimer.singleShot(5000, loop.quit)
+            loop.exec()
+            poll.stop()
+            t.join(timeout=2.0)
+            self.assertEqual(len(out_box), 1)
+            self.assertEqual(out_box[0][0], 200)
+            self.assertTrue(out_box[0][1]["ok"])
+            self.assertEqual(out_box[0][2]["preset"], "Light")
+            # Switching HTTP API to a busy port keeps the active server & reverts spinbox instead of disabling UI
+            import socket
+            blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                blocker.bind(("127.0.0.1", 0))
+                blocker.listen(1)
+                busy_p = blocker.getsockname()[1]
+                win._on_api_toggled(True, busy_p)
+                self.assertEqual(win._api.port, port)
+                self.assertTrue(win.cfg["ws_enable"])
+                self.assertEqual(win.cfg["ws_port"], port)
+                self.assertEqual(win.system_ws.api_port.value(), port)
+            finally:
+                blocker.close()
+        finally:
+            if win._api is not None:
+                win._api.stop()
+            win.demo = True
+
+        # 8) Setup Wizard mic selection refreshes stale device list for hotplugged mic
+        win.demo = False
+        try:
+            with mock.patch.object(audio, "list_devices", return_value=[("hotplug_usb_mic", "Hotplugged USB Mic")]), \
+                 mock.patch.object(audio, "default_device", return_value=""):
+                win._wizard_select_mic("hotplug_usb_mic")
+            self.assertEqual(win.in_combo.currentData(), "hotplug_usb_mic")
+        finally:
+            win.demo = True
 
 
 if __name__ == "__main__":

@@ -140,7 +140,7 @@ static inline unsigned rt_ring_pop_cap(RtRing *r, float *dst, unsigned n, unsign
     if (avail > high_water) {
         /* Severe backlog from CPU stall: drop stale samples down to target_fill with 4 ms splice */
         unsigned drop = avail - target_fill;
-        if (is_silent || rt_ring_peek_rms(r, rp, avail, n) < 0.0056) {
+        if (rt_ring_peek_rms(r, rp, avail, n) < 0.0056) {
             r->xf_pos = r->xf_len = 0;
         } else {
             unsigned xlen = 192u; /* 4 ms @ 48 kHz */
@@ -154,7 +154,7 @@ static inline unsigned rt_ring_pop_cap(RtRing *r, float *dst, unsigned n, unsign
         avail -= drop;
         r->fill_ema = (double)avail;
         __atomic_fetch_add(&r->recoveries, 1u, __ATOMIC_RELAXED);
-    } else if (is_silent && avail > target_fill + n) {
+    } else if (is_silent && avail > target_fill + n && rt_ring_peek_rms(r, rp, avail, n) < 0.0056) {
         /* Silence-opportunistic tightening: snap straight to target_fill with zero audible artifact */
         unsigned drop = avail - target_fill;
         rp += drop;
@@ -206,7 +206,8 @@ static inline unsigned rt_ring_pop_play(RtRing *r, float *dst, unsigned n, doubl
     uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_RELAXED);
     uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
     unsigned avail = (unsigned)(wp - rp);
-    unsigned tgt_u = (unsigned)(target_fill > (double)n ? target_fill : (double)n);
+    double eff_target = target_fill > (double)n + 128.0 ? target_fill : (double)n + 128.0;
+    unsigned tgt_u = (unsigned)eff_target;
 
     if (avail > tgt_u + soft_excess) {
         if (r->excess_blocks < 10000u) r->excess_blocks++;
@@ -215,7 +216,9 @@ static inline unsigned rt_ring_pop_play(RtRing *r, float *dst, unsigned n, doubl
     }
 
     int immediate_splice = (avail > tgt_u + 2560u);
-    int sustained = (r->excess_blocks >= 28u); /* ~150 ms at 256-sample blocks */
+    unsigned sust_thr = n > 0u ? (7200u + n - 1u) / n : 28u; /* ~150 ms regardless of callback quantum */
+    if (sust_thr < 2u) sust_thr = 2u;
+    int sustained = (r->excess_blocks >= sust_thr);
     if (immediate_splice || sustained) {
         int quiet = (rt_ring_peek_rms(r, rp, avail, n > 256u ? n : 256u) < 0.0056);
         if (quiet || immediate_splice || avail > tgt_u + hard_excess) {
@@ -233,7 +236,7 @@ static inline unsigned rt_ring_pop_play(RtRing *r, float *dst, unsigned n, doubl
             avail -= drop;
             r->asrc_frac = 0.0;
             r->asrc_ratio = 1.0;
-            r->fill_ema = target_fill;
+            r->fill_ema = eff_target;
             r->excess_blocks = 0;
             __atomic_fetch_add(&r->recoveries, 1u, __ATOMIC_RELAXED);
         }
@@ -242,7 +245,7 @@ static inline unsigned rt_ring_pop_play(RtRing *r, float *dst, unsigned n, doubl
     unsigned produced = 0;
     if (avail >= 2u) {
         r->fill_ema += 0.02 * ((double)avail - r->fill_ema);
-        double err = (r->fill_ema - target_fill) / 1024.0;
+        double err = (r->fill_ema - eff_target) / 1024.0;
         double step = 1.0 + (err * 0.0020 < -0.0020 ? -0.0020 : (err * 0.0020 > 0.0020 ? 0.0020 : err * 0.0020));
         r->asrc_ratio += 0.05 * (step - r->asrc_ratio);
 
@@ -289,6 +292,113 @@ static inline unsigned rt_ring_pop_play(RtRing *r, float *dst, unsigned n, doubl
             } else {
                 dst[i] = 0.0f;
             }
+        }
+    }
+    return produced;
+}
+
+/* Single-call per-callback stereo playback pop: updates excess_blocks, Tier-2 recovery, fill_ema,
+ * and ASRC ONCE per audio callback regardless of PipeWire/WASAPI quantum size (prevents sub-chunk
+ * sawtooth inflation and broken Tier-2 recovery at quanta >= 1024). */
+static inline unsigned rt_ring_pop_play_stereo(RtRing *r, float *stereo_dst, unsigned n, float gain, double target_fill,
+                                               unsigned soft_excess, unsigned hard_excess) {
+    uint32_t rp = __atomic_load_n(&r->rpos, __ATOMIC_RELAXED);
+    uint32_t wp = __atomic_load_n(&r->wpos, __ATOMIC_ACQUIRE);
+    unsigned avail = (unsigned)(wp - rp);
+    double eff_target = target_fill > (double)n + 128.0 ? target_fill : (double)n + 128.0;
+    unsigned tgt_u = (unsigned)eff_target;
+
+    if (avail > tgt_u + soft_excess) {
+        if (r->excess_blocks < 10000u) r->excess_blocks++;
+    } else {
+        r->excess_blocks = 0;
+    }
+
+    int immediate_splice = (avail > tgt_u + 2560u);
+    unsigned sust_thr = n > 0u ? (7200u + n - 1u) / n : 28u;
+    if (sust_thr < 2u) sust_thr = 2u;
+    int sustained = (r->excess_blocks >= sust_thr);
+    if (immediate_splice || sustained) {
+        int quiet = (rt_ring_peek_rms(r, rp, avail, n > 256u ? n : 256u) < 0.0056);
+        if (quiet || immediate_splice || avail > tgt_u + hard_excess) {
+            unsigned drop = avail - tgt_u;
+            if (quiet) {
+                r->xf_pos = r->xf_len = 0;
+            } else {
+                unsigned xlen = RT_XFADE_MAX;
+                if (xlen > avail) xlen = avail;
+                for (unsigned i = 0; i < xlen; i++) r->xf_old[i] = r->buf[(rp + i) & RT_RING_MASK];
+                r->xf_len = xlen;
+                r->xf_pos = 0;
+            }
+            rp += drop;
+            avail -= drop;
+            r->asrc_frac = 0.0;
+            r->asrc_ratio = 1.0;
+            r->fill_ema = eff_target;
+            r->excess_blocks = 0;
+            __atomic_fetch_add(&r->recoveries, 1u, __ATOMIC_RELAXED);
+        }
+    }
+
+    unsigned produced = 0;
+    if (avail >= 2u) {
+        double dt_scale = (double)n / 256.0;
+        if (dt_scale > 4.0) dt_scale = 4.0;
+        double ema_a = 1.0 - pow(0.98, dt_scale);
+        r->fill_ema += ema_a * ((double)avail - r->fill_ema);
+        double err = (r->fill_ema - eff_target) / 1024.0;
+        double step = 1.0 + (err * 0.0020 < -0.0020 ? -0.0020 : (err * 0.0020 > 0.0020 ? 0.0020 : err * 0.0020));
+        double ratio_a = 1.0 - pow(0.95, dt_scale);
+        r->asrc_ratio += ratio_a * (step - r->asrc_ratio);
+
+        while (produced < n) {
+            unsigned adv = (unsigned)r->asrc_frac;
+            if (adv >= avail) break;
+            if (adv > 0u) {
+                r->asrc_prev = r->buf[(rp + adv - 1u) & RT_RING_MASK];
+                rp += adv;
+                avail -= adv;
+                r->asrc_frac -= (double)adv;
+            }
+            if (avail == 0u) break;
+            float cur = r->buf[rp & RT_RING_MASK];
+            float frac = (float)r->asrc_frac;
+            float y = r->asrc_prev + frac * (cur - r->asrc_prev);
+            r->asrc_frac += r->asrc_ratio;
+
+            if (r->xf_pos < r->xf_len) {
+                float t = (float)(r->xf_pos + 1u) / (float)(r->xf_len + 1u);
+                float w = 0.5f - 0.5f * cosf(3.14159265f * t);
+                y = (1.0f - w) * r->xf_old[r->xf_pos] + w * y;
+                r->xf_pos++;
+            }
+            if (r->underrun_env < 1.0) {
+                r->underrun_env += 1.0 / 192.0;
+                if (r->underrun_env > 1.0) r->underrun_env = 1.0;
+                y = (float)((double)y * r->underrun_env);
+            }
+            r->last_out = y;
+            float ys = y * gain;
+            stereo_dst[2u * produced] = ys;
+            stereo_dst[2u * produced + 1u] = ys;
+            produced++;
+        }
+    }
+
+    __atomic_store_n(&r->rpos, rp, __ATOMIC_RELEASE);
+
+    if (produced < n) {
+        __atomic_fetch_add(&r->underruns, 1u, __ATOMIC_RELAXED);
+        for (unsigned i = produced; i < n; i++) {
+            float ys = 0.0f;
+            if (r->underrun_env > 0.0) {
+                r->underrun_env -= 1.0 / 192.0;
+                if (r->underrun_env < 0.0) r->underrun_env = 0.0;
+                ys = (float)((double)r->last_out * r->underrun_env) * gain;
+            }
+            stereo_dst[2u * i] = ys;
+            stereo_dst[2u * i + 1u] = ys;
         }
     }
     return produced;

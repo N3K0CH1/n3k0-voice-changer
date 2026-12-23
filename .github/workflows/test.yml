@@ -49,7 +49,7 @@ jobs:
         run: |
           gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party voicechanger_engine.c
           ./build.sh
-          gcc -O3 -fPIC -shared -Wall -Wextra -Werror -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o N3K0VoiceChanger.clap
+          gcc -O3 -fPIC -shared -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o N3K0VoiceChanger.clap
           cmake -B build_cmake && cmake --build build_cmake -j && rm -rf build_cmake
           test -f assets/models/flashsr.onnx
           test -f assets/models/gtcrn_simple.onnx
@@ -78,19 +78,22 @@ jobs:
           update: true
           install: >-
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-abseil-cpp
             mingw-w64-ucrt-x86_64-webrtc-audio-processing-1
 
-      - name: Build voicechanger_engine.exe & CLAP plugin (strict warnings + AEC)
+      - name: Build voicechanger_engine.exe, CMake library, & CLAP plugin (strict warnings + AEC)
         shell: msys2 {0}
         env:
           REQUIRE_AEC: "1"
         run: |
           gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -isystem third_party voicechanger_engine.c
           ./build_win.sh
-          gcc -O3 -shared -Wall -Wextra -Werror -DWIN32_LEAN_AND_MEAN -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -lm -o N3K0VoiceChanger.clap
+          gcc -O3 -shared -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -lm -o N3K0VoiceChanger.clap
           rm -f N3K0VoiceChanger.clap
+          cmake -G Ninja -B build_cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build_cmake && rm -rf build_cmake
 
       - name: Set up Python 3.12
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v3.0.5)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v3.1.0)"
         required: false
         type: string
 
@@ -21,7 +21,7 @@ permissions:
 jobs:
   build-linux-tarball:
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -29,13 +29,22 @@ jobs:
       - name: Create stable Linux tarball (with bundled FlashSR + GTCRN + SwiftF0 + ORT v1.32.0)
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
+          REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           ORT_VER: "1.32.0"
           ORT_SHA256: "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503"
         run: |
           set -euo pipefail
-          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
+          else
+            TAG=""
+          fi
           VER="${TAG#v}"
+          if [[ -z "$VER" ]]; then VER="dev"; fi
+          VER="${VER//\//-}"
           STAGE="n3k0-voice-changer-${VER}"
           rm -rf "$STAGE" ort_dl
           mkdir -p "$STAGE" ort_dl
@@ -69,10 +78,18 @@ jobs:
           mkdir -p smoke_linux
           tar -xzf "n3k0-voice-changer-linux.tar.gz" --strip-components=1 -C smoke_linux
           pushd smoke_linux >/dev/null
-          for s in build.sh install.sh install-linux.sh launch.sh packaging/appimage/build_appimage.sh; do bash -n "$s"; done
+          for s in build.sh install.sh install-linux.sh launch.sh; do bash -n "$s"; done
           ./build.sh
+          gcc -O3 -fPIC -shared -Wall -Wextra -Werror -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o N3K0VoiceChanger.clap
+          rm -f N3K0VoiceChanger.clap
           python3 -m py_compile app.py n3k0vc/*.py n3k0vc/workspaces/*.py bin/n3k0vc-ctl
           python3 bin/n3k0vc-ctl --help | grep -q "n3k0vc-ctl status"
+          set +e
+          ctl_out="$(python3 bin/n3k0vc-ctl status 2>&1)"
+          ctl_rc=$?
+          set -e
+          test "$ctl_rc" -eq 1
+          echo "$ctl_out" | grep -q "not running"
           python3 -c "import math, struct; n=48000; open('in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
           ./voicechanger_engine --offline in.f32 out_gt.f32 --set denoise=0.85 --set denoise_mode=1 2>gt.err
           cat gt.err

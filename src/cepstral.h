@@ -15,7 +15,7 @@
 #include "dsp_math.h"
 
 #define CEP_MAX_WIN 2048
-#define CEP_MAX_N 2048
+#define CEP_MAX_N 4096
 #define CEP_MAX_NB (CEP_MAX_N / 2 + 1)
 #define CEP_HOP 256
 #define CEP_MAX_LAT (CEP_MAX_WIN - CEP_HOP)
@@ -70,7 +70,7 @@ static inline double cep_rand(CepStage *s) {
 static void cep_init(CepStage *s, int low_latency) {
     memset(s, 0, sizeof(*s));
     s->win_n = low_latency ? 1024 : 2048;
-    s->n = s->win_n;
+    s->n = s->win_n * 2; /* 2x zero-padded FFT: eliminates <94 Hz aliasing & circular pre-ringing */
     s->nb = s->n / 2 + 1;
     s->hop = CEP_HOP;
     s->lat = s->win_n - s->hop; /* exact same 37.3 ms std / 16.0 ms ll latency */
@@ -136,6 +136,7 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
         s->xbuf[n] = s->hist[n] * s->win[n];
         e += s->hist[n] * s->hist[n];
     }
+    memset(s->xbuf + WN, 0, sizeof(double) * (N - WN));
     double rms = sqrt(e / WN);
     n3k0_rfft_fwd(&s->rfft, s->xbuf, s->xre, s->xim);
 

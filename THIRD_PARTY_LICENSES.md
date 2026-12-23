@@ -40,6 +40,8 @@ As an additional permission under Section 7 of the GNU General Public License ve
 | **Abseil C++ (`abseil-cpp`)** | Windows | Apache License 2.0 | <https://github.com/abseil/abseil-cpp> |
 | **MinGW-w64 / GCC Runtime** (`libgcc`, `libstdc++`, `libwinpthread`) | Windows | GPL-3.0-with-GCC-exception / MIT | <https://www.mingw-w64.org/> |
 | **PyInstaller** (Windows freeze bootloader) | Windows | GPL-2.0-or-later with Bootloader Exception | <https://pyinstaller.org/> |
+| **CPython** (bundled Python runtime) | Windows | Python Software Foundation License v2 (`PSF-2.0`) | <https://www.python.org/> |
+| **OpenSSL** (bundled via Python `ssl`) | Windows | Apache License 2.0 | <https://www.openssl.org/> |
 
 ### 4. Optional On-Demand Downloads (Persona / Neural Mode)
 

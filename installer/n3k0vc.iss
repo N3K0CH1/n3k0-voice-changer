@@ -1,9 +1,9 @@
 ; Inno Setup script for N3K0 Voice Changer (Windows x64).
 ; Build from repo root with:
-;   ISCC.exe /DAppVersion=3.0.5 installer\n3k0vc.iss
+;   ISCC.exe /DAppVersion=3.1.0 installer\n3k0vc.iss
 
 #ifndef AppVersion
-  #define AppVersion "3.0.5"
+  #define AppVersion "3.1.0"
 #endif
 
 #define AppName "N3K0 Voice Changer"
@@ -40,7 +40,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=force
+CloseApplications=yes
 RestartApplications=no
 
 [Languages]
@@ -52,6 +52,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\assets\models"
+Type: filesandordirs; Name: "{app}\licenses"
 Type: files; Name: "{app}\*.dll"
 
 [Files]

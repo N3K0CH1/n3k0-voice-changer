@@ -51,15 +51,33 @@ if [[ "$need_build" == "1" ]]; then
 fi
 
 VENV=".venv"
+REQ_HASH=""
+if [[ -f requirements.txt ]] && command -v sha256sum >/dev/null 2>&1; then
+  REQ_HASH="$(sha256sum requirements.txt | awk '{print $1}')"
+fi
+VENV_READY=1
 if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -c "import PySide6.QtWidgets, PySide6.QtSvg, PySide6.QtNetwork" >/dev/null 2>&1; then
-  echo "Setting up the Python environment (first run only)…"
+  VENV_READY=0
+fi
+NEED_VENV=0
+if [[ "$VENV_READY" == "0" ]]; then
+  NEED_VENV=1
+elif [[ -n "$REQ_HASH" && ( ! -f "$VENV/.req.sha256" || "$(cat "$VENV/.req.sha256" 2>/dev/null || true)" != "$REQ_HASH" ) ]]; then
+  NEED_VENV=1
+fi
+if [[ "$NEED_VENV" == "1" ]]; then
+  echo "Setting up the Python environment (first run or after upgrade)…"
+  INSTALL_OK=0
   if command -v uv >/dev/null 2>&1; then
     if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -V >/dev/null 2>&1; then
-      uv venv --quiet --clear --python 3.12 "$VENV" 2>/dev/null || uv venv --quiet --clear "$VENV" || die "Failed to create Python virtual environment with uv."
+      uv venv --quiet --clear "$VENV" 2>/dev/null || uv venv --quiet --clear --python 3.12 "$VENV" || die "Failed to create Python virtual environment with uv."
     fi
-    if ! uv pip install --quiet --python "$VENV/bin/python" -r requirements.txt; then
+    if uv pip install --quiet --python "$VENV/bin/python" -r requirements.txt; then
+      INSTALL_OK=1
+    elif [[ "$VENV_READY" == "0" ]]; then
       uv venv --quiet --clear --python 3.12 "$VENV" 2>/dev/null || uv venv --quiet --clear "$VENV" || die "Failed to recreate Python virtual environment with uv."
       uv pip install --quiet --python "$VENV/bin/python" -r requirements.txt || die "Failed to install PySide6 dependencies. Check your internet connection and retry."
+      INSTALL_OK=1
     fi
   else
     if ! command -v python3 >/dev/null 2>&1; then
@@ -70,8 +88,17 @@ if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -c "import PySide6.QtWi
     else
       python3 -m venv "$VENV" || die "Failed to update Python virtual environment."
     fi
-    "$VENV/bin/pip" install --quiet --upgrade pip || die "Failed to upgrade pip inside $VENV."
-    "$VENV/bin/pip" install --quiet -r requirements.txt || die "Failed to install PySide6 dependencies. Check your internet connection and retry."
+    "$VENV/bin/pip" install --quiet --upgrade pip 2>/dev/null || true
+    if "$VENV/bin/pip" install --quiet -r requirements.txt; then
+      INSTALL_OK=1
+    elif [[ "$VENV_READY" == "0" ]]; then
+      die "Failed to install PySide6 dependencies. Check your internet connection and retry."
+    fi
+  fi
+  if [[ "$INSTALL_OK" == "1" && -n "$REQ_HASH" ]]; then
+    printf '%s\n' "$REQ_HASH" > "$VENV/.req.sha256"
+  elif [[ "$INSTALL_OK" == "0" ]]; then
+    echo "Warning: could not refresh Python dependencies (offline?); launching with existing .venv." >&2
   fi
 fi
 

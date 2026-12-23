@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entry point for the N3K0 Voice Changer Studio GUI (v3.0).
+"""Entry point for the N3K0 Voice Changer Studio GUI (v3.1).
 
 Options:
   --demo                 show the UI with simulated telemetry (no audio devices are touched)
@@ -69,6 +69,7 @@ def main() -> int:
     args, qt_args = ap.parse_known_args()
 
     if args.ctl:
+        import json
         _core_app = QCoreApplication([sys.argv[0]])
         resp = send_ipc_command(args.ctl)
         if resp is None:
@@ -76,6 +77,12 @@ def main() -> int:
             return 1
         if resp:
             print(resp)
+            try:
+                parsed = json.loads(resp)
+                if isinstance(parsed, dict) and parsed.get("ok") is False:
+                    return 1
+            except ValueError:
+                pass
         return 0
 
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
@@ -120,6 +127,8 @@ def main() -> int:
     if args.size and "x" in args.size.lower():
         try:
             sw, sh = (int(p) for p in args.size.lower().split("x", 1))
+            if sw > 500 and getattr(win, "compact_btn", None) is not None and win.compact_btn.isChecked():
+                win.compact_btn.setChecked(False)
             win.resize(max(440, sw), max(500, sh))
         except ValueError:
             pass

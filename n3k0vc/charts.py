@@ -65,6 +65,7 @@ class PitchGraph(QWidget):
         self.SPAN = 10.0
         self.points: deque[tuple[float, float, float]] = deque()
         self.target: float | None = None
+        self.target_range: tuple[float, float] = (85.0, 260.0)
         self.target_band: tuple[float, float] | None = None  # optional Coach target corridor
         self.singing_grid = False
         self.backend_badge = "PSOLA"
@@ -73,7 +74,7 @@ class PitchGraph(QWidget):
         self._hover_pos: QPointF | None = None
         self._hover_target = False
         self.setMouseTracking(True)
-        self.setMinimumHeight(210)
+        self.setMinimumHeight(145)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAccessibleName("Live pitch visualizer")
         self.timer = QTimer(self)
@@ -137,7 +138,7 @@ class PitchGraph(QWidget):
         self.update()
 
     def _plot_rect(self) -> QRectF:
-        return QRectF(self.rect()).adjusted(48, 12, -12, -24)
+        return QRectF(self.rect()).adjusted(48, 18, -12, -24)
 
     def _y(self, f: float, r: QRectF) -> float:
         f = max(self.LO, min(self.HI, f)) if math.isfinite(f) else self.LO
@@ -163,7 +164,8 @@ class PitchGraph(QWidget):
         r = self._plot_rect()
         self._hover_pos = e.position()
         if self._dragging_target:
-            hz = round(max(85.0, min(260.0, self._f_of_y(e.position().y(), r))))
+            lo, hi = self.target_range
+            hz = round(max(lo, min(hi, self._f_of_y(e.position().y(), r))))
             self.target = float(hz)
             self.targetDragged.emit(float(hz))
             self.update()
@@ -238,41 +240,19 @@ class PitchGraph(QWidget):
             p.setPen(T.qc(pal.muted, 0.90))
             p.drawText(QRectF(2, y - 8, 42, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, lbl)
 
-        p.setPen(T.qc(pal.muted, 0.80))
+        p.setPen(T.qc(pal.muted, 0.85))
         p.drawText(QRectF(r.left(), r.bottom() + 4, 100, 16), Qt.AlignmentFlag.AlignLeft, f"−{int(self.SPAN)} s")
         p.drawText(QRectF(r.right() - 60, r.bottom() + 4, 60, 16), Qt.AlignmentFlag.AlignRight, "now")
-        p.drawText(QRectF(4, r.top() - 8, 40, 14), Qt.AlignmentFlag.AlignRight, "Note" if self.singing_grid else "Hz")
+        p.drawText(QRectF(4, 2, 40, 14), Qt.AlignmentFlag.AlignRight, "Note" if self.singing_grid else "Hz")
 
-        # Draggable target-pitch dashed line
+        # Dashed target line under splines (grip pill painted AFTER splines so it is never obscured)
         if self.target:
             y = self._y(self.target, r)
             active_drag = self._dragging_target or self._hover_target
-            pen = QPen(T.qc(pal.target_line, 0.95 if active_drag else 0.65),
+            pen = QPen(T.qc(pal.target_line, 0.95 if active_drag else 0.72),
                        2.0 if active_drag else 1.3, Qt.PenStyle.DashLine)
             p.setPen(pen)
             p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
-            # Drag grip pill on left edge
-            pill = QRectF(r.left() + 6, y - 9, 76, 18)
-            pp = QPainterPath()
-            pp.addRoundedRect(pill, 6, 6)
-            p.fillPath(pp, T.qc(pal.popup, 0.92))
-            p.setPen(QPen(T.qc(pal.target_line, 0.75 if active_drag else 0.45), 1))
-            p.drawPath(pp)
-            p.setFont(T.mono_font(7.6, QFont.Weight.Bold))
-            p.setPen(QColor(pal.target_line))
-            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, f"↕ {self.target:.0f} Hz")
-
-        # Live backend badge (top-left inside chart)
-        if self.backend_badge:
-            br = QRectF(r.left() + 6, r.top() + 4, 92, 18)
-            bp = QPainterPath()
-            bp.addRoundedRect(br, 6, 6)
-            p.fillPath(bp, T.qc(pal.surface, 0.88))
-            p.setPen(QPen(T.qc(pal.card_border), 1))
-            p.drawPath(bp)
-            p.setFont(T.mono_font(7.5, QFont.Weight.Bold))
-            p.setPen(QColor(pal.accent_hi))
-            p.drawText(br, Qt.AlignmentFlag.AlignCenter, self.backend_badge)
 
         now = time.monotonic()
 
@@ -345,6 +325,35 @@ class PitchGraph(QWidget):
             p.drawText(tr, Qt.AlignmentFlag.AlignCenter, tip_txt)
         p.restore()
 
+        # Paint dynamic backend badge & draggable target grip pill ABOVE splines so they stay crisp & readable
+        badge_bottom = r.top()
+        if self.backend_badge:
+            p.setFont(T.mono_font(7.6, QFont.Weight.Bold))
+            bw = max(64.0, float(p.fontMetrics().horizontalAdvance(self.backend_badge)) + 16.0)
+            br = QRectF(r.left() + 6, r.top() + 4, min(bw, r.width() - 12), 18)
+            bp = QPainterPath()
+            bp.addRoundedRect(br, 6, 6)
+            p.fillPath(bp, T.qc(pal.popup, 0.92))
+            p.setPen(QPen(T.qc(pal.card_border), 1))
+            p.drawPath(bp)
+            p.setPen(QColor(pal.accent_hi))
+            p.drawText(br, Qt.AlignmentFlag.AlignCenter, self.backend_badge)
+            badge_bottom = br.bottom() + 4.0
+
+        if self.target:
+            y = self._y(self.target, r)
+            active_drag = self._dragging_target or self._hover_target
+            pill_y = max(badge_bottom, min(r.bottom() - 20.0, y - 9.0))
+            pill = QRectF(r.left() + 6, pill_y, 78, 18)
+            pp = QPainterPath()
+            pp.addRoundedRect(pill, 6, 6)
+            p.fillPath(pp, T.qc(pal.popup, 0.95))
+            p.setPen(QPen(T.qc(pal.target_line, 0.90 if active_drag else 0.55), 1.2 if active_drag else 1.0))
+            p.drawPath(pp)
+            p.setFont(T.mono_font(7.6, QFont.Weight.Bold))
+            p.setPen(QColor(pal.target_line))
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, f"↕ {self.target:.0f} Hz")
+
         if not self.points or all(f_in <= 0 for _t, f_in, _o in self.points):
             p.setPen(T.qc(pal.muted, 0.90))
             p.setFont(T.font(9.8))
@@ -377,8 +386,8 @@ class ParametricEQCanvas(QWidget):
         self._drag_idx = -1
         self._hover_idx = -1
         self.setMouseTracking(True)
-        self.setMinimumHeight(185)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumHeight(195)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAccessibleName("Interactive parametric EQ and live spectrum")
 
     def set_gains(self, gains: dict[str, float]) -> None:
@@ -514,7 +523,7 @@ class ParametricEQCanvas(QWidget):
             if db in (-6, 0, 6):
                 p.setPen(T.qc(pal.muted, 0.85))
                 p.drawText(QRectF(2, y - 8, 34, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                           f"{db:+d}")
+                           "0" if db == 0 else f"{db:+d}")
         for f, lbl in ((100, "100"), (250, "250"), (500, "500"), (1000, "1k"),
                        (2000, "2k"), (4000, "4k"), (8000, "8k"), (16000, "16k")):
             x = self._x_f(f, r)
@@ -560,7 +569,8 @@ class ParametricEQCanvas(QWidget):
         p.drawPath(cpath)
         p.restore()
 
-        # Draggable EQ control nodes
+        # Draggable EQ control nodes with translucent label pills (anti-collision for De-Ess/Air)
+        placed_rects: list[QRectF] = []
         for i, (key, lbl, fc, *_rest) in enumerate(self.BANDS):
             db = self.gains.get(key, 0.0)
             nx, ny = self._x_f(fc, r), self._y_db(db, r)
@@ -573,12 +583,26 @@ class ParametricEQCanvas(QWidget):
             p.setBrush(QColor(pal.accent2_hi if active else pal.accent_hi))
             p.setPen(QPen(QColor("#ffffff"), 1.6))
             p.drawEllipse(QPointF(nx, ny), rad, rad)
+            txt = f"{lbl} {db:+.1f}"
             p.setFont(T.mono_font(7.6, QFont.Weight.Bold if active else QFont.Weight.Medium))
+            lw = float(p.fontMetrics().horizontalAdvance(txt)) + 12.0
+            ty = (ny + 11.0) if (key == "eq_sib" or ny - 25.0 <= r.top()) else (ny - 24.0)
+            tx = max(r.left() + 2.0, min(r.right() - lw - 2.0, nx - lw * 0.5))
+            lrect = QRectF(tx, ty, lw, 16.0)
+            for prev in placed_rects:
+                if lrect.intersects(prev):
+                    alt_y = (ny - 24.0) if ty > ny else (ny + 11.0)
+                    alt_y = max(r.top() + 2.0, min(r.bottom() - 18.0, alt_y))
+                    lrect = QRectF(tx, alt_y, lw, 16.0)
+            placed_rects.append(lrect)
+            lp = QPainterPath()
+            lp.addRoundedRect(lrect, 5, 5)
+            p.fillPath(lp, T.qc(pal.popup, 0.90))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(T.qc(pal.accent_hi if active else pal.card_border), 1.0))
+            p.drawPath(lp)
             p.setPen(QColor(pal.text if active else pal.muted))
-            ty = (ny + 10) if (key == "eq_sib" or ny - 22 <= r.top()) else (ny - 21)
-            lw = 96.0
-            tx = max(r.left() + 2, min(r.right() - lw - 2, nx - lw * 0.5))
-            p.drawText(QRectF(tx, ty, lw, 16), Qt.AlignmentFlag.AlignCenter, f"{lbl} {db:+.1f}")
+            p.drawText(lrect, Qt.AlignmentFlag.AlignCenter, txt)
 
 
 # --------------------------------------------------------------------------- 2D F1 x F2 Vowel Space
@@ -591,8 +615,8 @@ class VowelSpaceWidget(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.trail: deque[tuple[float, float, float]] = deque(maxlen=60)
-        self.setMinimumHeight(185)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumHeight(195)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAccessibleName("2D F1 by F2 vowel space")
 
     def add(self, f1: float, f2: float) -> None:
@@ -615,17 +639,17 @@ class VowelSpaceWidget(QWidget):
         _aa(p)
         pal = T.PALETTE
         full = QRectF(self.rect())
-        r = full.adjusted(36, 16, -12, -22)
+        r = full.adjusted(34, 22, -14, -22)
         clip = QPainterPath()
         clip.addRoundedRect(full.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
         p.fillPath(clip, QColor(pal.well))
         p.setPen(QPen(T.qc(pal.card_border), 1))
         p.drawPath(clip)
 
-        # Reference vowel triangles (Peterson & Barney male vs female centroids)
+        # Reference vowel polygons (Peterson & Barney male vs female centroids)
         male_v = [("/i/", 270, 2290), ("/æ/", 660, 1720), ("/a/", 730, 1090), ("/u/", 300, 870)]
-        fem_v = [("/i/", 310, 2790), ("/æ/", 860, 2050), ("/a/", 850, 1220), ("/u/", 370, 950)]
-        for verts, col, lbl in ((male_v, pal.male_band, "M"), (fem_v, pal.female_band, "F")):
+        fem_v = [("/i/", 310, 2680), ("/æ/", 860, 2050), ("/a/", 850, 1220), ("/u/", 370, 950)]
+        for verts, col, dy in ((male_v, pal.male_band, -10.0), (fem_v, pal.female_band, 8.0)):
             poly = QPainterPath()
             for idx, (_v, f1, f2) in enumerate(verts):
                 pt = self._pt(f1, f2, r)
@@ -638,29 +662,45 @@ class VowelSpaceWidget(QWidget):
             p.setPen(QPen(T.qc(col, 0.45), 1.1, Qt.PenStyle.DashLine))
             p.drawPath(poly)
             p.setFont(T.mono_font(7.4, QFont.Weight.DemiBold))
-            p.setPen(T.qc(col, 0.85))
+            p.setPen(T.qc(col, 0.90))
             for sym, f1, f2 in verts:
                 pt = self._pt(f1, f2, r)
-                p.drawText(QRectF(pt.x() - 18, pt.y() - 8, 36, 16), Qt.AlignmentFlag.AlignCenter, sym)
+                lx = max(r.left() + 14.0, min(r.right() - 14.0, pt.x()))
+                ly = max(r.top() + 7.0, min(r.bottom() - 7.0, pt.y() + dy))
+                p.drawText(QRectF(lx - 15, ly - 7, 30, 14), Qt.AlignmentFlag.AlignCenter, sym)
+
+        # Compact M / F legend (top-right inside plot)
+        p.setFont(T.mono_font(7.3, QFont.Weight.Bold))
+        p.setPen(QColor(pal.male_band))
+        p.drawText(QRectF(r.right() - 62, 4, 28, 14), Qt.AlignmentFlag.AlignRight, "● M")
+        p.setPen(QColor(pal.female_band))
+        p.drawText(QRectF(r.right() - 30, 4, 28, 14), Qt.AlignmentFlag.AlignRight, "● F")
 
         p.setFont(T.mono_font(7.4))
         p.setPen(T.qc(pal.muted, 0.85))
         p.drawText(QRectF(r.left(), r.bottom() + 4, r.width(), 16), Qt.AlignmentFlag.AlignCenter,
                    "F2 (bright / front ←  → back / dark)")
-        p.drawText(QRectF(2, r.top() - 2, 32, 16), Qt.AlignmentFlag.AlignRight, "F1")
+        p.drawText(QRectF(2, 4, 28, 14), Qt.AlignmentFlag.AlignRight, "F1")
 
-        # Glowing speech trail
+        # Tapered glowing speech comet trail
         now = time.monotonic()
         active = [(t, f1, f2) for (t, f1, f2) in self.trail if now - t < 6.0]
         if active:
+            pts_c = [self._pt(f1, f2, r) for (_t, f1, f2) in active]
+            if len(pts_c) >= 2:
+                for idx in range(len(pts_c) - 1):
+                    age = max(0.0, 1.0 - (now - active[idx + 1][0]) / 6.0)
+                    p.setPen(QPen(T.qc(pal.accent2_hi, 0.14 + 0.50 * age), 1.2 + 1.8 * age,
+                                  Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                    p.drawLine(pts_c[idx], pts_c[idx + 1])
             for idx, (t, f1, f2) in enumerate(active):
                 age = max(0.0, 1.0 - (now - t) / 6.0)
-                pt = self._pt(f1, f2, r)
-                rad = 2.6 + 3.2 * age
+                pt = pts_c[idx]
+                rad = 2.2 + 2.8 * age
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(T.qc(pal.accent2_hi, 0.18 + 0.72 * age))
+                p.setBrush(T.qc(pal.accent2_hi, 0.16 + 0.65 * age))
                 p.drawEllipse(pt, rad, rad)
-            last_pt = self._pt(active[-1][1], active[-1][2], r)
+            last_pt = pts_c[-1]
             p.setBrush(T.qc(pal.accent2, 0.32))
             p.drawEllipse(last_pt, 10, 10)
             p.setPen(QPen(QColor(pal.accent2_hi), 1.5) if pal.is_light else Qt.PenStyle.NoPen)
@@ -676,12 +716,13 @@ class VowelSpaceWidget(QWidget):
 class VocalWeightMeter(QWidget):
     """Bidirectional H1*-H2* vocal weight gauge (Heavy/Pressed ↔ Balanced ↔ Light/Breathy)."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, show_shift: bool = True) -> None:
         super().__init__(parent)
         self.h12 = 8.0
         self.h1_boost = 0.0
         self.has_data = False
-        self.setFixedHeight(44)
+        self.show_shift = show_shift
+        self.setFixedHeight(50)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAccessibleName("Vocal weight H1 minus H2 gauge")
 
@@ -698,7 +739,7 @@ class VocalWeightMeter(QWidget):
         _aa(p)
         pal = T.PALETTE
         r = QRectF(self.rect())
-        bar = QRectF(r.left() + 6, r.top() + 18, max(1.0, r.width() - 12), 10)
+        bar = QRectF(r.left() + 6, r.top() + 20, max(1.0, r.width() - 12), 10)
         clip = QPainterPath()
         clip.addRoundedRect(bar, 5, 5)
         g = QLinearGradient(bar.left(), 0, bar.right(), 0)
@@ -709,17 +750,24 @@ class VocalWeightMeter(QWidget):
         p.setPen(QPen(T.qc(pal.card_border), 1))
         p.drawPath(clip)
 
-        # Header text
+        # Header text (compact non-overlapping split)
         p.setFont(T.font(8.2, QFont.Weight.DemiBold))
         p.setPen(QColor(pal.muted))
-        p.drawText(QRectF(bar.left(), 1, 140, 15), Qt.AlignmentFlag.AlignLeft, "Vocal weight (H1*−H2*)")
-        p.setFont(T.mono_font(8.2, QFont.Weight.Bold))
+        title_txt = "Vocal weight" if bar.width() < 280 else "Vocal weight (H1*−H2*)"
+        p.drawText(QRectF(bar.left(), 2, bar.width() * 0.48, 15), Qt.AlignmentFlag.AlignLeft, title_txt)
+        p.setFont(T.mono_font(8.1, QFont.Weight.Bold))
         p.setPen(QColor(pal.accent_hi))
-        txt = f"{self.h12:+.1f} dB (shift {self.h1_boost:+.1f})" if self.has_data else "waiting for voice…"
-        p.drawText(QRectF(bar.left(), 1, bar.width(), 15), Qt.AlignmentFlag.AlignRight, txt)
+        if not self.has_data:
+            txt = "waiting…"
+        elif self.show_shift and abs(self.h1_boost) >= 0.05:
+            txt = f"{self.h12:+.1f} dB · Δ{self.h1_boost:+.1f}"
+        else:
+            txt = f"{self.h12:+.1f} dB"
+        p.drawText(QRectF(bar.left() + bar.width() * 0.48, 2, bar.width() * 0.52, 15),
+                   Qt.AlignmentFlag.AlignRight, txt)
 
         # Marker (-4 dB heavy -> +18 dB light)
-        eff = max(-4.0, min(18.0, self.h12 + self.h1_boost))
+        eff = max(-4.0, min(18.0, self.h12 + (self.h1_boost if self.show_shift else 0.0)))
         t = (eff + 4.0) / 22.0
         mx = bar.left() + t * bar.width()
         p.setPen(Qt.PenStyle.NoPen)
@@ -731,9 +779,9 @@ class VocalWeightMeter(QWidget):
 
         p.setFont(T.font(7.8))
         p.setPen(T.qc(pal.muted, 0.85))
-        p.drawText(QRectF(bar.left(), bar.bottom() + 2, 100, 14), Qt.AlignmentFlag.AlignLeft, "Heavy / full")
-        p.drawText(QRectF(bar.center().x() - 40, bar.bottom() + 2, 80, 14), Qt.AlignmentFlag.AlignCenter, "Balanced")
-        p.drawText(QRectF(bar.right() - 100, bar.bottom() + 2, 100, 14), Qt.AlignmentFlag.AlignRight, "Light / airy")
+        p.drawText(QRectF(bar.left(), bar.bottom() + 3, 95, 14), Qt.AlignmentFlag.AlignLeft, "Heavy / full")
+        p.drawText(QRectF(bar.center().x() - 40, bar.bottom() + 3, 80, 14), Qt.AlignmentFlag.AlignCenter, "Balanced")
+        p.drawText(QRectF(bar.right() - 95, bar.bottom() + 3, 95, 14), Qt.AlignmentFlag.AlignRight, "Light / airy")
 
 
 # --------------------------------------------------------------------------- Interactive Signal Chain Strip
@@ -745,42 +793,48 @@ class SignalChainStrip(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.stages: list[dict] = [
-            {"id": "mic", "label": "Mic", "sub": "48 kHz", "active": True, "accent": False},
-            {"id": "aec", "label": "AEC", "sub": "off", "active": False, "accent": False},
-            {"id": "denoise", "label": "Denoise", "sub": "off", "active": False, "accent": False},
-            {"id": "engine", "label": "HNM-PSOLA", "sub": "85 ms", "active": True, "accent": True},
-            {"id": "studio", "label": "Resonance", "sub": "EQ + SF", "active": True, "accent": False},
-            {"id": "gate", "label": "Dynamics", "sub": "Gate · Lim", "active": True, "accent": False},
-            {"id": "polish", "label": "FlashSR", "sub": "off", "active": False, "accent": False},
-            {"id": "out", "label": "Virtual Mic", "sub": "ready", "active": True, "accent": True},
+            {"id": "mic", "label": "Mic", "sub": "48kHz", "active": True, "accent": False, "tip": "Open Audio Devices (System)"},
+            {"id": "aec", "label": "AEC", "sub": "off", "active": False, "accent": False, "tip": "Configure Echo Cancellation (System)"},
+            {"id": "denoise", "label": "Denoise", "sub": "off", "active": False, "accent": False, "tip": "Adjust Pre-Denoiser (Studio)"},
+            {"id": "engine", "label": "HNM-PSOLA", "sub": "85 ms", "active": True, "accent": True, "tip": "Pitch & Voice Engine (Live Stage / Persona)"},
+            {"id": "studio", "label": "Resonance", "sub": "EQ + SF", "active": True, "accent": False, "tip": "Open Parametric EQ & Resonance (Studio)"},
+            {"id": "gate", "label": "Dynamics", "sub": "Gate · Lim", "active": True, "accent": False, "tip": "Open Gate & Dynamics (Studio)"},
+            {"id": "polish", "label": "FlashSR", "sub": "off", "active": False, "accent": False, "tip": "Toggle Neural Polish (Studio)"},
+            {"id": "out", "label": "Virtual Mic", "sub": "ready", "active": True, "accent": True, "tip": "Check Virtual Mic & Routing (System)"},
         ]
         self._rects: list[QRectF] = []
         self._hover = -1
+        self._bypassed = False
+        self._muted = False
         self.setMouseTracking(True)
-        self.setFixedHeight(54)
+        self.setFixedHeight(58)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAccessibleName("Interactive audio signal chain")
 
     def update_state(self, live: bool, aec: bool, denoise_lbl: str, denoise_on: bool,
                      engine_lbl: str, engine_ms: str, studio_active: bool,
-                     gate_open: bool, polish_on: bool, out_lbl: str) -> None:
-        self.stages[0]["active"] = live
-        self.stages[1]["active"] = aec
+                     gate_open: bool, polish_on: bool, out_lbl: str,
+                     bypassed: bool = False, muted: bool = False) -> None:
+        self._bypassed = bool(bypassed)
+        self._muted = bool(muted)
+        self.stages[0]["active"] = live and not muted
+        self.stages[0]["sub"] = "MUTED" if muted else "48kHz"
+        self.stages[1]["active"] = aec and live
         self.stages[1]["sub"] = "+10 ms" if aec else "off"
-        self.stages[2]["active"] = denoise_on
+        self.stages[2]["active"] = denoise_on and live and not bypassed
         self.stages[2]["sub"] = denoise_lbl if denoise_on else "off"
         self.stages[3]["label"] = engine_lbl
-        self.stages[3]["sub"] = engine_ms
-        self.stages[3]["active"] = live
-        self.stages[4]["active"] = live and studio_active
-        self.stages[4]["sub"] = "EQ + SF" if studio_active else "bypassed"
-        self.stages[5]["active"] = live and gate_open
-        self.stages[5]["sub"] = "open" if (live and gate_open) else ("closed" if live else "ready")
-        self.stages[6]["active"] = polish_on
+        self.stages[3]["sub"] = "bypassed" if (live and bypassed) else engine_ms
+        self.stages[3]["active"] = live and not bypassed
+        self.stages[4]["active"] = live and studio_active and not bypassed
+        self.stages[4]["sub"] = "EQ + SF" if (studio_active and not bypassed) else "bypassed"
+        self.stages[5]["active"] = live and gate_open and not bypassed
+        self.stages[5]["sub"] = "bypassed" if (live and bypassed) else ("open" if (live and gate_open) else ("closed" if live else "ready"))
+        self.stages[6]["active"] = polish_on and live and not bypassed
         self.stages[6]["sub"] = "+40 ms" if polish_on else "off"
-        self.stages[7]["active"] = live
-        self.stages[7]["sub"] = out_lbl
+        self.stages[7]["active"] = live and not muted
+        self.stages[7]["sub"] = "MUTED" if muted else ("DRY" if (live and bypassed) else out_lbl)
         self.update()
 
     def mouseMoveEvent(self, e: QMouseEvent) -> None:
@@ -791,6 +845,7 @@ class SignalChainStrip(QWidget):
                 break
         if h != self._hover:
             self._hover = h
+            self.setToolTip(self.stages[h]["tip"] if 0 <= h < len(self.stages) else "")
             self.update()
 
     def leaveEvent(self, e) -> None:
@@ -811,13 +866,13 @@ class SignalChainStrip(QWidget):
         _aa(p)
         pal = T.PALETTE
         n = len(self.stages)
-        gap = 5.0
-        avail = max(240.0, self.width() - 6.0 - gap * (n - 1))
-        weights = [max(5.4, float(max(len(st["label"]), len(st["sub"]))) + 1.4) for st in self.stages]
+        gap = 4.0
+        avail = max(240.0, self.width() - 4.0 - gap * (n - 1))
+        weights = [max(6.0, len(st["label"]) * 1.28 + 2.0, len(st["sub"]) * 1.15 + 1.4) for st in self.stages]
         w_sum = sum(weights) or 1.0
         h = self.height() - 8.0
         self._rects = []
-        cur_x = 3.0
+        cur_x = 2.0
         for i, st in enumerate(self.stages):
             w = avail * (weights[i] / w_sum)
             x = cur_x
@@ -846,27 +901,37 @@ class SignalChainStrip(QWidget):
             p.drawPath(path)
 
             # Status LED
-            led_col = QColor(pal.green) if st["active"] else T.qc(pal.muted, 0.45)
+            if self._muted and st["id"] in ("mic", "out"):
+                led_col = QColor(pal.red)
+            elif self._bypassed and st["id"] in ("engine", "out"):
+                led_col = QColor(pal.amber)
+            else:
+                led_col = QColor(pal.green) if st["active"] else T.qc(pal.muted, 0.40)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(led_col)
-            p.drawEllipse(QPointF(rc.left() + 6.5, rc.top() + 14), 2.5, 2.5)
+            p.drawEllipse(QPointF(rc.left() + 6.5, rc.top() + 14.5), 2.5, 2.5)
 
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(QColor(pal.text if st["active"] else pal.muted))
-            p.setFont(T.font(7.0, QFont.Weight.Bold))
-            lbl_rect = QRectF(rc.left() + 11.5, rc.top() + 5, max(8.0, rc.width() - 13.5), 18)
+            p.setFont(T.font(7.4, QFont.Weight.Bold))
+            lbl_rect = QRectF(rc.left() + 11.5, rc.top() + 5, max(8.0, rc.width() - 13.0), 19)
             lbl_txt = p.fontMetrics().elidedText(st["label"], Qt.TextElideMode.ElideRight, int(lbl_rect.width()) + 1)
             p.drawText(lbl_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, lbl_txt)
-            p.setPen(QColor(pal.accent_hi if st["active"] else pal.faint))
-            p.setFont(T.mono_font(6.8))
-            sub_rect = QRectF(rc.left() + 5.5, rc.top() + 24, max(8.0, rc.width() - 8.0), 16)
+            sub_col = (
+                pal.red if (self._muted and st["id"] in ("mic", "out"))
+                else (pal.amber if (self._bypassed and st["id"] in ("engine", "out"))
+                      else (pal.accent_hi if st["active"] else pal.faint))
+            )
+            p.setPen(QColor(sub_col))
+            p.setFont(T.mono_font(7.1))
+            sub_rect = QRectF(rc.left() + 6.0, rc.top() + 26, max(8.0, rc.width() - 8.5), 17)
             sub_txt = p.fontMetrics().elidedText(st["sub"], Qt.TextElideMode.ElideRight, int(sub_rect.width()) + 1)
             p.drawText(sub_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, sub_txt)
 
 
 # --------------------------------------------------------------------------- Waveform Scrubber (Test Lab)
 class WaveformPlayer(QWidget):
-    """Dual Original/Changed waveform display with interactive playhead scrubbing."""
+    """Dual Original/Changed waveform display with interactive click & drag playhead scrubbing."""
 
     seekRequested = Signal(float)  # normalized 0..1
 
@@ -877,10 +942,20 @@ class WaveformPlayer(QWidget):
         self.playhead = 0.0
         self.playing_original = False
         self.duration_s = 0.0
-        self.setMinimumHeight(110)
+        self._interactive = True
+        self._dragging = False
+        self._hover_x: float | None = None
+        self.setMouseTracking(True)
+        self.setMinimumHeight(114)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAccessibleName("Test recording waveform")
+
+    def set_interactive(self, enabled: bool) -> None:
+        self._interactive = bool(enabled)
+        if not self._interactive:
+            self._dragging = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor if self._interactive else Qt.CursorShape.ArrowCursor)
 
     def set_waveforms(self, wet_peaks: list[float], dry_peaks: list[float], duration_s: float) -> None:
         self.wet_peaks = wet_peaks
@@ -890,23 +965,48 @@ class WaveformPlayer(QWidget):
         self.update()
 
     def set_playhead(self, frac: float, playing_original: bool = False) -> None:
+        if self._dragging:
+            return
         self.playhead = max(0.0, min(1.0, frac))
         self.playing_original = playing_original
         self.update()
 
+    def _frac_of(self, x: float) -> float:
+        return max(0.0, min(1.0, (x - 10.0) / max(1.0, self.width() - 20.0)))
+
     def mousePressEvent(self, e: QMouseEvent) -> None:
-        if e.button() == Qt.MouseButton.LeftButton and self.duration_s > 0:
-            frac = max(0.0, min(1.0, (e.position().x() - 10) / max(1.0, self.width() - 20)))
+        if e.button() == Qt.MouseButton.LeftButton and self._interactive and self.duration_s > 0:
+            self._dragging = True
+            frac = self._frac_of(e.position().x())
             self.playhead = frac
-            self.seekRequested.emit(frac)
             self.update()
+
+    def mouseMoveEvent(self, e: QMouseEvent) -> None:
+        self._hover_x = e.position().x()
+        if self._dragging and self._interactive and self.duration_s > 0:
+            self.playhead = self._frac_of(e.position().x())
+        self.update()
+
+    def mouseReleaseEvent(self, e: QMouseEvent) -> None:
+        if self._dragging:
+            self._dragging = False
+            if self._interactive and self.duration_s > 0:
+                frac = self._frac_of(e.position().x())
+                self.playhead = frac
+                self.seekRequested.emit(frac)
+            self.update()
+
+    def leaveEvent(self, e) -> None:
+        self._hover_x = None
+        self.update()
+        super().leaveEvent(e)
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         _aa(p)
         pal = T.PALETTE
         full = QRectF(self.rect())
-        r = full.adjusted(10, 10, -10, -20)
+        r = full.adjusted(10, 10, -10, -22)
         clip = QPainterPath()
         clip.addRoundedRect(full.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
         p.fillPath(clip, QColor(pal.well))
@@ -920,21 +1020,40 @@ class WaveformPlayer(QWidget):
             return
 
         cy = r.center().y()
+        p.setPen(QPen(T.qc(pal.chart_grid), 1.0))
+        p.drawLine(QPointF(r.left(), cy), QPointF(r.right(), cy))
         half_h = r.height() * 0.44
-        for peaks, col, active in (
+        # Draw inactive waveform first, active waveform crisp on top
+        layers = [
             (self.dry_peaks, pal.input_col, self.playing_original),
             (self.wet_peaks, pal.accent2_hi, not self.playing_original),
-        ):
+        ]
+        layers.sort(key=lambda item: item[2])
+        for peaks, col, active in layers:
             if not peaks:
                 continue
             n = len(peaks)
             bw = r.width() / max(1, n)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(T.qc(col, 0.85 if active else 0.22))
+            p.setBrush(T.qc(col, 0.88 if active else 0.24))
             for i, amp in enumerate(peaks):
                 h = max(2.0, min(1.0, amp) * half_h)
                 x = r.left() + i * bw
                 p.drawRoundedRect(QRectF(x, cy - h, max(1.5, bw - 1.0), 2 * h), 1.2, 1.2)
+
+        # Hover scrub hairline + timestamp
+        if self._hover_x is not None and self._interactive and self.duration_s > 0 and r.left() <= self._hover_x <= r.right():
+            p.setPen(QPen(T.qc(pal.muted, 0.45), 1.0, Qt.PenStyle.DotLine))
+            p.drawLine(QPointF(self._hover_x, r.top()), QPointF(self._hover_x, r.bottom()))
+            ht = self._frac_of(self._hover_x) * self.duration_s
+            pill_x = max(r.left(), min(r.right() - 44.0, self._hover_x - 22.0))
+            pr = QRectF(pill_x, r.top() + 2, 44.0, 15.0)
+            pp = QPainterPath()
+            pp.addRoundedRect(pr, 4, 4)
+            p.fillPath(pp, T.qc(pal.popup, 0.92))
+            p.setPen(QColor(pal.text))
+            p.setFont(T.mono_font(7.2, QFont.Weight.DemiBold))
+            p.drawText(pr, Qt.AlignmentFlag.AlignCenter, f"{ht:.1f}s")
 
         # Playhead line
         px = r.left() + self.playhead * r.width()
@@ -945,10 +1064,10 @@ class WaveformPlayer(QWidget):
         p.setPen(QColor(pal.muted))
         cur_s = self.playhead * self.duration_s
         mode_str = "ORIGINAL" if self.playing_original else "CHANGED"
-        p.drawText(QRectF(r.left(), r.bottom() + 2, 160, 16), Qt.AlignmentFlag.AlignLeft,
+        p.drawText(QRectF(r.left(), r.bottom() + 3, 180, 16), Qt.AlignmentFlag.AlignLeft,
                    f"{cur_s:.1f}s / {self.duration_s:.1f}s")
         p.setPen(QColor(pal.input_col if self.playing_original else pal.accent2_hi))
-        p.drawText(QRectF(r.right() - 120, r.bottom() + 2, 120, 16), Qt.AlignmentFlag.AlignRight, mode_str)
+        p.drawText(QRectF(r.right() - 120, r.bottom() + 3, 120, 16), Qt.AlignmentFlag.AlignRight, mode_str)
 
 
 # --------------------------------------------------------------------------- Resonance Bar (upgraded)

@@ -15,8 +15,10 @@ struct N3k0Dsp {
 
 static unsigned n3k0_calc_lat_locked(const Engine *e) {
     unsigned dn_lat = 0u;
-    if (__atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE) && e->gtcrn.active) dn_lat = GT_LAT;
-    else if (e->dn.active) dn_lat = DN_HOP;
+    if (__atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE) && (e->gtcrn.active || e->last_dn_delay == GT_LAT))
+        dn_lat = GT_LAT;
+    else if (e->dn.active || e->last_dn_delay == DN_HOP)
+        dn_lat = DN_HOP;
     if (e->rvc_active_last && e->rvc.mix > 0.5 && e->rvc.latency_samples > 0)
         return (unsigned)e->rvc.latency_samples + dn_lat;
     unsigned lat = e->latency + dn_lat;
@@ -50,25 +52,34 @@ void n3k0_dsp_destroy(N3k0Dsp *d) {
 
 void n3k0_dsp_reset(N3k0Dsp *d) {
     if (!d) return;
-    Params saved;
-    pthread_mutex_lock(&d->eng.inst_lock);
-    saved = d->eng.inst_p;
-    d->eng.inst_audio = saved;
-    d->eng.inst_audio_dirty = 0;
-    d->eng.inst_audio_relearn = d->eng.inst_pub_relearn;
-    d->eng.inst_audio_relearn_pending = 0;
-    d->eng.inst_audio_seq = __atomic_load_n(&d->eng.inst_pub_seq, __ATOMIC_ACQUIRE);
-    pthread_mutex_unlock(&d->eng.inst_lock);
-    engine_reset_dsp(&d->eng, &saved);
-    unsigned lat = n3k0_calc_lat_locked(&d->eng);
+    /* Strictly lock-free on the audio thread (CLAP [audio-thread] contract):
+     * pull any pending seqlock snapshot from external writers WITHOUT wiping RT param updates! */
+    Engine *e = &d->eng;
+    uint32_t s1 = __atomic_load_n(&e->inst_pub_seq, __ATOMIC_ACQUIRE);
+    if (s1 != e->inst_audio_seq && (s1 & 1u) == 0u) {
+        Params tmp_p = e->inst_pub;
+        int tmp_rl = e->inst_pub_relearn;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint32_t s2 = __atomic_load_n(&e->inst_pub_seq, __ATOMIC_RELAXED);
+        if (s1 == s2) {
+            e->inst_audio = tmp_p;
+            e->inst_audio_relearn = tmp_rl;
+            e->inst_audio_seq = s1;
+        }
+    }
+    e->inst_audio_dirty = 0;
+    e->inst_audio_relearn_pending = 0;
+    Params saved = e->inst_audio;
+    engine_reset_dsp(e, &saved);
+    unsigned lat = n3k0_calc_lat_locked(e);
     __atomic_store_n(&d->pub_lat, lat, __ATOMIC_RELEASE);
     __atomic_add_fetch(&d->tel_seq, 1u, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     memset(&d->tel_snap, 0, sizeof(d->tel_snap));
     d->tel_snap.in_db = -90.0;
     d->tel_snap.out_db = -90.0;
-    d->tel_snap.applied_st = d->eng.applied_st;
-    d->tel_snap.applied_formant = d->eng.applied_formant;
+    d->tel_snap.applied_st = e->applied_st;
+    d->tel_snap.applied_formant = e->applied_formant;
     d->tel_snap.latency_ms = 1000.0 * (double)lat / (double)SAMPLE_RATE;
     __atomic_add_fetch(&d->tel_seq, 1u, __ATOMIC_RELEASE);
 }
@@ -152,5 +163,4 @@ void n3k0_dsp_get_telemetry(N3k0Dsp *d, N3k0Telemetry *out) {
             return;
         }
     }
-    *out = snap;
 }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(n3k0_voice_changer VERSION 3.0.5 LANGUAGES C)
+project(n3k0_voice_changer VERSION 3.1.0 LANGUAGES C)
 
 if(APPLE)
     option(N3K0_BUILD_ENGINE "Build standalone realtime DSP engine (Linux/Windows only)" OFF)
@@ -29,7 +29,20 @@ endif()
 
 # 1. Standalone realtime DSP engine executable (Linux PipeWire/PulseAudio & Windows WASAPI)
 if(N3K0_BUILD_ENGINE)
-    add_executable(voicechanger_engine voicechanger_engine.c)
+    set(N3K0_ENGINE_SRCS voicechanger_engine.c)
+    set(N3K0_WIN_AEC OFF)
+    if(WIN32)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(WEBRTC_AEC QUIET IMPORTED_TARGET webrtc-audio-processing-1)
+            if(WEBRTC_AEC_FOUND)
+                enable_language(CXX)
+                list(APPEND N3K0_ENGINE_SRCS aec_win.cpp)
+                set(N3K0_WIN_AEC ON)
+            endif()
+        endif()
+    endif()
+    add_executable(voicechanger_engine ${N3K0_ENGINE_SRCS})
     target_include_directories(voicechanger_engine SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
     target_compile_options(voicechanger_engine PRIVATE ${N3K0_COMMON_FLAGS})
     target_link_libraries(voicechanger_engine PRIVATE Threads::Threads)
@@ -38,6 +51,11 @@ if(N3K0_BUILD_ENGINE)
     endif()
     if(WIN32)
         target_compile_definitions(voicechanger_engine PRIVATE WIN32_LEAN_AND_MEAN)
+        if(N3K0_WIN_AEC)
+            set_source_files_properties(aec_win.cpp PROPERTIES COMPILE_OPTIONS "-std=c++17")
+            target_compile_definitions(voicechanger_engine PRIVATE N3K0_HAVE_AEC=1)
+            target_link_libraries(voicechanger_engine PRIVATE PkgConfig::WEBRTC_AEC)
+        endif()
         target_link_libraries(voicechanger_engine PRIVATE ole32 winmm ksuser shell32 uuid)
     elseif(UNIX AND NOT APPLE)
         target_link_libraries(voicechanger_engine PRIVATE dl)
@@ -65,11 +83,22 @@ endif()
 # 3. CLAP 1.x DAW / OBS / PipeWire audio plugin
 if(N3K0_BUILD_CLAP AND N3K0_BUILD_LIB)
     add_library(n3k0_clap MODULE plugins/clap/n3k0_clap.c)
-    set_target_properties(n3k0_clap PROPERTIES
-        PREFIX ""
-        OUTPUT_NAME "N3K0VoiceChanger"
-        SUFFIX ".clap"
-    )
+    if(APPLE)
+        set_target_properties(n3k0_clap PROPERTIES
+            BUNDLE TRUE
+            BUNDLE_EXTENSION "clap"
+            OUTPUT_NAME "N3K0VoiceChanger"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "com.n3k0.voice-changer"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        )
+    else()
+        set_target_properties(n3k0_clap PROPERTIES
+            PREFIX ""
+            OUTPUT_NAME "N3K0VoiceChanger"
+            SUFFIX ".clap"
+        )
+    endif()
     target_compile_options(n3k0_clap PRIVATE ${N3K0_COMMON_FLAGS})
     target_link_libraries(n3k0_clap PRIVATE n3k0dsp)
 endif()

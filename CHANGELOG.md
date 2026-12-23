@@ -1,5 +1,33 @@
 # Changelog
 
+## 3.1.0 (2026-12-23)
+
+Comprehensive quality-control, DSP/CLAP hardening, cross-feature integration, and Studio UI/UX overhaul across the entire C/C++, Python Qt 6, packaging, and test stack.
+
+### C/C++ Engine, DSP Transitions, RVC v2 & CLAP 1.2 Plugin (`src/*.h`, `src/n3k0_dsp.c`, `plugins/clap/n3k0_clap.c`, `voicechanger_engine.c`, `CMakeLists.txt`)
+- **Click-Free Mode Switches & Exact Dry/Wet Alignment:** Added smooth 5.33 ms raised-cosine crossfades on Bark pre-denoiser activation/deactivation, FlashSR toggle, and RVC→DSP fallback exit; unified dry-signal delay alignment (`dry_aligned`) across Bark, GTCRN, and PSOLA/Cepstral boundaries; reset STFT/OLA/cepstral/HNM/RT-ring state cleanly on mode flips and engine restarts.
+- **CLAP 1.2 Spec Compliance & State Persistence (`plugins/clap/n3k0_clap.c`, `src/n3k0_dsp.c`):** Added full `clap.state` save/load (`N3K0` versioned header), followed CLAP 1.2's `host->request_restart()` contract for latency changes while active (calling `hl->changed()` inside `activate()`), preserved host-automated real-time parameters across `plug_reset()`, and verified strict `-Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror` builds across Linux & Windows.
+- **Audio Backend, Ring & RVC Hardening (`src/rt_ring.h`, `src/linux_audio.h`, `src/ort_shared.h`, `src/rvc_engine.h`, `src/gtcrn_denoise.h`, `voicechanger_engine.c`):** Fixed Windows WebRTC AEC3 render-clock cadence (preventing 480-vs-256 frame mismatches from injecting zero-holes), raised `rt_ring_pop_play*()` effective ASRC target floor for 512/960-frame PulseAudio & Windows endpoints, switched PipeWire/PulseAudio stall watchdogs to monotonic `CLOCK_MONOTONIC`, fixed `pa_tlength_inflated` locking and 2× zero-padded FFT spectrum scaling, hardened `rt_ring` underflow/`memmove` overlap safety, `ort_shared.h` ref-counted teardown, `rvc_engine.h` stale-load cancellation/overflow bounds, and `--offline` `DONE` `final_latency` reporting.
+
+### Studio UI/UX Overhaul & Visual Polish (`n3k0vc/`)
+- **Zero-Scroll Live Stage & Balanced Voice Studio (`n3k0vc/main_window.py`, `n3k0vc/widgets.py`, `n3k0vc/charts.py`):**
+  - Rebalanced Live Stage so it fits cleanly at `1140×740` with zero vertical scrollbar: integrated `Adapt to my voice` directly into *Your voice profile*, relocated full Pre-Denoiser & FlashSR controls to Studio's *Input Cleanup, Dynamics & Polish* card while adding a 1-click Quick Pre-Denoiser bar (`Off · Bark 5ms · GTCRN`) on Stage (accessible even in Simple Mode), and added a clear Persona-active notice banner on Live Stage.
+  - Added Top Bar visual hairlines (`#Divider`), a quick **Monitor ▾** popover (output device + volume presets), kept **Mute** accessible in Compact Mode (`<= 470 px`), and separated the bottom telemetry bar into a fixed-width `#StatusPill` + steady monospace readout.
+  - Upgraded **Mini-HUD** with a Mute button, close button, live output level bar, `NoFocus`, and saved screen-clamped position (`hud_pos`).
+  - Fixed `ParametricEQCanvas` translucent node pills, `SignalChainStrip` proportional sizing (zero label truncation + bypassed/muted LEDs), `PitchGraph` dynamic badge & Persona target-range sync, `WaveformPlayer` drag-to-scrub + hover timestamps, and theme-tinted SVG arrows for `QComboBox`/`QSpinBox`.
+- **Full WCAG AA/AAA Theme & Toast Contrast (`n3k0vc/design_tokens.py`, `n3k0vc/theme.py`, `n3k0vc/widgets.py`):** Verified hover stops, dark red legibility, Daylight amber/target-line contrast, High-Contrast AAA Fem/Masc variants, distinct Fem/Masc palettes for Midnight & Abyss, Custom accent contrast enforcement, and live theme-recoloring on active `ToastStack` notifications.
+- **Dialogs, Coach, Persona, Test Lab & System (`n3k0vc/dialogs.py`, `n3k0vc/rvc_tab.py`, `n3k0vc/workspaces/`):**
+  - `SetupWizardDialog` stages microphone & room-noise selections until Finish, checks buttons, refreshes mics, and dynamically reflects live virtual mic & HTTP port without clipping; `CalibrationDialog` snapshots/restores previous profile on Cancel/Escape, refreshes theme live, and fixes Qt `&&` mnemonics.
+  - `CoachWorkspace` preserves pre-session bypass state, auto-stops cleanly on workspace/Simple/shutdown exit, syncs to Fem/Masc mode, adds a 1-click *Start Engine* contextual banner and *Clear* history button.
+  - `PersonaTab` auto-disarms cleanly on engine `rvc=-1` error, excludes primary voice from Morph Voice B, resets `rvc_morph` when Voice B cleared, verifies base SHA-256 on *Re-check*, hides inactive pitch slider, and uses a sleek `#DropZone` empty state.
+  - `TestLabWorkspace` adds Quick Preset buttons, Take History delete (preserving shared audition dry takes), full-duration chunked waveform peak extraction, smart WAV finalization polling, and strict paired-dry playback guards.
+  - `DiagnosticsDialog` adds *Save Report…*, *Copied ✓* feedback, and automatic home-directory / OS username redaction.
+
+### Cross-Feature Integrations, Packaging, CI & Test Suite (`n3k0vc/integrations.py`, `bin/n3k0vc-ctl`, `packaging/`, `.github/`, `tests/`)
+- **Sync HTTP/IPC Dispatch & OSC `#bundle` (`n3k0vc/integrations.py`, `n3k0vc/main_window.py`, `bin/n3k0vc-ctl`):** Synchronous HTTP `/cmd` dispatch returning real `ok`/error JSON, `n3k0vc-ctl` accurate exit codes, recursive OSC `#bundle` parsing, `/n3k0/persona` / `/n3k0/monitor` / `/n3k0/toggle` endpoints, `flashsr` CLI command, and case-insensitive preset matching.
+- **Packaging, Scripts & CI (`launch.sh`, `build.sh`, `installer/n3k0vc.iss`, `packaging/`, `.github/workflows/`):** Added offline-safe `requirements.txt` hash refresh in `launch.sh`, `${CC}/${CFLAGS}/${LDFLAGS}` support in `build.sh`, graceful close & `licenses` cleanup in `n3k0vc.iss`, Flatpak portal RT note, Scoop `checkver`/`autoupdate`, WinGet `UpgradeBehavior`, Windows CMake/Ninja CI test, and Linux tarball CLAP + `n3k0vc-ctl` smoke tests.
+- **Expanded Verification (`tests/`):** Updated CLAP C host harness for CLAP 1.2 restart & `clap.state` persistence, enabled `RtRing`/FAISS harnesses cross-platform, and added click-free transition, full WCAG contrast matrix, offscreen zero-clipping layout, cross-feature sync, and version-consistency tests.
+
 ## 3.0.5 (2026-12-22)
 
 Public open-source release readiness update adding complete third-party license notices and release bundling, SHA-256 verification for optional Persona base-model downloads, least-privilege SHA-pinned CI workflows with mandatory ONNX Runtime test coverage, community/security documentation, and populated package-manager checksums.

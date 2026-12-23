@@ -28,31 +28,53 @@ def _aa(p: QPainter) -> None:
 
 # --------------------------------------------------------------------------- layout helpers
 class Card(QFrame):
-    """Rounded translucent card with optional title row and specular hairline top accent."""
+    """Rounded translucent card with stacked title/subtitle header and specular top-edge hairline."""
 
     def __init__(self, title: str = "", subtitle: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Card")
         self.outer = QVBoxLayout(self)
-        self.outer.setContentsMargins(16, 13, 16, 15)
-        self.outer.setSpacing(10)
+        self.outer.setContentsMargins(15, 12, 15, 14)
+        self.outer.setSpacing(9)
         self.header = QHBoxLayout()
         self.header.setSpacing(8)
         self.title_lbl: QLabel | None = None
-        if title:
-            self.title_lbl = QLabel(title)
-            self.title_lbl.setObjectName("CardTitle")
-            self.header.addWidget(self.title_lbl)
-        if subtitle:
-            s = QLabel(subtitle)
-            s.setObjectName("CardSubtitle")
-            self.header.addWidget(s)
-        self.header.addStretch(1)
+        self.subtitle_lbl: QLabel | None = None
         if title or subtitle:
+            tbox = QVBoxLayout()
+            tbox.setContentsMargins(0, 0, 0, 0)
+            tbox.setSpacing(1)
+            if title:
+                self.title_lbl = QLabel(title)
+                self.title_lbl.setObjectName("CardTitle")
+                tbox.addWidget(self.title_lbl)
+            if subtitle:
+                self.subtitle_lbl = QLabel(subtitle)
+                self.subtitle_lbl.setObjectName("CardSubtitle")
+                self.subtitle_lbl.setWordWrap(True)
+                tbox.addWidget(self.subtitle_lbl)
+            self.header.addLayout(tbox, 1)
             self.outer.addLayout(self.header)
+        else:
+            self.header.addStretch(1)
         self.body = QVBoxLayout()
         self.body.setSpacing(8)
         self.outer.addLayout(self.body)
+
+    def paintEvent(self, e) -> None:
+        super().paintEvent(e)
+        pal = T.PALETTE
+        if pal.high_contrast or self.width() < 40:
+            return
+        p = QPainter(self)
+        _aa(p)
+        g = QLinearGradient(14.0, 0.0, float(self.width() - 14), 0.0)
+        g.setColorAt(0.0, T.qc(pal.card_specular, 0.0))
+        g.setColorAt(0.25, T.qc(pal.card_specular))
+        g.setColorAt(0.75, T.qc(pal.card_specular))
+        g.setColorAt(1.0, T.qc(pal.card_specular, 0.0))
+        p.setPen(QPen(QBrush(g), 1.0))
+        p.drawLine(QPointF(14.0, 1.0), QPointF(float(self.width() - 14), 1.0))
 
 
 def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
@@ -76,7 +98,9 @@ class Logo(QWidget):
         path = QPainterPath()
         path.addRoundedRect(r, r.width() * 0.28, r.width() * 0.28)
         p.fillPath(path, QBrush(T.accent_gradient(r.left(), r.top(), r.right(), r.bottom())))
-        pen = QPen(QColor(255, 255, 255, 240), r.width() * 0.075, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        bar_col = QColor(T.PALETTE.on_accent)
+        bar_col.setAlpha(242)
+        pen = QPen(bar_col, r.width() * 0.075, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
         heights = [0.22, 0.42, 0.62, 0.38, 0.55, 0.28]
         n = len(heights)
@@ -302,7 +326,18 @@ class Segmented(QWidget):
     def set_labels(self, labels: list[str]) -> None:
         if len(labels) == len(self.options):
             self.options = [(v, lbl, tip) for (v, _old, tip), lbl in zip(self.options, labels)]
+            self.updateGeometry()
             self.update()
+
+    def sizeHint(self) -> QSize:
+        fm = self.fontMetrics()
+        max_w = max((fm.horizontalAdvance(lbl) for _v, lbl, _t in self.options), default=48)
+        return QSize(max(120, (max_w + 22) * len(self.options) + 8), 34)
+
+    def minimumSizeHint(self) -> QSize:
+        fm = self.fontMetrics()
+        max_w = max((fm.horizontalAdvance(lbl) for _v, lbl, _t in self.options), default=32)
+        return QSize(max(84, (max_w + 14) * len(self.options) + 6), 34)
 
     def _anim(self, v) -> None:
         self.pill = float(v)
@@ -448,7 +483,7 @@ class ToggleRow(QWidget):
         lay.setSpacing(11)
         self.toggle = Toggle(checked)
         self.toggle.setAccessibleName(title)
-        lay.addWidget(self.toggle, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addWidget(self.toggle, 0, Qt.AlignmentFlag.AlignTop if desc else Qt.AlignmentFlag.AlignVCenter)
         col = QVBoxLayout()
         col.setSpacing(1)
         self.title = label(title)
@@ -630,14 +665,15 @@ class ParamRow(QWidget):
     reset = Signal(str)
 
     def __init__(self, key: str, title: str, lo: float, hi: float, step: float, fmt: str, value: float,
-                 tip: str = "", origin: float | None = None, parent: QWidget | None = None) -> None:
+                 tip: str = "", origin: float | None = None, parent: QWidget | None = None,
+                 label_width: int = 142) -> None:
         super().__init__(parent)
         self.key, self.fmt = key, fmt
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
         self.name = label(title)
-        self.name.setMinimumWidth(142)
+        self.name.setMinimumWidth(label_width)
         self.slider = Slider(lo, hi, step, value, origin)
         self.slider.setAccessibleName(title)
         self.val = label("", "Value")
@@ -649,6 +685,16 @@ class ParamRow(QWidget):
         self._edit.setAlignment(Qt.AlignmentFlag.AlignRight)
         self._edit.hide()
         self._edit.editingFinished.connect(self._commit_inline)
+        orig_kp = self._edit.keyPressEvent
+
+        def _edit_kp(ev) -> None:
+            if ev.key() == Qt.Key.Key_Escape:
+                self._cancel_inline()
+                ev.accept()
+                return
+            orig_kp(ev)
+
+        self._edit.keyPressEvent = _edit_kp  # type: ignore[method-assign]
         lay.addWidget(self.name)
         lay.addWidget(self.slider, 1)
         lay.addWidget(self.val)
@@ -670,6 +716,12 @@ class ParamRow(QWidget):
         self._edit.show()
         self._edit.setFocus()
         self._edit.selectAll()
+
+    def _cancel_inline(self) -> None:
+        if not self._edit.isVisible():
+            return
+        self._edit.hide()
+        self.val.show()
 
     def _commit_inline(self) -> None:
         if not self._edit.isVisible():
@@ -763,11 +815,11 @@ class LevelMeter(QWidget):
 
     @staticmethod
     def _norm(db: float) -> float:
-        return max(0.0, min(1.0, (db + 66.0) / 66.0))
+        return max(0.0, min(1.0, (db + 80.0) / 80.0))
 
     @staticmethod
     def _db_of_norm(t: float) -> float:
-        return -66.0 + max(0.0, min(1.0, t)) * 66.0
+        return -80.0 + max(0.0, min(1.0, t)) * 80.0
 
     def mousePressEvent(self, e: QMouseEvent) -> None:
         if e.button() == Qt.MouseButton.LeftButton:
@@ -804,10 +856,10 @@ class LevelMeter(QWidget):
         p = QPainter(self)
         _aa(p)
         pal = T.PALETTE
-        r = QRectF(self.rect()).adjusted(0.5, 1.0, -0.5, -1.0)
+        r = QRectF(self.rect()).adjusted(0.5, 1.5, -0.5, -1.5)
         bg = QPainterPath()
         bg.addRoundedRect(r, r.height() / 2, r.height() / 2)
-        p.fillPath(bg, QColor(pal.well))
+        p.fillPath(bg, QColor(pal.track if pal.high_contrast else pal.well))
         w = r.width() * self._norm(self.level)
         if w > 1:
             g = QLinearGradient(r.left(), 0, r.right(), 0)
@@ -819,14 +871,26 @@ class LevelMeter(QWidget):
             p.setClipPath(bg)
             p.fillRect(QRectF(r.left(), r.top(), w, r.height()), QBrush(g))
             p.restore()
-        p.setPen(QPen(T.qc("#000000", 0.30), 1))
-        for db in (-48, -36, -24, -12, -6):
+        p.setPen(QPen(T.qc(pal.text, 0.22) if pal.is_light else T.qc("#ffffff", 0.16), 1.0))
+        for db in (-60, -48, -36, -24, -12, -6):
             x = r.left() + r.width() * self._norm(db)
             p.drawLine(QPointF(x, r.top() + 3), QPointF(x, r.bottom() - 3))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(T.qc(pal.card_border), 1.0))
+        p.drawPath(bg)
         if self.marker is not None:
             x = r.left() + r.width() * self._norm(self.marker)
             p.setPen(QPen(QColor(pal.target_line), 2.2))
             p.drawLine(QPointF(x, r.top() - 1), QPointF(x, r.bottom() + 1))
+            if self.draggable_marker:
+                tri = QPainterPath()
+                tri.moveTo(x - 3.6, r.top() - 1.5)
+                tri.lineTo(x + 3.6, r.top() - 1.5)
+                tri.lineTo(x, r.top() + 3.0)
+                tri.closeSubpath()
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(pal.target_line))
+                p.drawPath(tri)
         if self.peak > -80:
             px = r.left() + r.width() * self._norm(self.peak)
             p.setPen(QPen(QColor(pal.red if self.peak > -1.0 else ("#ffffff" if not pal.is_light else pal.text)), 2))
@@ -868,13 +932,24 @@ class _ToastItem(QFrame):
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Toast")
+        self._role = (
+            "neutral" if (not color or color == T.TEXT)
+            else ("muted" if color == T.MUTED
+                  else ("green" if color == T.GREEN
+                        else ("amber" if color == T.AMBER
+                              else ("red" if color == T.RED
+                                    else ("accent" if color in (T.PINK_HI, T.VIOLET_HI, T.PINK, T.VIOLET) else "custom")))))
+        )
+        self._custom_color = color
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 8, 10, 8)
+        lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(10)
-        lbl = QLabel(text)
-        lbl.setWordWrap(True)
-        lbl.setStyleSheet(f"color: {color}; background: transparent; border: none;")
-        lay.addWidget(lbl, 1)
+        self._stripe = QFrame()
+        self._stripe.setFixedWidth(3)
+        lay.addWidget(self._stripe)
+        self._lbl = QLabel(text)
+        self._lbl.setWordWrap(True)
+        lay.addWidget(self._lbl, 1)
         if action_text and action_cb is not None:
             ab = QPushButton(action_text)
             ab.setObjectName("AccentChip")
@@ -889,9 +964,25 @@ class _ToastItem(QFrame):
         xb.setStyleSheet("background: transparent; border: none; font-weight: 700; padding: 0;")
         xb.clicked.connect(self.dismiss)
         lay.addWidget(xb)
+        self.apply_theme()
         self.timer = QTimer(self, singleShot=True)
         self.timer.timeout.connect(self.dismiss)
         self.timer.start(max(1200, ms))
+
+    def apply_theme(self) -> None:
+        pal = T.PALETTE
+        col_map = {
+            "neutral": pal.accent_hi,
+            "muted": pal.muted,
+            "green": pal.green,
+            "amber": pal.amber,
+            "red": pal.red,
+            "accent": pal.accent2_hi,
+        }
+        stripe_col = col_map.get(self._role, self._custom_color or pal.accent_hi)
+        text_col = pal.text if self._role == "neutral" else stripe_col
+        self._stripe.setStyleSheet(f"background: {stripe_col}; border-radius: 2px; border: none;")
+        self._lbl.setStyleSheet(f"color: {text_col}; background: transparent; border: none;")
 
     def dismiss(self) -> None:
         self.timer.stop()
@@ -909,6 +1000,10 @@ class ToastStack(QWidget):
         self._lay.setSpacing(6)
         self._items: list[_ToastItem] = []
         self.hide()
+
+    def refresh_theme(self) -> None:
+        for item in self._items:
+            item.apply_theme()
 
     def show_message(self, text: str, color: str | None = None, ms: int = 3400,
                      action_text: str = "", action_cb=None) -> None:
@@ -954,37 +1049,40 @@ class MiniHUDWindow(QWidget):
     presetRequested = Signal(str)
     bypassToggled = Signal(bool)
     monitorToggled = Signal(bool)
+    muteToggled = Signal(bool)
     modeToggled = Signal()
     personaToggled = Signal()
     openMainRequested = Signal()
+    positionChanged = Signal(int, int)
     closed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedSize(376, 74)
+        self.setFixedSize(430, 74)
         self._drag_off: QPoint | None = None
-        self._spark: deque[float] = deque(maxlen=40)
         self._live = False
-        self._f0_txt = "—"
+        self._rms_norm = 0.0
         self._build()
 
     def _build(self) -> None:
-        outer = QFrame(self)
-        outer.setObjectName("MiniHUD")
-        outer.setGeometry(0, 0, 376, 74)
-        lay = QHBoxLayout(outer)
-        lay.setContentsMargins(10, 8, 10, 8)
+        self._outer = QFrame(self)
+        self._outer.setObjectName("MiniHUD")
+        self._outer.setGeometry(0, 0, 430, 74)
+        vbox = QVBoxLayout(self._outer)
+        vbox.setContentsMargins(10, 8, 8, 6)
+        vbox.setSpacing(5)
+        lay = QHBoxLayout()
         lay.setSpacing(5)
 
         self.dot = QLabel("●")
-        self.dot.setFixedWidth(14)
+        self.dot.setFixedWidth(13)
         lay.addWidget(self.dot)
 
         info = QVBoxLayout()
         info.setSpacing(0)
         self.status_lbl = label("N3K0 Idle", "")
-        self.status_lbl.setStyleSheet("font-weight: 700; font-size: 9.2pt;")
+        self.status_lbl.setStyleSheet("font-weight: 700; font-size: 9pt;")
         self.pitch_lbl = label("— Hz", "MonoMuted")
         info.addWidget(self.status_lbl)
         info.addWidget(self.pitch_lbl)
@@ -993,53 +1091,86 @@ class MiniHUDWindow(QWidget):
         self.p_btns: dict[str, QPushButton] = {}
         for idx, pname in enumerate(("Light", "Medium", "Strong"), 1):
             b = QPushButton(str(idx))
-            b.setFixedSize(26, 28)
+            b.setFixedSize(25, 28)
             b.setObjectName("HudAccent")
             b.setCheckable(True)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.setToolTip(f"Preset {pname}")
             b.clicked.connect(lambda _c, n=pname: self.presetRequested.emit(n))
             lay.addWidget(b)
             self.p_btns[pname] = b
 
+        self.mute_btn = QPushButton("Mute")
+        self.mute_btn.setFixedSize(40, 28)
+        self.mute_btn.setObjectName("HudMute")
+        self.mute_btn.setCheckable(True)
+        self.mute_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.mute_btn.setToolTip("Toggle Mic Mute")
+        self.mute_btn.clicked.connect(self.muteToggled.emit)
+        lay.addWidget(self.mute_btn)
+
         self.byp_btn = QPushButton("A/B")
-        self.byp_btn.setFixedSize(40, 28)
+        self.byp_btn.setFixedSize(36, 28)
         self.byp_btn.setObjectName("HudChip")
         self.byp_btn.setCheckable(True)
+        self.byp_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.byp_btn.setToolTip("Toggle A/B Bypass")
         self.byp_btn.clicked.connect(self.bypassToggled.emit)
         lay.addWidget(self.byp_btn)
 
         self.mon_btn = QPushButton("Mon")
-        self.mon_btn.setFixedSize(42, 28)
+        self.mon_btn.setFixedSize(38, 28)
         self.mon_btn.setObjectName("HudAccent")
         self.mon_btn.setCheckable(True)
+        self.mon_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.mon_btn.setToolTip("Toggle Hear Myself")
         self.mon_btn.clicked.connect(self.monitorToggled.emit)
         lay.addWidget(self.mon_btn)
 
         self.exp_btn = QPushButton("⤢")
-        self.exp_btn.setFixedSize(28, 28)
+        self.exp_btn.setFixedSize(26, 28)
         self.exp_btn.setObjectName("HudBtn")
+        self.exp_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.exp_btn.setToolTip("Show full N3K0 Studio window")
         self.exp_btn.clicked.connect(self.openMainRequested.emit)
         lay.addWidget(self.exp_btn)
 
+        self.close_btn = QPushButton("×")
+        self.close_btn.setFixedSize(24, 28)
+        self.close_btn.setObjectName("HudBtn")
+        self.close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.close_btn.setToolTip("Hide Mini-HUD")
+        self.close_btn.clicked.connect(self.close)
+        lay.addWidget(self.close_btn)
+
+        vbox.addLayout(lay)
+        self.level_bar = ThinBar()
+        self.level_bar.setFixedHeight(4)
+        vbox.addWidget(self.level_bar)
+
     def sync_state(self, live: bool, mode_str: str, preset: str, bypass: bool, mon: bool,
-                   f0_out: float, lat_ms: float, muted: bool = False) -> None:
+                   f0_out: float, lat_ms: float, muted: bool = False, out_db: float = -90.0) -> None:
         self._live = live
         col = T.RED if muted else (T.AMBER if bypass else (T.GREEN if live else T.MUTED))
-        self.dot.setStyleSheet(f"color: {col}; font-size: 12pt;")
+        self.dot.setStyleSheet(f"color: {col}; font-size: 11.5pt;")
         if not live:
             self.status_lbl.setText("Stopped")
         elif muted:
             self.status_lbl.setText("Muted")
+        elif bypass:
+            self.status_lbl.setText(f"Bypassed · {lat_ms:.0f} ms")
         else:
             self.status_lbl.setText(f"{mode_str} · {lat_ms:.0f} ms")
-        self.pitch_lbl.setText(f"{f0_out:.0f} Hz" if f0_out > 0 else "— Hz")
+        self.pitch_lbl.setText(f"{f0_out:.0f} Hz" if (live and f0_out > 0) else "— Hz")
+        norm = max(0.0, min(1.0, (out_db + 66.0) / 66.0)) if (live and not muted and math.isfinite(out_db)) else 0.0
+        self.level_bar.set(norm)
         for n, b in self.p_btns.items():
             b.blockSignals(True)
             b.setChecked(n == preset)
             b.blockSignals(False)
+        self.mute_btn.blockSignals(True)
+        self.mute_btn.setChecked(muted)
+        self.mute_btn.blockSignals(False)
         self.byp_btn.blockSignals(True)
         self.byp_btn.setChecked(bypass)
         self.byp_btn.blockSignals(False)
@@ -1065,7 +1196,16 @@ class MiniHUDWindow(QWidget):
             self.move(e.globalPosition().toPoint() - self._drag_off)
 
     def mouseReleaseEvent(self, _e) -> None:
-        self._drag_off = None
+        if self._drag_off is not None:
+            self._drag_off = None
+            pt = self.pos()
+            self.positionChanged.emit(pt.x(), pt.y())
+
+    def moveEvent(self, e) -> None:
+        super().moveEvent(e)
+        if self.isVisible() and self._drag_off is None:
+            pt = self.pos()
+            self.positionChanged.emit(pt.x(), pt.y())
 
     def closeEvent(self, e) -> None:
         self.closed.emit()
