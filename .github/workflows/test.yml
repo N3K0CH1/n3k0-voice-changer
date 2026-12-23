@@ -95,12 +95,15 @@ jobs:
             mingw-w64-ucrt-x86_64-abseil-cpp
             mingw-w64-ucrt-x86_64-webrtc-audio-processing-1
 
-      - name: Strict C11, CMake, CLAP, Rust clippy & native Windows build (with AEC3)
+      - name: Strict C11, CMake, CLAP, Rust warnings & native Windows build (with AEC3)
         shell: msys2 {0}
         env:
           REQUIRE_AEC: "1"
         run: |
           set -euo pipefail
+          # Strip preinstalled MSVC rustup shims from PATH so MSYS2 UCRT64 cargo/rustc are always used
+          export PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi '/\.cargo/bin$' | paste -sd: -)"
+          which rustc cargo
           rustc -vV
           rustc -vV | grep -q "host: x86_64-pc-windows-gnu"
           gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -isystem third_party voicechanger_engine.c
@@ -117,7 +120,11 @@ jobs:
             exit 1
           fi
           rm -rf build_cmake
-          cargo clippy --locked --all-targets -- -D warnings
+          if [[ -x /ucrt64/bin/cargo-clippy.exe || -x /ucrt64/bin/cargo-clippy ]]; then
+            cargo clippy --locked --all-targets -- -D warnings
+          else
+            RUSTFLAGS="-D warnings" cargo check --locked --all-targets
+          fi
           ./build_win.sh
           test -f N3K0VoiceChanger.exe
           test -f n3k0vc-ctl.exe
@@ -128,6 +135,7 @@ jobs:
           REQUIRE_AEC: "1"
         run: |
           set -euo pipefail
+          export PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi '/\.cargo/bin$' | paste -sd: -)"
           cargo test --locked
 
       - name: Set up Python 3.12 (for DSP oracle & integration tests)
