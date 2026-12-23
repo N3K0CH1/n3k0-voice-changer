@@ -294,11 +294,18 @@ typedef struct {
 
 static double rvc_now_ms(void) {
 #ifdef _WIN32
-    static LARGE_INTEGER freq = {0};
+    static int64_t freq_q = 0;
+    int64_t f = __atomic_load_n(&freq_q, __ATOMIC_RELAXED);
+    if (f == 0) {
+        LARGE_INTEGER freq;
+        if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) {
+            f = (int64_t)freq.QuadPart;
+            __atomic_store_n(&freq_q, f, __ATOMIC_RELAXED);
+        }
+    }
     LARGE_INTEGER now;
-    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&now);
-    return freq.QuadPart > 0 ? (1000.0 * (double)now.QuadPart / (double)freq.QuadPart) : 0.0;
+    return f > 0 ? (1000.0 * (double)now.QuadPart / (double)f) : 0.0;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -2455,18 +2462,16 @@ static void *rvc_ctrl_loop(void *arg) {
             __atomic_store_n(&r->loading, 1, __ATOMIC_RELEASE);
             rvc_load_sync_impl(r, v, c, f, idx, v2, ep, 1, 1, gen);
             pthread_mutex_lock(&r->ctrl_lock);
-            int more = (r->ctrl_cmd != 0);
+            if (r->ctrl_cmd == 0) __atomic_store_n(&r->loading, 0, __ATOMIC_RELEASE);
             pthread_mutex_unlock(&r->ctrl_lock);
-            if (!more) __atomic_store_n(&r->loading, 0, __ATOMIC_RELEASE);
         } else if (cmd == 2) {
             pthread_mutex_lock(&r->state_lock);
             rvc_release_sessions(r);
             __atomic_store_n(&r->failed, 0, __ATOMIC_RELEASE);
             pthread_mutex_unlock(&r->state_lock);
             pthread_mutex_lock(&r->ctrl_lock);
-            int more = (r->ctrl_cmd != 0);
+            if (r->ctrl_cmd == 0) __atomic_store_n(&r->loading, 0, __ATOMIC_RELEASE);
             pthread_mutex_unlock(&r->ctrl_lock);
-            if (!more) __atomic_store_n(&r->loading, 0, __ATOMIC_RELEASE);
         }
     }
     return NULL;

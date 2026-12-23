@@ -1,0 +1,1263 @@
+// N3K0 Voice Changer v4.0 — Native Rust + Slint Studio Main Window
+import { Theme } from "theme.slint";
+import { BadgePill, ChipButton, Segmented2, Segmented3, StudioButton } from "components.slint";
+import { StageWorkspace } from "stage.slint";
+import { StudioWorkspace } from "studio.slint";
+import { PersonaWorkspace } from "persona.slint";
+import { CoachWorkspace } from "coach.slint";
+import { TestLabWorkspace } from "test_lab.slint";
+import { SystemWorkspace } from "system.slint";
+import { AccentPickerModal, CalibrationModal, DiagnosticsModal, MonitorPopoverModal, SavePresetModal, SetupWizardModal, SharePresetModal } from "dialogs.slint";
+import { MiniHudWindow } from "hud.slint";
+
+export { Theme, MiniHudWindow }
+
+component RailItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-kind; // stage, studio, persona, coach, lab, system
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 54px;
+    border-radius: 12px;
+    border-width: root.selected ? 1.5px : 1px;
+    border-color: root.selected ? Theme.accent-hi : (ta.has-hover ? Theme.border : transparent);
+    background: root.selected
+        ? @linear-gradient(155deg, Theme.accent-lo 0%, Theme.card-2 100%)
+        : (ta.has-hover ? Theme.card-2 : transparent);
+
+    property <color> fg: root.selected ? Theme.text : (ta.has-hover ? Theme.text : Theme.muted);
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+
+        // Crisp vector SVG icons
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                background: transparent;
+
+                if root.icon-kind == "stage": Path {
+                    width: 20px; height: 20px;
+                    viewbox-width: 24; viewbox-height: 24;
+                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
+                    commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2 M12 19v3 M8 22h8";
+                }
+                if root.icon-kind == "studio": Path {
+                    width: 20px; height: 20px;
+                    viewbox-width: 24; viewbox-height: 24;
+                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
+                    commands: "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6";
+                }
+                if root.icon-kind == "persona": Path {
+                    width: 20px; height: 20px;
+                    viewbox-width: 24; viewbox-height: 24;
+                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
+                    commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z M19 16v4 M17 18h4";
+                }
+                if root.icon-kind == "coach": Path {
+                    width: 20px; height: 20px;
+                    viewbox-width: 24; viewbox-height: 24;
+                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
+                    commands: "M22 10L12 5 2 10l10 5 10-5z M6 12v5c0 1.8 2.7 3 6 3s6-1.2 6-3v-5";
+                }
+                if root.icon-kind == "lab": Path {
+                    width: 20px; height: 20px;
+                    viewbox-width: 24; viewbox-height: 24;
+                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
+                    commands: "M2 12h4l3-7 4 14 3-7h6";
+                }
+                if root.icon-kind == "system": Path {
+                    width: 20px; height: 20px;
+                    viewbox-width: 24; viewbox-height: 24;
+                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
+                    commands: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z";
+                }
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: 10.2px;
+            font-weight: root.selected ? 700 : 500;
+            color: root.fg;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.label;
+}
+
+export component MainWindow inherits Window {
+    title: "N3K0 Voice Changer";
+    icon: root.logo-img;
+    preferred-width: 1180px;
+    preferred-height: 744px;
+    min-width: 440px;
+    min-height: 680px;
+    forward-focus: key-scope;
+    background: @linear-gradient(155deg, Theme.bg 0%, Theme.bg-alt 100%);
+
+    // Pure focus move (never invokes Rust callbacks synchronously — safe while RefCell is borrowed)
+    public function focus-shortcuts() {
+        key-scope.focus();
+    }
+
+    // Commits active workspace SpinBoxes then focuses key-scope (ONLY invoke before borrowing RefCell)
+    public function commit-and-refocus() {
+        if root.active-workspace == 2 {
+            persona-ws.commit-inputs();
+        } else if root.active-workspace == 4 {
+            lab-ws.commit-inputs();
+        } else if root.active-workspace == 5 {
+            sys-ws.commit-inputs();
+        }
+        key-scope.focus();
+    }
+
+    // ---- Top Bar & Shell State
+    in property <image> logo-img;
+    in property <string> app-subtitle: "Feminine voice studio";
+    in-out property <int> engine-mode: 0; // 0=Pure DSP, 1=Hybrid, 2=Persona
+    in-out property <int> voice-mode: 0;  // 0=Feminine, 1=Masculine
+    in-out property <bool> monitor-on: false;
+    in-out property <bool> bypassed: false;
+    in-out property <bool> muted: false;
+    in-out property <bool> hud-visible: false;
+    in-out property <bool> compact-mode: false;
+    in-out property <bool> simple-mode: false;
+    in property <string> version-label: "v4.0.0";
+    in-out property <int> active-workspace: 0; // 0=Stage, 1=Studio, 2=Persona, 3=Coach, 4=TestLab, 5=System
+
+    // ---- Bottom Dock Telemetry
+    in property <image> dock-mic-meter-img;
+    in property <string> dock-mic-db: "—";
+    in property <image> dock-out-meter-img;
+    in property <string> dock-out-db: "—";
+    in property <string> dock-badge-text: "idle";
+    in property <bool> dock-badge-live: false;
+    in property <bool> dock-badge-amber: false;
+    in property <bool> dock-badge-danger: false;
+    in property <string> dock-stats-text: "ready";
+    in property <string> dock-lat-text: "≈ 85 ms";
+    in property <bool> can-undo: false;
+    in property <bool> can-redo: false;
+
+    // ---- Toast Notification
+    in property <bool> toast-visible: false;
+    in property <string> toast-text: "";
+    in property <color> toast-color: Theme.text;
+
+    // ---- Active Modal Flag ("", "wizard", "calib", "diag", "save_preset", "share", "accent", "mon_pop")
+    in-out property <string> active-modal: "";
+
+    // ---- Stage Properties
+    in property <image> power-img;
+    in property <string> status-title: "Ready";
+    in property <color> status-color: Theme.text;
+    in property <string> status-desc: "Press the power button to start transforming your voice.";
+    in property <string> vmic-name: "N3K0 Voice Changer Mic";
+    in property <string> connected-apps-short: "";
+    in property <string> preset-name: "Medium";
+    in property <bool> preset-modified: false;
+    in property <string> light-desc: "Soft and androgynous";
+    in property <string> medium-desc: "Natural feminine voice";
+    in property <string> strong-desc: "Clearly female and bright";
+    in property <[string]> custom-preset-names: [];
+    in-out property <int> custom-preset-idx: -1;
+    in property <bool> has-custom-selected: false;
+    in-out property <int> pitch-mode: 2;
+    in-out property <float> formant-val: 1.19;
+    in property <string> formant-txt: "1.19×";
+    in-out property <float> target-hz-val: 185.0;
+    in property <string> target-hz-txt: "185 Hz";
+    in-out property <float> pitch-st-val: 0.0;
+    in property <string> pitch-st-txt: "+0.0 st";
+    in property <string> pitch-hint: "";
+    in property <int> stage-denoise-choice: 0;
+    in-out property <bool> adapt-enabled: true;
+    in property <image> pitch-graph-img;
+    in property <int> pitch-window-sec: 10;
+    in property <color> pitch-in-color: Theme.cyan;
+    in property <color> pitch-out-color: Theme.pink-hi;
+    in property <string> prof-pitch-val: "—";
+    in property <string> prof-pitch-sub: "learning… 0%";
+    in property <float> prof-pitch-prog: 0.0;
+    in property <bool> prof-pitch-locked: false;
+    in property <string> prof-timbre-val: "—";
+    in property <string> prof-timbre-sub: "learning… 0/4 vowels";
+    in property <float> prof-timbre-prog: 0.0;
+    in property <bool> prof-timbre-locked: false;
+    in property <string> prof-applied-val: "+0.0 st";
+    in property <string> prof-applied-sub: "pitch shift · timbre 1.00×";
+    in property <image> resonance-bar-img;
+    in property <image> signal-chain-img;
+
+    // ---- Studio Properties
+    in property <image> eq-canvas-img;
+    in property <image> vowel-space-img;
+    in property <image> vocal-weight-img;
+    in-out property <float> body-val: -3.0;
+    in property <string> body-txt: "-3.0 dB";
+    in-out property <float> eq-pres-val: 1.5;
+    in property <string> eq-pres-txt: "+1.5 dB";
+    in-out property <float> eq-sib-val: -0.5;
+    in property <string> eq-sib-txt: "-0.5 dB";
+    in-out property <float> eq-air-val: 1.5;
+    in property <string> eq-air-txt: "+1.5 dB";
+    in-out property <float> intonation-val: 1.25;
+    in property <string> intonation-txt: "1.25×";
+    in-out property <float> warp-val: 0.50;
+    in property <string> warp-txt: "50%";
+    in property <string> warp-label: "Female resonance shape";
+    in-out property <float> light-val: 0.50;
+    in property <string> light-txt: "50%";
+    in property <string> light-label: "Lighter voice weight";
+    in-out property <float> breath-val: 0.20;
+    in property <string> breath-txt: "20%";
+    in-out property <float> fric-val: 1.08;
+    in property <string> fric-txt: "1.08×";
+    in-out property <float> max-st-val: 8.0;
+    in property <string> max-st-txt: "8.0 st";
+    in-out property <bool> auto-cep: true;
+    in-out property <float> hnm-val: 1.0;
+    in property <string> hnm-txt: "100%";
+    in-out property <int> denoise-mode: 0;
+    in-out property <float> denoise-val: 0.0;
+    in property <string> denoise-txt: "0%";
+    in-out property <bool> neural-polish: false;
+    in property <string> neural-polish-sub: "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).";
+    in-out property <bool> auto-gate: true;
+    in-out property <float> gate-val: -55.0;
+    in property <string> gate-txt: "-55 dB";
+    in-out property <bool> auto-level: true;
+    in-out property <float> comp-val: 0.35;
+    in property <string> comp-txt: "35%";
+    in-out property <float> input-gain-val: 0.0;
+    in property <string> input-gain-txt: "+0.0 dB";
+    in-out property <float> makeup-val: 0.0;
+    in property <string> makeup-txt: "+0.0 dB";
+    in-out property <float> wet-val: 1.0;
+    in property <string> wet-txt: "100%";
+
+    // ---- Persona Properties
+    in-out property <bool> rvc-enable: false;
+    in property <string> rvc-status-text: "Status: inactive (using Pure DSP)";
+    in property <color> rvc-status-color: Theme.faint;
+    in property <bool> rvc-show-unload: false;
+    in property <string> rvc-base-text: "ContentVec v2 (~378 MB) required once · SwiftF0 neural pitch is already bundled!";
+    in property <color> rvc-base-color: Theme.amber;
+    in property <string> rvc-dl-btn-text: "Download ContentVec";
+    in property <bool> rvc-dl-running: false;
+    in property <float> rvc-dl-progress: 0.0;
+    in property <[string]> rvc-voice-names: [];
+    in-out property <int> rvc-voice-idx: -1;
+    in property <string> rvc-index-label: "None (optional)";
+    in property <[string]> rvc-voice2-names: [];
+    in-out property <int> rvc-voice2-idx: 0;
+    in property <bool> rvc-has-voice2: false;
+    in-out property <bool> rvc-auto-pitch: false;
+    in-out property <float> rvc-pitch-st-val: 0.0;
+    in property <string> rvc-pitch-st-txt: "+0 st";
+    in-out property <float> rvc-target-hz-val: 185.0;
+    in property <string> rvc-target-hz-txt: "185 Hz";
+    in-out property <float> rvc-protect-val: 0.33;
+    in property <string> rvc-protect-txt: "0.33";
+    in-out property <float> rvc-index-rate-val: 0.35;
+    in property <string> rvc-index-rate-txt: "35%";
+    in-out property <float> rvc-rms-mix-val: 0.25;
+    in property <string> rvc-rms-mix-txt: "25%";
+    in-out property <float> rvc-morph-val: 0.0;
+    in property <string> rvc-morph-txt: "0%";
+    in-out property <int> rvc-compute-ep: 0;
+    in-out property <int> rvc-chunk-idx: 2;
+    in-out property <int> rvc-speaker-id: 0;
+
+    // ---- Coach Properties
+    in property <string> coach-notice-text: "";
+    in property <bool> coach-show-start: false;
+    in-out property <int> coach-goal-idx: 0;
+    in-out property <bool> coach-auto-bypass: true;
+    in property <bool> coach-active: false;
+    in property <string> coach-score-text: "In target zone: —";
+    in property <string> coach-avg-f0-text: "Avg pitch: —";
+    in property <string> coach-avg-vtl-text: "Resonance: —";
+    in property <string> coach-duration-text: "00:00";
+    in property <image> coach-pitch-img;
+    in property <image> coach-vowel-img;
+    in property <image> coach-weight-img;
+    in-out property <int> coach-passage-idx: 0;
+    in property <string> coach-passage-text: "";
+    in property <string> coach-history-text: "";
+
+    // ---- Test Lab Properties
+    in property <image> lab-waveform-img;
+    in property <string> lab-rec-btn-text: "Record 8 s";
+    in property <bool> lab-is-recording: false;
+    in-out property <int> lab-record-seconds: 8;
+    in property <bool> lab-can-play-wet: false;
+    in property <bool> lab-can-play-dry: false;
+    in property <bool> lab-playing-wet: false;
+    in property <bool> lab-playing-dry: false;
+    in property <bool> lab-can-audition: false;
+    in property <bool> lab-busy-processing: false;
+    in property <string> lab-status-text: "";
+    in property <[string]> lab-take-labels: [];
+    in-out property <int> lab-selected-take-idx: -1;
+    in property <bool> lab-has-selected-take: false;
+
+    // ---- System Properties
+    in property <bool> is-windows: false;
+    in property <[string]> sys-mic-names: [];
+    in-out property <int> sys-mic-idx: 0;
+    in property <[string]> sys-mon-names: [];
+    in-out property <int> sys-mon-idx: 0;
+    in-out property <float> mon-gain-val: -6.0;
+    in property <string> mon-gain-txt: "-6.0 dB";
+    in-out property <bool> low-latency: false;
+    in-out property <bool> echo-cancel: false;
+    in-out property <bool> set-default-mic: false;
+    in property <string> sys-connected-apps-text: "Connected apps: waiting for live session…";
+    in property <[string]> sys-theme-labels: [];
+    in-out property <int> sys-theme-idx: 0;
+    in property <color> fem-accent-swatch: #8b5cf6;
+    in property <color> masc-accent-swatch: #2563eb;
+    in-out property <bool> reduced-motion: false;
+    in-out property <float> hud-opacity-val: 0.92;
+    in property <string> hud-opacity-txt: "92%";
+    in-out property <bool> hud-clickthrough: false;
+    in-out property <bool> autostart: false;
+    in-out property <bool> tray-enable: true;
+    in-out property <bool> close-to-tray: true;
+    in-out property <bool> global-hotkeys: false;
+    in-out property <bool> osc-enable: false;
+    in-out property <int> osc-port: 9001;
+    in-out property <bool> api-enable: false;
+    in-out property <int> api-port: 18730;
+    in property <string> update-text: "Running N3K0 Voice Changer v4.0.0";
+    in property <string> update-url: "";
+
+    // ---- Modal Properties
+    in-out property <int> wiz-step: 0;
+    in-out property <int> wiz-mic-idx: 0;
+    in-out property <bool> wiz-noisy-room: false;
+    in property <string> wiz-vmic-title: "";
+    in property <color> wiz-vmic-color: Theme.green;
+    in property <string> wiz-vmic-desc: "";
+
+    in property <string> cal-phase-title: "";
+    in property <bool> cal-show-quiet: true;
+    in property <float> cal-quiet-prog: 0.0;
+    in property <string> cal-warn-text: "";
+    in property <float> cal-pitch-prog: 0.0;
+    in property <string> cal-pitch-pct: "0%";
+    in property <int> cal-vbins: 0;
+    in property <image> cal-meter-img;
+    in property <string> cal-summary: "";
+
+    in property <string> diag-report: "";
+    in property <bool> diag-copied: false;
+
+    in-out property <string> save-preset-input: "";
+    in-out property <string> share-paste-input: "";
+    in property <string> accent-modal-title: "Pick Custom Accent Color";
+    in-out property <string> accent-hex-input: "#8b5cf6";
+    in property <color> accent-preview-color: #8b5cf6;
+
+    // ================================================================ Callbacks
+    callback toggle-power();
+    callback engine-mode-selected(int);
+    callback voice-mode-selected(int);
+    callback toggle-monitor();
+    callback toggle-bypass();
+    callback toggle-mute();
+    callback toggle-hud();
+    callback toggle-compact();
+    callback toggle-simple();
+    callback version-clicked();
+    callback switch-workspace(int);
+    callback undo-clicked();
+    callback redo-clicked();
+    callback shortcut-key(string, bool); // (key, ctrl_pressed)
+
+    // Stage & Studio
+    callback preset-clicked(string);
+    callback custom-preset-selected(int);
+    callback delete-custom-clicked();
+    callback pitch-mode-changed(int);
+    callback param-changed(string, float);
+    callback param-reset(string);
+    callback stage-denoise-clicked(int);
+    callback flag-toggled(string, bool);
+    callback pitch-window-changed(int);
+    callback pitch-graph-drag(float, float, float, float);
+    callback calibrate-clicked();
+    callback relearn-clicked();
+    callback signal-chain-click(float, float, float, float);
+    callback eq-pointer-down(float, float, float, float);
+    callback eq-pointer-move(float, float, float, float);
+    callback eq-pointer-up();
+    callback eq-double-click(float, float, float, float);
+    callback reset-to-preset();
+    callback denoise-mode-changed(int);
+
+    // Persona
+    callback rvc-enable-toggled(bool);
+    callback rvc-unload-clicked();
+    callback rvc-import-clicked();
+    callback rvc-open-folder-clicked();
+    callback rvc-refresh-clicked();
+    callback rvc-download-clicked();
+    callback rvc-voice-selected(int);
+    callback rvc-browse-index-clicked();
+    callback rvc-clear-index-clicked();
+    callback rvc-voice2-selected(int);
+    callback rvc-clear-voice2-clicked();
+    callback rvc-auto-pitch-toggled(bool);
+    callback rvc-param-changed(string, float);
+    callback rvc-param-reset(string);
+    callback rvc-compute-ep-changed(int);
+    callback rvc-chunk-changed(int);
+    callback rvc-speaker-id-changed(int);
+
+    // Coach
+    callback coach-goal-changed(int);
+    callback coach-auto-bypass-toggled(bool);
+    callback coach-toggle-practice();
+    callback coach-passage-changed(int);
+    callback coach-clear-history();
+
+    // Test Lab
+    callback lab-open-folder-clicked();
+    callback lab-record-clicked();
+    callback lab-record-seconds-changed(int);
+    callback lab-play-changed-clicked();
+    callback lab-play-original-clicked();
+    callback lab-audition-clicked();
+    callback lab-refresh-takes-clicked();
+    callback lab-delete-take-clicked();
+    callback lab-take-selected(int);
+    callback lab-choose-file-clicked();
+    callback lab-waveform-drag(float);
+    callback lab-waveform-commit(float);
+
+    // System
+    callback refresh-devices-clicked();
+    callback mic-selected(int);
+    callback mon-selected(int);
+    callback theme-selected(int);
+    callback pick-accent-clicked(int);
+    callback hud-opacity-changed(float);
+    callback hud-opacity-reset();
+    callback osc-changed(bool, int);
+    callback api-changed(bool, int);
+    callback copy-obs-url-clicked();
+    callback open-wizard-clicked();
+    callback open-diagnostics-clicked();
+    callback backup-export-clicked();
+    callback backup-import-clicked();
+    callback check-updates-clicked();
+    callback open-update-url-clicked();
+
+    // Modals
+    callback wiz-room-choice-changed(bool);
+    callback wiz-recheck-vmic();
+    callback wiz-download-vbcable();
+    callback wiz-finish(bool); // launch_calib
+    callback wiz-skip();
+    callback cal-restart();
+    callback cal-cancel();
+    callback cal-apply();
+    callback diag-copy();
+    callback diag-save();
+    callback save-custom-confirm(string);
+    callback share-copy-code();
+    callback share-paste-clipboard();
+    callback share-apply-code(string);
+    callback share-export-json();
+    callback share-import-json();
+    callback accent-hex-edited(string);
+    callback accent-apply();
+
+    // ================================================================ Global Keyboard Shortcuts
+    key-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(ev) => {
+            if ev.text == Key.Escape && root.active-modal != "" {
+                if root.active-modal == "calib" {
+                    root.cal-cancel();
+                } else if root.active-modal == "wizard" {
+                    root.wiz-skip();
+                } else {
+                    root.active-modal = "";
+                }
+                key-scope.focus();
+                return accept;
+            }
+            if !self.has-focus || root.active-modal != "" || ev.modifiers.alt || ev.modifiers.meta {
+                return reject;
+            }
+            if ev.modifiers.control {
+                if ev.text == "z" || ev.text == "Z" || ev.text == "y" || ev.text == "Y"
+                    || ev.text == "1" || ev.text == "2" || ev.text == "3"
+                    || ev.text == "4" || ev.text == "5" || ev.text == "6" {
+                    root.shortcut-key(ev.text, true);
+                    return accept;
+                }
+                return reject;
+            }
+            if ev.text == " " || ev.text == "1" || ev.text == "2" || ev.text == "3"
+                || ev.text == "b" || ev.text == "B" || ev.text == "m" || ev.text == "M"
+                || ev.text == "u" || ev.text == "U" || ev.text == "g" || ev.text == "G"
+                || ev.text == "p" || ev.text == "P" {
+                root.shortcut-key(ev.text, false);
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // ======================================================== TOP HEADER BAR
+            Rectangle {
+                height: 54px;
+                background: Theme.rail-bg;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 9px;
+
+                    // Brand Logo + Title
+                    Image {
+                        width: 34px;
+                        height: 34px;
+                        y: 10px;
+                        source: root.logo-img;
+                        image-fit: contain;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 0px;
+                        Text {
+                            text: "N3K0 Voice Changer";
+                            font-size: 14.5px;
+                            font-weight: 800;
+                            color: Theme.text;
+                        }
+                        Text {
+                            text: root.app-subtitle;
+                            font-size: 10.5px;
+                            color: Theme.muted;
+                        }
+                    }
+
+                    // Engine Mode Pill (Pure DSP | Hybrid | Persona)
+                    if !root.compact-mode: Segmented3 {
+                        y: 12px;
+                        width: 196px;
+                        seg-height: 29px;
+                        font-size: 11px;
+                        opt0: "Pure DSP";
+                        opt1: "Hybrid";
+                        opt2: "Persona";
+                        selected: root.engine-mode;
+                        changed(m) => { root.engine-mode-selected(m); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    // Feminine / Masculine Mode Switch
+                    if !root.compact-mode: Segmented2 {
+                        y: 12px;
+                        width: 168px;
+                        seg-height: 29px;
+                        font-size: 11.2px;
+                        opt0: "♀ Feminine";
+                        opt1: "♂ Masculine";
+                        selected: root.voice-mode;
+                        changed(m) => { root.voice-mode-selected(m); }
+                    }
+
+                    // Quick Monitor + Volume Popover trigger
+                    if !root.compact-mode: HorizontalLayout {
+                        height: 29px;
+                        y: 12px;
+                        spacing: 2px;
+                        ChipButton {
+                            text: "🎧 Monitor";
+                            checked: root.monitor-on;
+                            min-h: 29px;
+                            h-pad: 9px;
+                            clicked => { root.toggle-monitor(); }
+                        }
+                        ChipButton {
+                            text: "▾";
+                            min-h: 29px;
+                            h-pad: 7px;
+                            clicked => {
+                                root.commit-and-refocus();
+                                root.active-modal = root.active-modal == "mon_pop" ? "" : "mon_pop";
+                            }
+                        }
+                    }
+
+                    // A/B Bypass
+                    ChipButton {
+                        height: 29px;
+                        y: 12px;
+                        text: root.compact-mode ? "A/B" : "A/B Bypass";
+                        checked: root.bypassed;
+                        amber-when-checked: true;
+                        min-h: 29px;
+                        h-pad: 9px;
+                        clicked => { root.toggle-bypass(); }
+                    }
+
+                    // Mute (always visible even in Compact Mode!)
+                    ChipButton {
+                        height: 29px;
+                        y: 12px;
+                        text: "Mute";
+                        checked: root.muted;
+                        danger-when-checked: true;
+                        min-h: 29px;
+                        h-pad: 9px;
+                        clicked => { root.toggle-mute(); }
+                    }
+
+                    // Mini-HUD toggle
+                    if !root.compact-mode: ChipButton {
+                        height: 29px;
+                        y: 12px;
+                        text: "HUD";
+                        checked: root.hud-visible;
+                        min-h: 29px;
+                        h-pad: 9px;
+                        clicked => { root.toggle-hud(); }
+                    }
+
+                    // Compact Mode toggle
+                    ChipButton {
+                        height: 29px;
+                        y: 12px;
+                        text: root.compact-mode ? "Full" : "Compact";
+                        checked: root.compact-mode;
+                        min-h: 29px;
+                        h-pad: 9px;
+                        clicked => { root.toggle-compact(); }
+                    }
+
+                    // Version Pill
+                    if !root.compact-mode: Rectangle {
+                        y: 13px;
+                        height: 27px;
+                        border-radius: 8px;
+                        background: ver-ta.has-hover ? Theme.card-2 : transparent;
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text {
+                                text: root.version-label;
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: Theme.accent-hi;
+                                vertical-alignment: center;
+                            }
+                        }
+                        ver-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.version-clicked(); }
+                        }
+                    }
+                }
+
+                // Bottom hairline border
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+
+            // ======================================================== MIDDLE: SIDEBAR RAIL + WORKSPACE CONTENT
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                // ---- Left Icon Rail (hidden in Compact Mode)
+                if !root.compact-mode: Rectangle {
+                    width: 72px;
+                    background: Theme.rail-bg;
+
+                    VerticalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 6px;
+
+                        RailItem {
+                            label: "Stage"; icon-kind: "stage";
+                            selected: root.active-workspace == 0;
+                            clicked => { root.switch-workspace(0); }
+                        }
+                        if !root.simple-mode: RailItem {
+                            label: "Studio"; icon-kind: "studio";
+                            selected: root.active-workspace == 1;
+                            clicked => { root.switch-workspace(1); }
+                        }
+                        RailItem {
+                            label: "Persona"; icon-kind: "persona";
+                            selected: root.active-workspace == 2;
+                            clicked => { root.switch-workspace(2); }
+                        }
+                        if !root.simple-mode: RailItem {
+                            label: "Coach"; icon-kind: "coach";
+                            selected: root.active-workspace == 3;
+                            clicked => { root.switch-workspace(3); }
+                        }
+                        RailItem {
+                            label: "Test Lab"; icon-kind: "lab";
+                            selected: root.active-workspace == 4;
+                            clicked => { root.switch-workspace(4); }
+                        }
+                        RailItem {
+                            label: "System"; icon-kind: "system";
+                            selected: root.active-workspace == 5;
+                            clicked => { root.switch-workspace(5); }
+                        }
+
+                        Rectangle { vertical-stretch: 1; background: transparent; }
+
+                        ChipButton {
+                            text: "Simple";
+                            checked: root.simple-mode;
+                            font-size: 10.8px;
+                            min-h: 27px;
+                            h-pad: 6px;
+                            clicked => { root.toggle-simple(); }
+                        }
+                    }
+
+                    // Right hairline border
+                    Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
+                        height: 100%;
+                        background: Theme.border;
+                    }
+                }
+
+                // ---- Main Workspace Container (visible-switched so spinbox commit-inputs() runs synchronously!)
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
+
+                    Rectangle {
+                        x: 12px;
+                        y: 12px;
+                        width: max(0px, parent.width - 24px);
+                        height: max(0px, parent.height - 24px);
+                        background: transparent;
+
+                        stage-ws := StageWorkspace {
+                            width: 100%;
+                            height: 100%;
+                            visible: root.active-workspace == 0 || root.compact-mode;
+                            power-img: root.power-img;
+                            status-title: root.status-title;
+                            status-color: root.status-color;
+                            status-desc: root.status-desc;
+                            vmic-name: root.vmic-name;
+                            connected-apps-text: root.connected-apps-short;
+                            compact-mode: root.compact-mode;
+                            rvc-active: root.rvc-enable;
+                            preset-name: root.preset-name;
+                            preset-modified: root.preset-modified;
+                            light-desc: root.light-desc;
+                            medium-desc: root.medium-desc;
+                            strong-desc: root.strong-desc;
+                            custom-preset-names: root.custom-preset-names;
+                            custom-preset-idx <=> root.custom-preset-idx;
+                            has-custom-selected: root.has-custom-selected;
+                            pitch-mode <=> root.pitch-mode;
+                            formant-val <=> root.formant-val;
+                            formant-txt: root.formant-txt;
+                            target-hz-val <=> root.target-hz-val;
+                            target-hz-txt: root.target-hz-txt;
+                            pitch-st-val <=> root.pitch-st-val;
+                            pitch-st-txt: root.pitch-st-txt;
+                            pitch-hint: root.pitch-hint;
+                            stage-denoise-choice: root.stage-denoise-choice;
+                            adapt-enabled <=> root.adapt-enabled;
+                            pitch-graph-img: root.pitch-graph-img;
+                            pitch-window-sec: root.pitch-window-sec;
+                            pitch-in-color: root.pitch-in-color;
+                            pitch-out-color: root.pitch-out-color;
+                            prof-pitch-val: root.prof-pitch-val;
+                            prof-pitch-sub: root.prof-pitch-sub;
+                            prof-pitch-prog: root.prof-pitch-prog;
+                            prof-pitch-locked: root.prof-pitch-locked;
+                            prof-timbre-val: root.prof-timbre-val;
+                            prof-timbre-sub: root.prof-timbre-sub;
+                            prof-timbre-prog: root.prof-timbre-prog;
+                            prof-timbre-locked: root.prof-timbre-locked;
+                            prof-applied-val: root.prof-applied-val;
+                            prof-applied-sub: root.prof-applied-sub;
+                            resonance-bar-img: root.resonance-bar-img;
+                            signal-chain-img: root.signal-chain-img;
+
+                            toggle-power => { root.toggle-power(); }
+                            preset-clicked(n) => { root.preset-clicked(n); }
+                            custom-preset-selected(i) => { root.custom-preset-selected(i); }
+                            save-custom-clicked => {
+                                root.save-preset-input = "";
+                                root.active-modal = "save_preset";
+                                key-scope.focus();
+                            }
+                            delete-custom-clicked => { root.delete-custom-clicked(); }
+                            share-menu-clicked => {
+                                root.share-paste-input = "";
+                                root.active-modal = "share";
+                                key-scope.focus();
+                            }
+                            pitch-mode-changed(m) => { root.pitch-mode-changed(m); }
+                            param-changed(k, v) => { root.param-changed(k, v); }
+                            param-reset(k) => { root.param-reset(k); }
+                            stage-denoise-clicked(c) => { root.stage-denoise-clicked(c); }
+                            tune-clicked => { root.switch-workspace(1); }
+                            open-persona-clicked => { root.switch-workspace(2); }
+                            adapt-toggled(v) => { root.flag-toggled("auto_formant", v); }
+                            pitch-window-changed(s) => { root.pitch-window-changed(s); }
+                            pitch-graph-drag(x, y, w, h) => { root.pitch-graph-drag(x, y, w, h); }
+                            calibrate-clicked => { root.calibrate-clicked(); }
+                            relearn-clicked => { root.relearn-clicked(); }
+                            signal-chain-click(x, y, w, h) => { root.signal-chain-click(x, y, w, h); }
+                        }
+
+                        studio-ws := StudioWorkspace {
+                            width: 100%;
+                            height: 100%;
+                            visible: root.active-workspace == 1 && !root.compact-mode;
+                            pitch-mode: root.pitch-mode;
+                            rvc-active: root.rvc-enable;
+                            eq-canvas-img: root.eq-canvas-img;
+                            vowel-space-img: root.vowel-space-img;
+                            vocal-weight-img: root.vocal-weight-img;
+                            body-val <=> root.body-val; body-txt: root.body-txt;
+                            eq-pres-val <=> root.eq-pres-val; eq-pres-txt: root.eq-pres-txt;
+                            eq-sib-val <=> root.eq-sib-val; eq-sib-txt: root.eq-sib-txt;
+                            eq-air-val <=> root.eq-air-val; eq-air-txt: root.eq-air-txt;
+                            intonation-val <=> root.intonation-val; intonation-txt: root.intonation-txt;
+                            warp-val <=> root.warp-val; warp-txt: root.warp-txt; warp-label: root.warp-label;
+                            light-val <=> root.light-val; light-txt: root.light-txt; light-label: root.light-label;
+                            breath-val <=> root.breath-val; breath-txt: root.breath-txt;
+                            fric-val <=> root.fric-val; fric-txt: root.fric-txt;
+                            max-st-val <=> root.max-st-val; max-st-txt: root.max-st-txt;
+                            auto-cep <=> root.auto-cep;
+                            hnm-val <=> root.hnm-val; hnm-txt: root.hnm-txt;
+                            denoise-mode <=> root.denoise-mode;
+                            denoise-val <=> root.denoise-val; denoise-txt: root.denoise-txt;
+                            neural-polish <=> root.neural-polish; neural-polish-sub: root.neural-polish-sub;
+                            auto-gate <=> root.auto-gate;
+                            gate-val <=> root.gate-val; gate-txt: root.gate-txt;
+                            auto-level <=> root.auto-level;
+                            comp-val <=> root.comp-val; comp-txt: root.comp-txt;
+                            input-gain-val <=> root.input-gain-val; input-gain-txt: root.input-gain-txt;
+                            makeup-val <=> root.makeup-val; makeup-txt: root.makeup-txt;
+                            wet-val <=> root.wet-val; wet-txt: root.wet-txt;
+
+                            eq-pointer-down(x, y, w, h) => { root.eq-pointer-down(x, y, w, h); }
+                            eq-pointer-move(x, y, w, h) => { root.eq-pointer-move(x, y, w, h); }
+                            eq-pointer-up => { root.eq-pointer-up(); }
+                            eq-double-click(x, y, w, h) => { root.eq-double-click(x, y, w, h); }
+                            reset-to-preset => { root.reset-to-preset(); }
+                            param-changed(k, v) => { root.param-changed(k, v); }
+                            param-reset(k) => { root.param-reset(k); }
+                            flag-toggled(k, v) => { root.flag-toggled(k, v); }
+                            denoise-mode-changed(m) => { root.denoise-mode-changed(m); }
+                            open-persona-clicked => { root.switch-workspace(2); }
+                        }
+
+                        persona-ws := PersonaWorkspace {
+                            width: 100%;
+                            height: 100%;
+                            visible: root.active-workspace == 2 && !root.compact-mode;
+                            rvc-enable <=> root.rvc-enable;
+                            status-text: root.rvc-status-text;
+                            status-color: root.rvc-status-color;
+                            show-unload: root.rvc-show-unload;
+                            base-text: root.rvc-base-text;
+                            base-color: root.rvc-base-color;
+                            dl-btn-text: root.rvc-dl-btn-text;
+                            dl-running: root.rvc-dl-running;
+                            dl-progress: root.rvc-dl-progress;
+                            voice-names: root.rvc-voice-names;
+                            voice-idx <=> root.rvc-voice-idx;
+                            index-label: root.rvc-index-label;
+                            voice2-names: root.rvc-voice2-names;
+                            voice2-idx <=> root.rvc-voice2-idx;
+                            has-voice2: root.rvc-has-voice2;
+                            auto-pitch <=> root.rvc-auto-pitch;
+                            pitch-st-val <=> root.rvc-pitch-st-val; pitch-st-txt: root.rvc-pitch-st-txt;
+                            target-hz-val <=> root.rvc-target-hz-val; target-hz-txt: root.rvc-target-hz-txt;
+                            protect-val <=> root.rvc-protect-val; protect-txt: root.rvc-protect-txt;
+                            index-rate-val <=> root.rvc-index-rate-val; index-rate-txt: root.rvc-index-rate-txt;
+                            rms-mix-val <=> root.rvc-rms-mix-val; rms-mix-txt: root.rvc-rms-mix-txt;
+                            morph-val <=> root.rvc-morph-val; morph-txt: root.rvc-morph-txt;
+                            compute-ep <=> root.rvc-compute-ep;
+                            chunk-idx <=> root.rvc-chunk-idx;
+                            speaker-id <=> root.rvc-speaker-id;
+
+                            enable-toggled(v) => { root.rvc-enable-toggled(v); }
+                            unload-clicked => { root.rvc-unload-clicked(); }
+                            import-clicked => { root.rvc-import-clicked(); }
+                            open-folder-clicked => { root.rvc-open-folder-clicked(); }
+                            refresh-clicked => { root.rvc-refresh-clicked(); }
+                            download-clicked => { root.rvc-download-clicked(); }
+                            voice-selected(i) => { root.rvc-voice-selected(i); }
+                            browse-index-clicked => { root.rvc-browse-index-clicked(); }
+                            clear-index-clicked => { root.rvc-clear-index-clicked(); }
+                            voice2-selected(i) => { root.rvc-voice2-selected(i); }
+                            clear-voice2-clicked => { root.rvc-clear-voice2-clicked(); }
+                            auto-pitch-toggled(v) => { root.rvc-auto-pitch-toggled(v); }
+                            param-changed(k, v) => { root.rvc-param-changed(k, v); }
+                            param-reset(k) => { root.rvc-param-reset(k); }
+                            compute-ep-changed(e) => { root.rvc-compute-ep-changed(e); }
+                            chunk-changed(c) => { root.rvc-chunk-changed(c); }
+                            speaker-id-changed(s) => { root.rvc-speaker-id-changed(s); }
+                            focus-released => { key-scope.focus(); }
+                        }
+
+                        coach-ws := CoachWorkspace {
+                            width: 100%;
+                            height: 100%;
+                            visible: root.active-workspace == 3 && !root.compact-mode;
+                            notice-text: root.coach-notice-text;
+                            show-notice-start: root.coach-show-start;
+                            goal-idx <=> root.coach-goal-idx;
+                            auto-bypass <=> root.coach-auto-bypass;
+                            active: root.coach-active;
+                            score-text: root.coach-score-text;
+                            avg-f0-text: root.coach-avg-f0-text;
+                            avg-vtl-text: root.coach-avg-vtl-text;
+                            duration-text: root.coach-duration-text;
+                            pitch-corridor-img: root.coach-pitch-img;
+                            vowel-space-img: root.coach-vowel-img;
+                            vocal-weight-img: root.coach-weight-img;
+                            passage-idx <=> root.coach-passage-idx;
+                            passage-text: root.coach-passage-text;
+                            history-text: root.coach-history-text;
+
+                            start-engine-clicked => { root.toggle-power(); }
+                            goal-changed(i) => { root.coach-goal-changed(i); }
+                            auto-bypass-toggled(v) => { root.coach-auto-bypass-toggled(v); }
+                            toggle-practice => { root.coach-toggle-practice(); }
+                            passage-changed(i) => { root.coach-passage-changed(i); }
+                            clear-history => { root.coach-clear-history(); }
+                        }
+
+                        lab-ws := TestLabWorkspace {
+                            width: 100%;
+                            height: 100%;
+                            visible: root.active-workspace == 4 && !root.compact-mode;
+                            waveform-img: root.lab-waveform-img;
+                            rec-btn-text: root.lab-rec-btn-text;
+                            is-recording: root.lab-is-recording;
+                            record-seconds <=> root.lab-record-seconds;
+                            can-play-wet: root.lab-can-play-wet;
+                            can-play-dry: root.lab-can-play-dry;
+                            playing-wet: root.lab-playing-wet;
+                            playing-dry: root.lab-playing-dry;
+                            can-audition: root.lab-can-audition;
+                            busy-processing: root.lab-busy-processing;
+                            status-text: root.lab-status-text;
+                            preset-name: root.preset-name;
+                            take-labels: root.lab-take-labels;
+                            selected-take-idx <=> root.lab-selected-take-idx;
+                            has-selected-take: root.lab-has-selected-take;
+
+                            open-folder-clicked => { root.lab-open-folder-clicked(); }
+                            record-clicked => { root.lab-record-clicked(); }
+                            record-seconds-changed(s) => { root.lab-record-seconds-changed(s); }
+                            play-changed-clicked => { root.lab-play-changed-clicked(); }
+                            play-original-clicked => { root.lab-play-original-clicked(); }
+                            audition-reprocess-clicked => { root.lab-audition-clicked(); }
+                            preset-clicked(n) => { root.preset-clicked(n); }
+                            refresh-takes-clicked => { root.lab-refresh-takes-clicked(); }
+                            delete-take-clicked => { root.lab-delete-take-clicked(); }
+                            take-selected(i) => { root.lab-take-selected(i); }
+                            choose-file-clicked => { root.lab-choose-file-clicked(); }
+                            waveform-drag(f) => { root.lab-waveform-drag(f); }
+                            waveform-commit(f) => { root.lab-waveform-commit(f); }
+                            focus-released => { key-scope.focus(); }
+                        }
+
+                        sys-ws := SystemWorkspace {
+                            width: 100%;
+                            height: 100%;
+                            visible: root.active-workspace == 5 && !root.compact-mode;
+                            is-windows: root.is-windows;
+                            mic-names: root.sys-mic-names;
+                            mic-idx <=> root.sys-mic-idx;
+                            mon-names: root.sys-mon-names;
+                            mon-idx <=> root.sys-mon-idx;
+                            mon-enable <=> root.monitor-on;
+                            mon-gain-val <=> root.mon-gain-val;
+                            mon-gain-txt: root.mon-gain-txt;
+                            low-latency <=> root.low-latency;
+                            echo-cancel <=> root.echo-cancel;
+                            set-default-mic <=> root.set-default-mic;
+                            connected-apps-text: root.sys-connected-apps-text;
+                            theme-labels: root.sys-theme-labels;
+                            theme-idx <=> root.sys-theme-idx;
+                            fem-accent-swatch: root.fem-accent-swatch;
+                            masc-accent-swatch: root.masc-accent-swatch;
+                            reduced-motion <=> root.reduced-motion;
+                            hud-opacity-val <=> root.hud-opacity-val;
+                            hud-opacity-txt: root.hud-opacity-txt;
+                            hud-clickthrough <=> root.hud-clickthrough;
+                            autostart <=> root.autostart;
+                            tray-enable <=> root.tray-enable;
+                            close-to-tray <=> root.close-to-tray;
+                            global-hotkeys <=> root.global-hotkeys;
+                            osc-enable <=> root.osc-enable;
+                            osc-port <=> root.osc-port;
+                            api-enable <=> root.api-enable;
+                            api-port <=> root.api-port;
+                            update-text: root.update-text;
+                            update-url: root.update-url;
+
+                            refresh-devices-clicked => { root.refresh-devices-clicked(); }
+                            mic-selected(i) => { root.mic-selected(i); }
+                            mon-selected(i) => { root.mon-selected(i); }
+                            mon-toggled(_v) => { root.toggle-monitor(); }
+                            mon-gain-changed(v) => { root.param-changed("mon_gain", v); }
+                            mon-gain-reset => { root.param-reset("mon_gain"); }
+                            flag-toggled(k, v) => { root.flag-toggled(k, v); }
+                            theme-selected(i) => { root.theme-selected(i); }
+                            pick-accent-clicked(m) => { root.pick-accent-clicked(m); }
+                            hud-opacity-changed(v) => { root.hud-opacity-changed(v); }
+                            hud-opacity-reset => { root.hud-opacity-reset(); }
+                            osc-changed(on, p) => { root.osc-changed(on, p); }
+                            api-changed(on, p) => { root.api-changed(on, p); }
+                            copy-obs-url-clicked => { root.copy-obs-url-clicked(); }
+                            wizard-clicked => { root.open-wizard-clicked(); }
+                            diagnostics-clicked => { root.open-diagnostics-clicked(); }
+                            backup-export-clicked => { root.backup-export-clicked(); }
+                            backup-import-clicked => { root.backup-import-clicked(); }
+                            check-updates-clicked => { root.check-updates-clicked(); }
+                            open-update-url-clicked => { root.open-update-url-clicked(); }
+                            focus-released => { key-scope.focus(); }
+                        }
+                    }
+                }
+            }
+
+            // ======================================================== BOTTOM LIVE AUDIO DOCK
+            Rectangle {
+                height: 40px;
+                background: Theme.rail-bg;
+
+                Rectangle {
+                    y: 0px;
+                    width: 100%;
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 9px;
+
+                    Text { text: "Mic"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                    Image {
+                        width: root.compact-mode ? 100px : 170px;
+                        height: 14px;
+                        y: 13px;
+                        source: root.dock-mic-meter-img;
+                        image-fit: fill;
+                    }
+                    Text { width: 42px; text: root.dock-mic-db; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+
+                    if !root.compact-mode: Text { text: "Out"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                    if !root.compact-mode: Image {
+                        width: 170px;
+                        height: 14px;
+                        y: 13px;
+                        source: root.dock-out-meter-img;
+                        image-fit: fill;
+                    }
+                    if !root.compact-mode: Text { width: 42px; text: root.dock-out-db; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+
+                    BadgePill {
+                        y: 9px;
+                        text: root.dock-badge-text;
+                        live: root.dock-badge-live;
+                        amber: root.dock-badge-amber;
+                        danger: root.dock-badge-danger;
+                    }
+
+                    if !root.compact-mode: Text {
+                        horizontal-stretch: 1;
+                        text: root.dock-stats-text;
+                        font-size: 11px;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    if root.compact-mode: Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    Text {
+                        text: root.dock-lat-text;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                    }
+
+                    // Undo / Redo buttons
+                    if !root.compact-mode: HorizontalLayout {
+                        height: 27px;
+                        y: 6px;
+                        spacing: 4px;
+                        StudioButton {
+                            text: "↶";
+                            min-h: 27px;
+                            h-pad: 8px;
+                            enabled: root.can-undo;
+                            clicked => { root.undo-clicked(); }
+                        }
+                        StudioButton {
+                            text: "↷";
+                            min-h: 27px;
+                            h-pad: 8px;
+                            enabled: root.can-redo;
+                            clicked => { root.redo-clicked(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ================================================================ FLOATING TOAST BANNER
+        if root.toast-visible: Rectangle {
+            width: min(520px, parent.width - 80px);
+            height: 36px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 86px;
+            border-radius: 10px;
+            background: Theme.card-2;
+            border-width: 1px;
+            border-color: Theme.accent-hi;
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                alignment: center;
+                Text {
+                    text: root.toast-text;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: root.toast-color;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // ================================================================ OVERLAY MODALS
+        if root.active-modal == "mon_pop": MonitorPopoverModal {
+            mon-gain-val <=> root.mon-gain-val;
+            mon-gain-txt: root.mon-gain-txt;
+            changed(v) => { root.param-changed("mon_gain", v); }
+            reset => { root.param-reset("mon_gain"); }
+            close => { root.active-modal = ""; key-scope.focus(); }
+        }
+
+        if root.active-modal == "wizard": SetupWizardModal {
+            is-windows: root.is-windows;
+            step <=> root.wiz-step;
+            mic-names: root.sys-mic-names;
+            mic-idx <=> root.wiz-mic-idx;
+            noisy-room <=> root.wiz-noisy-room;
+            vmic-status-title: root.wiz-vmic-title;
+            vmic-status-color: root.wiz-vmic-color;
+            vmic-status-desc: root.wiz-vmic-desc;
+            vmic-name: root.vmic-name;
+            ws-port: root.api-port;
+            refresh-mics => { root.refresh-devices-clicked(); }
+            room-choice-changed(n) => { root.wiz-room-choice-changed(n); }
+            recheck-vmic => { root.wiz-recheck-vmic(); }
+            download-vbcable => { root.wiz-download-vbcable(); }
+            finish => { root.wiz-finish(false); }
+            finish-and-calibrate => { root.wiz-finish(true); }
+            skip => { root.wiz-skip(); }
+        }
+
+        if root.active-modal == "calib": CalibrationModal {
+            phase-title: root.cal-phase-title;
+            show-quiet-bar: root.cal-show-quiet;
+            quiet-progress: root.cal-quiet-prog;
+            warning-text: root.cal-warn-text;
+            pitch-progress: root.cal-pitch-prog;
+            pitch-pct-text: root.cal-pitch-pct;
+            vbins-locked: root.cal-vbins;
+            in-meter-img: root.cal-meter-img;
+            summary-text: root.cal-summary;
+            restart => { root.cal-restart(); }
+            cancel => { root.cal-cancel(); }
+            apply-close => { root.cal-apply(); }
+        }
+
+        if root.active-modal == "diag": DiagnosticsModal {
+            report-text: root.diag-report;
+            copied: root.diag-copied;
+            copy-clicked => { root.diag-copy(); }
+            save-clicked => { root.diag-save(); }
+            close-clicked => { root.active-modal = ""; key-scope.focus(); }
+        }
+
+        if root.active-modal == "save_preset": SavePresetModal {
+            preset-name <=> root.save-preset-input;
+            save(n) => { root.save-custom-confirm(n); }
+            cancel => { root.active-modal = ""; key-scope.focus(); }
+        }
+
+        if root.active-modal == "share": SharePresetModal {
+            paste-code <=> root.share-paste-input;
+            copy-share-code => { root.share-copy-code(); }
+            paste-from-clipboard => { root.share-paste-clipboard(); }
+            apply-share-code(c) => { root.share-apply-code(c); }
+            export-json => { root.share-export-json(); }
+            import-json => { root.share-import-json(); }
+            close => { root.active-modal = ""; key-scope.focus(); }
+        }
+
+        if root.active-modal == "accent": AccentPickerModal {
+            title: root.accent-modal-title;
+            hex-value <=> root.accent-hex-input;
+            preview-color: root.accent-preview-color;
+            hex-edited(h) => { root.accent-hex-edited(h); }
+            swatch-clicked(h) => { root.accent-hex-edited(h); }
+            apply => { root.accent-apply(); }
+            cancel => { root.active-modal = ""; key-scope.focus(); }
+        }
+    }
+}

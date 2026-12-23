@@ -1,0 +1,158 @@
+// Floating Always-on-Top Mini-HUD Window (430x76 compact overlay pill)
+import { Theme } from "theme.slint";
+import { ChipButton } from "components.slint";
+
+export component MiniHudWindow inherits Window {
+    title: "N3K0 Mini-HUD";
+    width: 430px;
+    height: 76px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    in property <float> hud-opacity: 0.92;
+    in property <color> dot-color: Theme.green;
+    in property <string> title-text: "Feminine · Medium";
+    in property <string> sub-text: "185 Hz · 85 ms";
+    in property <string> preset-name: "Medium";
+    in property <bool> muted: false;
+    in property <bool> bypassed: false;
+    in property <bool> monitor-on: false;
+    in property <float> out-level-frac: 0.0; // 0..1
+
+    callback toggle-mute();
+    callback toggle-bypass();
+    callback toggle-monitor();
+    callback preset-clicked(string);
+    callback close-hud();
+    callback drag-delta(length, length);
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 16px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.border-hi;
+        opacity: root.hud-opacity;
+        clip: true;
+
+        // Drag window from background
+        drag-ta := TouchArea {
+            moved => {
+                if self.pressed {
+                    root.drag-delta(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                }
+            }
+        }
+
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 10px;
+            padding-top: 8px;
+            padding-bottom: 6px;
+            spacing: 5px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                // Status dot
+                Rectangle {
+                    width: 11px;
+                    height: 11px;
+                    y: 12px;
+                    border-radius: 5.5px;
+                    background: root.dot-color;
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 1px;
+                    Text {
+                        text: root.title-text;
+                        font-size: 12.2px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.sub-text;
+                        font-size: 10.6px;
+                        color: Theme.accent-hi;
+                        overflow: elide;
+                    }
+                }
+
+                ChipButton {
+                    text: "Mute";
+                    checked: root.muted;
+                    danger-when-checked: true;
+                    min-h: 25px;
+                    h-pad: 7px;
+                    clicked => { root.toggle-mute(); }
+                }
+                ChipButton {
+                    text: "A/B";
+                    checked: root.bypassed;
+                    amber-when-checked: true;
+                    min-h: 25px;
+                    h-pad: 7px;
+                    clicked => { root.toggle-bypass(); }
+                }
+                ChipButton {
+                    text: "Mon";
+                    checked: root.monitor-on;
+                    min-h: 25px;
+                    h-pad: 7px;
+                    clicked => { root.toggle-monitor(); }
+                }
+                ChipButton {
+                    text: "1";
+                    checked: root.preset-name == "Light";
+                    min-h: 25px;
+                    h-pad: 7px;
+                    clicked => { root.preset-clicked("Light"); }
+                }
+                ChipButton {
+                    text: "2";
+                    checked: root.preset-name == "Medium";
+                    min-h: 25px;
+                    h-pad: 7px;
+                    clicked => { root.preset-clicked("Medium"); }
+                }
+                ChipButton {
+                    text: "3";
+                    checked: root.preset-name == "Strong";
+                    min-h: 25px;
+                    h-pad: 7px;
+                    clicked => { root.preset-clicked("Strong"); }
+                }
+                ChipButton {
+                    text: "×";
+                    min-h: 25px;
+                    h-pad: 7px;
+                    clicked => { root.close-hud(); }
+                }
+            }
+
+            // Live output level bar
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.input;
+                clip: true;
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    height: 4px;
+                    width: clamp(root.out-level-frac, 0.0, 1.0) * parent.width;
+                    border-radius: 2px;
+                    background: root.muted ? Theme.red
+                        : root.bypassed ? Theme.amber
+                        : @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
+                }
+            }
+        }
+    }
+}

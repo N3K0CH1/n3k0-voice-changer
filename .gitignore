@@ -1,7 +1,13 @@
 # build output
+/target/
+/n3k0-voice-changer
+/n3k0vc-ctl
+/N3K0VoiceChanger.exe
+/n3k0vc-ctl.exe
 voicechanger_engine
 voicechanger_engine.tmp
 voicechanger_engine.exe
+*.clap
 /ort/
 dist/
 build/
@@ -10,7 +16,7 @@ win_deps/
 *.tar.gz
 *.zip
 *.tgz
-# python
+# python (dev/test oracle venv only)
 .venv/
 __pycache__/
 *.pyc

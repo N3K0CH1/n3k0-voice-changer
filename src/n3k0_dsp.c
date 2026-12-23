@@ -10,7 +10,7 @@ struct N3k0Dsp {
     int low_latency;
     unsigned pub_lat;       /* atomic latency snapshot (samples) */
     uint32_t tel_seq;       /* seqlock for lock-free cross-thread telemetry */
-    N3k0Telemetry tel_snap; /* published on audio thread */
+    uint32_t tel_snap_words[(sizeof(N3k0Telemetry) + 3u) / 4u]; /* atomic seqlock payload */
 };
 
 static unsigned n3k0_calc_lat_locked(const Engine *e) {
@@ -38,9 +38,12 @@ N3k0Dsp *n3k0_dsp_create(int low_latency) {
         return NULL;
     }
     __atomic_store_n(&d->pub_lat, n3k0_calc_lat_locked(&d->eng), __ATOMIC_RELEASE);
-    d->tel_snap.in_db = -90.0;
-    d->tel_snap.out_db = -90.0;
-    d->tel_snap.latency_ms = 1000.0 * (double)n3k0_calc_lat_locked(&d->eng) / (double)SAMPLE_RATE;
+    N3k0Telemetry init_tel;
+    memset(&init_tel, 0, sizeof(init_tel));
+    init_tel.in_db = -90.0;
+    init_tel.out_db = -90.0;
+    init_tel.latency_ms = 1000.0 * (double)n3k0_calc_lat_locked(&d->eng) / (double)SAMPLE_RATE;
+    n3k0_seqlock_write_words(d->tel_snap_words, &init_tel, sizeof(N3k0Telemetry));
     return d;
 }
 
@@ -57,8 +60,9 @@ void n3k0_dsp_reset(N3k0Dsp *d) {
     Engine *e = &d->eng;
     uint32_t s1 = __atomic_load_n(&e->inst_pub_seq, __ATOMIC_ACQUIRE);
     if (s1 != e->inst_audio_seq && (s1 & 1u) == 0u) {
-        Params tmp_p = e->inst_pub;
-        int tmp_rl = e->inst_pub_relearn;
+        Params tmp_p;
+        n3k0_seqlock_read_words(&tmp_p, e->inst_pub_words, sizeof(Params));
+        int tmp_rl = __atomic_load_n(&e->inst_pub_relearn, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         uint32_t s2 = __atomic_load_n(&e->inst_pub_seq, __ATOMIC_RELAXED);
         if (s1 == s2) {
@@ -73,14 +77,16 @@ void n3k0_dsp_reset(N3k0Dsp *d) {
     engine_reset_dsp(e, &saved);
     unsigned lat = n3k0_calc_lat_locked(e);
     __atomic_store_n(&d->pub_lat, lat, __ATOMIC_RELEASE);
+    N3k0Telemetry reset_tel;
+    memset(&reset_tel, 0, sizeof(reset_tel));
+    reset_tel.in_db = -90.0;
+    reset_tel.out_db = -90.0;
+    reset_tel.applied_st = e->applied_st;
+    reset_tel.applied_formant = e->applied_formant;
+    reset_tel.latency_ms = 1000.0 * (double)lat / (double)SAMPLE_RATE;
     __atomic_add_fetch(&d->tel_seq, 1u, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_RELEASE);
-    memset(&d->tel_snap, 0, sizeof(d->tel_snap));
-    d->tel_snap.in_db = -90.0;
-    d->tel_snap.out_db = -90.0;
-    d->tel_snap.applied_st = e->applied_st;
-    d->tel_snap.applied_formant = e->applied_formant;
-    d->tel_snap.latency_ms = 1000.0 * (double)lat / (double)SAMPLE_RATE;
+    n3k0_seqlock_write_words(d->tel_snap_words, &reset_tel, sizeof(N3k0Telemetry));
     __atomic_add_fetch(&d->tel_seq, 1u, __ATOMIC_RELEASE);
 }
 
@@ -92,8 +98,11 @@ int n3k0_dsp_set_param(N3k0Dsp *d, const char *key, double value) {
     if (ok) {
         __atomic_add_fetch(&d->eng.inst_pub_seq, 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
-        d->eng.inst_pub = d->eng.inst_p;
-        if (rl) d->eng.inst_pub_relearn++;
+        n3k0_seqlock_write_words(d->eng.inst_pub_words, &d->eng.inst_p, sizeof(Params));
+        if (rl) {
+            int cur_rl = __atomic_load_n(&d->eng.inst_pub_relearn, __ATOMIC_RELAXED);
+            __atomic_store_n(&d->eng.inst_pub_relearn, cur_rl + 1, __ATOMIC_RELAXED);
+        }
         __atomic_add_fetch(&d->eng.inst_pub_seq, 1u, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&d->eng.inst_lock);
@@ -138,7 +147,7 @@ void n3k0_dsp_process_block(N3k0Dsp *d, const float *in_mono_256, float *out_mon
 
         __atomic_add_fetch(&d->tel_seq, 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
-        d->tel_snap = snap;
+        n3k0_seqlock_write_words(d->tel_snap_words, &snap, sizeof(N3k0Telemetry));
         __atomic_add_fetch(&d->tel_seq, 1u, __ATOMIC_RELEASE);
     }
 }
@@ -155,7 +164,7 @@ void n3k0_dsp_get_telemetry(N3k0Dsp *d, N3k0Telemetry *out) {
     for (int tries = 0; tries < 8; tries++) {
         uint32_t s1 = __atomic_load_n(&d->tel_seq, __ATOMIC_ACQUIRE);
         if (s1 & 1u) continue;
-        snap = d->tel_snap;
+        n3k0_seqlock_read_words(&snap, d->tel_snap_words, sizeof(N3k0Telemetry));
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         uint32_t s2 = __atomic_load_n(&d->tel_seq, __ATOMIC_RELAXED);
         if (s1 == s2) {
@@ -163,4 +172,7 @@ void n3k0_dsp_get_telemetry(N3k0Dsp *d, N3k0Telemetry *out) {
             return;
         }
     }
+    memset(out, 0, sizeof(*out));
+    out->in_db = -90.0;
+    out->out_db = -90.0;
 }

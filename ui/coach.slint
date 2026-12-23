@@ -1,0 +1,257 @@
+// Workspace 4 — Voice Coach Studio (Pitch Corridor, 2D F1xF2 Vowel Cloud, Reading Passages & Session History)
+import { Theme } from "theme.slint";
+import { Card, LinkButton, StudioButton, StudioCombo, SubCard, ToggleRow } from "components.slint";
+
+export component CoachWorkspace inherits Rectangle {
+    in property <string> notice-text: "";
+    in property <bool> show-notice-start: false;
+
+    in-out property <int> goal-idx: 0;
+    in-out property <bool> auto-bypass: true;
+    in property <bool> active: false;
+
+    in property <string> score-text: "In target zone: —";
+    in property <string> avg-f0-text: "Avg pitch: —";
+    in property <string> avg-vtl-text: "Resonance: —";
+    in property <string> duration-text: "00:00";
+
+    in property <image> pitch-corridor-img;
+    in property <image> vowel-space-img;
+    in property <image> vocal-weight-img;
+
+    in-out property <int> passage-idx: 0;
+    in property <string> passage-text: "";
+    in property <string> history-text: "Complete a practice session to track your pitch & resonance progress.";
+
+    callback start-engine-clicked();
+    callback goal-changed(int);
+    callback auto-bypass-toggled(bool);
+    callback toggle-practice();
+    callback passage-changed(int);
+    callback clear-history();
+
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 9px;
+
+        // Contextual notice banner
+        if root.notice-text != "": Rectangle {
+            border-radius: 10px;
+            background: Theme.notice-bg;
+            border-width: 1px;
+            border-color: Theme.notice-border;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 10px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 10px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.notice-text;
+                    font-size: 11.2px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                if root.show-notice-start: StudioButton {
+                    text: "Start Engine";
+                    primary: true;
+                    min-h: 26px;
+                    clicked => { root.start-engine-clicked(); }
+                }
+            }
+        }
+
+        // Top Coach Header + KPI Strip
+        Card {
+            pad: 13px;
+            body-spacing: 8px;
+
+            VerticalLayout {
+                spacing: 1px;
+                Text { text: "Voice Coach Studio"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                Text { text: "practice your natural pitch, resonance, and vocal weight"; font-size: 10.5px; color: Theme.muted; }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: "Goal"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                StudioCombo {
+                    horizontal-stretch: 1;
+                    enabled: !root.active;
+                    model: [
+                        "Feminine target (175–235 Hz · bright F2)",
+                        "Androgynous target (145–185 Hz · balanced)",
+                        "Masculine target (90–135 Hz · warm resonance)"
+                    ];
+                    current-index <=> root.goal-idx;
+                    selected(i) => { root.goal-changed(i); }
+                }
+                ToggleRow {
+                    title: "Auto A/B bypass";
+                    checked <=> root.auto-bypass;
+                    toggled(v) => { root.auto-bypass-toggled(v); }
+                }
+                StudioButton {
+                    text: root.active ? "Stop & Save" : "Start Practice";
+                    primary: !root.active;
+                    danger: root.active;
+                    h-pad: 14px;
+                    clicked => { root.toggle-practice(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                SubCard {
+                    pad: 6px;
+                    Text { text: root.score-text; font-size: 11.5px; font-weight: 700; color: Theme.accent-hi; }
+                }
+                SubCard {
+                    pad: 6px;
+                    Text { text: root.avg-f0-text; font-size: 11.5px; color: Theme.muted; }
+                }
+                SubCard {
+                    pad: 6px;
+                    Text { text: root.avg-vtl-text; font-size: 11.5px; color: Theme.muted; }
+                }
+                SubCard {
+                    pad: 6px;
+                    Text { text: root.duration-text; font-size: 11.5px; font-weight: 600; color: Theme.text; }
+                }
+            }
+        }
+
+        // Visualizers Row
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+
+            Card {
+                horizontal-stretch: 13;
+                pad: 13px;
+                body-spacing: 6px;
+
+                VerticalLayout {
+                    spacing: 1px;
+                    Text { text: "Target Pitch Corridor"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                    Text { text: "stay inside the green band"; font-size: 10.5px; color: Theme.muted; }
+                }
+
+                cpitch-box := Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 165px;
+                    border-radius: 10px;
+                    background: Theme.bg;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.pitch-corridor-img;
+                        image-fit: fill;
+                    }
+                }
+            }
+
+            Card {
+                horizontal-stretch: 9;
+                pad: 13px;
+                body-spacing: 6px;
+
+                VerticalLayout {
+                    spacing: 1px;
+                    Text { text: "Resonance & Weight"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                    Text { text: "live 2D F1×F2 vowel space"; font-size: 10.5px; color: Theme.muted; }
+                }
+
+                cvowel-box := Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 125px;
+                    border-radius: 10px;
+                    background: Theme.bg;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.vowel-space-img;
+                        image-fit: fill;
+                    }
+                }
+
+                Image {
+                    height: 44px;
+                    width: 100%;
+                    source: root.vocal-weight-img;
+                    image-fit: fill;
+                }
+            }
+        }
+
+        // Reading Passage + Recent Sessions Row
+        HorizontalLayout {
+            spacing: 10px;
+
+            Card {
+                horizontal-stretch: 14;
+                pad: 13px;
+                body-spacing: 6px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    VerticalLayout {
+                        spacing: 1px;
+                        Text { text: "Guided Reading Passage"; font-size: 13px; font-weight: 700; color: Theme.text; }
+                        Text { text: "read naturally while watching the green band"; font-size: 10.5px; color: Theme.muted; }
+                    }
+                    StudioCombo {
+                        width: 240px;
+                        model: [
+                            "Rainbow Passage (Classic)",
+                            "Harvard Sentences (Balanced Vowels)",
+                            "Everyday Conversational"
+                        ];
+                        current-index <=> root.passage-idx;
+                        selected(i) => { root.passage-changed(i); }
+                    }
+                }
+
+                Text {
+                    text: root.passage-text;
+                    font-size: 11.8px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+            }
+
+            Card {
+                horizontal-stretch: 8;
+                pad: 13px;
+                body-spacing: 6px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    VerticalLayout {
+                        spacing: 1px;
+                        Text { text: "Recent Sessions"; font-size: 13px; font-weight: 700; color: Theme.text; }
+                        Text { text: "saved locally"; font-size: 10.5px; color: Theme.muted; }
+                    }
+                    LinkButton {
+                        text: "Clear";
+                        clicked => { root.clear-history(); }
+                    }
+                }
+
+                Text {
+                    text: root.history-text;
+                    font-size: 11px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

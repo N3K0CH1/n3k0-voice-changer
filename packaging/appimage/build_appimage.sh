@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Builds an N3K0VoiceChanger-x86_64.AppImage (requires appimagetool on PATH).
-# Note: AppRun invokes host python3 + PySide6 unless bundled with a relocatable Python/PySide6 runtime.
+# Builds a self-contained native Rust + Slint N3K0VoiceChanger-x86_64.AppImage (requires appimagetool on PATH).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APPDIR="$ROOT/build/AppDir"
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR/usr/share/n3k0" "$APPDIR/usr/lib/clap"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/n3k0-voice-changer" "$APPDIR/usr/lib/clap"
 
 cd "$ROOT"
 ./build.sh
-gcc -O3 -fPIC -shared -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o "$APPDIR/usr/lib/clap/N3K0VoiceChanger.clap"
-cp -a app.py voicechanger_engine n3k0vc assets bin requirements.txt LICENSE THIRD_PARTY_LICENSES.md "$APPDIR/usr/share/n3k0/"
-find "$APPDIR/usr/share/n3k0" -type d -name '__pycache__' -exec rm -rf {} +
+install -m755 n3k0-voice-changer "$APPDIR/usr/bin/n3k0-voice-changer"
+install -m755 n3k0vc-ctl "$APPDIR/usr/bin/n3k0vc-ctl"
+install -m755 N3K0VoiceChanger.clap "$APPDIR/usr/lib/clap/N3K0VoiceChanger.clap"
+cp -a assets LICENSE THIRD_PARTY_LICENSES.md "$APPDIR/usr/share/n3k0-voice-changer/"
 if [[ -d ort ]]; then
-  cp -a ort "$APPDIR/usr/share/n3k0/"
+  cp -a ort "$APPDIR/usr/share/n3k0-voice-changer/"
 fi
 cp assets/icon.svg "$APPDIR/n3k0-voice-changer.svg"
 ln -sf n3k0-voice-changer.svg "$APPDIR/.DirIcon"
@@ -33,11 +33,11 @@ EOF
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash
 HERE="$(dirname "$(readlink -f "$0")")"
-if ! python3 -c "import PySide6.QtWidgets, PySide6.QtSvg, PySide6.QtNetwork" >/dev/null 2>&1; then
-  echo "N3K0 Voice Changer requires host Python 3 + PySide6 (pip install PySide6)." >&2
-  exit 1
+export N3K0_APP_DIR="$HERE/usr/share/n3k0-voice-changer"
+if [[ -f "$HERE/usr/share/n3k0-voice-changer/ort/libonnxruntime.so.1" && -z "${N3K0_ORT_LIB:-}" ]]; then
+  export N3K0_ORT_LIB="$HERE/usr/share/n3k0-voice-changer/ort/libonnxruntime.so.1"
 fi
-exec python3 "$HERE/usr/share/n3k0/app.py" "$@"
+exec "$HERE/usr/bin/n3k0-voice-changer" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
 

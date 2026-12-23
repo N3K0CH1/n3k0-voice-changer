@@ -117,19 +117,27 @@ def median_f0(y, onsets, lat):
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
-from n3k0vc import config as _C  # noqa: E402
 
 FLAT = dict(formant=1.0, pitch_mode=0, body=0, eq_pres=0, eq_sib=0, eq_air=0, comp=0, gate=-90, wet=1,
             auto_formant=0, auto_gate=0, auto_level=0, intonation=1.0, warp=0.0, light=0.0,
             breath=0.0, fric=1.0)
+# Mirrors canonical FEM_PRESETS in rust/src/config.rs
 PRESETS = {
-    name.lower(): dict(
-        pitch_mode=2,
-        **{k: _C.PRESETS[name][k] for k in _C.PRESET_KEYS if k != "pitch_st"},
-    )
-    for name in ("Light", "Medium", "Strong")
+    "light": dict(
+        pitch_mode=2, formant=1.13, target_hz=165.0, max_st=6.0,
+        body=-2.0, eq_pres=1.0, eq_sib=0.0, eq_air=1.0, comp=0.25,
+        intonation=1.15, warp=0.50, light=0.25, breath=0.25, fric=1.00,
+    ),
+    "medium": dict(
+        pitch_mode=2, formant=1.19, target_hz=185.0, max_st=8.0,
+        body=-3.0, eq_pres=1.5, eq_sib=-0.5, eq_air=1.5, comp=0.28,
+        intonation=1.25, warp=0.50, light=0.30, breath=0.30, fric=1.00,
+    ),
+    "strong": dict(
+        pitch_mode=2, formant=1.25, target_hz=205.0, max_st=10.0,
+        body=-4.0, eq_pres=2.0, eq_sib=-1.0, eq_air=2.0, comp=0.32,
+        intonation=1.30, warp=0.50, light=0.35, breath=0.40, fric=1.03,
+    ),
 }
 
 def main():

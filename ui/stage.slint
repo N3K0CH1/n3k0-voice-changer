@@ -1,0 +1,615 @@
+// Workspace 1 — Live Stage (zero-scroll hero view at 1140x740 + Compact Mode)
+import { Theme } from "theme.slint";
+import { Card, ChipButton, LinkButton, ParamRow, PresetCard, Segmented3, StudioButton, StudioCombo, ThinBar, ToggleRow } from "components.slint";
+
+export component StageWorkspace inherits Rectangle {
+    // Power hero state
+    in property <image> power-img;
+    in property <string> status-title: "Ready";
+    in property <color> status-color: Theme.text;
+    in property <string> status-desc: "Press the power button to start transforming your voice.";
+    in property <string> vmic-name: "N3K0 Voice Changer Mic";
+    in property <string> connected-apps-text: "";
+    in property <bool> compact-mode: false;
+    in property <bool> rvc-active: false;
+
+    // Presets
+    in property <string> preset-name: "Medium";
+    in property <bool> preset-modified: false;
+    in property <string> light-desc: "Soft and androgynous";
+    in property <string> medium-desc: "Natural feminine voice";
+    in property <string> strong-desc: "Clearly female and bright";
+
+    in property <[string]> custom-preset-names: [];
+    in-out property <int> custom-preset-idx: -1;
+    in property <bool> has-custom-selected: false;
+
+    // Pitch & core controls
+    in-out property <int> pitch-mode: 2; // 0=Off, 1=Fixed, 2=Auto
+    in-out property <float> formant-val: 1.19;
+    in property <string> formant-txt: "1.19×";
+    in-out property <float> target-hz-val: 185.0;
+    in property <string> target-hz-txt: "185 Hz";
+    in-out property <float> pitch-st-val: 0.0;
+    in property <string> pitch-st-txt: "+0.0 st";
+    in property <string> pitch-hint: "Average pitch moves to ≈185 Hz (up to ±8.0 st); natural intonation kept.";
+    in property <int> stage-denoise-choice: 0; // 0=Off, 1=Bark 5ms, 2=GTCRN
+    in-out property <bool> adapt-enabled: true;
+
+    // Live pitch graph
+    in property <image> pitch-graph-img;
+    in property <int> pitch-window-sec: 10; // 5, 10, 30
+    in property <color> pitch-in-color: Theme.cyan;
+    in property <color> pitch-out-color: Theme.pink-hi;
+
+    // Voice profile
+    in property <string> prof-pitch-val: "—";
+    in property <string> prof-pitch-sub: "learning… 0%";
+    in property <float> prof-pitch-prog: 0.0;
+    in property <bool> prof-pitch-locked: false;
+    in property <string> prof-timbre-val: "—";
+    in property <string> prof-timbre-sub: "learning… 0/4 vowels";
+    in property <float> prof-timbre-prog: 0.0;
+    in property <bool> prof-timbre-locked: false;
+    in property <string> prof-applied-val: "+0.0 st";
+    in property <string> prof-applied-sub: "pitch shift · timbre 1.00×";
+    in property <image> resonance-bar-img;
+
+    // Signal chain
+    in property <image> signal-chain-img;
+
+    // Callbacks
+    callback toggle-power();
+    callback preset-clicked(string);
+    callback custom-preset-selected(int);
+    callback save-custom-clicked();
+    callback delete-custom-clicked();
+    callback share-menu-clicked();
+    callback pitch-mode-changed(int);
+    callback param-changed(string, float);
+    callback param-reset(string);
+    callback stage-denoise-clicked(int);
+    callback tune-clicked();
+    callback open-persona-clicked();
+    callback adapt-toggled(bool);
+    callback pitch-window-changed(int);
+    callback pitch-graph-drag(float, float, float, float); // x, y, w, h
+    callback calibrate-clicked();
+    callback relearn-clicked();
+    callback signal-chain-click(float, float, float, float); // x, y, w, h
+
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 12px;
+
+        // ============================================================ LEFT COLUMN (Hero + Voice Controls)
+        VerticalLayout {
+            horizontal-stretch: root.compact-mode ? 1 : 0;
+            preferred-width: 408px;
+            min-width: 380px;
+            max-width: root.compact-mode ? 1200px : 412px;
+            spacing: 10px;
+
+            // ---- Power Hero Card
+            Card {
+                pad: 12px;
+                body-spacing: 0px;
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+
+                    // Power button image + click hitbox
+                    Rectangle {
+                        width: 88px;
+                        height: 88px;
+                        background: transparent;
+
+                        Image {
+                            width: 88px;
+                            height: 88px;
+                            source: root.power-img;
+                            image-fit: contain;
+                        }
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-power(); }
+                        }
+
+                        accessible-role: button;
+                        accessible-label: "Start or stop voice changer";
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 3px;
+
+                        Text {
+                            text: root.status-title;
+                            font-size: 18px;
+                            font-weight: 750;
+                            color: root.status-color;
+                        }
+                        Text {
+                            text: root.status-desc;
+                            font-size: 11px;
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Text {
+                                text: "Apps use";
+                                font-size: 10.8px;
+                                color: Theme.faint;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.vmic-name;
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: Theme.pink-hi;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        if root.connected-apps-text != "": Text {
+                            text: root.connected-apps-text;
+                            font-size: 10.6px;
+                            font-weight: 600;
+                            color: Theme.green;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            // ---- Voice Presets & Quick Controls Card
+            Card {
+                vertical-stretch: 1;
+                pad: 13px;
+                body-spacing: 8px;
+
+                VerticalLayout {
+                    spacing: 1px;
+                    Text {
+                        text: "Voice";
+                        font-size: 13.5px;
+                        font-weight: 700;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: "presets 1 · 2 · 3";
+                        font-size: 10.6px;
+                        color: Theme.muted;
+                    }
+                }
+
+                // Voice Presets & Quick Controls Card
+                if root.rvc-active: Rectangle {
+                    border-radius: 9px;
+                    background: Theme.notice-bg;
+                    border-width: 1px;
+                    border-color: Theme.notice-border;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 5px;
+                        padding-bottom: 5px;
+                        spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Persona Mode (RVC v2) active — Pure DSP pitch & timbre sliders paused.";
+                            font-size: 10.6px;
+                            color: Theme.amber;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                        if !root.compact-mode: LinkButton {
+                            text: "Persona →";
+                            font-size: 11px;
+                            clicked => { root.open-persona-clicked(); }
+                        }
+                    }
+                }
+
+                // 3 Built-in Preset Cards
+                HorizontalLayout {
+                    spacing: 8px;
+                    PresetCard {
+                        horizontal-stretch: 1;
+                        name: "Light";
+                        desc: root.light-desc;
+                        dots: 1;
+                        shortcut: 1;
+                        selected: root.preset-name == "Light";
+                        modified: root.preset-modified;
+                        clicked => { root.preset-clicked("Light"); }
+                    }
+                    PresetCard {
+                        horizontal-stretch: 1;
+                        name: "Medium";
+                        desc: root.medium-desc;
+                        dots: 2;
+                        shortcut: 2;
+                        selected: root.preset-name == "Medium";
+                        modified: root.preset-modified;
+                        clicked => { root.preset-clicked("Medium"); }
+                    }
+                    PresetCard {
+                        horizontal-stretch: 1;
+                        name: "Strong";
+                        desc: root.strong-desc;
+                        dots: 3;
+                        shortcut: 3;
+                        selected: root.preset-name == "Strong";
+                        modified: root.preset-modified;
+                        clicked => { root.preset-clicked("Strong"); }
+                    }
+                }
+
+                // Custom presets row + Save / Delete / Share
+                HorizontalLayout {
+                    spacing: 6px;
+                    StudioCombo {
+                        horizontal-stretch: 1;
+                        model: root.custom-preset-names;
+                        current-index <=> root.custom-preset-idx;
+                        placeholder: "Custom presets…";
+                        selected(i) => { root.custom-preset-selected(i); }
+                    }
+                    StudioButton {
+                        text: "Save…";
+                        h-pad: 10px;
+                        clicked => { root.save-custom-clicked(); }
+                    }
+                    StudioButton {
+                        text: "×";
+                        h-pad: 9px;
+                        enabled: root.has-custom-selected;
+                        clicked => { root.delete-custom-clicked(); }
+                    }
+                    StudioButton {
+                        text: "Share ▾";
+                        h-pad: 10px;
+                        clicked => { root.share-menu-clicked(); }
+                    }
+                }
+
+                // Pitch mode segmented selector
+                Text {
+                    text: "Pitch mode";
+                    font-size: 10.8px;
+                    color: Theme.muted;
+                }
+                Segmented3 {
+                    opt0: "Auto · speech";
+                    opt1: "Fixed shift";
+                    opt2: "Off · singing";
+                    // UI order: 0=Auto(2), 1=Fixed(1), 2=Off(0)
+                    selected: root.pitch-mode == 2 ? 0 : (root.pitch-mode == 1 ? 1 : 2);
+                    changed(idx) => {
+                        root.pitch-mode-changed(idx == 0 ? 2 : (idx == 1 ? 1 : 0));
+                    }
+                }
+
+                // Timbre slider
+                ParamRow {
+                    label: "Timbre";
+                    display-value: root.formant-txt;
+                    value <=> root.formant-val;
+                    minimum: 0.75;
+                    maximum: 1.40;
+                    step: 0.01;
+                    has-origin: true;
+                    origin: 1.0;
+                    label-width: 84px;
+                    value-width: 58px;
+                    changed(v) => { root.param-changed("formant", v); }
+                    reset => { root.param-reset("formant"); }
+                }
+
+                // Target Pitch (Auto) OR Pitch Shift (Fixed)
+                if root.pitch-mode == 2: ParamRow {
+                    label: "Target pitch";
+                    display-value: root.target-hz-txt;
+                    value <=> root.target-hz-val;
+                    minimum: 85.0;
+                    maximum: 260.0;
+                    step: 1.0;
+                    label-width: 84px;
+                    value-width: 58px;
+                    changed(v) => { root.param-changed("target_hz", v); }
+                    reset => { root.param-reset("target_hz"); }
+                }
+                if root.pitch-mode == 1: ParamRow {
+                    label: "Pitch shift";
+                    display-value: root.pitch-st-txt;
+                    value <=> root.pitch-st-val;
+                    minimum: -12.0;
+                    maximum: 12.0;
+                    step: 0.1;
+                    has-origin: true;
+                    origin: 0.0;
+                    label-width: 84px;
+                    value-width: 58px;
+                    changed(v) => { root.param-changed("pitch_st", v); }
+                    reset => { root.param-reset("pitch_st"); }
+                }
+
+                Text {
+                    text: root.pitch-hint;
+                    font-size: 10.4px;
+                    color: Theme.faint;
+                    wrap: word-wrap;
+                }
+
+                Rectangle { vertical-stretch: 1; background: transparent; }
+
+                // Quick Denoiser Strip + Tune -> Studio jump
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 5px;
+                        Text {
+                            text: "Denoiser";
+                            font-size: 11px;
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                        }
+                        ChipButton {
+                            text: "Off";
+                            min-h: 24px;
+                            h-pad: 9px;
+                            checked: root.stage-denoise-choice == 0;
+                            clicked => { root.stage-denoise-clicked(0); }
+                        }
+                        ChipButton {
+                            text: "Bark 5ms";
+                            min-h: 24px;
+                            h-pad: 9px;
+                            checked: root.stage-denoise-choice == 1;
+                            clicked => { root.stage-denoise-clicked(1); }
+                        }
+                        ChipButton {
+                            text: "GTCRN";
+                            min-h: 24px;
+                            h-pad: 9px;
+                            checked: root.stage-denoise-choice == 2;
+                            clicked => { root.stage-denoise-clicked(2); }
+                        }
+                    }
+                    if !root.compact-mode: LinkButton {
+                        text: "Tune →";
+                        font-size: 11.5px;
+                        clicked => { root.tune-clicked(); }
+                    }
+                }
+            }
+        }
+
+        // ============================================================ RIGHT COLUMN (Live Pitch + Profile + Signal Chain)
+        if !root.compact-mode: VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 10px;
+
+            // ---- Live Pitch Monitor Card
+            Card {
+                vertical-stretch: 5;
+                pad: 13px;
+                body-spacing: 6px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Live pitch";
+                        font-size: 13.5px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Rectangle { width: 7px; height: 7px; y: 9px; border-radius: 3.5px; background: root.pitch-in-color; }
+                            Text { text: "you"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Rectangle { width: 7px; height: 7px; y: 9px; border-radius: 3.5px; background: root.pitch-out-color; }
+                            Text { text: "output"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                        }
+                        Text { text: "-- target (drag)"; font-size: 11px; color: Theme.amber; vertical-alignment: center; }
+
+                        HorizontalLayout {
+                            spacing: 4px;
+                            ChipButton {
+                                text: "5s";
+                                min-h: 22px;
+                                h-pad: 8px;
+                                checked: root.pitch-window-sec == 5;
+                                clicked => { root.pitch-window-changed(5); }
+                            }
+                            ChipButton {
+                                text: "10s";
+                                min-h: 22px;
+                                h-pad: 8px;
+                                checked: root.pitch-window-sec == 10;
+                                clicked => { root.pitch-window-changed(10); }
+                            }
+                            ChipButton {
+                                text: "30s";
+                                min-h: 22px;
+                                h-pad: 8px;
+                                checked: root.pitch-window-sec == 30;
+                                clicked => { root.pitch-window-changed(30); }
+                            }
+                        }
+                    }
+                }
+
+                pitch-box := Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 155px;
+                    border-radius: 10px;
+                    background: Theme.bg;
+                    clip: true;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.pitch-graph-img;
+                        image-fit: fill;
+                    }
+
+                    TouchArea {
+                        mouse-cursor: row-resize;
+                        pointer-event(ev) => {
+                            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down)
+                                || (self.pressed && ev.kind == PointerEventKind.move) {
+                                root.pitch-graph-drag(
+                                    self.mouse-x / 1px,
+                                    self.mouse-y / 1px,
+                                    max(1.0, self.width / 1px),
+                                    max(1.0, self.height / 1px)
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Your Voice Profile Card
+            Card {
+                pad: 13px;
+                body-spacing: 8px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    VerticalLayout {
+                        spacing: 1px;
+                        Text {
+                            text: "Your voice profile";
+                            font-size: 13.5px;
+                            font-weight: 700;
+                            color: Theme.text;
+                        }
+                        Text {
+                            text: "learned automatically while you talk";
+                            font-size: 10.6px;
+                            color: Theme.muted;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        LinkButton {
+                            text: "Calibrate";
+                            clicked => { root.calibrate-clicked(); }
+                        }
+                        LinkButton {
+                            text: "Relearn";
+                            clicked => { root.relearn-clicked(); }
+                        }
+                    }
+                }
+
+                // 3 KPI Readouts
+                HorizontalLayout {
+                    spacing: 14px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text { text: "Your pitch"; font-size: 10.8px; color: Theme.muted; }
+                        Text { text: root.prof-pitch-val; font-size: 19px; font-weight: 750; color: Theme.text; }
+                        Text { text: root.prof-pitch-sub; font-size: 10.4px; color: Theme.faint; overflow: elide; }
+                        ThinBar { progress: root.prof-pitch-prog; locked: root.prof-pitch-locked; }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text { text: "Your timbre"; font-size: 10.8px; color: Theme.muted; }
+                        Text { text: root.prof-timbre-val; font-size: 19px; font-weight: 750; color: Theme.text; }
+                        Text { text: root.prof-timbre-sub; font-size: 10.4px; color: Theme.faint; overflow: elide; }
+                        ThinBar { progress: root.prof-timbre-prog; locked: root.prof-timbre-locked; }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text { text: "Applied now"; font-size: 10.8px; color: Theme.muted; }
+                        Text { text: root.prof-applied-val; font-size: 19px; font-weight: 750; color: Theme.text; }
+                        Text { text: root.prof-applied-sub; font-size: 10.4px; color: Theme.faint; overflow: elide; }
+                    }
+                }
+
+                // Resonance F1/F2 bar
+                res-box := Image {
+                    height: 30px;
+                    width: 100%;
+                    source: root.resonance-bar-img;
+                    image-fit: fill;
+                }
+
+                ToggleRow {
+                    title: "Adapt to my voice";
+                    subtitle: "Learns your baseline pitch & vocal-tract length so presets fit deep, medium, or high voices.";
+                    checked <=> root.adapt-enabled;
+                    toggled(v) => { root.adapt-toggled(v); }
+                }
+            }
+
+            // ---- Signal Chain Strip Card
+            Card {
+                pad: 12px;
+                body-spacing: 6px;
+
+                VerticalLayout {
+                    spacing: 1px;
+                    Text {
+                        text: "Signal chain";
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: "click any module to jump to its controls";
+                        font-size: 10.4px;
+                        color: Theme.muted;
+                    }
+                }
+
+                chain-box := Rectangle {
+                    height: 54px;
+                    background: transparent;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.signal-chain-img;
+                        image-fit: fill;
+                    }
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.signal-chain-click(
+                                self.mouse-x / 1px,
+                                self.mouse-y / 1px,
+                                max(1.0, self.width / 1px),
+                                max(1.0, self.height / 1px)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

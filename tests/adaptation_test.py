@@ -7,12 +7,9 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
-from offline_test import ENGINE, SR, MALE_VOWELS, glottal, resonate, run, _C  # noqa: E402
+from offline_test import ENGINE, SR, MALE_VOWELS, PRESETS, glottal, resonate, run  # noqa: E402
 
-MEDIUM = dict(
-    pitch_mode=2, auto_formant=1, auto_gate=1, auto_level=1,
-    **{k: _C.PRESETS["Medium"][k] for k in _C.PRESET_KEYS if k != "pitch_st"},
-)
+MEDIUM = dict(PRESETS["medium"], auto_formant=1, auto_gate=1, auto_level=1)
 
 
 def speech(f0, fscale, dur=12.0, seed=3):
@@ -89,9 +86,11 @@ print(f"[speaker swap M->F 1 oct] f0_est={isw['f0_est']} Hz timbre={isw['timbre'
 ok &= int(float(isw["sw"])) >= 1 and float(isw["f0_est"]) > 180.0 and float(isw["formant"]) < 1.10
 
 # masculine mode check: female speaker gets lowered pitch + formants; already-male speaker passes near 1.0x / 0 st
+# Mirrors canonical MASC_PRESETS["Medium"] in rust/src/config.rs
 MASC_MEDIUM = dict(
     voice_mode=1, pitch_mode=2, auto_formant=1, auto_gate=1, auto_level=1,
-    **{k: _C.MASC_PRESETS["Medium"][k] for k in _C.PRESET_KEYS if k != "pitch_st"},
+    formant=0.81, target_hz=110.0, max_st=9.0, body=3.0, eq_pres=0.5, eq_sib=-1.5, eq_air=-2.0,
+    comp=0.30, intonation=0.78, warp=0.50, light=0.35, breath=0.00, fric=0.91,
 )
 ymf, imf, _, _ = run(speech(205, 1.17), MASC_MEDIUM)
 ymm, imm, _, _ = run(speech(105, 1.0), MASC_MEDIUM)

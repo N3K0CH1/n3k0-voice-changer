@@ -1,12 +1,13 @@
-# WIP manifest template: Flathub/Flatpak builds must additionally layer:
-#   - io.qt.PySide.BaseApp (or a python3-pyside6 module) on top of org.kde.Platform
-#   - pipewire-utils (pw-loopback / pw-play / pw-link) and pulseaudio-utils (pactl) inside the sandbox
-#   - optional onnxruntime shared library for GTCRN, FlashSR, and RVC v2 Persona mode
-#   - RT scheduling inside Flatpak uses org.freedesktop.portal.Realtime via xdg-desktop-portal (not system RealtimeKit1)
+# Maintainer template for Flatpak packaging (v4.0+ native Rust + Slint — zero Python or Qt needed).
+# For offline Flathub builds, generate `cargo-sources.json` via flatpak-cargo-generator and layer
+# pipewire-utils (`pw-loopback`, `pw-play`, `pw-link`), pulseaudio-utils (`pactl`), and optional onnxruntime.
+# RT scheduling inside Flatpak uses org.freedesktop.portal.Realtime via xdg-desktop-portal.
 app-id: com.n3k0.VoiceChanger
-runtime: org.kde.Platform
-runtime-version: '6.8'
-sdk: org.kde.Sdk
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
 command: n3k0-voice-changer
 finish-args:
   - --share=ipc
@@ -19,15 +20,18 @@ finish-args:
   - --device=dri
   - --talk-name=org.kde.StatusNotifierWatcher
   - --talk-name=org.freedesktop.portal.GlobalShortcuts
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
 modules:
   - name: n3k0-voice-changer
     buildsystem: simple
     build-commands:
-      - gcc -O3 -ftree-vectorize -Wall -Wextra -isystem third_party voicechanger_engine.c -lm -ldl -lpthread -o voicechanger_engine
+      - cargo build --release --locked
       - gcc -O3 -fPIC -shared -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o N3K0VoiceChanger.clap
       - install -d /app/share/n3k0-voice-changer /app/bin /app/lib/clap /app/share/applications
-      - cp -a app.py voicechanger_engine n3k0vc assets bin /app/share/n3k0-voice-changer/
-      - find /app/share/n3k0-voice-changer -type d -name '__pycache__' -exec rm -rf {} +
+      - install -Dm755 target/release/n3k0-voice-changer /app/bin/n3k0-voice-changer
+      - install -Dm755 target/release/n3k0vc-ctl /app/bin/n3k0vc-ctl
+      - cp -a assets /app/share/n3k0-voice-changer/
       - install -Dm755 N3K0VoiceChanger.clap /app/lib/clap/N3K0VoiceChanger.clap
       - install -Dm644 LICENSE /app/share/licenses/com.n3k0.VoiceChanger/LICENSE
       - install -Dm644 THIRD_PARTY_LICENSES.md /app/share/licenses/com.n3k0.VoiceChanger/THIRD_PARTY_LICENSES.md
@@ -42,15 +46,8 @@ modules:
         Icon=com.n3k0.VoiceChanger
         Categories=AudioVideo;Audio;
         Terminal=false
-        StartupWMClass=com.n3k0.VoiceChanger
+        StartupWMClass=n3k0-voice-changer
         EOF
-      - |
-        cat <<'EOF' > /app/bin/n3k0-voice-changer
-        #!/usr/bin/env bash
-        exec python3 /app/share/n3k0-voice-changer/app.py "$@"
-        EOF
-        chmod +x /app/bin/n3k0-voice-changer
-      - ln -sf /app/share/n3k0-voice-changer/bin/n3k0vc-ctl /app/bin/n3k0vc-ctl
     sources:
       - type: dir
         path: ../..

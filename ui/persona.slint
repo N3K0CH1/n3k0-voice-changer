@@ -1,0 +1,430 @@
+// Workspace 3 — Persona / Neural Mode (RVC v2 ONNX + Bundled SwiftF0 + Native FAISS .index + Dual-Voice Morph)
+import { Theme } from "theme.slint";
+import { Card, ParamRow, Segmented3, Segmented4, StudioButton, StudioCombo, StudioSpinBox, SubCard, ThinBar, ToggleRow } from "components.slint";
+
+export component PersonaWorkspace inherits Rectangle {
+    in-out property <bool> rvc-enable: false;
+    in property <string> status-text: "Status: inactive (using Pure DSP)";
+    in property <color> status-color: Theme.faint;
+    in property <bool> show-unload: false;
+
+    in property <string> base-text: "ContentVec v2 (~378 MB) required once · SwiftF0 neural pitch is already bundled!";
+    in property <color> base-color: Theme.amber;
+    in property <string> dl-btn-text: "Download ContentVec";
+    in property <bool> dl-running: false;
+    in property <float> dl-progress: 0.0;
+
+    in property <[string]> voice-names: [];
+    in-out property <int> voice-idx: -1;
+    in property <string> index-label: "None (optional)";
+    in property <[string]> voice2-names: [];
+    in-out property <int> voice2-idx: 0;
+    in property <bool> has-voice2: false;
+
+    // Persona tuning sliders
+    in-out property <bool> auto-pitch: false;
+    in-out property <float> pitch-st-val: 0.0;
+    in property <string> pitch-st-txt: "+0 st";
+    in-out property <float> target-hz-val: 185.0;
+    in property <string> target-hz-txt: "185 Hz";
+    in-out property <float> protect-val: 0.33;
+    in property <string> protect-txt: "0.33";
+    in-out property <float> index-rate-val: 0.35;
+    in property <string> index-rate-txt: "35%";
+    in-out property <float> rms-mix-val: 0.25;
+    in property <string> rms-mix-txt: "25%";
+    in-out property <float> morph-val: 0.0;
+    in property <string> morph-txt: "0%";
+
+    in-out property <int> compute-ep: 0; // 0=Auto, 1=CPU, 2=GPU Only
+    in-out property <int> chunk-idx: 2;  // 0=80, 1=120, 2=160, 3=240
+    in-out property <int> speaker-id: 0;
+
+    // Callbacks
+    callback enable-toggled(bool);
+    callback unload-clicked();
+    callback import-clicked();
+    callback open-folder-clicked();
+    callback refresh-clicked();
+    callback download-clicked();
+    callback voice-selected(int);
+    callback browse-index-clicked();
+    callback clear-index-clicked();
+    callback voice2-selected(int);
+    callback clear-voice2-clicked();
+    callback auto-pitch-toggled(bool);
+    callback param-changed(string, float);
+    callback param-reset(string);
+    callback compute-ep-changed(int);
+    callback chunk-changed(int);
+    callback speaker-id-changed(int);
+    callback focus-released();
+
+    public function commit-inputs() {
+        sid-spin.commit();
+    }
+
+    background: transparent;
+
+    TouchArea {
+        clicked => {
+            root.commit-inputs();
+            root.focus-released();
+        }
+    }
+
+    VerticalLayout {
+        spacing: 10px;
+
+        // ---- Unmistakable Identity Notice Banner
+        Rectangle {
+            border-radius: 11px;
+            background: Theme.notice-bg;
+            border-width: 1px;
+            border-color: Theme.notice-border;
+
+            VerticalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 9px;
+                padding-bottom: 9px;
+                spacing: 2px;
+
+                Text {
+                    text: "Persona / Neural Mode (RVC v2 ONNX) — Different Voice Identity";
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    color: Theme.amber;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Replaces your vocal timbre with a neural voice model (will NOT sound like your own voice). Bundled SwiftF0 pitch + native FAISS .index retrieval included; keep off for Pure DSP.";
+                    font-size: 11px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // ---- Two-Column Studio Grid
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            // ---- Left Column: Voice Library
+            Card {
+                horizontal-stretch: 11;
+                pad: 14px;
+                body-spacing: 9px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    VerticalLayout {
+                        spacing: 1px;
+                        Text { text: "Persona Voice Library"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                        Text { text: "import .onnx, .index, or .npy voice models"; font-size: 10.5px; color: Theme.muted; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        StudioButton { text: "Import .onnx…"; h-pad: 10px; clicked => { root.import-clicked(); } }
+                        StudioButton { text: "Folder"; h-pad: 10px; clicked => { root.open-folder-clicked(); } }
+                        StudioButton { text: "↻"; h-pad: 9px; clicked => { root.refresh-clicked(); } }
+                    }
+                }
+
+                ToggleRow {
+                    title: "Enable Persona / Neural Mode (RVC v2)";
+                    subtitle: "Routes your mic through the selected RVC v2 .onnx Persona model instead of Pure DSP.";
+                    checked <=> root.rvc-enable;
+                    toggled(v) => { root.enable-toggled(v); }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: space-between;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.status-text;
+                        font-size: 11.2px;
+                        font-weight: 600;
+                        color: root.status-color;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                    if root.show-unload: StudioButton {
+                        text: "Unload";
+                        min-h: 25px;
+                        h-pad: 10px;
+                        clicked => { root.unload-clicked(); }
+                    }
+                }
+
+                // Base models box
+                SubCard {
+                    pad: 10px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.base-text;
+                            font-size: 11.2px;
+                            font-weight: 600;
+                            color: root.base-color;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                        StudioButton {
+                            text: root.dl-btn-text;
+                            primary: !root.dl-running;
+                            danger: root.dl-running;
+                            h-pad: 12px;
+                            clicked => { root.download-clicked(); }
+                        }
+                    }
+                    if root.dl-running: ThinBar {
+                        progress: root.dl-progress;
+                    }
+                }
+
+                // Primary Persona selector
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { width: 96px; text: "Primary Persona"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    StudioCombo {
+                        horizontal-stretch: 1;
+                        model: root.voice-names;
+                        current-index <=> root.voice-idx;
+                        placeholder: "No .onnx Persona voice imported yet";
+                        opened => { root.commit-inputs(); root.focus-released(); }
+                        selected(i) => { root.voice-selected(i); }
+                    }
+                }
+
+                // Feature index row
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { width: 96px; text: "Feature index"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.index-label;
+                        font-size: 11.2px;
+                        color: Theme.faint;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    StudioButton { text: "Browse…"; min-h: 26px; h-pad: 10px; clicked => { root.browse-index-clicked(); } }
+                    StudioButton { text: "×"; min-h: 26px; h-pad: 9px; clicked => { root.clear-index-clicked(); } }
+                }
+
+                // Morph Voice B row
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { width: 96px; text: "Morph Voice B"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    StudioCombo {
+                        horizontal-stretch: 1;
+                        model: root.voice2-names;
+                        current-index <=> root.voice2-idx;
+                        placeholder: "None (single Persona)";
+                        opened => { root.commit-inputs(); root.focus-released(); }
+                        selected(i) => { root.voice2-selected(i); }
+                    }
+                    StudioButton { text: "×"; min-h: 26px; h-pad: 9px; clicked => { root.clear-voice2-clicked(); } }
+                }
+
+                // Voice Quick-Cards or Drop Callout
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 11px;
+                    background: Theme.bg;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+
+                    if root.voice-names.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        padding: 18px;
+                        Text {
+                            text: "Import any RVC v2 .onnx voice (or .index / .npy)";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Click Import .onnx… in the top-right corner, or drop files into your Persona voices folder.";
+                            font-size: 11px;
+                            color: Theme.muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.voice-names.length > 0: Flickable {
+                        width: 100%;
+                        height: 100%;
+                        content-height: vlist.preferred-height;
+                        vlist := VerticalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            for vname[vidx] in root.voice-names: Rectangle {
+                                height: 34px;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: vidx == root.voice-idx ? Theme.pink : Theme.border;
+                                background: vidx == root.voice-idx
+                                    ? Theme.accent-lo
+                                    : (v-ta.has-hover ? Theme.card-2 : Theme.card);
+                                HorizontalLayout {
+                                    padding-left: 11px;
+                                    padding-right: 11px;
+                                    alignment: space-between;
+                                    Text {
+                                        text: vname;
+                                        font-size: 12px;
+                                        font-weight: vidx == root.voice-idx ? 700 : 500;
+                                        color: vidx == root.voice-idx ? Theme.accent-hi : Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if vidx == root.voice-idx: Text {
+                                        text: "Active";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: Theme.pink-hi;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                v-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.commit-inputs();
+                                        root.focus-released();
+                                        root.voice-idx = vidx;
+                                        root.voice-selected(vidx);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Right Column: Persona Tuning & Acceleration
+            Card {
+                horizontal-stretch: 10;
+                pad: 14px;
+                body-spacing: 8px;
+
+                VerticalLayout {
+                    spacing: 1px;
+                    Text { text: "Persona Tuning & Acceleration"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                    Text { text: "saved automatically per voice"; font-size: 10.5px; color: Theme.muted; }
+                }
+
+                ToggleRow {
+                    title: "Auto-match pitch to target";
+                    subtitle: "Automatically shifts your learned voice pitch to the Target Pitch below.";
+                    checked <=> root.auto-pitch;
+                    toggled(v) => { root.auto-pitch-toggled(v); }
+                }
+
+                if !root.auto-pitch: ParamRow {
+                    label: "Pitch shift"; display-value: root.pitch-st-txt;
+                    value <=> root.pitch-st-val; minimum: -24.0; maximum: 24.0; step: 1.0;
+                    has-origin: true; origin: 0.0; label-width: 132px;
+                    changed(v) => { root.param-changed("rvc_pitch_st", v); }
+                    reset => { root.param-reset("rvc_pitch_st"); }
+                }
+                if root.auto-pitch: ParamRow {
+                    label: "Target pitch (Auto)"; display-value: root.target-hz-txt;
+                    value <=> root.target-hz-val; minimum: 80.0; maximum: 320.0; step: 1.0;
+                    label-width: 132px;
+                    changed(v) => { root.param-changed("rvc_target_hz", v); }
+                    reset => { root.param-reset("rvc_target_hz"); }
+                }
+
+                ParamRow {
+                    label: "Consonant protect"; display-value: root.protect-txt;
+                    value <=> root.protect-val; minimum: 0.0; maximum: 0.5; step: 0.01;
+                    label-width: 132px;
+                    changed(v) => { root.param-changed("rvc_protect", v); }
+                    reset => { root.param-reset("rvc_protect"); }
+                }
+                ParamRow {
+                    label: "Index blend"; display-value: root.index-rate-txt;
+                    value <=> root.index-rate-val; minimum: 0.0; maximum: 1.0; step: 0.05;
+                    label-width: 132px;
+                    changed(v) => { root.param-changed("rvc_index_rate", v); }
+                    reset => { root.param-reset("rvc_index_rate"); }
+                }
+                ParamRow {
+                    label: "Loudness envelope"; display-value: root.rms-mix-txt;
+                    value <=> root.rms-mix-val; minimum: 0.0; maximum: 1.0; step: 0.05;
+                    label-width: 132px;
+                    changed(v) => { root.param-changed("rvc_rms_mix", v); }
+                    reset => { root.param-reset("rvc_rms_mix"); }
+                }
+                ParamRow {
+                    label: "Voice A ↔ B morph"; display-value: root.morph-txt;
+                    value <=> root.morph-val; minimum: 0.0; maximum: 1.0; step: 0.05;
+                    enabled: root.has-voice2;
+                    label-width: 132px;
+                    changed(v) => { root.param-changed("rvc_morph", v); }
+                    reset => { root.param-reset("rvc_morph"); }
+                }
+
+                Rectangle { height: 4px; background: transparent; }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { width: 82px; text: "Compute"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    Segmented3 {
+                        horizontal-stretch: 1;
+                        opt0: "Auto";
+                        opt1: "CPU";
+                        opt2: "GPU Only";
+                        selected: root.compute-ep;
+                        changed(v) => { root.compute-ep-changed(v); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { width: 82px; text: "Chunk size"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    Segmented4 {
+                        horizontal-stretch: 1;
+                        opt0: "80 ms";
+                        opt1: "120 ms";
+                        opt2: "160 ms";
+                        opt3: "240 ms";
+                        selected: root.chunk-idx;
+                        changed(v) => { root.chunk-changed(v); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Text { width: 82px; text: "Speaker ID"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    sid-spin := StudioSpinBox {
+                        width: 96px;
+                        value <=> root.speaker-id;
+                        minimum: 0;
+                        maximum: 63;
+                        changed(v) => { root.speaker-id-changed(v); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    Text {
+                        text: "0 for single-speaker models";
+                        font-size: 10.6px;
+                        color: Theme.faint;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; background: transparent; }
+            }
+        }
+    }
+}

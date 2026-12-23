@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Builds voicechanger_engine.exe under MSYS2 UCRT64 (Windows x64).
+# Builds Windows x64 binaries under MSYS2 UCRT64:
+#   - voicechanger_engine.exe (standalone C11 CLI / DSP tests)
+#   - N3K0VoiceChanger.clap   (native CLAP 1.2 audio plugin)
+#   - n3k0-voice-changer.exe & n3k0vc-ctl.exe (native Rust + Slint studio + in-process C11/AEC3)
+# Set N3K0_ENGINE_ONLY=1 to skip the Cargo build.
 set -euo pipefail
 cd "$(dirname "$0")"
-trap 'rm -f voicechanger_engine.o aec_win.o voicechanger_engine.exe.tmp' EXIT
+trap 'rm -f voicechanger_engine.o aec_win.o voicechanger_engine.exe.tmp N3K0VoiceChanger.clap.tmp' EXIT
 
 USE_AEC=0
 AEC_OBJS=()
@@ -44,5 +48,22 @@ else
     -o voicechanger_engine.exe.tmp
 fi
 mv -f voicechanger_engine.exe.tmp voicechanger_engine.exe
-
 echo "Built $(pwd)/voicechanger_engine.exe (AEC=$USE_AEC)"
+
+gcc -O3 -shared -Wall -Wextra -DWIN32_LEAN_AND_MEAN -isystem third_party \
+  src/n3k0_dsp.c plugins/clap/n3k0_clap.c \
+  -static-libgcc -Wl,-Bstatic -l:libwinpthread.a -Wl,-Bdynamic -lm \
+  -o N3K0VoiceChanger.clap.tmp
+mv -f N3K0VoiceChanger.clap.tmp N3K0VoiceChanger.clap
+echo "Built $(pwd)/N3K0VoiceChanger.clap"
+
+if [[ "${N3K0_ENGINE_ONLY:-0}" != "1" ]]; then
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "cargo not found on PATH; install mingw-w64-ucrt-x86_64-rust or rustup (x86_64-pc-windows-gnu)." >&2
+    exit 1
+  fi
+  cargo build --release --locked
+  cp -f target/release/n3k0-voice-changer.exe N3K0VoiceChanger.exe
+  cp -f target/release/n3k0vc-ctl.exe n3k0vc-ctl.exe
+  echo "Built $(pwd)/N3K0VoiceChanger.exe and $(pwd)/n3k0vc-ctl.exe (AEC=$USE_AEC)"
+fi

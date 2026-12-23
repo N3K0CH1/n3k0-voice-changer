@@ -1,0 +1,779 @@
+// Interactive In-Window Modals:
+// 1. 4-Step Setup Wizard
+// 2. Guided 2-Phase Voice Calibration Sheet
+// 3. Sanitized Diagnostics & Bug Report Viewer
+// 4. Save Custom Preset / Share Menu / Custom Accent Builder
+import { Theme } from "theme.slint";
+import { BadgePill, ChipButton, ParamRow, StudioButton, StudioCombo, SubCard, ThinBar } from "components.slint";
+
+export component ModalBackdrop inherits Rectangle {
+    callback dismiss();
+    background: #05060ccc;
+    TouchArea {
+        clicked => { root.dismiss(); }
+    }
+}
+
+export component SetupWizardModal inherits Rectangle {
+    in property <bool> is-windows: false;
+    in-out property <int> step: 0; // 0..3
+    in property <[string]> mic-names: [];
+    in-out property <int> mic-idx: 0;
+    in-out property <bool> noisy-room: false;
+    in property <string> vmic-status-title: "";
+    in property <color> vmic-status-color: Theme.green;
+    in property <string> vmic-status-desc: "";
+    in property <string> vmic-name: "N3K0 Voice Changer Mic";
+    in property <int> ws-port: 18730;
+
+    callback refresh-mics();
+    callback room-choice-changed(bool);
+    callback recheck-vmic();
+    callback download-vbcable();
+    callback finish();
+    callback finish-and-calibrate();
+    callback skip();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    ModalBackdrop {
+        width: 100%;
+        height: 100%;
+        dismiss => { root.skip(); }
+    }
+
+    Rectangle {
+        width: min(690px, parent.width - 48px);
+        height: min(500px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 16px;
+        background: Theme.modal-bg;
+        border-width: 1px;
+        border-color: Theme.border-hi;
+        clip: true;
+
+        // Absorb clicks inside modal card
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: root.step == 0 ? "Step 1 of 4 — Microphone & Room Check"
+                        : root.step == 1 ? "Step 2 of 4 — Virtual Microphone Verification"
+                        : root.step == 2 ? "Step 3 of 4 — Configure Discord, VRChat & OBS"
+                        : "Step 4 of 4 — Ready to Calibrate";
+                    font-size: 15.5px;
+                    font-weight: 750;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                BadgePill {
+                    text: (root.step + 1) + " / 4";
+                    live: root.step == 3;
+                }
+            }
+
+            ThinBar {
+                progress: (root.step + 1) / 4.0;
+                locked: root.step == 3;
+            }
+
+            // ---- Step 1: Microphone & Room Check
+            if root.step == 0: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 11px;
+                Text {
+                    text: "Choose the real microphone you speak into. N3K0 automatically refuses to capture its own virtual microphone so feedback loops can never happen.";
+                    font-size: 11.8px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Microphone"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                    StudioCombo {
+                        horizontal-stretch: 1;
+                        model: root.mic-names;
+                        current-index <=> root.mic-idx;
+                        placeholder: "System default microphone";
+                    }
+                    StudioButton { text: "↻"; h-pad: 10px; clicked => { root.refresh-mics(); } }
+                }
+                SubCard {
+                    pad: 12px;
+                    Text { text: "Room Noise Profile"; font-size: 13px; font-weight: 700; color: Theme.text; }
+                    Text {
+                        text: "If you have a mechanical keyboard or PC fan near your mic, enable the bundled GTCRN Neural Studio Denoiser (524 KB ONNX, ~2.4% CPU) — it removes keyboard clacks before pitch tracking.";
+                        font-size: 11.2px;
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ChipButton {
+                            horizontal-stretch: 1;
+                            text: "Quiet room (Denoiser off)";
+                            checked: !root.noisy-room;
+                            min-h: 32px;
+                            clicked => {
+                                root.noisy-room = false;
+                                root.room-choice-changed(false);
+                            }
+                        }
+                        ChipButton {
+                            horizontal-stretch: 1;
+                            text: "Noisy / Keyboard (GTCRN Neural Studio)";
+                            checked: root.noisy-room;
+                            min-h: 32px;
+                            clicked => {
+                                root.noisy-room = true;
+                                root.room-choice-changed(true);
+                            }
+                        }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; background: transparent; }
+            }
+
+            // ---- Step 2: Virtual Mic Verification
+            if root.step == 1: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 11px;
+                Text {
+                    text: root.vmic-status-title;
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: root.vmic-status-color;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.vmic-status-desc;
+                    font-size: 11.8px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    StudioButton { text: "Re-check virtual mic"; clicked => { root.recheck-vmic(); } }
+                    if root.is-windows: StudioButton {
+                        text: "Download VB-Cable (Free)";
+                        primary: true;
+                        clicked => { root.download-vbcable(); }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; background: transparent; }
+            }
+
+            // ---- Step 3: Target App Quick-Config Cards
+            if root.step == 2: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 9px;
+                Text {
+                    text: "Select N3K0's virtual mic inside your chat/streaming app, and disable competing built-in voice filters so they don't fight N3K0's pitch & resonance shaping:";
+                    font-size: 11.5px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 8px;
+                    SubCard {
+                        horizontal-stretch: 1;
+                        Text { text: "Discord"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
+                        Text {
+                            text: "1. Input Device → " + root.vmic-name + "\n2. Turn OFF Krisp Noise Suppression\n3. Turn OFF Echo Cancellation & AGC";
+                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                        }
+                    }
+                    SubCard {
+                        horizontal-stretch: 1;
+                        Text { text: "VRChat / Games"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
+                        Text {
+                            text: "1. Audio → Microphone → " + root.vmic-name + "\n2. Enable N3K0 Echo Cancellation if using speakers\n3. Optional: enable VRChat OSC in System";
+                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 8px;
+                    SubCard {
+                        horizontal-stretch: 1;
+                        Text { text: "OBS Studio"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
+                        Text {
+                            text: "1. Audio Input Capture → " + root.vmic-name + "\n2. Or load the native N3K0 CLAP plugin\n3. Overlay: http://127.0.0.1:" + root.ws-port + "/overlay";
+                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                        }
+                    }
+                    SubCard {
+                        horizontal-stretch: 1;
+                        Text { text: "Zoom / Teams"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
+                        Text {
+                            text: "1. Microphone → " + root.vmic-name + "\n2. Set Background Noise Suppression to Low/Off\n3. Disable Automatic Gain Control if voice pumps";
+                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            // ---- Step 4: Guided Calibration Ready
+            if root.step == 3: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 12px;
+                Text { text: "All Set — Personalize to Your Voice!"; font-size: 14px; font-weight: 700; color: Theme.text; }
+                Text {
+                    text: "N3K0 adapts automatically to any speaker's pitch, vocal-tract length (VTL), and vocal weight. Reading one 5-second calibration sentence locks all 4 vowel clusters immediately so your voice sounds natural from the very first word.";
+                    font-size: 11.8px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    StudioButton {
+                        text: "Finish & Launch Guided Voice Calibration";
+                        primary: true;
+                        min-h: 34px;
+                        h-pad: 16px;
+                        clicked => { root.finish-and-calibrate(); }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; background: transparent; }
+            }
+
+            // ---- Footer
+            HorizontalLayout {
+                spacing: 8px;
+                StudioButton { text: "Skip Setup"; clicked => { root.skip(); } }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                StudioButton {
+                    text: "Back";
+                    enabled: root.step > 0;
+                    clicked => { root.step = max(0, root.step - 1); }
+                }
+                StudioButton {
+                    text: root.step == 3 ? "Finish" : "Next";
+                    primary: root.step < 3;
+                    clicked => {
+                        if root.step < 3 {
+                            root.step += 1;
+                        } else {
+                            root.finish();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component CalibrationModal inherits Rectangle {
+    in property <string> phase-title: "Phase 1 of 2 — Room Noise Floor Check (stay quiet for 2 seconds…)";
+    in property <bool> show-quiet-bar: true;
+    in property <float> quiet-progress: 0.0;
+    in property <string> warning-text: "";
+    in property <float> pitch-progress: 0.0;
+    in property <string> pitch-pct-text: "0%";
+    in property <int> vbins-locked: 0;
+    in property <image> in-meter-img;
+    in property <string> summary-text: "Measuring ambient room floor… then read the sentence above in your normal speaking voice.";
+
+    callback restart();
+    callback cancel();
+    callback apply-close();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    ModalBackdrop {
+        width: 100%;
+        height: 100%;
+        dismiss => { root.cancel(); }
+    }
+
+    Rectangle {
+        width: min(580px, parent.width - 48px);
+        height: min(430px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 16px;
+        background: Theme.modal-bg;
+        border-width: 1px;
+        border-color: Theme.border-hi;
+        clip: true;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 11px;
+
+            Text {
+                text: root.phase-title;
+                font-size: 14px;
+                font-weight: 700;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+
+            if root.show-quiet-bar: ThinBar { progress: root.quiet-progress; }
+
+            if root.warning-text != "": Text {
+                text: root.warning-text;
+                font-size: 11.5px;
+                font-weight: 600;
+                color: Theme.amber;
+                wrap: word-wrap;
+            }
+
+            SubCard {
+                pad: 14px;
+                Text {
+                    text: "“When the sunlight strikes raindrops in the air, they act as a prism and form a rainbow. See how easily blue moon shadows fade into bright autumn afternoon skies.”";
+                    font-size: 13px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                Text { text: "Pitch lock"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                ThinBar { horizontal-stretch: 1; y: 6px; progress: root.pitch-progress; locked: root.pitch-progress >= 0.99; }
+                Text { text: root.pitch-pct-text; font-size: 11.5px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text { text: "Vowel clusters"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                BadgePill { text: "Cluster 1"; live: root.vbins-locked >= 1; }
+                BadgePill { text: "Cluster 2"; live: root.vbins-locked >= 2; }
+                BadgePill { text: "Cluster 3"; live: root.vbins-locked >= 3; }
+                BadgePill { text: "Cluster 4"; live: root.vbins-locked >= 4; }
+            }
+
+            Image {
+                height: 18px;
+                width: 100%;
+                source: root.in-meter-img;
+                image-fit: fill;
+            }
+
+            Text {
+                text: root.summary-text;
+                font-size: 11.5px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+
+            Rectangle { vertical-stretch: 1; background: transparent; }
+
+            HorizontalLayout {
+                spacing: 8px;
+                StudioButton { text: "Restart"; clicked => { root.restart(); } }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                StudioButton { text: "Cancel"; clicked => { root.cancel(); } }
+                StudioButton { text: "Apply & Close"; primary: true; clicked => { root.apply-close(); } }
+            }
+        }
+    }
+}
+
+export component DiagnosticsModal inherits Rectangle {
+    in property <string> report-text: "";
+    in property <bool> copied: false;
+
+    callback copy-clicked();
+    callback save-clicked();
+    callback close-clicked();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    ModalBackdrop {
+        width: 100%;
+        height: 100%;
+        dismiss => { root.close-clicked(); }
+    }
+
+    Rectangle {
+        width: min(650px, parent.width - 48px);
+        height: min(470px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 16px;
+        background: Theme.modal-bg;
+        border-width: 1px;
+        border-color: Theme.border-hi;
+        clip: true;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+
+            Text {
+                text: "Sanitized Diagnostics Snapshot (no usernames or secrets included)";
+                font-size: 14px;
+                font-weight: 700;
+                color: Theme.text;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 10px;
+                background: Theme.bg;
+                border-width: 1px;
+                border-color: Theme.border;
+                clip: true;
+
+                Flickable {
+                    width: 100%;
+                    height: 100%;
+                    content-height: rep-txt.preferred-height + 20px;
+                    rep-txt := Text {
+                        x: 12px;
+                        y: 10px;
+                        width: parent.width - 24px;
+                        text: root.report-text;
+                        font-size: 11.2px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                StudioButton {
+                    text: root.copied ? "Copied ✓" : "Copy Sanitized Report";
+                    primary: true;
+                    clicked => { root.copy-clicked(); }
+                }
+                StudioButton { text: "Save Report…"; clicked => { root.save-clicked(); } }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                StudioButton { text: "Close"; clicked => { root.close-clicked(); } }
+            }
+        }
+    }
+}
+
+export component SavePresetModal inherits Rectangle {
+    in-out property <string> preset-name: "";
+    callback save(string);
+    callback cancel();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    ModalBackdrop {
+        width: 100%;
+        height: 100%;
+        dismiss => { root.cancel(); }
+    }
+
+    Rectangle {
+        width: min(400px, parent.width - 32px);
+        height: 168px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 14px;
+        background: Theme.modal-bg;
+        border-width: 1px;
+        border-color: Theme.border-hi;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            Text { text: "Save Custom Voice Preset"; font-size: 14px; font-weight: 700; color: Theme.text; }
+
+            Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                background: Theme.input;
+                border-width: 1px;
+                border-color: Theme.border-hi;
+                TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text <=> root.preset-name;
+                    font-size: 12.5px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    accepted => { root.save(root.preset-name); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                StudioButton { text: "Cancel"; clicked => { root.cancel(); } }
+                StudioButton { text: "Save Preset"; primary: true; clicked => { root.save(root.preset-name); } }
+            }
+        }
+    }
+}
+
+export component SharePresetModal inherits Rectangle {
+    in-out property <string> paste-code: "";
+    callback copy-share-code();
+    callback apply-share-code(string);
+    callback paste-from-clipboard();
+    callback export-json();
+    callback import-json();
+    callback close();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    ModalBackdrop {
+        width: 100%;
+        height: 100%;
+        dismiss => { root.close(); }
+    }
+
+    Rectangle {
+        width: min(470px, parent.width - 32px);
+        height: 270px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 14px;
+        background: Theme.modal-bg;
+        border-width: 1px;
+        border-color: Theme.border-hi;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+
+            Text { text: "Share & Import Voice Preset"; font-size: 14px; font-weight: 700; color: Theme.text; }
+            Text {
+                text: "Copy a compact Discord-friendly `n3k0://preset/…` code, paste one below, or export/import a `.json` file.";
+                font-size: 11px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                StudioButton { horizontal-stretch: 1; text: "Copy Share Code"; primary: true; clicked => { root.copy-share-code(); } }
+                StudioButton { horizontal-stretch: 1; text: "Export JSON…"; clicked => { root.export-json(); } }
+                StudioButton { horizontal-stretch: 1; text: "Import JSON…"; clicked => { root.import-json(); } }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    border-radius: 8px;
+                    background: Theme.input;
+                    border-width: 1px;
+                    border-color: Theme.border-hi;
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text <=> root.paste-code;
+                        font-size: 11.5px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        accepted => { root.apply-share-code(root.paste-code); }
+                    }
+                }
+                StudioButton { text: "Paste"; clicked => { root.paste-from-clipboard(); } }
+                StudioButton { text: "Apply"; primary: true; clicked => { root.apply-share-code(root.paste-code); } }
+            }
+
+            Rectangle { vertical-stretch: 1; background: transparent; }
+
+            HorizontalLayout {
+                alignment: end;
+                StudioButton { text: "Close"; clicked => { root.close(); } }
+            }
+        }
+    }
+}
+
+export component AccentPickerModal inherits Rectangle {
+    in property <string> title: "Pick Custom Accent Color";
+    in-out property <string> hex-value: "#8b5cf6";
+    in property <color> preview-color: #8b5cf6;
+
+    callback hex-edited(string);
+    callback swatch-clicked(string);
+    callback apply();
+    callback cancel();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    ModalBackdrop {
+        width: 100%;
+        height: 100%;
+        dismiss => { root.cancel(); }
+    }
+
+    Rectangle {
+        width: min(420px, parent.width - 32px);
+        height: 245px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 14px;
+        background: Theme.modal-bg;
+        border-width: 1px;
+        border-color: Theme.border-hi;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 11px;
+
+            Text { text: root.title; font-size: 14px; font-weight: 700; color: Theme.text; }
+
+            // Curated studio swatches
+            HorizontalLayout {
+                spacing: 8px;
+                for sw in [
+                    { hex: "#a855f7", col: #a855f7 },
+                    { hex: "#ec4899", col: #ec4899 },
+                    { hex: "#f43f5e", col: #f43f5e },
+                    { hex: "#f59e0b", col: #f59e0b },
+                    { hex: "#10b981", col: #10b981 },
+                    { hex: "#06b6d4", col: #06b6d4 },
+                    { hex: "#3b82f6", col: #3b82f6 },
+                    { hex: "#6366f1", col: #6366f1 }
+                ]: Rectangle {
+                    horizontal-stretch: 1;
+                    height: 30px;
+                    border-radius: 8px;
+                    background: sw.col;
+                    border-width: root.hex-value == sw.hex ? 2.5px : 1px;
+                    border-color: root.hex-value == sw.hex ? Theme.text : Theme.border-hi;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.hex-value = sw.hex;
+                            root.swatch-clicked(sw.hex);
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 8px;
+                    background: root.preview-color;
+                    border-width: 1px;
+                    border-color: #ffffff88;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    border-radius: 8px;
+                    background: Theme.input;
+                    border-width: 1px;
+                    border-color: Theme.border-hi;
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text <=> root.hex-value;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        edited => { root.hex-edited(self.text); }
+                        accepted => { root.apply(); }
+                    }
+                }
+            }
+
+            Text {
+                text: "WCAG 2.1 AA button & text contrast is automatically enforced for any chosen color.";
+                font-size: 10.6px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                StudioButton { text: "Cancel"; clicked => { root.cancel(); } }
+                StudioButton { text: "Apply Accent"; primary: true; clicked => { root.apply(); } }
+            }
+        }
+    }
+}
+
+export component MonitorPopoverModal inherits Rectangle {
+    in-out property <float> mon-gain-val: -6.0;
+    in property <string> mon-gain-txt: "-6.0 dB";
+    callback changed(float);
+    callback reset();
+    callback close();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.close(); }
+    }
+
+    Rectangle {
+        width: 280px;
+        height: 84px;
+        x: min(parent.width - 300px, max(16px, parent.width - 430px));
+        y: 56px;
+        border-radius: 12px;
+        background: Theme.modal-bg;
+        border-width: 1px;
+        border-color: Theme.border-hi;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+            Text { text: "Headphone Monitor Volume"; font-size: 11.5px; font-weight: 700; color: Theme.text; }
+            ParamRow {
+                label: "Gain";
+                display-value: root.mon-gain-txt;
+                value <=> root.mon-gain-val;
+                minimum: -30.0;
+                maximum: 6.0;
+                step: 0.5;
+                has-origin: true;
+                origin: 0.0;
+                label-width: 44px;
+                value-width: 60px;
+                changed(v) => { root.changed(v); }
+                reset => { root.reset(); }
+            }
+        }
+    }
+}

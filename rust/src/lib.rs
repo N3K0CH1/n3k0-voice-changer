@@ -1,0 +1,493 @@
+//! N3K0 Voice Changer v4.0 — Native Rust + Slint Studio library & in-process C11 DSP engine bridge.
+
+pub mod app;
+pub mod audio_sys;
+pub mod charts;
+pub mod config;
+pub mod engine_ffi;
+pub mod integrations;
+pub mod theme;
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::json;
+
+    use crate::audio_sys::{
+        decode_wav_native, extract_wav_peaks, find_paired_dry, is_own_virtual_mic,
+        write_wav_16bit_48k_mono,
+    };
+    use crate::config::{
+        decode_share_code, encode_share_code, export_full_profile, import_full_profile,
+        parse_semver, preset_by_name, sanitize, AppConfig, MODE_FEM, MODE_MASC, PITCH_AUTO,
+        PITCH_FIXED, VERSION,
+    };
+    use crate::engine_ffi::{process_offline_f32, OfflineProcessRequest};
+    use crate::integrations::{
+        build_tray_rgba, parse_osc_packets, redact_sensitive, send_ipc_command_to, LocalApiServer,
+        LocalIpcServer, OscArg, TrayState,
+    };
+    use crate::theme::{contrast_ratio, parse_hex, resolve_palette, THEME_CHOICES};
+
+    #[test]
+    fn test_config_sanitize_and_migrations() {
+        let raw = json!({
+            "config_version": 5,
+            "voice_mode": 0,
+            "preset": "Medium",
+            "pitch_mode": 2,
+            "formant": 99.0,
+            "target_hz": -100.0,
+            "pitch_st": "bad",
+            "f0_est": 122.0,
+            "timbre_est": 1245.0,
+            "profile_conf": 0.0,
+            "ws_port": 80,
+            "osc_port": 999999,
+            "custom_accent_fem": "not-a-color",
+            "mode_profiles": {
+                "0": { "preset": "Strong", "formant": 1.24 }
+            },
+            "custom_presets": {
+                "0": {
+                    "MyVoice": { "formant": 1.15, "target_hz": 190.0 }
+                }
+            }
+        });
+        let cfg = sanitize(Some(&raw));
+        // Clamped within valid parameter bounds
+        assert!((cfg.formant - 1.40).abs() < 1e-6);
+        assert!((cfg.target_hz - 85.0).abs() < 1e-6);
+        // Preserves explicit 0.0 confidence rather than overwriting
+        assert_eq!(cfg.profile_conf, 0.0);
+        assert_eq!(cfg.f0_est, 122.0);
+        // Port clamping
+        assert!(cfg.ws_port >= 1024);
+        assert!(cfg.osc_port >= 1024);
+        // Invalid custom hex reverts to safe default
+        assert!(parse_hex(&cfg.custom_accent_fem).is_some());
+        // v5 -> v6 migration marks existing users first_run_done
+        assert_eq!(cfg.config_version, 6);
+        assert!(cfg.first_run_done);
+        // Custom presets & mode_profiles preserved
+        assert!(cfg.custom_presets["0"].contains_key("MyVoice"));
+        assert_eq!(cfg.mode_profiles["0"]["preset"].as_str(), Some("Strong"));
+    }
+
+    #[test]
+    fn test_share_code_roundtrip_and_zip_bomb_guard() {
+        let payload = json!({
+            "name": "Silky Alto",
+            "voice_mode": MODE_FEM,
+            "params": { "formant": 1.16, "target_hz": 182.0, "warmth": -2.5 }
+        });
+        let code = encode_share_code(&payload).expect("encode share code");
+        assert!(code.starts_with("n3k0://preset/"));
+        let decoded = decode_share_code(&code).expect("decode share code");
+        assert_eq!(decoded["name"], "Silky Alto");
+        assert_eq!(decoded["params"]["formant"], 1.16);
+
+        // Build a synthetic >64 KiB highly-compressible zlib payload (zip-bomb guard)
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
+        let big = format!(r#"{{"pad":"{}"}}"#, "A".repeat(120_000));
+        enc.write_all(big.as_bytes()).unwrap();
+        let compressed = enc.finish().unwrap();
+        let bomb_code = format!("n3k0://preset/{}", URL_SAFE_NO_PAD.encode(compressed));
+        assert!(
+            decode_share_code(&bomb_code).is_none(),
+            "zip-bomb >64 KiB must be rejected"
+        );
+    }
+
+    #[test]
+    fn test_full_profile_backup_roundtrip() {
+        let cfg = AppConfig {
+            preset: "Strong".into(),
+            formant: 1.21,
+            ..Default::default()
+        };
+        let tmp = std::env::temp_dir().join(format!("n3k0-test-prof-{}.n3k0profile", std::process::id()));
+        export_full_profile(&tmp, &cfg).expect("export");
+        let loaded = import_full_profile(&tmp).expect("import");
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(loaded["preset"], "Strong");
+        assert_eq!(loaded["formant"], 1.21);
+    }
+
+    #[test]
+    fn test_theme_wcag_contrast_all_themes() {
+        for &(tid, _) in THEME_CHOICES {
+            for mode in [MODE_FEM, MODE_MASC] {
+                let pal = resolve_palette(tid, mode, "#facc15", "#0ea5e9");
+                let text_bg = contrast_ratio(pal.text, pal.card_bg, pal.bg_top);
+                assert!(
+                    text_bg >= 4.5,
+                    "Theme {tid} mode {mode}: text/card contrast {text_bg:.2} < 4.5"
+                );
+                let muted_bg = contrast_ratio(pal.muted, pal.card_bg, pal.bg_top);
+                assert!(
+                    muted_bg >= 3.0,
+                    "Theme {tid} mode {mode}: muted/card contrast {muted_bg:.2} < 3.0"
+                );
+                let btn_fg = contrast_ratio(pal.on_accent, pal.accent, pal.card_bg);
+                assert!(
+                    btn_fg >= 4.5,
+                    "Theme {tid} mode {mode}: on_accent/accent contrast {btn_fg:.2} < 4.5"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_osc_single_and_recursive_bundle() {
+        let msg1 = rosc::encoder::encode(&rosc::OscPacket::Message(rosc::OscMessage {
+            addr: "/n3k0/preset".into(),
+            args: vec![rosc::OscType::String("Strong".into())],
+        }))
+        .unwrap();
+        let parsed = parse_osc_packets(&msg1);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, "/n3k0/preset");
+        assert_eq!(parsed[0].1, vec![OscArg::Str("Strong".into())]);
+
+        let bundle = rosc::encoder::encode(&rosc::OscPacket::Bundle(rosc::OscBundle {
+            timetag: rosc::OscTime { seconds: 0, fractional: 1 },
+            content: vec![
+                rosc::OscPacket::Message(rosc::OscMessage {
+                    addr: "/n3k0/mute".into(),
+                    args: vec![rosc::OscType::Bool(true)],
+                }),
+                rosc::OscPacket::Bundle(rosc::OscBundle {
+                    timetag: rosc::OscTime { seconds: 0, fractional: 1 },
+                    content: vec![rosc::OscPacket::Message(rosc::OscMessage {
+                        addr: "/avatar/change".into(),
+                        args: vec![rosc::OscType::String("avtr_123".into())],
+                    })],
+                }),
+            ],
+        }))
+        .unwrap();
+        let out = parse_osc_packets(&bundle);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].0, "/n3k0/mute");
+        assert_eq!(out[1].0, "/avatar/change");
+    }
+
+    #[test]
+    fn test_ipc_roundtrip_and_http_csrf_guard() {
+        #[cfg(windows)]
+        let ep = format!(r"\\.\pipe\n3k0-ipc-ut-{}", std::process::id());
+        #[cfg(not(windows))]
+        let ep = std::env::temp_dir()
+            .join(format!("n3k0-ipc-ut-{}", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_c = seen.clone();
+
+        let status_fn = Arc::new(|| json!({ "version": VERSION, "live": false, "preset": "Medium" }));
+        let cmd_fn = Arc::new(move |cmd: String| {
+            seen_c.lock().unwrap().push(cmd.clone());
+            if cmd == "preset Bad" {
+                (false, "unknown preset".to_string())
+            } else {
+                (true, "ok".to_string())
+            }
+        });
+
+        let mut ipc = LocalIpcServer::start_at(ep.clone(), status_fn.clone(), cmd_fn.clone())
+            .expect("start ipc");
+        let st = send_ipc_command_to(&ep, "status", 1000).expect("status reply");
+        assert!(st.contains("\"preset\":\"Medium\""));
+        let bad = send_ipc_command_to(&ep, "preset Bad", 1000).expect("bad reply");
+        assert!(bad.contains("\"ok\":false"));
+        ipc.stop();
+
+        // HTTP API + CSRF + payload limit + busy-port preservation
+        let mut api = LocalApiServer::new(status_fn, cmd_fn);
+        assert!(api.start(0));
+        let port = api.port();
+        assert!(port > 0);
+
+        // GET /status
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.contains("200 OK") && resp.contains("\"preset\":\"Medium\""));
+
+        // POST /cmd with cross-site Origin -> 403 Forbidden
+        let mut s2 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s2.write_all(
+            b"POST /cmd HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nContent-Length: 6\r\nConnection: close\r\n\r\ntoggle",
+        )
+        .unwrap();
+        let mut resp2 = String::new();
+        s2.read_to_string(&mut resp2).unwrap();
+        assert!(resp2.contains("403") && resp2.contains("forbidden_origin"));
+
+        // POST /cmd valid local -> 200 OK
+        let mut s3 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s3.write_all(
+            b"POST /cmd HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 13\r\nConnection: close\r\n\r\npreset Medium",
+        )
+        .unwrap();
+        let mut resp3 = String::new();
+        s3.read_to_string(&mut resp3).unwrap();
+        assert!(resp3.contains("200 OK") && resp3.contains("\"ok\":true"));
+
+        api.stop();
+    }
+
+    #[test]
+    fn test_wav_io_peaks_and_paired_dry() {
+        let dir = std::env::temp_dir().join(format!("n3k0-wav-ut-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let wet = dir.join("test-20261223-120000.wav");
+        let dry = dir.join("test-20261223-120000-original.wav");
+        let aud = dir.join("audition-20261223-120000-120005-123.wav");
+
+        let sr = 48000usize;
+        let samples: Vec<f32> = (0..sr)
+            .map(|i| 0.45 * (2.0 * std::f32::consts::PI * 220.0 * i as f32 / sr as f32).sin())
+            .collect();
+        write_wav_16bit_48k_mono(&wet, &samples).unwrap();
+        write_wav_16bit_48k_mono(&dry, &samples).unwrap();
+        write_wav_16bit_48k_mono(&aud, &samples).unwrap();
+
+        let decoded = decode_wav_native(&wet).unwrap();
+        assert_eq!(decoded.len(), sr);
+        let (peaks, dur) = extract_wav_peaks(&wet, 80);
+        assert_eq!(peaks.len(), 80);
+        assert!((dur - 1.0).abs() < 0.02);
+        assert!(peaks[10] > 0.35 && peaks[10] <= 0.50);
+
+        assert_eq!(find_paired_dry(&wet), Some(dry.clone()));
+        assert_eq!(find_paired_dry(&aud), Some(dry.clone()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_c11_inprocess_offline_dsp_clean_output() {
+        // Synthesize 1.0s voiced pulse-train-like harmonic tone at 130 Hz and process through C11 engine
+        let sr = 48000usize;
+        let mut input = vec![0.0f32; sr];
+        for (i, sample) in input.iter_mut().enumerate() {
+            let t = i as f32 / sr as f32;
+            let f0 = 130.0f32;
+            let mut v = 0.0f32;
+            for k in 1..=10 {
+                v += (2.0 * std::f32::consts::PI * f0 * k as f32 * t).sin() / (k as f32);
+            }
+            *sample = 0.25 * v;
+        }
+        let p = preset_by_name(MODE_FEM, "Medium");
+        let mut params: Vec<(String, f64)> = p.values.iter().map(|&(k, v)| (k.to_string(), v)).collect();
+        params.push(("voice_mode".into(), MODE_FEM as f64));
+        params.push(("pitch_mode".into(), PITCH_FIXED as f64));
+        params.push(("pitch_st".into(), 6.0));
+        let req = OfflineProcessRequest {
+            input_f32: input,
+            low_latency: false,
+            f0_init: 0.0,
+            timbre_init: 0.0,
+            h12_init: None,
+            conf_init: 0.0,
+            params,
+            rvc_voice: String::new(),
+            rvc_voice2: String::new(),
+            rvc_vec: String::new(),
+            rvc_fcpe: String::new(),
+            rvc_index: String::new(),
+        };
+
+        let (out, lat_samples) = process_offline_f32(&req).expect("offline DSP failed");
+        assert!(lat_samples < sr as u32);
+        assert_eq!(out.len(), sr);
+        assert!(out.iter().all(|x| x.is_finite()), "output contains NaN/Inf");
+        let rms: f32 = (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
+        assert!(rms > 0.02 && rms < 0.9, "unexpected output RMS: {rms}");
+    }
+
+    #[test]
+    fn test_helpers_semver_redaction_tray_vmic() {
+        assert!(parse_semver("4.0.0") > parse_semver("3.1.0"));
+        assert!(parse_semver("4.0.0") > parse_semver("4.0.0-rc1"));
+        assert!(is_own_virtual_mic("N3K0_VoiceChanger_Mic"));
+        assert!(is_own_virtual_mic("N3K0_VoiceChanger_Sink.monitor"));
+        assert!(!is_own_virtual_mic("alsa_input.usb-generic"));
+        let (rgba, w, h) = build_tray_rgba(&TrayState { live: true, ..Default::default() });
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+        let red = redact_sensitive("err at /home/alice/file");
+        assert!(!red.is_empty());
+        let _ = PITCH_AUTO;
+    }
+
+    #[test]
+    fn test_http_dns_rebinding_and_sec_fetch_site_guards() {
+        let status_fn = Arc::new(|| json!({ "version": VERSION, "live": false }));
+        let cmd_fn = Arc::new(|_cmd: String| (true, "ok".to_string()));
+        let mut api = LocalApiServer::new(status_fn, cmd_fn);
+        assert!(api.start(0));
+        let port = api.port();
+
+        // DNS rebinding via Host header on GET /status -> 403
+        let mut s1 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s1.write_all(b"GET /status HTTP/1.1\r\nHost: rebind.attacker.example\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut r1 = String::new();
+        s1.read_to_string(&mut r1).unwrap();
+        assert!(r1.contains("403"), "expected 403 for non-loopback Host, got: {r1}");
+
+        // DNS rebinding via Host header on POST /cmd -> 403
+        let mut s2 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s2.write_all(b"POST /cmd HTTP/1.1\r\nHost: evil.local\r\nContent-Length: 6\r\nConnection: close\r\n\r\ntoggle")
+            .unwrap();
+        let mut r2 = String::new();
+        s2.read_to_string(&mut r2).unwrap();
+        assert!(r2.contains("403"), "expected 403 for evil Host on POST, got: {r2}");
+
+        // Sec-Fetch-Site: cross-site on POST /cmd -> 403
+        let mut s3 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s3.write_all(b"POST /cmd HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 6\r\nConnection: close\r\n\r\ntoggle")
+            .unwrap();
+        let mut r3 = String::new();
+        s3.read_to_string(&mut r3).unwrap();
+        assert!(r3.contains("403"), "expected 403 for Sec-Fetch-Site: cross-site, got: {r3}");
+
+        // Sec-Fetch-Site: same-site on POST /cmd -> 403
+        let mut s4 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s4.write_all(b"POST /cmd HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: same-site\r\nContent-Length: 6\r\nConnection: close\r\n\r\ntoggle")
+            .unwrap();
+        let mut r4 = String::new();
+        s4.read_to_string(&mut r4).unwrap();
+        assert!(r4.contains("403"), "expected 403 for Sec-Fetch-Site: same-site, got: {r4}");
+
+        // Valid loopback Host with port + Sec-Fetch-Site: same-origin -> 200
+        let mut s5 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req5 = format!(
+            "POST /cmd HTTP/1.1\r\nHost: localhost:{port}\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 6\r\nConnection: close\r\n\r\ntoggle"
+        );
+        s5.write_all(req5.as_bytes()).unwrap();
+        let mut r5 = String::new();
+        s5.read_to_string(&mut r5).unwrap();
+        assert!(r5.contains("200 OK"), "expected 200 OK for same-origin localhost, got: {r5}");
+
+        api.stop();
+    }
+
+    #[test]
+    fn test_security_edge_cases_hex_wav_charts_profile() {
+        // 1. Non-ASCII parse_hex must never panic on char boundary
+        assert!(parse_hex("#a\u{1f49c}a").is_none());
+        assert!(parse_hex("#\u{00e9}\u{00e9}\u{00e9}").is_none());
+        assert!(parse_hex("#ff00aa").is_some());
+
+        // 2. WAV decoder guards: 0-frame WAV and bogus sample rate
+        let dir = std::env::temp_dir().join(format!("n3k0-wav-edge-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let empty_wav = dir.join("empty.wav");
+        write_wav_16bit_48k_mono(&empty_wav, &[]).unwrap();
+        assert!(decode_wav_native(&empty_wav).is_err(), "0-frame WAV must fail cleanly");
+
+        // Hand-craft a WAV with sample_rate = 1 Hz (must be rejected)
+        let bad_sr = dir.join("bad_sr.wav");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"RIFF");
+        raw.extend_from_slice(&38u32.to_le_bytes());
+        raw.extend_from_slice(b"WAVEfmt ");
+        raw.extend_from_slice(&16u32.to_le_bytes());
+        raw.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        raw.extend_from_slice(&1u16.to_le_bytes()); // mono
+        raw.extend_from_slice(&1u32.to_le_bytes()); // sample_rate = 1 Hz (invalid!)
+        raw.extend_from_slice(&2u32.to_le_bytes());
+        raw.extend_from_slice(&2u16.to_le_bytes());
+        raw.extend_from_slice(&16u16.to_le_bytes());
+        raw.extend_from_slice(b"data");
+        raw.extend_from_slice(&2u32.to_le_bytes());
+        raw.extend_from_slice(&0i16.to_le_bytes());
+        std::fs::write(&bad_sr, &raw).unwrap();
+        assert!(decode_wav_native(&bad_sr).is_err(), "1 Hz WAV must fail cleanly");
+
+        // 3. import_full_profile strips machine-local paths (including UNC) and caps file size
+        let prof_path = dir.join("malicious.n3k0profile");
+        let payload = json!({
+            "format": "n3k0profile",
+            "version": VERSION,
+            "settings": {
+                "preset": "Strong",
+                "input_device": "attacker_mic",
+                "monitor_device": "N3K0_VoiceChanger_Sink",
+                "prev_default_source": "evil_src",
+                "rvc_voice_path": "\\\\attacker.smb\\share\\steal.onnx",
+                "rvc_voice2_path": "/etc/passwd",
+                "rvc_index_path": "\\\\attacker.smb\\share\\steal.index",
+                "persona_profiles": {
+                    "v.onnx": {
+                        "rvc_pitch_st": 4.0,
+                        "rvc_index_path": "\\\\attacker.smb\\share\\leak.index"
+                    }
+                },
+                "rvc_chunk_ms": i32::MIN
+            }
+        });
+        std::fs::write(&prof_path, serde_json::to_vec(&payload).unwrap()).unwrap();
+        let imported = import_full_profile(&prof_path).expect("import valid profile");
+        assert!(imported.get("input_device").is_none());
+        assert!(imported.get("monitor_device").is_none());
+        assert!(imported.get("prev_default_source").is_none());
+        assert!(imported.get("rvc_voice_path").is_none());
+        assert!(imported.get("rvc_voice2_path").is_none());
+        assert!(imported.get("rvc_index_path").is_none());
+        assert!(imported["persona_profiles"]["v.onnx"].get("rvc_index_path").is_none());
+        let scfg = sanitize(Some(&imported));
+        assert_eq!(scfg.preset, "Strong");
+        assert_eq!(scfg.rvc_chunk_ms, 80); // i32::MIN clamped safely via abs_diff
+
+        // Also test monitor_device virtual sink rejection directly in sanitize()
+        let virt_mon = sanitize(Some(&json!({ "monitor_device": "N3K0_VoiceChanger_Sink" })));
+        assert!(virt_mon.monitor_device.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 4. Charts never panic on tiny (1x1) or huge (99999x99999) dimensions
+        let pal = resolve_palette("midnight", MODE_FEM, "#8b5cf6", "#2563eb");
+        let pg = crate::charts::PitchGraphState::default();
+        let eq = crate::charts::EqCanvasState::default();
+        let vs = crate::charts::VowelSpaceState::default();
+        let sc = crate::charts::SignalChainState::default();
+        let wf = crate::charts::WaveformState::default();
+        for &(w, h) in &[(0u32, 0u32), (1, 1), (32, 32), (99999, 99999)] {
+            let _ = pg.render(w, h, &pal);
+            let _ = eq.render(w, h, &pal);
+            let _ = vs.render(w, h, &pal);
+            let _ = sc.render(w, h, &pal);
+            let _ = wf.render(w, h, &pal);
+            let _ = crate::charts::render_vocal_weight(w, h, 8.0, 1.5, true, true, &pal);
+            let _ = crate::charts::render_resonance_bar(w, h, 1340.0, 520.0, 1850.0, &pal);
+            let _ = crate::charts::render_level_meter(w, h, -20.0, -10.0, true, Some(-50.0), true, pal.accent, pal.accent2, &pal);
+            let _ = crate::charts::render_logo(w, &pal);
+            let _ = crate::charts::render_power_button(w, "live", 0.5, 0.8, true, false, &pal);
+        }
+
+        // 5. Verify ureq WebPki TLS agent initializes cleanly without panicking (rustls-webpki-roots)
+        let _agent = crate::integrations::build_http_agent(20, 1800)
+            .expect("ureq WebPki TLS agent must build without panic");
+
+        // 6. Verify PRESET_KEYS strictly excludes hardware/safety gain & gate parameters
+        for forbidden in ["input_gain", "makeup", "mon_gain", "gate", "wet", "denoise", "hnm"] {
+            assert!(
+                !crate::config::PRESET_KEYS.contains(&forbidden),
+                "PRESET_KEYS must not include safety/hardware key {forbidden}"
+            );
+        }
+    }
+}

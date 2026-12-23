@@ -1,0 +1,68 @@
+[package]
+name = "n3k0-voice-changer"
+version = "4.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Real-time voice feminization and masculinization studio (Rust + Slint frontend over C11 DSP engine)"
+repository = "https://github.com/N3K0CH1/n3k0-voice-changer"
+default-run = "n3k0-voice-changer"
+
+[lib]
+name = "n3k0_studio"
+path = "rust/src/lib.rs"
+
+[[bin]]
+name = "n3k0-voice-changer"
+path = "rust/src/main.rs"
+
+[[bin]]
+name = "n3k0vc-ctl"
+path = "rust/src/bin/n3k0vc_ctl.rs"
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "unstable-winit-030", "renderer-femtovg", "renderer-software", "accessibility"] }
+tiny-skia = "0.11"
+ab_glyph = "0.2"
+png = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = "1"
+sha2 = "0.10"
+base64 = "0.22"
+rosc = "0.11"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+arboard = { version = "3", default-features = false }
+webbrowser = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", features = ["blocking"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rfd = "0.15"
+tray-icon = "0.21"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+slint-build = "1.19"
+cc = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -21,22 +21,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.12 (for DSP oracle & integration tests)
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: requirements-dev.txt
 
-      - name: Install test dependencies & ONNX Runtime (Linux x64 v1.32.0)
+      - name: Install build/test dependencies & ONNX Runtime (Linux x64 v1.32.0)
         env:
           ORT_VER: "1.32.0"
           ORT_SHA256: "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503"
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libxkbcommon0 libdbus-1-3 libgl1 cmake
-          pip install -r requirements.txt numpy scipy
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config libfontconfig1-dev libfreetype-dev
+          pip install -r requirements-dev.txt
+          rustup component add clippy
+          rustc --version && cargo --version
           mkdir -p ort_dl ort
           curl -fSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-linux-x64-${ORT_VER}.tgz" -o ort_dl/ort.tgz
           echo "${ORT_SHA256}  ort_dl/ort.tgz" | sha256sum -c -
@@ -45,24 +48,31 @@ jobs:
           rm -rf ort_dl
           test -e ort/libonnxruntime.so.1
 
-      - name: Build engine, CMake library, & CLAP plugin (strict warnings)
+      - name: Strict C11, CMake, CLAP, Rust clippy & native studio build
         run: |
+          set -euo pipefail
           gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party voicechanger_engine.c
-          ./build.sh
+          gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party -I . src/n3k0_engine_api.c
           gcc -O3 -fPIC -shared -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o N3K0VoiceChanger.clap
           cmake -B build_cmake && cmake --build build_cmake -j && rm -rf build_cmake
+          cargo clippy --locked --all-targets -- -D warnings
+          ./build.sh
+          test -x n3k0-voice-changer
+          test -x n3k0vc-ctl
           test -f assets/models/flashsr.onnx
           test -f assets/models/gtcrn_simple.onnx
           test -f assets/models/swiftf0.onnx
           for s in build.sh build_win.sh install.sh install-linux.sh launch.sh packaging/appimage/build_appimage.sh; do bash -n "$s"; done
 
-      - name: Run offline DSP, adaptation, and Python unit tests
+      - name: Run Rust unit/security tests, offline DSP oracles, adaptation, CLAP & native UI tests
         env:
           N3K0_REQUIRE_ORT: "1"
         run: |
+          set -euo pipefail
+          cargo test --locked
           python tests/offline_test.py
           python tests/adaptation_test.py
-          QT_QPA_PLATFORM=offscreen python tests/unit_test.py
+          python tests/integration_test.py
 
   test-windows:
     runs-on: windows-latest
@@ -70,7 +80,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
-      - name: Set up MSYS2 UCRT64
+      - name: Set up MSYS2 UCRT64 (GCC, Rust, WebRTC AEC3, CMake)
         id: msys2
         uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e  # v2
         with:
@@ -78,29 +88,53 @@ jobs:
           update: true
           install: >-
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-rust
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-abseil-cpp
             mingw-w64-ucrt-x86_64-webrtc-audio-processing-1
 
-      - name: Build voicechanger_engine.exe, CMake library, & CLAP plugin (strict warnings + AEC)
+      - name: Strict C11, CMake, CLAP, Rust clippy & native Windows build (with AEC3)
         shell: msys2 {0}
         env:
           REQUIRE_AEC: "1"
         run: |
+          set -euo pipefail
+          rustc -vV
+          rustc -vV | grep -q "host: x86_64-pc-windows-gnu"
           gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -isystem third_party voicechanger_engine.c
-          ./build_win.sh
-          gcc -O3 -shared -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -lm -o N3K0VoiceChanger.clap
+          gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -isystem third_party -I . src/n3k0_engine_api.c
+          gcc -O3 -shared -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -static-libgcc -Wl,-Bstatic -l:libwinpthread.a -Wl,-Bdynamic -lm -o N3K0VoiceChanger.clap
           rm -f N3K0VoiceChanger.clap
-          cmake -G Ninja -B build_cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build_cmake && rm -rf build_cmake
+          cmake -G Ninja -B build_cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build_cmake
+          clap_cmake_ldd="$(ldd build_cmake/N3K0VoiceChanger.clap)"
+          echo "CMake CLAP ldd:"
+          echo "$clap_cmake_ldd"
+          if echo "$clap_cmake_ldd" | grep -qE "not found|/ucrt64/bin/"; then
+            echo "ERROR: CMake N3K0VoiceChanger.clap has non-system runtime DLL dependencies!" >&2
+            exit 1
+          fi
+          rm -rf build_cmake
+          cargo clippy --locked --all-targets -- -D warnings
+          ./build_win.sh
+          test -f N3K0VoiceChanger.exe
+          test -f n3k0vc-ctl.exe
 
-      - name: Set up Python 3.12
+      - name: Run Rust unit & security tests (Windows UCRT64)
+        shell: msys2 {0}
+        env:
+          REQUIRE_AEC: "1"
+        run: |
+          set -euo pipefail
+          cargo test --locked
+
+      - name: Set up Python 3.12 (for DSP oracle & integration tests)
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: requirements-dev.txt
 
       - name: Install Python test dependencies & ONNX Runtime DirectML (win-x64 v1.24.4)
         shell: pwsh
@@ -112,7 +146,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          pip install -r requirements.txt numpy scipy
+          pip install -r requirements-dev.txt
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           New-Item -ItemType Directory -Force -Path ort | Out-Null
           $ortUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/$env:ORT_DML_VER/microsoft.ml.onnxruntime.directml.$env:ORT_DML_VER.nupkg"
@@ -140,11 +174,9 @@ jobs:
           Remove-Item -Force ort_dml.zip, ai_dml.zip
           if (-not (Test-Path "ort/onnxruntime.dll")) { throw "ort/onnxruntime.dll missing" }
 
-      - name: Run Windows offline DSP, adaptation, and offscreen unit tests
+      - name: Run Windows offline DSP, adaptation, and native integration tests
         shell: pwsh
         env:
-          QT_QPA_PLATFORM: offscreen
-          QT_QPA_FONTDIR: C:\Windows\Fonts
           N3K0_REQUIRE_ORT: "1"
           MSYS2_LOC: ${{ steps.msys2.outputs.msys2-location }}
         run: |
@@ -153,4 +185,4 @@ jobs:
           $env:PATH = "$env:MSYS2_LOC\ucrt64\bin;$env:PATH"
           python tests/offline_test.py
           python tests/adaptation_test.py
-          python tests/unit_test.py
+          python tests/integration_test.py

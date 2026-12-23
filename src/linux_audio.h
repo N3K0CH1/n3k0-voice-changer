@@ -213,6 +213,8 @@ typedef struct {
     struct n3k0_pw_buffer *(*stream_dequeue)(void *);
     int (*stream_queue)(void *, struct n3k0_pw_buffer *);
     void (*stream_destroy)(void *);
+    const char *(*get_library_version)(void);
+    int has_requested; /* pw_buffer::requested added in PipeWire 0.3.50 */
 } PwApi;
 
 static void n3k0_build_pw_fmt_pod(struct n3k0_spa_audio_fmt_pod *p, uint32_t rate, uint32_t ch) {
@@ -255,12 +257,21 @@ static int n3k0_load_pw_api(PwApi *a) {
     a->stream_dequeue = (struct n3k0_pw_buffer *(*)(void *))dlsym(a->dl, "pw_stream_dequeue_buffer");
     a->stream_queue = (int (*)(void *, struct n3k0_pw_buffer *))dlsym(a->dl, "pw_stream_queue_buffer");
     a->stream_destroy = (void (*)(void *))dlsym(a->dl, "pw_stream_destroy");
+    a->get_library_version = (const char *(*)(void))dlsym(a->dl, "pw_get_library_version");
     if (!a->init || !a->deinit || !a->tloop_new || !a->tloop_get_loop || !a->tloop_start || !a->tloop_stop ||
         !a->tloop_lock || !a->tloop_unlock || !a->tloop_destroy || !a->props_new || !a->props_set ||
         !a->stream_new_simple || !a->stream_connect || !a->stream_dequeue || !a->stream_queue || !a->stream_destroy) {
         dlclose(a->dl);
         memset(a, 0, sizeof(*a));
         return -1;
+    }
+    a->has_requested = 0;
+    if (a->get_library_version) {
+        const char *ver = a->get_library_version();
+        unsigned maj = 0, min = 0, mic = 0;
+        if (ver && sscanf(ver, "%u.%u.%u", &maj, &min, &mic) >= 3) {
+            a->has_requested = (maj > 0u || (maj == 0u && (min > 3u || (min == 3u && mic >= 50u)))) ? 1 : 0;
+        }
     }
     return 0;
 }
@@ -521,8 +532,9 @@ static void la_pw_on_out(void *data) {
     if (b->buffer && b->buffer->n_datas > 0u) {
         struct n3k0_spa_data *sd = &b->buffer->datas[0];
         uint32_t max_f = sd->maxsize / 8u;
-        uint32_t nf = (b->requested > 0u && b->requested <= max_f) ? (uint32_t)b->requested
-                                                                   : (max_f < 256u ? max_f : 256u);
+        uint64_t req = la->pw.has_requested ? b->requested : 0u;
+        uint32_t nf = (req > 0u && req <= max_f) ? (uint32_t)req
+                                                 : (max_f < 256u ? max_f : 256u);
         if (nf > 0u) __atomic_store_n(&la->live_quantum, nf, __ATOMIC_RELAXED);
         if (sd->data && nf > 0u) {
             float *dst = (float *)sd->data;
@@ -550,8 +562,9 @@ static void la_pw_on_mon(void *data) {
     if (b->buffer && b->buffer->n_datas > 0u) {
         struct n3k0_spa_data *sd = &b->buffer->datas[0];
         uint32_t max_f = sd->maxsize / 8u;
-        uint32_t nf = (b->requested > 0u && b->requested <= max_f) ? (uint32_t)b->requested
-                                                                   : (max_f < 256u ? max_f : 256u);
+        uint64_t req = la->pw.has_requested ? b->requested : 0u;
+        uint32_t nf = (req > 0u && req <= max_f) ? (uint32_t)req
+                                                 : (max_f < 256u ? max_f : 256u);
         if (sd->data && nf > 0u) {
             float *dst = (float *)sd->data;
             int en = __atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE);
@@ -628,14 +641,32 @@ static void la_pw_node_name(char *dst, size_t cap, const char *suffix) {
     else snprintf(dst, cap, "n3k0_%s", suffix);
 }
 
+/* Process-lifetime pinned libpipewire-0.3 handle + single pw_init(NULL, NULL).
+ * PipeWire < 0.3.49 (e.g. Ubuntu 22.04 LTS) forbids re-init after pw_deinit(), and
+ * mid-process dlclose tears down global SPA registries in a long-lived GUI process. */
+static pthread_mutex_t g_pw_pin_lock = PTHREAD_MUTEX_INITIALIZER;
+static PwApi g_pw_pinned;
+static int g_pw_pinned_ok = 0;
+
+static int la_acquire_pw_api(PwApi *out) {
+    pthread_mutex_lock(&g_pw_pin_lock);
+    if (!g_pw_pinned_ok) {
+        if (n3k0_load_pw_api(&g_pw_pinned) != 0) {
+            pthread_mutex_unlock(&g_pw_pin_lock);
+            return -1;
+        }
+        g_pw_pinned.init(NULL, NULL);
+        g_pw_pinned_ok = 1;
+    }
+    *out = g_pw_pinned;
+    pthread_mutex_unlock(&g_pw_pin_lock);
+    return 0;
+}
+
 static int la_open_pipewire(LinuxAudio *la, const char *in_dev, const char *out_dev) {
-    if (n3k0_load_pw_api(&la->pw) != 0) return -1;
-    la->pw.init(NULL, NULL);
+    if (la_acquire_pw_api(&la->pw) != 0) return -1;
     la->pw_loop = la->pw.tloop_new("n3k0-pw", NULL);
     if (!la->pw_loop) {
-        la->pw.deinit();
-        dlclose(la->pw.dl);
-        la->pw.dl = NULL;
         return -1;
     }
     la->pw_cap = (PwStreamSlot){.la = la, .kind = 0};
@@ -669,9 +700,6 @@ static int la_open_pipewire(LinuxAudio *la, const char *in_dev, const char *out_
         la->pw.tloop_unlock(la->pw_loop);
         la->pw.tloop_destroy(la->pw_loop);
         la->pw_loop = NULL;
-        la->pw.deinit();
-        dlclose(la->pw.dl);
-        la->pw.dl = NULL;
         return -1;
     }
     la->pw.tloop_unlock(la->pw_loop);
@@ -722,9 +750,6 @@ static int la_open_pipewire(LinuxAudio *la, const char *in_dev, const char *out_
     if (la->pw_cap.stream) { la->pw.stream_destroy(la->pw_cap.stream); la->pw_cap.stream = NULL; }
     la->pw.tloop_destroy(la->pw_loop);
     la->pw_loop = NULL;
-    la->pw.deinit();
-    dlclose(la->pw.dl);
-    la->pw.dl = NULL;
     return rc;
 }
 
@@ -908,9 +933,9 @@ static int la_open_pulse_async(LinuxAudio *la, const char *in_dev, const char *o
     return 0;
 
 fail_out:
+    if (la->pa_ml) la->pa.ml_stop(la->pa_ml);
     if (la->pa.ctx_errno && la->pa.strerror_fn && la->pa_ctx)
         snprintf(la->err_msg, sizeof(la->err_msg), "%s", la->pa.strerror_fn(la->pa.ctx_errno(la->pa_ctx)));
-    if (la->pa_ml) la->pa.ml_stop(la->pa_ml);
     if (la->pa_out) { la->pa.st_disconnect(la->pa_out); la->pa.st_unref(la->pa_out); la->pa_out = NULL; }
     if (la->pa_cap) { la->pa.st_disconnect(la->pa_cap); la->pa.st_unref(la->pa_cap); la->pa_cap = NULL; }
     if (la->pa_ctx) { la->pa.ctx_disconnect(la->pa_ctx); la->pa.ctx_unref(la->pa_ctx); la->pa_ctx = NULL; }
@@ -919,9 +944,9 @@ fail_out:
     return 3;
 
 fail_in:
+    if (la->pa_ml) la->pa.ml_stop(la->pa_ml);
     if (la->pa.ctx_errno && la->pa.strerror_fn && la->pa_ctx)
         snprintf(la->err_msg, sizeof(la->err_msg), "%s", la->pa.strerror_fn(la->pa.ctx_errno(la->pa_ctx)));
-    if (la->pa_ml) la->pa.ml_stop(la->pa_ml);
     if (la->pa_cap) { la->pa.st_disconnect(la->pa_cap); la->pa.st_unref(la->pa_cap); la->pa_cap = NULL; }
     if (la->pa_ctx) { la->pa.ctx_disconnect(la->pa_ctx); la->pa.ctx_unref(la->pa_ctx); la->pa_ctx = NULL; }
     if (la->pa_ml) { la->pa.ml_free(la->pa_ml); la->pa_ml = NULL; }
@@ -1007,7 +1032,7 @@ static void linux_audio_wake(LinuxAudio *la) {
 }
 
 static int linux_audio_wait_block(LinuxAudio *la, float *in_dst, int is_silent, volatile sig_atomic_t *running) {
-    while (*running) {
+    while (__atomic_load_n(running, __ATOMIC_ACQUIRE)) {
         int ferr = __atomic_load_n(&la->fatal_err, __ATOMIC_ACQUIRE);
         if (ferr != 0) return -ferr;
 
@@ -1232,8 +1257,6 @@ static void linux_audio_close(LinuxAudio *la) {
         if (la->pw_cap.stream) { la->pw.stream_destroy(la->pw_cap.stream); la->pw_cap.stream = NULL; }
         la->pw.tloop_destroy(la->pw_loop);
         la->pw_loop = NULL;
-        la->pw.deinit();
-        if (la->pw.dl) { dlclose(la->pw.dl); la->pw.dl = NULL; }
     } else if (la->backend == LA_PULSE_ASYNC && la->pa_ml) {
         la->pa.ml_stop(la->pa_ml);
         if (la->pa_mon) { la->pa.st_disconnect(la->pa_mon); la->pa.st_unref(la->pa_mon); la->pa_mon = NULL; }

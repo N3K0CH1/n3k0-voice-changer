@@ -1,19 +1,64 @@
 #!/usr/bin/env bash
-# Builds the realtime DSP engine (pure C, zero external DSP dependencies).
+# Builds the N3K0 Voice Changer native Rust+Slint studio binaries (`n3k0-voice-changer`,
+# `n3k0vc-ctl`), standalone C11 DSP CLI engine (`voicechanger_engine`), and CLAP 1.2 plugin.
+# Set N3K0_ENGINE_ONLY=1 to build only the standalone C11 engine (for offline DSP tests).
 set -euo pipefail
 cd "$(dirname "$0")"
+
+for d in "$HOME/.cargo/bin" "$HOME/.local/bin" "/home/linuxbrew/.linuxbrew/bin"; do
+  if [[ -d "$d" && ":$PATH:" != *":$d:"* ]]; then
+    PATH="$d:$PATH"
+  fi
+done
+export PATH
+
+# Help pkg-config locate fontconfig/freetype on immutable distros with Linuxbrew.
+if [[ -d "/home/linuxbrew/.linuxbrew/lib/pkgconfig" ]]; then
+  for pc in \
+    /home/linuxbrew/.linuxbrew/lib/pkgconfig \
+    /home/linuxbrew/.linuxbrew/opt/expat/lib/pkgconfig \
+    /home/linuxbrew/.linuxbrew/opt/freetype/lib/pkgconfig \
+    /home/linuxbrew/.linuxbrew/opt/fontconfig/lib/pkgconfig; do
+    if [[ -d "$pc" && ":${PKG_CONFIG_PATH:-}:" != *":$pc:"* ]]; then
+      PKG_CONFIG_PATH="${pc}${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    fi
+  done
+  export PKG_CONFIG_PATH
+fi
 
 CC="${CC:-gcc}"
 ARCH_FLAGS=()
 if [[ "${N3K0_MARCH_V2:-0}" == "1" && "$(uname -m)" == "x86_64" ]]; then
   ARCH_FLAGS=(-march=x86-64-v2)
 fi
-trap 'rm -f voicechanger_engine.tmp' EXIT
+trap 'rm -f voicechanger_engine.tmp N3K0VoiceChanger.clap.tmp' EXIT
+
+# 1. Standalone C11 DSP engine (CLI --offline / DSP benchmarks & tests)
 # shellcheck disable=SC2086
 "$CC" -O3 -ftree-vectorize "${ARCH_FLAGS[@]}" -Wall -Wextra -isystem third_party ${CFLAGS:-} \
   voicechanger_engine.c \
   ${LDFLAGS:-} -ldl -lm -lpthread \
   -o voicechanger_engine.tmp
 mv -f voicechanger_engine.tmp voicechanger_engine
-
 echo "Built $(pwd)/voicechanger_engine"
+
+# 2. CLAP 1.2 audio plugin
+# shellcheck disable=SC2086
+"$CC" -O3 -fPIC -shared "${ARCH_FLAGS[@]}" -Wall -Wextra -isystem third_party ${CFLAGS:-} \
+  src/n3k0_dsp.c plugins/clap/n3k0_clap.c \
+  ${LDFLAGS:-} -ldl -lm -lpthread \
+  -o N3K0VoiceChanger.clap.tmp
+mv -f N3K0VoiceChanger.clap.tmp N3K0VoiceChanger.clap
+echo "Built $(pwd)/N3K0VoiceChanger.clap"
+
+# 3. Native Rust + Slint Studio app & CLI controller (links C11 engine directly in-process)
+if [[ "${N3K0_ENGINE_ONLY:-0}" != "1" ]]; then
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "cargo not found on PATH; skipping native Rust+Slint studio build (install rustup or set N3K0_ENGINE_ONLY=1)." >&2
+    exit 1
+  fi
+  cargo build --release --locked
+  cp -f target/release/n3k0-voice-changer n3k0-voice-changer
+  cp -f target/release/n3k0vc-ctl n3k0vc-ctl
+  echo "Built $(pwd)/n3k0-voice-changer and $(pwd)/n3k0vc-ctl"
+fi

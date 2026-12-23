@@ -500,13 +500,21 @@ static void np_reset_state(NeuralPolish *np) {
     np->delay_pos = 0;
     np->lp1_z1 = np->lp1_z2 = np->lp2_z1 = np->lp2_z2 = 0.0;
     np->hp1_z1 = np->hp1_z2 = np->hp2_z1 = np->hp2_z2 = 0.0;
-    if (np->use_pipe && np->worker_started) {
+    if (np->use_pipe) {
         pthread_mutex_lock(&np->work_lock);
-        np->job_pending = 0;
-        np->job_done = 0;
-        np->out_seq = 0;
-        np->expected_seq = 0;
-        np->reset_gen++;
+        if (np->worker_started) {
+            np->job_pending = 0;
+            np->job_done = 0;
+            np->out_seq = 0;
+            np->expected_seq = 0;
+            np->reset_gen++;
+        } else if (__atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE) &&
+                   __atomic_load_n(&np->available, __ATOMIC_ACQUIRE)) {
+            /* Loader finished, worker thread creation failed -> sync fallback owns tail/gpeak */
+            memset(np->prev_tail, 0, sizeof(np->prev_tail));
+            np->have_tail = 0;
+            np->gpeak = 0.05f;
+        }
         pthread_mutex_unlock(&np->work_lock);
     } else {
         memset(np->prev_tail, 0, sizeof(np->prev_tail));

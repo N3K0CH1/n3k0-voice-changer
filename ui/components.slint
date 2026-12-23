@@ -1,0 +1,948 @@
+// Reusable Studio UI Components for N3K0 Voice Changer v4.0
+import { Theme } from "theme.slint";
+
+export component Card inherits Rectangle {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    in property <length> pad: 14px;
+    in property <length> body-spacing: 8px;
+
+    background: Theme.card;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+
+    VerticalLayout {
+        padding: root.pad;
+        spacing: root.body-spacing;
+        @children
+    }
+}
+
+export component SubCard inherits Rectangle {
+    in property <length> pad: 10px;
+    background: Theme.card-2;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+    VerticalLayout {
+        padding: root.pad;
+        spacing: 6px;
+        @children
+    }
+}
+
+export component StudioButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <length> font-size: 12px;
+    in property <length> h-pad: 12px;
+    in property <length> min-h: 30px;
+    callback clicked();
+
+    min-height: root.min-h;
+    border-radius: 8px;
+    border-width: 1px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    border-color: root.danger ? Theme.red
+        : (root.primary || root.checked) ? Theme.accent-hi
+        : ta.has-hover ? Theme.border-hi : Theme.border;
+    background: root.danger ? (ta.pressed ? Theme.danger-bg.darker(0.12) : ta.has-hover ? Theme.danger-bg.brighter(0.08) : Theme.danger-bg)
+        : (root.primary || root.checked) ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
+        : ta.pressed ? Theme.card-2.darker(0.08)
+        : ta.has-hover ? Theme.card-2.brighter(0.08)
+        : Theme.input;
+
+    HorizontalLayout {
+        padding-left: root.h-pad;
+        padding-right: root.h-pad;
+        alignment: center;
+        Text {
+            text: root.text;
+            font-size: root.font-size;
+            font-weight: (root.primary || root.checked || root.danger) ? 650 : 500;
+            color: root.danger ? Theme.danger-fg
+                : (root.primary || root.checked) ? Theme.on-accent
+                : Theme.text;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.text;
+}
+
+export component ChipButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked: false;
+    in property <bool> danger-when-checked: false;
+    in property <bool> amber-when-checked: false;
+    in property <bool> enabled: true;
+    in property <length> font-size: 11.5px;
+    in property <length> h-pad: 10px;
+    in property <length> min-h: 27px;
+    callback clicked();
+
+    min-height: root.min-h;
+    border-radius: 8px;
+    border-width: 1px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    border-color: (root.checked && root.danger-when-checked) ? Theme.red
+        : (root.checked && root.amber-when-checked) ? Theme.amber
+        : root.checked ? Theme.accent-hi
+        : ta.has-hover ? Theme.border-hi : Theme.border;
+    background: (root.checked && root.danger-when-checked) ? Theme.danger-bg
+        : (root.checked && root.amber-when-checked) ? Theme.amber-bg
+        : root.checked ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
+        : ta.has-hover ? Theme.card-2.brighter(0.08)
+        : Theme.input;
+
+    HorizontalLayout {
+        padding-left: root.h-pad;
+        padding-right: root.h-pad;
+        alignment: center;
+        Text {
+            text: root.text;
+            font-size: root.font-size;
+            font-weight: root.checked ? 650 : 500;
+            color: (root.checked && root.danger-when-checked) ? Theme.danger-fg
+                : (root.checked && root.amber-when-checked) ? Theme.amber-fg
+                : root.checked ? Theme.on-accent
+                : Theme.text;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.text;
+}
+
+export component LinkButton inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 12px;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 24px;
+    background: transparent;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    Text {
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: 600;
+        color: ta.has-hover ? Theme.pink-hi : Theme.accent-hi;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.text;
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 38px;
+    height: 21px;
+    border-radius: 10.5px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent-hi : Theme.border-hi;
+    background: root.checked
+        ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
+        : Theme.input;
+
+    thumb := Rectangle {
+        width: 15px;
+        height: 15px;
+        border-radius: 7.5px;
+        y: 3px;
+        x: root.checked ? 20px : 3px;
+        background: #ffffff;
+        animate x {
+            duration: Theme.reduced-motion ? 0ms : 140ms;
+            easing: ease-out;
+        }
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    accessible-role: checkbox;
+    accessible-checked: root.checked;
+}
+
+export component ToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    background: transparent;
+    min-height: root.subtitle == "" ? 26px : 36px;
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: 10px;
+            ToggleSwitch {
+                y: (parent.height - self.height) / 2;
+                checked <=> root.checked;
+                enabled: root.enabled;
+                toggled(v) => { root.toggled(v); }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                Text {
+                    text: root.title;
+                    font-size: 12.2px;
+                    font-weight: 600;
+                    color: root.enabled ? Theme.text : Theme.faint;
+                    overflow: elide;
+                }
+                if root.subtitle != "": Text {
+                    text: root.subtitle;
+                    font-size: 10.6px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+export component StudioSlider inherits Rectangle {
+    in-out property <float> value: 0.0;
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 1.0;
+    in property <float> step: 0.01;
+    in property <bool> has-origin: false;
+    in property <float> origin: 0.0;
+    in property <bool> enabled: true;
+    callback changed(float);
+    callback reset();
+
+    property <float> norm: root.maximum > root.minimum
+        ? clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0.0, 1.0)
+        : 0.0;
+    property <float> orig-norm: root.maximum > root.minimum
+        ? clamp((root.origin - root.minimum) / (root.maximum - root.minimum), 0.0, 1.0)
+        : 0.0;
+
+    height: 22px;
+    background: transparent;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    // Track
+    track := Rectangle {
+        x: 7px;
+        y: (parent.height - 5px) / 2;
+        width: max(1px, parent.width - 14px);
+        height: 5px;
+        border-radius: 2.5px;
+        background: Theme.input;
+        border-width: 1px;
+        border-color: Theme.border;
+    }
+
+    // Active fill (from origin if present, otherwise from left)
+    Rectangle {
+        y: (parent.height - 5px) / 2;
+        height: 5px;
+        border-radius: 2.5px;
+        x: 7px + (root.has-origin ? min(root.norm, root.orig-norm) : 0.0) * track.width;
+        width: max(0px, (root.has-origin ? abs(root.norm - root.orig-norm) : root.norm) * track.width);
+        background: @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
+    }
+
+    // Optional neutral origin tick mark
+    if root.has-origin: Rectangle {
+        x: 7px + root.orig-norm * track.width - 1px;
+        y: (parent.height - 11px) / 2;
+        width: 2px;
+        height: 11px;
+        border-radius: 1px;
+        background: Theme.border-hi;
+    }
+
+    // Thumb
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        x: root.norm * track.width;
+        y: (parent.height - 14px) / 2;
+        background: #ffffff;
+        border-width: 2px;
+        border-color: ta.pressed ? Theme.pink-hi : (ta.has-hover ? Theme.accent-hi : Theme.accent);
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        double-clicked => { root.reset(); }
+        pointer-event(ev) => {
+            if !root.enabled { return; }
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down)
+                || (self.pressed && ev.kind == PointerEventKind.move) {
+                let frac = clamp((self.mouse-x - 7px) / max(1px, track.width), 0.0, 1.0);
+                let raw = root.minimum + frac * (root.maximum - root.minimum);
+                let stepped = root.step > 0.0
+                    ? clamp(round((raw - root.minimum) / root.step) * root.step + root.minimum, root.minimum, root.maximum)
+                    : clamp(raw, root.minimum, root.maximum);
+                if abs(stepped - root.value) > 0.00001 {
+                    root.value = stepped;
+                    root.changed(stepped);
+                }
+            }
+        }
+    }
+
+    accessible-role: slider;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+}
+
+export component ParamRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> display-value;
+    in-out property <float> value;
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 1.0;
+    in property <float> step: 0.01;
+    in property <bool> has-origin: false;
+    in property <float> origin: 0.0;
+    in property <bool> enabled: true;
+    in property <length> label-width: 112px;
+    in property <length> value-width: 64px;
+    callback changed(float);
+    callback reset();
+
+    spacing: 8px;
+    height: 26px;
+
+    Text {
+        width: root.label-width;
+        text: root.label;
+        font-size: 12px;
+        font-weight: 500;
+        color: root.enabled ? Theme.text : Theme.faint;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    StudioSlider {
+        horizontal-stretch: 1;
+        value <=> root.value;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: root.step;
+        has-origin: root.has-origin;
+        origin: root.origin;
+        enabled: root.enabled;
+        changed(v) => { root.changed(v); }
+        reset => { root.reset(); }
+    }
+
+    Text {
+        width: root.value-width;
+        text: root.display-value;
+        font-size: 11.8px;
+        font-weight: 650;
+        color: root.enabled ? Theme.accent-hi : Theme.faint;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+export component Segmented2 inherits Rectangle {
+    in property <string> opt0;
+    in property <string> opt1;
+    in property <int> selected: 0;
+    in property <bool> enabled: true;
+    in property <length> font-size: 11.5px;
+    in property <length> seg-height: 29px;
+    callback changed(int);
+
+    height: root.seg-height;
+    border-radius: 9px;
+    background: Theme.input;
+    border-width: 1px;
+    border-color: Theme.border;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+
+        for item[idx] in [root.opt0, root.opt1]: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 7px;
+            background: root.selected == idx
+                ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
+                : (seg-ta.has-hover ? Theme.card-2 : transparent);
+            Text {
+                text: item;
+                font-size: root.font-size;
+                font-weight: root.selected == idx ? 650 : 500;
+                color: root.selected == idx ? Theme.on-accent : Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            seg-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: pointer;
+                clicked => {
+                    if root.selected != idx {
+                        root.changed(idx);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Segmented3 inherits Rectangle {
+    in property <string> opt0;
+    in property <string> opt1;
+    in property <string> opt2;
+    in property <int> selected: 0;
+    in property <bool> enabled: true;
+    in property <length> font-size: 11.5px;
+    in property <length> seg-height: 29px;
+    callback changed(int);
+
+    height: root.seg-height;
+    border-radius: 9px;
+    background: Theme.input;
+    border-width: 1px;
+    border-color: Theme.border;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+
+        for item[idx] in [root.opt0, root.opt1, root.opt2]: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 7px;
+            background: root.selected == idx
+                ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
+                : (seg-ta.has-hover ? Theme.card-2 : transparent);
+            Text {
+                text: item;
+                font-size: root.font-size;
+                font-weight: root.selected == idx ? 650 : 500;
+                color: root.selected == idx ? Theme.on-accent : Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            seg-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: pointer;
+                clicked => {
+                    if root.selected != idx {
+                        root.changed(idx);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Segmented4 inherits Rectangle {
+    in property <string> opt0;
+    in property <string> opt1;
+    in property <string> opt2;
+    in property <string> opt3;
+    in property <int> selected: 0;
+    in property <bool> enabled: true;
+    in property <length> font-size: 11.2px;
+    in property <length> seg-height: 28px;
+    callback changed(int);
+
+    height: root.seg-height;
+    border-radius: 9px;
+    background: Theme.input;
+    border-width: 1px;
+    border-color: Theme.border;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+
+        for item[idx] in [root.opt0, root.opt1, root.opt2, root.opt3]: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 7px;
+            background: root.selected == idx
+                ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
+                : (seg-ta.has-hover ? Theme.card-2 : transparent);
+            Text {
+                text: item;
+                font-size: root.font-size;
+                font-weight: root.selected == idx ? 650 : 500;
+                color: root.selected == idx ? Theme.on-accent : Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            seg-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: pointer;
+                clicked => {
+                    if root.selected != idx {
+                        root.changed(idx);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Theme-native Dropdown ComboBox (matches Midnight, Abyss, Daylight, OLED, High-Contrast, Custom)
+export component StudioCombo inherits Rectangle {
+    in property <[string]> model: [];
+    in-out property <int> current-index: 0;
+    in property <string> placeholder: "Select…";
+    in property <bool> enabled: true;
+    callback selected(int);
+    callback opened();
+
+    height: 30px;
+    border-radius: 8px;
+    background: ta.has-hover ? Theme.card-2 : Theme.input;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.border-hi : Theme.border;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            horizontal-stretch: 1;
+            text: (root.current-index >= 0 && root.current-index < root.model.length)
+                ? root.model[root.current-index]
+                : root.placeholder;
+            font-size: 12px;
+            color: (root.current-index >= 0 && root.current-index < root.model.length)
+                ? Theme.text
+                : Theme.muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: "▾";
+            font-size: 11px;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 3px;
+        width: max(root.width, 200px);
+        height: min(260px, max(36px, root.model.length * 30px + 10px));
+        close-policy: PopupClosePolicy.close-on-click-outside;
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 10px;
+            background: Theme.modal-bg;
+            border-width: 1px;
+            border-color: Theme.border-hi;
+            clip: true;
+
+            Flickable {
+                width: 100%;
+                height: 100%;
+                content-height: root.model.length * 30px + 8px;
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 2px;
+                    for item[idx] in root.model: Rectangle {
+                        height: 28px;
+                        border-radius: 6px;
+                        background: idx == root.current-index
+                            ? Theme.accent-lo
+                            : (item-ta.has-hover ? Theme.card-2 : transparent);
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: item;
+                                font-size: 12px;
+                                font-weight: idx == root.current-index ? 650 : 450;
+                                color: idx == root.current-index ? Theme.accent-hi : Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        item-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.current-index = idx;
+                                root.selected(idx);
+                                popup.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.opened();
+            if root.model.length > 0 {
+                popup.show();
+            }
+        }
+    }
+}
+
+export component StudioSpinBox inherits Rectangle {
+    in-out property <int> value: 0;
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    in property <int> step: 1;
+    in property <string> suffix: "";
+    in property <bool> enabled: true;
+    callback changed(int);
+    callback focus-released();
+
+    property <string> draft-text: root.value;
+    changed value => {
+        if !ti.has-focus {
+            root.draft-text = root.value;
+        }
+    }
+    changed enabled => {
+        if !self.enabled && ti.has-focus {
+            root.commit-draft();
+            root.focus-released();
+        }
+    }
+
+    function commit-draft() {
+        if root.draft-text.is-float() {
+            let nv = clamp(round(root.draft-text.to-float()), root.minimum, root.maximum);
+            if nv != root.value {
+                root.value = nv;
+                root.changed(nv);
+            }
+        }
+        // Always resync AFTER changed(nv) returns so rejected values (e.g. busy ports) display the reverted root.value!
+        root.draft-text = root.value;
+    }
+
+    public function commit() {
+        if ti.has-focus {
+            root.commit-draft();
+        }
+    }
+
+    height: 29px;
+    min-width: 92px;
+    border-radius: 8px;
+    background: Theme.input;
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.accent-hi : Theme.border;
+    opacity: root.enabled ? 1.0 : 0.45;
+    clip: true;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        Rectangle {
+            width: 22px;
+            border-radius: 6px;
+            background: minus-ta.has-hover ? Theme.card-2 : transparent;
+            Text {
+                text: "−";
+                font-size: 13px;
+                font-weight: 700;
+                color: Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            minus-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: pointer;
+                clicked => {
+                    if ti.has-focus {
+                        root.commit-draft();
+                    }
+                    let nv = max(root.minimum, root.value - root.step);
+                    if nv != root.value {
+                        root.value = nv;
+                        root.changed(nv);
+                    }
+                    root.draft-text = root.value;
+                    root.focus-released();
+                }
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: transparent;
+            TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? text : default;
+                clicked => { ti.focus(); }
+            }
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 0px;
+                alignment: root.suffix == "" ? stretch : center;
+                ti := TextInput {
+                    horizontal-stretch: root.suffix == "" ? 1 : 0;
+                    min-width: 18px;
+                    enabled: root.enabled;
+                    read-only: !root.enabled;
+                    input-type: InputType.number;
+                    single-line: true;
+                    text <=> root.draft-text;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    horizontal-alignment: root.suffix == "" ? center : right;
+                    vertical-alignment: center;
+                    accepted => {
+                        root.commit-draft();
+                        root.focus-released();
+                    }
+                    key-pressed(ev) => {
+                        if ev.text == Key.Escape {
+                            root.draft-text = root.value;
+                            root.focus-released();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    changed has-focus => {
+                        if !self.has-focus {
+                            root.commit-draft();
+                        }
+                    }
+                }
+                if root.suffix != "": Text {
+                    text: root.suffix;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        Rectangle {
+            width: 22px;
+            border-radius: 6px;
+            background: plus-ta.has-hover ? Theme.card-2 : transparent;
+            Text {
+                text: "+";
+                font-size: 13px;
+                font-weight: 700;
+                color: Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            plus-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: pointer;
+                clicked => {
+                    if ti.has-focus {
+                        root.commit-draft();
+                    }
+                    let nv = min(root.maximum, root.value + root.step);
+                    if nv != root.value {
+                        root.value = nv;
+                        root.changed(nv);
+                    }
+                    root.draft-text = root.value;
+                    root.focus-released();
+                }
+            }
+        }
+    }
+}
+
+export component ThinBar inherits Rectangle {
+    in property <float> progress: 0.0;
+    in property <bool> locked: false;
+
+    height: 5px;
+    border-radius: 2.5px;
+    background: Theme.input;
+    clip: true;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        height: parent.height;
+        width: clamp(root.progress, 0.0, 1.0) * parent.width;
+        border-radius: 2.5px;
+        background: root.locked
+            ? Theme.green
+            : @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
+    }
+}
+
+export component PresetCard inherits Rectangle {
+    in property <string> name;
+    in property <string> desc;
+    in property <int> dots: 2;
+    in property <int> shortcut: 2;
+    in property <bool> selected: false;
+    in property <bool> modified: false;
+    callback clicked();
+
+    border-radius: 12px;
+    border-width: root.selected ? 1.5px : 1px;
+    border-color: root.selected ? Theme.pink : (ta.has-hover ? Theme.border-hi : Theme.border);
+    background: root.selected
+        ? @linear-gradient(155deg, Theme.accent-lo 0%, Theme.card-2 100%)
+        : (ta.has-hover ? Theme.card-2 : Theme.input);
+    min-height: 92px;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        HorizontalLayout {
+            alignment: space-between;
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                for i in 3: Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    y: 4px;
+                    border-radius: 3px;
+                    background: i < root.dots
+                        ? (root.selected ? Theme.pink-hi : Theme.accent-hi)
+                        : Theme.border-hi;
+                }
+                if root.modified && root.selected: Text {
+                    text: "edited";
+                    font-size: 9.5px;
+                    font-weight: 650;
+                    color: Theme.amber;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: root.shortcut;
+                font-size: 10.5px;
+                color: Theme.faint;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.name;
+            font-size: 13.5px;
+            font-weight: 700;
+            color: Theme.text;
+        }
+        Text {
+            text: root.desc;
+            font-size: 10.5px;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.name;
+}
+
+export component BadgePill inherits Rectangle {
+    in property <string> text;
+    in property <bool> live: false;
+    in property <bool> amber: false;
+    in property <bool> danger: false;
+
+    height: 22px;
+    border-radius: 11px;
+    background: root.danger ? Theme.danger-bg
+        : root.amber ? Theme.amber-bg
+        : root.live ? Theme.live-badge-bg
+        : Theme.badge-bg;
+    border-width: 1px;
+    border-color: root.danger ? Theme.red
+        : root.amber ? Theme.amber
+        : root.live ? Theme.green
+        : Theme.border;
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        Text {
+            text: root.text;
+            font-size: 10.8px;
+            font-weight: 650;
+            color: root.danger ? Theme.danger-fg
+                : root.amber ? Theme.amber-fg
+                : root.live ? Theme.green
+                : Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+}

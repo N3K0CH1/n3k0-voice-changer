@@ -98,7 +98,7 @@ release12 = {
                                        light=0.0, breath=0.0, fric=1.0),
 }
 
-# ---- v2.0 presets (Feminine + Masculine, matching n3k0vc/config.py) ----
+# ---- v2.0+ presets (Feminine + Masculine, matching rust/src/config.rs) ----
 release20 = {
     "Fem Light": dict(voice_mode=0, formant=1.13, pitch_mode=2, target_hz=165, max_st=6, body=-2.0, eq_pres=1.0,
                       eq_sib=0.0, eq_air=1.0, comp=0.25, intonation=1.15, warp=0.50, light=0.25, breath=0.25, fric=1.00),

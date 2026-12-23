@@ -30,6 +30,10 @@ typedef struct {
 N3k0Dsp *n3k0_dsp_create(int low_latency);
 void n3k0_dsp_destroy(N3k0Dsp *d);
 void n3k0_dsp_reset(N3k0Dsp *d);
+/* Thread-safety contract:
+ * - Use `n3k0_dsp_set_param` for non-RT callers (or while inactive), OR `n3k0_dsp_set_param_rt`
+ *   exclusively on the audio thread during active processing. Do not mix both while processing
+ *   is active, as a non-RT publish snapshots the full parameter block. */
 int n3k0_dsp_set_param(N3k0Dsp *d, const char *key, double value);
 int n3k0_dsp_set_param_rt(N3k0Dsp *d, const char *key, double value);
 void n3k0_dsp_process_block(N3k0Dsp *d, const float *in_mono_256, float *out_mono_256);

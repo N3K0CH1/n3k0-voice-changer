@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v3.1.0)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v4.0.0)"
         required: false
         type: string
 
@@ -20,13 +20,22 @@ permissions:
 
 jobs:
   build-linux-tarball:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
-      - name: Create stable Linux tarball (with bundled FlashSR + GTCRN + SwiftF0 + ORT v1.32.0)
+      - name: Install build dependencies & update Rust stable
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libfreetype-dev
+          rustup update stable --no-self-update
+          rustc --version && cargo --version
+
+      - name: Build native Linux x86_64 binaries & stage release tarball (with FlashSR + GTCRN + SwiftF0 + ORT v1.32.0)
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
           REF_TYPE: ${{ github.ref_type }}
@@ -45,10 +54,24 @@ jobs:
           VER="${TAG#v}"
           if [[ -z "$VER" ]]; then VER="dev"; fi
           VER="${VER//\//-}"
+
+          ./build.sh
+          ldd n3k0-voice-changer
+          ldd n3k0vc-ctl
+
           STAGE="n3k0-voice-changer-${VER}"
           rm -rf "$STAGE" ort_dl
           mkdir -p "$STAGE" ort_dl
-          git archive --format=tar HEAD | tar -x -C "$STAGE"
+
+          install -m755 n3k0-voice-changer "$STAGE/n3k0-voice-changer"
+          install -m755 n3k0vc-ctl "$STAGE/n3k0vc-ctl"
+          install -m755 voicechanger_engine "$STAGE/voicechanger_engine"
+          install -m755 N3K0VoiceChanger.clap "$STAGE/N3K0VoiceChanger.clap"
+          install -m755 install.sh "$STAGE/install.sh"
+          install -m755 launch.sh "$STAGE/launch.sh"
+          cp -a assets "$STAGE/"
+          cp -a LICENSE THIRD_PARTY_LICENSES.md README.md "$STAGE/"
+
           curl -fSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-linux-x64-${ORT_VER}.tgz" -o ort_dl/ort.tgz
           echo "${ORT_SHA256}  ort_dl/ort.tgz" | sha256sum -c -
           tar -xzf ort_dl/ort.tgz -C ort_dl
@@ -59,6 +82,10 @@ jobs:
               cp "ort_dl/onnxruntime-linux-x64-${ORT_VER}/${lf}" "$STAGE/ort/${lf}"
             fi
           done
+          test -x "$STAGE/n3k0-voice-changer"
+          test -x "$STAGE/n3k0vc-ctl"
+          test -x "$STAGE/voicechanger_engine"
+          test -f "$STAGE/N3K0VoiceChanger.clap"
           test -f "$STAGE/assets/models/flashsr.onnx"
           test -f "$STAGE/assets/models/gtcrn_simple.onnx"
           test -f "$STAGE/assets/models/swiftf0.onnx"
@@ -71,25 +98,24 @@ jobs:
           sha256sum "n3k0-voice-changer-linux.tar.gz" | tee "n3k0-voice-changer-linux.tar.gz.sha256"
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
 
-      - name: Smoke test Linux tarball (extract, compile, FlashSR offline)
+      - name: Smoke test Linux tarball (extract, native GUI headless render, CLI, GTCRN + FlashSR offline)
         run: |
           set -euo pipefail
           rm -rf smoke_linux
           mkdir -p smoke_linux
           tar -xzf "n3k0-voice-changer-linux.tar.gz" --strip-components=1 -C smoke_linux
           pushd smoke_linux >/dev/null
-          for s in build.sh install.sh install-linux.sh launch.sh; do bash -n "$s"; done
-          ./build.sh
-          gcc -O3 -fPIC -shared -Wall -Wextra -Werror -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o N3K0VoiceChanger.clap
-          rm -f N3K0VoiceChanger.clap
-          python3 -m py_compile app.py n3k0vc/*.py n3k0vc/workspaces/*.py bin/n3k0vc-ctl
-          python3 bin/n3k0vc-ctl --help | grep -q "n3k0vc-ctl status"
+          for s in install.sh launch.sh; do bash -n "$s"; done
+          ./n3k0-voice-changer --demo --screenshot smoke_gui.png
+          test -s smoke_gui.png
+          test "$(stat -c%s smoke_gui.png)" -gt 10000
+          ./n3k0vc-ctl --help | grep -q "n3k0vc-ctl status"
           set +e
-          ctl_out="$(python3 bin/n3k0vc-ctl status 2>&1)"
+          ctl_out="$(./n3k0vc-ctl status 2>&1)"
           ctl_rc=$?
           set -e
           test "$ctl_rc" -eq 1
-          echo "$ctl_out" | grep -q "not running"
+          echo "$ctl_out" | grep -qi "not running"
           python3 -c "import math, struct; n=48000; open('in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
           ./voicechanger_engine --offline in.f32 out_gt.f32 --set denoise=0.85 --set denoise_mode=1 2>gt.err
           cat gt.err
@@ -121,29 +147,34 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
-      - name: Set up MSYS2 UCRT64
+      - name: Set up MSYS2 UCRT64 (GCC, Rust, WebRTC AEC3)
         uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e  # v2
         with:
           msystem: UCRT64
           update: true
           install: >-
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-rust
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-abseil-cpp
             mingw-w64-ucrt-x86_64-webrtc-audio-processing-1
 
-      - name: Build voicechanger_engine.exe
+      - name: Build native Windows Rust+Slint binaries, standalone engine, & CLAP plugin
         shell: msys2 {0}
         env:
           REQUIRE_AEC: "1"
-        run: ./build_win.sh
+        run: |
+          set -euo pipefail
+          rustc -vV
+          rustc -vV | grep -q "host: x86_64-pc-windows-gnu"
+          ./build_win.sh
 
-      - name: Bundle runtime DLLs
+      - name: Bundle UCRT64 runtime DLLs
         shell: msys2 {0}
         run: |
           set -euo pipefail
           mkdir -p win_deps
-          ldd_out="$(ldd voicechanger_engine.exe)"
+          ldd_out="$(ldd N3K0VoiceChanger.exe n3k0vc-ctl.exe voicechanger_engine.exe)"
           if echo "$ldd_out" | grep -q "not found"; then
             echo "Missing runtime DLL dependency:" >&2
             echo "$ldd_out" >&2
@@ -153,6 +184,14 @@ jobs:
             echo "Bundling $dll"
             cp "$dll" win_deps/
           done
+          # Verify N3K0VoiceChanger.clap is 100% standalone (zero MSYS2/UCRT64 DLL deps for Windows DAWs)
+          clap_ldd="$(ldd N3K0VoiceChanger.clap)"
+          echo "CLAP ldd:"
+          echo "$clap_ldd"
+          if echo "$clap_ldd" | grep -qE "not found|/ucrt64/bin/"; then
+            echo "ERROR: N3K0VoiceChanger.clap has non-system runtime DLL dependencies!" >&2
+            exit 1
+          fi
           ls -la win_deps/
 
       - name: Download ONNX Runtime DirectML (win-x64 v1.24.4) + DirectML 1.15.4 and MSVC runtime DLLs
@@ -221,12 +260,7 @@ jobs:
           Remove-Item -Force ort_dml.zip, ai_dml.zip
           ls win_deps/onnxruntime*.dll, win_deps/DirectML.dll, win_deps/vcruntime*.dll, win_deps/msvcp*.dll
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
-        with:
-          python-version: "3.12"
-
-      - name: Package GUI with PyInstaller
+      - name: Assemble native Windows portable bundle (zero Python / zero PyInstaller!)
         shell: pwsh
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
@@ -234,22 +268,23 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = "Stop"
-          python -m pip install --upgrade pip
-          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
-          pip install -r requirements.txt "pyinstaller>=6,<7"
-          if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
-          pyinstaller --noconfirm n3k0vc.spec
-          if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
-          Copy-Item voicechanger_engine.exe dist/N3K0VoiceChanger/
-          Copy-Item win_deps/*.dll dist/N3K0VoiceChanger/
-          Copy-Item -Recurse -Force win_deps/licenses dist/N3K0VoiceChanger/licenses
-          Copy-Item LICENSE, THIRD_PARTY_LICENSES.md, README.md dist/N3K0VoiceChanger/
+          $bundle = "dist/N3K0VoiceChanger"
+          if (Test-Path $bundle) { Remove-Item -Recurse -Force $bundle }
+          New-Item -ItemType Directory -Force -Path "$bundle/clap" | Out-Null
+          Copy-Item N3K0VoiceChanger.exe $bundle/
+          Copy-Item n3k0vc-ctl.exe $bundle/
+          Copy-Item N3K0VoiceChanger.clap "$bundle/clap/"
+          Copy-Item -Recurse -Force assets "$bundle/assets"
+          Copy-Item win_deps/*.dll $bundle/
+          Copy-Item -Recurse -Force win_deps/licenses "$bundle/licenses"
+          Copy-Item LICENSE, THIRD_PARTY_LICENSES.md, README.md $bundle/
           $tagName = if ($env:INPUT_TAG -ne "") { $env:INPUT_TAG } elseif ($env:REF_TYPE -eq "tag") { $env:REF_NAME } else { "" }
           $ver = if ($tagName -ne "") { $tagName.TrimStart("v") } else { "dev" }
           echo "APP_VER=$ver" >> $env:GITHUB_ENV
           echo "RELEASE_TAG=$tagName" >> $env:GITHUB_ENV
+          Get-ChildItem $bundle | Select-Object Name, Length
 
-      - name: Smoke test packaged Windows bundle (engine, DirectML, FlashSR, denoiser, frozen GUI)
+      - name: Smoke test packaged Windows bundle (native GUI, CLI, DirectML, GTCRN, FlashSR)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -259,51 +294,37 @@ jobs:
             if (-not (Test-Path "$bundle/$reqDll")) { throw "Missing bundled DLL: $reqDll" }
           }
           foreach ($reqModel in @("flashsr.onnx", "gtcrn_simple.onnx", "swiftf0.onnx")) {
-            if (-not (Test-Path "$bundle/_internal/assets/models/$reqModel")) { throw "Missing bundled ONNX model: $reqModel" }
+            if (-not (Test-Path "$bundle/assets/models/$reqModel")) { throw "Missing bundled ONNX model: $reqModel" }
           }
           foreach ($reqLic in @("LICENSE", "THIRD_PARTY_LICENSES.md", "licenses/ORT-LICENSE.txt", "licenses/DirectML-LICENSE.txt")) {
             if (-not (Test-Path "$bundle/$reqLic")) { throw "Missing bundled license file: $reqLic" }
           }
+          if (-not (Test-Path "$bundle/clap/N3K0VoiceChanger.clap")) { throw "Missing bundled CLAP plugin" }
+          # Verify CLAP plugin loads standalone (before adding $bundle to PATH) and exports clap_entry
+          python -c "import ctypes, os; p=os.path.abspath('dist/N3K0VoiceChanger/clap/N3K0VoiceChanger.clap'); dll=ctypes.CDLL(p); assert hasattr(dll, 'clap_entry'), 'clap_entry export missing'"
+          if ($LASTEXITCODE -ne 0) { throw "Standalone Windows CLAP plugin load check failed" }
           python -c "import ctypes, os; d=os.path.abspath('dist/N3K0VoiceChanger'); os.add_dll_directory(d); dll=ctypes.WinDLL(os.path.join(d,'onnxruntime.dll')); assert hasattr(dll,'OrtSessionOptionsAppendExecutionProvider_DML'), 'DirectML EP export missing'"
           if ($LASTEXITCODE -ne 0) { throw "DirectML DLL export check failed" }
-          $out = & "$bundle/voicechanger_engine.exe" --list-devices
+
+          # Test standalone C11 engine against bundled DLLs & models
+          New-Item -ItemType Directory -Force -Path smoke_tmp | Out-Null
+          Copy-Item voicechanger_engine.exe smoke_tmp/
+          $env:PATH = "$(Resolve-Path $bundle);$env:PATH"
+          $env:N3K0_ORT_LIB = (Resolve-Path "$bundle/onnxruntime.dll").Path
+          $out = & "smoke_tmp/voicechanger_engine.exe" --list-devices
           Write-Host "devices: $out"
           if ($LASTEXITCODE -ne 0) { throw "--list-devices failed with $LASTEXITCODE" }
-          New-Item -ItemType Directory -Force -Path smoke_tmp | Out-Null
           python -c "import math, struct; n=48000; open('smoke_tmp/in.f32','wb').write(struct.pack(f'<{n}f', *[0.2*math.sin(2*math.pi*220*i/48000) for i in range(n)]))"
-          & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out.f32 --set denoise=0.8
-          if ($LASTEXITCODE -ne 0) { throw "--offline + denoise failed with $LASTEXITCODE" }
-          $gtErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_gt.f32 --set denoise=0.85 --set denoise_mode=1 2>&1 | Out-String
+          $gtErr = & "smoke_tmp/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_gt.f32 --set denoise=0.85 --set denoise_mode=1 2>&1 | Out-String
           Write-Host "gtcrn stderr: $gtErr"
-          if ($LASTEXITCODE -ne 0) { throw "--offline + GTCRN neural denoiser failed with $LASTEXITCODE" }
-          if ($gtErr -notmatch "Neural Denoiser ready") { throw "GTCRN Neural Denoiser failed to load: $gtErr" }
+          if ($LASTEXITCODE -ne 0 -or $gtErr -notmatch "Neural Denoiser ready") { throw "GTCRN failed: $gtErr" }
           python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_gt.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite GTCRN output'"
-          $len = (Get-Item smoke_tmp/out.f32).Length
-          Write-Host "offline output bytes: $len"
-          if ($len -lt 192000) { throw "unexpected offline output size: $len" }
-          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite PSOLA output'"
-          $cepErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_cep.f32 --set pitch_mode=0 --set formant=1.19 2>&1 | Out-String
-          Write-Host "cepstral stderr: $cepErr"
-          if ($LASTEXITCODE -ne 0) { throw "--offline pitch_mode=0 failed with $LASTEXITCODE" }
-          if ($cepErr -notmatch "backend=cepstral") { throw "Cepstral backend not active: $cepErr" }
-          $autoCepErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_acep.f32 --set pitch_mode=1 --set pitch_st=0 --set auto_cep=1 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0) { throw "--offline auto_cep=1 failed with $LASTEXITCODE" }
-          if ($autoCepErr -notmatch "backend=cepstral") { throw "auto_cep=1 did not bypass PSOLA: $autoCepErr" }
-          $rvcErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_rvc.f32 --rvc-voice smoke_tmp/missing.onnx --rvc-vec smoke_tmp/missing_vec.onnx --set rvc_enable=1 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0) { throw "--offline missing RVC fallback failed with $LASTEXITCODE" }
-          if ($rvcErr -notmatch "RVC model file not found") { throw "Expected missing RVC model warning: $rvcErr" }
-          $npErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_np.f32 --set neural_polish=1 2>&1 | Out-String
+          $npErr = & "smoke_tmp/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_np.f32 --set neural_polish=1 2>&1 | Out-String
           Write-Host "neural_polish stderr: $npErr"
-          if ($LASTEXITCODE -ne 0) { throw "--offline neural_polish=1 failed with $LASTEXITCODE" }
-          if ($npErr -notmatch "Neural Polish ready") { throw "Neural Polish failed to load: $npErr" }
-          $lenNp = (Get-Item smoke_tmp/out_np.f32).Length
-          if ($lenNp -lt 192000) { throw "unexpected neural_polish output size: $lenNp" }
-          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_np.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite output'"
-          $npPipeErr = & "$bundle/voicechanger_engine.exe" --offline smoke_tmp/in.f32 smoke_tmp/out_npp.f32 --set neural_polish=1 --np-pipe 2>&1 | Out-String
-          Write-Host "neural_polish pipe stderr: $npPipeErr"
-          if ($LASTEXITCODE -ne 0) { throw "--offline --np-pipe failed with $LASTEXITCODE" }
-          if ($npPipeErr -notmatch "Neural Polish ready") { throw "Pipelined Neural Polish failed: $npPipeErr" }
-          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_npp.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite pipelined output'"
+          if ($LASTEXITCODE -ne 0 -or $npErr -notmatch "Neural Polish ready") { throw "FlashSR failed: $npErr" }
+          python -c "import math, struct; d=struct.unpack('<48000f', open('smoke_tmp/out_np.f32','rb').read(192000)); assert all(math.isfinite(x) for x in d), 'non-finite FlashSR output'"
+
+          # Test native Rust n3k0vc-ctl.exe
           $ctlHelp = & "$bundle/n3k0vc-ctl.exe" --help | Out-String
           if ($LASTEXITCODE -ne 0 -or $ctlHelp -notmatch "n3k0vc-ctl status") { throw "n3k0vc-ctl.exe --help failed: $ctlHelp" }
           $prevNativePref = $PSNativeCommandUseErrorActionPreference
@@ -316,11 +337,12 @@ jobs:
           if ($ctlRc -ne 1 -or $ctlStatus -notmatch "not running") {
             throw "n3k0vc-ctl.exe status failed (rc=$ctlRc): $ctlStatus"
           }
-          $env:QT_QPA_PLATFORM = "offscreen"
-          $guiProc = Start-Process -FilePath "$bundle/N3K0VoiceChanger.exe" -ArgumentList "--demo", "--screenshot", "smoke_tmp/gui.png", "--delay", "800" -Wait -PassThru
-          if ($guiProc.ExitCode -ne 0) { throw "Frozen GUI --demo smoke test failed with $($guiProc.ExitCode)" }
+
+          # Test native Rust + Slint GUI headless screenshot render (zero GPU/display required!)
+          $guiProc = Start-Process -FilePath "$bundle/N3K0VoiceChanger.exe" -ArgumentList "--demo", "--screenshot", "smoke_tmp/gui.png" -Wait -PassThru
+          if ($guiProc.ExitCode -ne 0) { throw "Native GUI --demo smoke test failed with $($guiProc.ExitCode)" }
           if (-not (Test-Path "smoke_tmp/gui.png") -or (Get-Item "smoke_tmp/gui.png").Length -lt 10000) {
-            throw "Frozen GUI screenshot missing or too small"
+            throw "Native GUI screenshot missing or too small"
           }
           Remove-Item -Recurse -Force smoke_tmp
 
@@ -394,12 +416,16 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${INPUT_TAG:-$REF_NAME}"
+          cat release_assets/n3k0-voice-changer-linux.tar.gz.sha256 \
+              release_assets/n3k0-voice-changer-*-windows-x64.sha256 \
+              > release_assets/SHA256SUMS.txt
           mapfile -t ASSETS < <(find release_assets -type f | sort)
           printf 'Release assets (%d):\n' "${#ASSETS[@]}"
           printf '  %s\n' "${ASSETS[@]}"
-          test "${#ASSETS[@]}" -eq 5
+          test "${#ASSETS[@]}" -eq 6
           test -f release_assets/n3k0-voice-changer-linux.tar.gz
           test -f release_assets/n3k0-voice-changer-linux.tar.gz.sha256
+          test -f release_assets/SHA256SUMS.txt
           for i in $(seq 1 15); do
             if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
               gh release upload "$TAG" --repo "${{ github.repository }}" "${ASSETS[@]}" --clobber

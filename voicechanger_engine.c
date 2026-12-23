@@ -97,6 +97,31 @@
 #define SF_VTHR 0.07         /* source-filter stage: cepstral peak (nepers) for "voiced" */
 #define GATE_LOOKAHEAD 480   /* 10 ms */
 
+#ifdef N3K0_ENGINE_AS_LIB
+/* C11-valid relaxed atomic word-copy helpers for wait-free seqlocks (zero strict-aliasing or data-race UB). */
+static inline void n3k0_seqlock_write_words(uint32_t *dst_words, const void *src, size_t nbytes) {
+    size_t nw = (nbytes + 3u) / 4u;
+    const unsigned char *s = (const unsigned char *)src;
+    for (size_t i = 0; i < nw; i++) {
+        uint32_t w = 0u;
+        size_t off = i * 4u;
+        size_t rem = nbytes - off;
+        memcpy(&w, s + off, rem < 4u ? rem : 4u);
+        __atomic_store_n(&dst_words[i], w, __ATOMIC_RELAXED);
+    }
+}
+static inline void n3k0_seqlock_read_words(void *dst, const uint32_t *src_words, size_t nbytes) {
+    size_t nw = (nbytes + 3u) / 4u;
+    unsigned char *d = (unsigned char *)dst;
+    for (size_t i = 0; i < nw; i++) {
+        uint32_t w = __atomic_load_n(&src_words[i], __ATOMIC_RELAXED);
+        size_t off = i * 4u;
+        size_t rem = nbytes - off;
+        memcpy(d + off, &w, rem < 4u ? rem : 4u);
+    }
+}
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Biquads (RBJ cookbook, double precision, TDF-II)                    */
 /* ------------------------------------------------------------------ */
@@ -215,6 +240,53 @@ static char g_rvc_vec[1024];
 static char g_rvc_fcpe[1024];
 static char g_rvc_index[1024];
 #endif
+#ifdef N3K0_ENGINE_NO_MAIN
+static const Params g_p_defaults = {
+    .voice_mode = MODE_FEM,
+    .formant = 1.19,
+    .pitch_mode = PITCH_AUTO,
+    .pitch_st = 6.0,
+    .target_hz = 185.0,
+    .max_st = 8.0,
+    .body_db = -3.0,
+    .pres_db = 1.5,
+    .sib_db = -0.5,
+    .air_db = 1.5,
+    .input_gain_db = 0.0,
+    .makeup_db = 0.0,
+    .gate_db = -55.0,
+    .comp = 0.28,
+    .wet = 1.0,
+    .mon_gain_db = -8.0,
+    .bypass = 0,
+    .mute = 0,
+    .mon_enable = 0,
+    .auto_formant = 1,
+    .auto_gate = 1,
+    .auto_level = 1,
+    .intonation = 1.25,
+    .warp = 0.50,
+    .light = 0.30,
+    .breath = 0.30,
+    .fric = 1.00,
+    .neural_polish = 0,
+    .denoise = 0.0,
+    .denoise_mode = 0,
+    .hnm = 1.0,
+    .spec_enable = 0,
+    .auto_cep = 0,
+    .rvc_enable = 0,
+    .rvc_pitch_st = 0.0,
+    .rvc_protect = 0.33,
+    .rvc_index_rate = 0.35,
+    .rvc_rms_mix = 0.25,
+    .rvc_chunk_ms = 160,
+    .rvc_ep = N3K0_EP_AUTO,
+    .rvc_sid = 0,
+    .rvc_auto_pitch = 0,
+    .rvc_morph = 0.0,
+};
+#endif
 static Params g_p = {
     .voice_mode = MODE_FEM,
     .formant = 1.19,
@@ -265,7 +337,9 @@ static int g_dirty = 1;
 static int g_relearn = 0;
 static int g_np_force_pipe = 0;
 #endif
+#ifndef N3K0_ENGINE_NO_MAIN
 static int g_offline = 0;
+#endif
 static volatile sig_atomic_t g_running = 1;
 
 static double clampd(double v, double lo, double hi) {
@@ -334,6 +408,7 @@ static int apply_param(const char *key, double v) {
     return matched;
 }
 
+#ifndef N3K0_ENGINE_NO_MAIN
 static int apply_kv_locked(const char *kv) {
     char key[64];
     const char *eq = strchr(kv, '=');
@@ -354,6 +429,7 @@ static int apply_kv(const char *kv) {
     pthread_mutex_unlock(&g_lock);
     return rc;
 }
+#endif
 
 static FILE *fopen_utf8(const char *path, const char *mode) {
 #ifdef _WIN32
@@ -504,6 +580,7 @@ static void wav_wait_push_idle(void) {
     }
 }
 
+#ifndef N3K0_ENGINE_NO_MAIN
 static void wav_stop_rec(WavRec *w) {
     FILE *fp = NULL;
     uint32_t bytes = 0;
@@ -525,6 +602,7 @@ static void wav_stop_rec(WavRec *w) {
         fclose(fp);
     }
 }
+#endif
 
 static void wav_stop_all(void) {
     pthread_mutex_lock(&g_wav_wet.lock);
@@ -593,6 +671,17 @@ static void wav_start_pair(const char *wet_path, const char *dry_path) {
     int mask = 0;
     pthread_mutex_lock(&g_wav_wet.lock);
     pthread_mutex_lock(&g_wav_dry.lock);
+    /* Quiesce any concurrent pusher and capture any previously open FILE* under lock */
+    __atomic_store_n(&g_wav_active_mask, 0, __ATOMIC_SEQ_CST);
+    wav_wait_push_idle();
+    FILE *old_w = g_wav_wet.fp;
+    uint32_t old_wb = g_wav_wet.data_bytes;
+    FILE *old_d = g_wav_dry.fp;
+    uint32_t old_db = g_wav_dry.data_bytes;
+    g_wav_wet.fp = NULL;
+    g_wav_wet.data_bytes = 0;
+    g_wav_dry.fp = NULL;
+    g_wav_dry.data_bytes = 0;
     if (fp_w) {
         g_wav_wet.fp = fp_w;
         g_wav_wet.data_bytes = 0;
@@ -615,8 +704,19 @@ static void wav_start_pair(const char *wet_path, const char *dry_path) {
     if (fp_d) pthread_cond_signal(&g_wav_dry.cv);
     pthread_mutex_unlock(&g_wav_dry.lock);
     pthread_mutex_unlock(&g_wav_wet.lock);
+    if (old_w) {
+        fseek(old_w, 0, SEEK_SET);
+        wav_write_header(old_w, old_wb);
+        fclose(old_w);
+    }
+    if (old_d) {
+        fseek(old_d, 0, SEEK_SET);
+        wav_write_header(old_d, old_db);
+        fclose(old_d);
+    }
 }
 
+#ifndef N3K0_ENGINE_NO_MAIN
 static void wav_start_rec(WavRec *w, const char *path) {
     wav_stop_rec(w);
     FILE *fp = fopen_utf8(path, "wb");
@@ -643,6 +743,7 @@ static void wav_start_rec(WavRec *w, const char *path) {
         fclose(old);
     }
 }
+#endif
 
 static void wav_push_ring(WavRec *w, const float *mono, int n) {
     if (n > BLOCK_SIZE) n = BLOCK_SIZE;
@@ -703,7 +804,8 @@ static void win_cap_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     (void)out;
     if (!in || frames == 0) return;
     rt_ring_push(&g_in_ring, (const float *)in, (unsigned)frames, 6144u);
-    if (g_in_wake_ev && rt_ring_count(&g_in_ring) >= BLOCK_SIZE) SetEvent(g_in_wake_ev);
+    HANDLE ev = __atomic_load_n(&g_in_wake_ev, __ATOMIC_ACQUIRE);
+    if (ev && rt_ring_count(&g_in_ring) >= BLOCK_SIZE) SetEvent(ev);
 }
 
 #ifdef N3K0_HAVE_AEC
@@ -765,6 +867,7 @@ static void win_mmcss_end(WinMmcss *m) {
     memset(m, 0, sizeof(*m));
 }
 
+#ifndef N3K0_ENGINE_NO_MAIN
 static void print_json_str(FILE *fp, const char *s) {
     fputc('"', fp);
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
@@ -817,6 +920,7 @@ static int win_list_devices(void) {
     ma_context_uninit(&ctx);
     return 0;
 }
+#endif /* !N3K0_ENGINE_NO_MAIN */
 
 static int ci_contains(const char *hay, const char *needle) {
     if (!needle || !*needle) return 0;
@@ -838,6 +942,7 @@ static const ma_device_id *win_find_device(const ma_device_info *list, ma_uint32
     return NULL;
 }
 
+#ifndef N3K0_ENGINE_NO_MAIN
 static void win_utf8_argv(int *argc_out, char ***argv_out) {
     int wargc = 0;
     LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
@@ -859,24 +964,30 @@ static void win_utf8_argv(int *argc_out, char ***argv_out) {
     *argc_out = wargc;
     *argv_out = uargv;
 }
+#endif /* !N3K0_ENGINE_NO_MAIN */
 #endif /* _WIN32 */
 
 #ifndef _WIN32
 static LinuxAudio *g_la_active = NULL;
 #endif
+static pthread_mutex_t g_wake_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void wake_all(void) {
+    pthread_mutex_lock(&g_wake_lock);
 #ifdef _WIN32
-    if (g_in_wake_ev) SetEvent(g_in_wake_ev);
+    HANDLE ev = __atomic_load_n(&g_in_wake_ev, __ATOMIC_ACQUIRE);
+    if (ev) SetEvent(ev);
 #else
     LinuxAudio *la = __atomic_load_n(&g_la_active, __ATOMIC_ACQUIRE);
     if (la) linux_audio_wake(la);
 #endif
+    pthread_mutex_unlock(&g_wake_lock);
 }
 
+#ifndef N3K0_ENGINE_NO_MAIN
 static void handle_sig(int sig) {
     (void)sig;
-    g_running = 0;
+    __atomic_store_n(&g_running, 0, __ATOMIC_RELAXED);
 #ifndef _WIN32
     LinuxAudio *la = __atomic_load_n(&g_la_active, __ATOMIC_RELAXED);
     if (la && la->wake_fd >= 0) {
@@ -897,7 +1008,7 @@ static void handle_line(char *line) {
     char cmd[32], key[64];
     double v;
     if (!strcmp(line, "quit")) {
-        g_running = 0;
+        __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
         wake_all();
         return;
     }
@@ -978,7 +1089,7 @@ static void *stdin_thread(void *arg) {
     int is_console = (ftype == FILE_TYPE_CHAR && GetConsoleMode(hIn, &mode));
     int is_pipe = (ftype == FILE_TYPE_PIPE);
     int discard = 0;
-    while (g_running && hIn != INVALID_HANDLE_VALUE && hIn != NULL) {
+    while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE) && hIn != INVALID_HANDLE_VALUE && hIn != NULL) {
         if (is_console) {
             DWORD wr = WaitForSingleObject(hIn, 50);
             if (wr == WAIT_TIMEOUT) continue;
@@ -1015,7 +1126,7 @@ static void *stdin_thread(void *arg) {
             DWORD avail = 0;
             if (!PeekNamedPipe(hIn, NULL, 0, NULL, &avail, NULL)) {
                 /* parent closed the pipe / died -> stop */
-                g_running = 0;
+                __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
                 wake_all();
                 break;
             }
@@ -1031,7 +1142,7 @@ static void *stdin_thread(void *arg) {
         DWORD nread = 0;
         if (!ReadFile(hIn, buf + len, (DWORD)(sizeof(buf) - 1 - len), &nread, NULL) || nread == 0) {
             if (ftype == FILE_TYPE_DISK) break; /* EOF on redirected file; keep running until signal */
-            g_running = 0;
+            __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
             wake_all();
             break;
         }
@@ -1057,7 +1168,7 @@ static void *stdin_thread(void *arg) {
     size_t len = 0;
     int discard = 0;
     struct pollfd pfd = {.fd = STDIN_FILENO, .events = POLLIN};
-    while (g_running) {
+    while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
         int rc = poll(&pfd, 1, 100);
         if (rc < 0) {
             if (errno == EINTR) continue;
@@ -1066,7 +1177,7 @@ static void *stdin_thread(void *arg) {
         if (rc == 0) continue;
         ssize_t n = read(STDIN_FILENO, buf + len, sizeof(buf) - 1 - len);
         if (n <= 0) { /* parent closed the pipe / died -> stop */
-            g_running = 0;
+            __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
             wake_all();
             break;
         }
@@ -1089,6 +1200,7 @@ static void *stdin_thread(void *arg) {
     return NULL;
 #endif
 }
+#endif /* !N3K0_ENGINE_NO_MAIN */
 #endif /* !N3K0_ENGINE_AS_LIB */
 
 #include "src/denoise.h"
@@ -1211,8 +1323,8 @@ typedef struct {
     double w_vbuf[BLOCK_SIZE];
 #ifdef N3K0_ENGINE_AS_LIB
     Params inst_p;                 /* guarded by inst_lock (external writers) */
-    Params inst_pub;               /* seqlock-published snapshot for wait-free audio reads */
-    int inst_pub_relearn;          /* monotonic relearn epoch published under inst_pub_seq */
+    uint32_t inst_pub_words[(sizeof(Params) + 3u) / 4u]; /* atomic seqlock payload */
+    int inst_pub_relearn;          /* atomic relearn epoch published under inst_pub_seq */
     uint32_t inst_pub_seq;         /* even = stable, odd = update in progress */
     Params inst_audio;             /* audio-thread-owned working Params */
     int inst_audio_dirty;          /* audio-thread-owned dirty flag */
@@ -1220,6 +1332,11 @@ typedef struct {
     int inst_audio_relearn_pending;/* audio-thread-owned relearn request */
     uint32_t inst_audio_seq;       /* last consumed inst_pub_seq */
     pthread_mutex_t inst_lock;
+#endif
+#ifdef N3K0_ENGINE_NO_MAIN
+    int use_iso_p;
+    Params iso_p;
+    int iso_dirty;
 #endif
 } Engine;
 
@@ -1322,22 +1439,39 @@ static void flags_set_delay(FlagFifo *f, unsigned target, int *win_sum) {
     *win_sum = s;
 }
 
-static int engine_init(Engine *e, int low_latency, double f0_init, double timbre_init, double h12_init,
-                       double conf_init) {
+static int engine_init_ex(Engine *e, const Params *iso_params, int low_latency, double f0_init,
+                          double timbre_init, double h12_init, double conf_init,
+                          const char *iso_rvc_voice, const char *iso_rvc_voice2, const char *iso_rvc_vec,
+                          const char *iso_rvc_fcpe, const char *iso_rvc_index) {
     memset(e, 0, sizeof(*e));
 
     Params p;
 #ifdef N3K0_ENGINE_AS_LIB
+    (void)iso_params; (void)iso_rvc_voice; (void)iso_rvc_voice2;
+    (void)iso_rvc_vec; (void)iso_rvc_fcpe; (void)iso_rvc_index;
     pthread_mutex_init(&e->inst_lock, NULL);
     e->inst_p = g_p;
-    e->inst_pub = g_p;
+    n3k0_seqlock_write_words(e->inst_pub_words, &g_p, sizeof(Params));
     e->inst_audio = g_p;
     e->inst_audio_dirty = 1;
     p = e->inst_audio;
 #else
-    pthread_mutex_lock(&g_lock);
-    p = g_p;
-    pthread_mutex_unlock(&g_lock);
+#ifdef N3K0_ENGINE_NO_MAIN
+    if (iso_params) {
+        e->use_iso_p = 1;
+        e->iso_p = *iso_params;
+        e->iso_dirty = 1;
+        p = *iso_params;
+    } else
+#else
+    (void)iso_params; (void)iso_rvc_voice; (void)iso_rvc_voice2;
+    (void)iso_rvc_vec; (void)iso_rvc_fcpe; (void)iso_rvc_index;
+#endif
+    {
+        pthread_mutex_lock(&g_lock);
+        p = g_p;
+        pthread_mutex_unlock(&g_lock);
+    }
 #endif
 
     pt_init(&e->pt, f0_init, conf_init);
@@ -1395,26 +1529,48 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     e->lo_blend = (fabs(e->cur_st) < 0.01 && fabs(e->formant_cur - 1.0) < 0.003) ? 0.0 : 1.0;
     e->applied_st = e->cur_st;
 #ifndef N3K0_ENGINE_AS_LIB
-    rvc_init(&e->rvc, !g_offline);
-    pthread_mutex_lock(&g_lock);
-    int init_rvc_cmd = g_rvc_cmd;
-    char iv[1024], iv2[1024], ic[1024], ifc[1024], iidx[1024];
-    int iep = g_p.rvc_ep;
-    if (init_rvc_cmd == 1) {
-        snprintf(iv, sizeof(iv), "%s", g_rvc_voice);
-        snprintf(iv2, sizeof(iv2), "%s", g_rvc_voice2);
-        snprintf(ic, sizeof(ic), "%s", g_rvc_vec);
-        snprintf(ifc, sizeof(ifc), "%s", g_rvc_fcpe);
-        snprintf(iidx, sizeof(iidx), "%s", g_rvc_index);
-        g_rvc_cmd = 0;
+#ifdef N3K0_ENGINE_NO_MAIN
+    int is_iso_off = e->use_iso_p;
+    int is_off = is_iso_off;
+#else
+    int is_off = g_offline;
+#endif
+    rvc_init(&e->rvc, !is_off);
+    int init_rvc_cmd = 0;
+    char iv[1024] = {0}, iv2[1024] = {0}, ic[1024] = {0}, ifc[1024] = {0}, iidx[1024] = {0};
+    int iep = p.rvc_ep;
+#ifdef N3K0_ENGINE_NO_MAIN
+    if (is_iso_off) {
+        if (iso_rvc_voice && iso_rvc_voice[0] && iso_rvc_vec && iso_rvc_vec[0]) {
+            snprintf(iv, sizeof(iv), "%s", iso_rvc_voice);
+            snprintf(iv2, sizeof(iv2), "%s", iso_rvc_voice2 ? iso_rvc_voice2 : "");
+            snprintf(ic, sizeof(ic), "%s", iso_rvc_vec);
+            snprintf(ifc, sizeof(ifc), "%s", iso_rvc_fcpe ? iso_rvc_fcpe : "");
+            snprintf(iidx, sizeof(iidx), "%s", iso_rvc_index ? iso_rvc_index : "");
+            init_rvc_cmd = 1;
+        }
+    } else
+#endif
+    {
+        pthread_mutex_lock(&g_lock);
+        init_rvc_cmd = g_rvc_cmd;
+        iep = g_p.rvc_ep;
+        if (init_rvc_cmd == 1) {
+            snprintf(iv, sizeof(iv), "%s", g_rvc_voice);
+            snprintf(iv2, sizeof(iv2), "%s", g_rvc_voice2);
+            snprintf(ic, sizeof(ic), "%s", g_rvc_vec);
+            snprintf(ifc, sizeof(ifc), "%s", g_rvc_fcpe);
+            snprintf(iidx, sizeof(iidx), "%s", g_rvc_index);
+            g_rvc_cmd = 0;
+        }
+        pthread_mutex_unlock(&g_lock);
     }
-    pthread_mutex_unlock(&g_lock);
     int offline_rvc_active = 0;
     if (init_rvc_cmd == 1) {
         if (!iv[0] || !ic[0]) {
             fprintf(stderr, "WARN --rvc-voice requires --rvc-vec (skipping RVC Persona load)\n");
             fflush(stderr);
-        } else if (g_offline) {
+        } else if (is_off) {
             if (rvc_load_sync2(&e->rvc, iv, ic, ifc, iidx, iv2, iep)) {
                 e->rvc.active_chunk_ms = rvc_quantize_chunk_ms(p.rvc_chunk_ms);
                 e->rvc.latency_samples = rvc_calc_latency_samples(&e->rvc, p.rvc_chunk_ms);
@@ -1429,7 +1585,7 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
             rvc_request_load_async2(&e->rvc, iv, ic, ifc, iidx, iv2, iep);
         }
     }
-    np_init_struct(&e->np, SAMPLE_RATE, (!g_offline || g_np_force_pipe));
+    np_init_struct(&e->np, SAMPLE_RATE, (!is_off || g_np_force_pipe));
     if (p.neural_polish && !offline_rvc_active && np_load(&e->np)) {
         e->np.mix = 1.0;
         e->np.prime_left = 0;
@@ -1440,6 +1596,12 @@ static int engine_init(Engine *e, int low_latency, double f0_init, double timbre
     np_init_struct(&e->np, SAMPLE_RATE, 0);
 #endif
     return 0;
+}
+
+static int engine_init(Engine *e, int low_latency, double f0_init, double timbre_init, double h12_init,
+                       double conf_init) {
+    return engine_init_ex(e, NULL, low_latency, f0_init, timbre_init, h12_init, conf_init,
+                          NULL, NULL, NULL, NULL, NULL);
 }
 
 #ifdef N3K0_ENGINE_AS_LIB
@@ -1569,8 +1731,9 @@ static void engine_process(Engine *e, const float *in, float *out) {
     /* Wait-free seqlock pull from external n3k0_dsp_set_param() writers (zero mutex on audio thread) */
     uint32_t s1 = __atomic_load_n(&e->inst_pub_seq, __ATOMIC_ACQUIRE);
     if (s1 != e->inst_audio_seq && (s1 & 1u) == 0u) {
-        Params tmp_p = e->inst_pub;
-        int tmp_rl = e->inst_pub_relearn;
+        Params tmp_p;
+        n3k0_seqlock_read_words(&tmp_p, e->inst_pub_words, sizeof(Params));
+        int tmp_rl = __atomic_load_n(&e->inst_pub_relearn, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         uint32_t s2 = __atomic_load_n(&e->inst_pub_seq, __ATOMIC_RELAXED);
         if (s1 == s2) {
@@ -1590,22 +1753,34 @@ static void engine_process(Engine *e, const float *in, float *out) {
     e->inst_audio_relearn_pending = 0;
     (void)rv_v; (void)rv_v2; (void)rv_c; (void)rv_f; (void)rv_i;
 #else
-    pthread_mutex_lock(&g_lock);
-    p = g_p;
-    dirty = g_dirty;
-    g_dirty = 0;
-    relearn = g_relearn;
-    g_relearn = 0;
-    rvc_cmd = g_rvc_cmd;
-    if (rvc_cmd == 1) {
-        snprintf(rv_v, sizeof(rv_v), "%s", g_rvc_voice);
-        snprintf(rv_v2, sizeof(rv_v2), "%s", g_rvc_voice2);
-        snprintf(rv_c, sizeof(rv_c), "%s", g_rvc_vec);
-        snprintf(rv_f, sizeof(rv_f), "%s", g_rvc_fcpe);
-        snprintf(rv_i, sizeof(rv_i), "%s", g_rvc_index);
+#ifdef N3K0_ENGINE_NO_MAIN
+    if (e->use_iso_p) {
+        p = e->iso_p;
+        dirty = e->iso_dirty;
+        e->iso_dirty = 0;
+        relearn = 0;
+        rvc_cmd = 0;
+        rv_v[0] = rv_v2[0] = rv_c[0] = rv_f[0] = rv_i[0] = '\0';
+    } else
+#endif
+    {
+        pthread_mutex_lock(&g_lock);
+        p = g_p;
+        dirty = g_dirty;
+        g_dirty = 0;
+        relearn = g_relearn;
+        g_relearn = 0;
+        rvc_cmd = g_rvc_cmd;
+        if (rvc_cmd == 1) {
+            snprintf(rv_v, sizeof(rv_v), "%s", g_rvc_voice);
+            snprintf(rv_v2, sizeof(rv_v2), "%s", g_rvc_voice2);
+            snprintf(rv_c, sizeof(rv_c), "%s", g_rvc_vec);
+            snprintf(rv_f, sizeof(rv_f), "%s", g_rvc_fcpe);
+            snprintf(rv_i, sizeof(rv_i), "%s", g_rvc_index);
+        }
+        g_rvc_cmd = 0;
+        pthread_mutex_unlock(&g_lock);
     }
-    g_rvc_cmd = 0;
-    pthread_mutex_unlock(&g_lock);
 #endif
     if (p.voice_mode != e->last_voice_mode) {
         e->last_voice_mode = p.voice_mode;
@@ -1827,7 +2002,12 @@ static void engine_process(Engine *e, const float *in, float *out) {
     if (p.denoise > 0.001 && p.denoise_mode == 1) {
         if (!e->gtcrn_tried) {
             e->gtcrn_tried = 1;
-            if (g_offline) gtcrn_init(&e->gtcrn);
+#ifdef N3K0_ENGINE_NO_MAIN
+            int is_off_dn = e->use_iso_p;
+#else
+            int is_off_dn = g_offline;
+#endif
+            if (is_off_dn) gtcrn_init(&e->gtcrn);
             else gtcrn_start_load_async(&e->gtcrn);
             gtcrn_avail = __atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE);
         }
@@ -2423,7 +2603,7 @@ static void engine_process(Engine *e, const float *in, float *out) {
     e->m_blocks++;
 }
 
-#ifndef N3K0_ENGINE_AS_LIB
+#if !defined(N3K0_ENGINE_AS_LIB) && !defined(N3K0_ENGINE_NO_MAIN)
 static void engine_meter(Engine *e, FILE *fp) {
     if (e->m_blocks < 8) return;
     double n = (double)e->m_blocks * BLOCK_SIZE;
@@ -2884,12 +3064,13 @@ int main(int argc, char **argv) {
 #ifdef N3K0_HAVE_AEC
     int aec_idle_blocks = 0;
 #endif
-    while (g_running) {
+    while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
         if (rt_ring_count(&g_in_ring) < BLOCK_SIZE) {
-            if (g_in_wake_ev) WaitForSingleObject(g_in_wake_ev, 50);
+            HANDLE ev_w = __atomic_load_n(&g_in_wake_ev, __ATOMIC_ACQUIRE);
+            if (ev_w) WaitForSingleObject(ev_w, 50);
             else Sleep(2);
         }
-        if (!g_running || rt_ring_count(&g_in_ring) < BLOCK_SIZE) continue;
+        if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE) || rt_ring_count(&g_in_ring) < BLOCK_SIZE) continue;
         if (rt_ring_pop_cap(&g_in_ring, in, BLOCK_SIZE, 512u, 1280u, (!e.det_open && e.byp < 0.01)) < BLOCK_SIZE) continue;
 
 #ifdef N3K0_HAVE_AEC
@@ -2944,7 +3125,7 @@ int main(int argc, char **argv) {
         engine_meter(&e, stdout);
     }
 
-    g_running = 0;
+    __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
     wake_all();
     if (th_in_ok) pthread_join(th_in, NULL);
     wav_shutdown_threads();
@@ -3072,10 +3253,10 @@ int main(int argc, char **argv) {
 
     float in[BLOCK_SIZE], out[BLOCK_SIZE];
     int rc = 0;
-    while (g_running) {
+    while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
         int wrc = linux_audio_wait_block(&la, in, (!e.det_open && e.byp < 0.01), &g_running);
         if (wrc != 0) {
-            if (wrc < 0 && g_running) {
+            if (wrc < 0 && __atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
                 fprintf(stderr, "ERROR %s\n",
                         wrc == -5 ? "microphone disconnected or read failed"
                                   : "virtual output disconnected or write failed");
@@ -3097,7 +3278,7 @@ int main(int argc, char **argv) {
         engine_meter(&e, stdout);
     }
 
-    g_running = 0;
+    __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
     wake_all();
     if (th_in_ok) pthread_join(th_in, NULL);
     wav_shutdown_threads();
@@ -3108,4 +3289,4 @@ int main(int argc, char **argv) {
     return rc;
 #endif
 }
-#endif /* !N3K0_ENGINE_AS_LIB */
+#endif /* !N3K0_ENGINE_AS_LIB && !N3K0_ENGINE_NO_MAIN */
