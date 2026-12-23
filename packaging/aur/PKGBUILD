@@ -11,7 +11,7 @@ makedepends=('cargo' 'gcc' 'pkgconf')
 optdepends=('ffmpeg: offline MP3/FLAC/OGG/M4A file testing' 'onnxruntime: neural GTCRN, FlashSR & RVC v2')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('PENDING_RELEASE_SHA256')
+sha256sums=('7bb437a0dd7fb893702c9245b539e6abaa6cd395bfbdfefe8a7dcfd2b5758c98')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"
