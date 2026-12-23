@@ -101,11 +101,14 @@ jobs:
           REQUIRE_AEC: "1"
         run: |
           set -euo pipefail
-          # Strip preinstalled MSVC rustup shims from PATH so MSYS2 UCRT64 cargo/rustc are always used
+          # Isolate MSYS2 UCRT64 cargo/rustc/clippy from GitHub runner's preinstalled MSVC rustup ($CARGO_HOME/bin)
           export PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi '/\.cargo/bin$' | paste -sd: -)"
+          export CARGO_HOME="$(cygpath -w "${RUNNER_TEMP:-/tmp}/msys2-cargo")"
+          unset RUSTUP_HOME RUSTUP_TOOLCHAIN
           which rustc cargo
           rustc -vV
           rustc -vV | grep -q "host: x86_64-pc-windows-gnu"
+          rustc --print cfg | grep -q 'target_env="gnu"'
           gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -isystem third_party voicechanger_engine.c
           gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -isystem third_party -I . src/n3k0_engine_api.c
           gcc -O3 -shared -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -static-libgcc -Wl,-Bstatic -l:libwinpthread.a -Wl,-Bdynamic -lm -o N3K0VoiceChanger.clap
@@ -136,6 +139,8 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi '/\.cargo/bin$' | paste -sd: -)"
+          export CARGO_HOME="$(cygpath -w "${RUNNER_TEMP:-/tmp}/msys2-cargo")"
+          unset RUSTUP_HOME RUSTUP_TOOLCHAIN
           cargo test --locked
 
       - name: Set up Python 3.12 (for DSP oracle & integration tests)
