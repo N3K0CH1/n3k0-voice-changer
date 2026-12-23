@@ -184,12 +184,13 @@ jobs:
             echo "Bundling $dll"
             cp "$dll" win_deps/
           done
-          # Verify N3K0VoiceChanger.clap is 100% standalone (zero MSYS2/UCRT64 DLL deps for Windows DAWs)
-          clap_ldd="$(ldd N3K0VoiceChanger.clap)"
-          echo "CLAP ldd:"
-          echo "$clap_ldd"
-          if echo "$clap_ldd" | grep -qE "not found|/ucrt64/bin/"; then
-            echo "ERROR: N3K0VoiceChanger.clap has non-system runtime DLL dependencies!" >&2
+          # Verify N3K0VoiceChanger.clap is 100% standalone (only Windows system/UCRT DLLs for Windows DAWs)
+          clap_dlls="$(objdump -p N3K0VoiceChanger.clap | awk '/DLL Name:/ {print $3}')"
+          echo "CLAP DLL imports:"
+          echo "$clap_dlls"
+          bad_dlls="$(echo "$clap_dlls" | grep -viE '^(KERNEL32|USER32|ADVAPI32|msvcrt|ucrtbase|api-ms-win-crt-[^.]*)\.dll$' || true)"
+          if [[ -n "$bad_dlls" ]]; then
+            echo "ERROR: N3K0VoiceChanger.clap has non-system runtime DLL dependencies: $bad_dlls" >&2
             exit 1
           fi
           ls -la win_deps/

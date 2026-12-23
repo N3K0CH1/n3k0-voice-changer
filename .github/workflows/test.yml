@@ -108,11 +108,12 @@ jobs:
           gcc -O3 -shared -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -static-libgcc -Wl,-Bstatic -l:libwinpthread.a -Wl,-Bdynamic -lm -o N3K0VoiceChanger.clap
           rm -f N3K0VoiceChanger.clap
           cmake -G Ninja -B build_cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build_cmake
-          clap_cmake_ldd="$(ldd build_cmake/N3K0VoiceChanger.clap)"
-          echo "CMake CLAP ldd:"
-          echo "$clap_cmake_ldd"
-          if echo "$clap_cmake_ldd" | grep -qE "not found|/ucrt64/bin/"; then
-            echo "ERROR: CMake N3K0VoiceChanger.clap has non-system runtime DLL dependencies!" >&2
+          clap_dlls="$(objdump -p build_cmake/N3K0VoiceChanger.clap | awk '/DLL Name:/ {print $3}')"
+          echo "CMake CLAP DLL imports:"
+          echo "$clap_dlls"
+          bad_dlls="$(echo "$clap_dlls" | grep -viE '^(KERNEL32|USER32|ADVAPI32|msvcrt|ucrtbase|api-ms-win-crt-[^.]*)\.dll$' || true)"
+          if [[ -n "$bad_dlls" ]]; then
+            echo "ERROR: CMake N3K0VoiceChanger.clap has non-system runtime DLL dependencies: $bad_dlls" >&2
             exit 1
           fi
           rm -rf build_cmake
