@@ -10,7 +10,7 @@ depends=('python' 'pyside6' 'qt6-svg' 'pipewire' 'pipewire-pulse' 'libpulse')
 makedepends=('gcc')
 optdepends=('ffmpeg: offline MP3/FLAC/OGG/M4A file testing' 'onnxruntime: neural GTCRN, FlashSR & RVC v2')
 source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/n3k0-voice-changer-linux.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('30805fbfbefd024d86af3d794297ad6088792debcf18240da9c6151a673912d6')
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"
