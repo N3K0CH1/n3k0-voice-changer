@@ -1,6 +1,7 @@
 //! System audio routing, PipeWire/WASAPI device management, VirtualMic, EchoCancel,
 //! feedback/double-voice guards, pure-Rust WAV decode/encode, waveform peaks & playback.
 
+#[cfg(not(target_os = "windows"))]
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -11,10 +12,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+#[cfg(not(target_os = "windows"))]
 use crate::config::{
-    all_virtual_names, all_virtual_sinks, all_virtual_sources, echo_mic, echo_mic_desc, pw_cap_node,
-    pw_mon_node, pw_out_node, virtual_mic, virtual_mic_desc, virtual_prefix, virtual_sink,
-    virtual_sink_desc, AppPaths, IS_WIN, WIN_VIRTUAL_SINKS,
+    all_virtual_sinks, all_virtual_sources, echo_mic, echo_mic_desc, pw_cap_node, pw_mon_node,
+    pw_out_node, virtual_mic, virtual_prefix, virtual_sink_desc,
+};
+use crate::config::{
+    all_virtual_names, virtual_mic_desc, virtual_sink, AppPaths, IS_WIN, WIN_VIRTUAL_SINKS,
 };
 use crate::engine_ffi;
 
@@ -370,12 +374,17 @@ fn pw_relink_capture(capture_node: &str, bad_sources: &HashSet<String>, real_mic
 }
 
 pub fn inspect_virtual_graph(my_pid: Option<u32>) -> VirtualGraphInfo {
-    let mut info = VirtualGraphInfo::default();
-    if IS_WIN {
-        return info;
+    #[cfg(target_os = "windows")]
+    {
+        let _ = my_pid;
+        VirtualGraphInfo::default()
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let mut info = VirtualGraphInfo::default();
+        if IS_WIN {
+            return info;
+        }
         let sources = pactl_list_json("sources");
         let sinks = pactl_list_json("sinks");
         let source_outputs = pactl_list_json("source-outputs");
@@ -485,17 +494,22 @@ pub fn inspect_virtual_graph(my_pid: Option<u32>) -> VirtualGraphInfo {
         }
         info.duplicate_n3k0 = n3k0_pids.len() > 1
             || (!is_flatpak() && my_pid.is_some() && n3k0_pids.iter().any(|p| p.is_some() && *p != my_pid));
+        info
     }
-    info
 }
 
 pub fn evacuate_stray_sink_writers(fallback_sink: &str) -> Vec<String> {
-    let mut moved = Vec::new();
-    if IS_WIN {
-        return moved;
+    #[cfg(target_os = "windows")]
+    {
+        let _ = fallback_sink;
+        Vec::new()
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let mut moved = Vec::new();
+        if IS_WIN {
+            return moved;
+        }
         let vs = virtual_sink();
         let sinks = pactl_list_json("sinks");
         let vs_idxs: HashSet<i64> = sinks
@@ -541,16 +555,21 @@ pub fn evacuate_stray_sink_writers(fallback_sink: &str) -> Vec<String> {
                 }
             }
         }
+        moved
     }
-    moved
 }
 
 pub fn ensure_no_feedback(real_mic: &str, echo_active: bool) -> usize {
-    if IS_WIN || real_mic.is_empty() || all_virtual_names().contains(real_mic) {
-        return 0;
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (real_mic, echo_active);
+        0
     }
     #[cfg(not(target_os = "windows"))]
     {
+        if IS_WIN || real_mic.is_empty() || all_virtual_names().contains(real_mic) {
+            return 0;
+        }
         let em = echo_mic();
         let sources = pactl_list_json("sources");
         let all_vsrc = all_virtual_sources();
@@ -623,16 +642,19 @@ pub fn ensure_no_feedback(real_mic: &str, echo_active: bool) -> usize {
         }
         moved
     }
-    #[cfg(target_os = "windows")]
-    0
 }
 
 pub fn detach_virtual_clients(fallback_source: &str) -> usize {
-    if IS_WIN {
-        return 0;
+    #[cfg(target_os = "windows")]
+    {
+        let _ = fallback_source;
+        0
     }
     #[cfg(not(target_os = "windows"))]
     {
+        if IS_WIN {
+            return 0;
+        }
         let mut moved = 0usize;
         let vm = virtual_mic();
         let vs = virtual_sink();
@@ -721,8 +743,6 @@ pub fn detach_virtual_clients(fallback_source: &str) -> usize {
         }
         moved
     }
-    #[cfg(target_os = "windows")]
-    0
 }
 
 pub struct VirtualMic {
@@ -901,11 +921,16 @@ impl EchoCancel {
     }
 
     pub fn ensure(&self, paths: &AppPaths, mic_name: &str, mon_sink: &str) -> bool {
-        if IS_WIN {
-            return true;
+        #[cfg(target_os = "windows")]
+        {
+            let _ = (paths, mic_name, mon_sink);
+            true
         }
         #[cfg(not(target_os = "windows"))]
         {
+            if IS_WIN {
+                return true;
+            }
             if mic_name.is_empty() || all_virtual_names().contains(mic_name) {
                 return false;
             }
@@ -1031,8 +1056,6 @@ context.modules = [
                 false
             }
         }
-        #[cfg(target_os = "windows")]
-        unreachable!()
     }
 
     pub fn close(&self) {

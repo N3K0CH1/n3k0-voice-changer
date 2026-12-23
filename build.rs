@@ -126,7 +126,11 @@ fn main() {
             .opt_level(3)
             .flag_if_supported("-std=c++17");
         for tok in &cflags {
-            cpp_build.flag(tok);
+            if let Some(inc) = tok.strip_prefix("-I") {
+                cpp_build.flag("-isystem").flag(inc);
+            } else {
+                cpp_build.flag(tok);
+            }
         }
         cpp_build.compile("n3k0_aec_win");
 

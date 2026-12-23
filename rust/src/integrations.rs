@@ -12,9 +12,13 @@
 //! - Sanitized Diagnostics & Bug Report builder (case-insensitive & boundary-aware redaction)
 
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(not(target_os = "windows"))]
+use std::io::{BufRead, BufReader};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "windows"))]
+use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
