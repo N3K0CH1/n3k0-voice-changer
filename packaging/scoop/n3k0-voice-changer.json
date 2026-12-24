@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/N3K0CH1/n3k0-voice-changer/releases/download/v4.2.0/n3k0-voice-changer-4.2.0-windows-x64.zip",
-      "hash": "c5d328a728c5bf7bd8306f8ccb9760ca96946d1f49b07bcf08ca4d49cb856461"
+      "hash": "d37a3fb8008e21a147a492eb5d9f728cd814d01c428d00e9010e661534ed2fa1"
     }
   },
   "bin": "n3k0vc-ctl.exe",
