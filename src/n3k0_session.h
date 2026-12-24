@@ -79,13 +79,19 @@ static int n3k0_run_live_session(const N3k0LiveSessionConfig *cfg) {
         win_mmcss_end(&mmcss);
         return 2;
     }
+    int in_rejected_virtual = 0;
     const ma_device_id *in_id = !strcmp(in_dev, "default")
         ? win_find_non_virtual_default_or_first(cap, ncap, win_is_virtual_cap_name)
-        : win_find_device_filtered(cap, ncap, in_dev, win_is_virtual_cap_name);
+        : win_find_device_filtered_ex(cap, ncap, in_dev, win_is_virtual_cap_name, &in_rejected_virtual);
     if (!in_id) {
-        char msg[640];
-        snprintf(msg, sizeof(msg), "microphone not found: %s", in_dev);
-        n3k0_sess_emit(cfg, N3K0_SESS_ERROR, msg);
+        if (in_rejected_virtual) {
+            n3k0_sess_emit(cfg, N3K0_SESS_ERROR,
+                           "refusing to capture virtual microphone (would cause feedback loop)");
+        } else {
+            char msg[640];
+            snprintf(msg, sizeof(msg), "microphone not found: %s", in_dev);
+            n3k0_sess_emit(cfg, N3K0_SESS_ERROR, msg);
+        }
         ma_context_uninit(&ctx);
         win_mmcss_end(&mmcss);
         return 2;

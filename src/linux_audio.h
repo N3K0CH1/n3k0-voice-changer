@@ -1690,9 +1690,9 @@ static int la_sample_play_f32(const float *pcm, size_t n_samples, const char *de
                 g_linux_sp.pw_stream = st;
                 g_linux_sp.backend = LA_PIPEWIRE;
                 g_linux_sp.pw.tloop_unlock(g_linux_sp.pw_loop);
-                /* Wait briefly so PulseAudio-only hosts fall through cleanly if PW cannot connect */
+                /* Wait briefly (<=200 ms) so PulseAudio-only hosts fall through cleanly if PW cannot connect */
                 int pw_ok = 0;
-                for (int w = 0; w < 50; w++) {
+                for (int w = 0; w < 20; w++) {
                     int ps = __atomic_load_n(&g_linux_sp.pw_state, __ATOMIC_ACQUIRE);
                     if (ps == N3K0_PW_STATE_STREAMING) { pw_ok = 1; break; }
                     if (ps == N3K0_PW_STATE_ERROR) break;

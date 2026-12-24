@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v4.2.1-7c3aed?style=for-the-badge"></a>
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v4.2.2-7c3aed?style=for-the-badge"></a>
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
   <img alt="engine" src="https://img.shields.io/badge/DSP%20%7C%20Neural%20%7C%20CLAP-C11%20HNM--PSOLA%20%2B%20GTCRN%20%2B%20FlashSR%20%2B%20RVC%20v2-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/Studio%20UI-Native%20Rust%20%2B%20Slint%20%C2%B7%206%20Themes-f97316?style=for-the-badge&logo=rust&logoColor=white">
@@ -86,13 +86,13 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-4.2.1-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Run the installer (no admin rights needed) and click **Install VB-Cable (1-Click)** in the first-run Setup Wizard (or use [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver)). Bundles native Rust+Slint binary, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, `SwiftF0`, `n3k0vc-ctl.exe`, and `N3K0VoiceChanger.clap`. |
-| **Windows (portable)** | [`n3k0-voice-changer-4.2.1-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` (includes the same built-in 1-click Virtual Mic Setup Wizard). |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-4.2.2-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Run the installer (no admin rights needed) and click **Install VB-Cable (1-Click)** in the first-run Setup Wizard (or use [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver)). Bundles native Rust+Slint binary, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, `SwiftF0`, `n3k0vc-ctl.exe`, and `N3K0VoiceChanger.clap`. |
+| **Windows (portable)** | [`n3k0-voice-changer-4.2.2-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` (includes the same built-in 1-click Virtual Mic Setup Wizard). |
 | **Linux (prebuilt x86_64)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — prebuilt native binary (zero Python / zero Qt / zero compiler needed). Bundles `n3k0-voice-changer`, `n3k0vc-ctl`, `N3K0VoiceChanger.clap`, `GTCRN`, `FlashSR`, `SwiftF0`, and ONNX Runtime `v1.32.0`. |
 
 ### Windows 10 / 11 (x64)
 
-1. Run **`n3k0-voice-changer-4.2.1-windows-x64-setup.exe`** (no admin rights required; upgrades cleanly over `v3.x` / `v4.x` installations).
+1. Run **`n3k0-voice-changer-4.2.2-windows-x64-setup.exe`** (no admin rights required; upgrades cleanly over `v3.x` / `v4.x` installations).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
 2. Open **N3K0 Voice Changer** — if no virtual audio cable is installed yet, click **Install VB-Cable (1-Click)** inside the Setup Wizard (or on the Live Stage banner). N3K0 downloads the verified official VB-Cable driver directly from [vb-cable.com](https://vb-cable.com/) (donationware by VB-Audio Software), launches its installer, and **automatically preserves your Windows default speakers**. *(Reboot once if prompted to finalize the driver.)*
 3. Press the power button (or `Space`), and either select **`CABLE Output (VB-Audio Virtual Cable)`** (or **`Virtual Microphone`**) in Discord / VRChat / OBS, or toggle **System → Make it the system default mic while live** to route default-mic apps automatically!

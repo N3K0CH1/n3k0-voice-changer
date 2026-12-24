@@ -184,18 +184,28 @@ fn worker_loop(
     };
 
     while let Ok(job) = rx.recv() {
-        match job {
-            WorkerJob::SyncSavedDefault(next) => {
-                saved_prev_default = next;
-            }
-            WorkerJob::Shutdown => {
-                if let Some(h) = active_host.take() {
-                    h.stop_shared();
+        let job_kind = match &job {
+            WorkerJob::Start(spec) => Some((0u8, spec.gen, spec.is_reconnect, false)),
+            WorkerJob::Stop {
+                gen,
+                preserve_error,
+                ..
+            } => Some((1u8, *gen, false, *preserve_error)),
+            _ => None,
+        };
+        let step_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> bool {
+            match job {
+                WorkerJob::SyncSavedDefault(next) => {
+                    saved_prev_default = next;
                 }
-                aec.close();
-                let _ = restore_saved_default(&mut saved_prev_default, None);
-                break;
-            }
+                WorkerJob::Shutdown => {
+                    if let Some(h) = active_host.take() {
+                        h.stop_shared();
+                    }
+                    aec.close();
+                    let _ = restore_saved_default(&mut saved_prev_default, None);
+                    return false;
+                }
             WorkerJob::DisposeHost { host, close_aec } => {
                 host.stop_shared();
                 if active_host.as_ref().is_some_and(|a| Arc::ptr_eq(a, &host)) {
@@ -318,7 +328,7 @@ fn worker_loop(
 
                 // Skip superseded Start jobs immediately before touching PipeWire/WASAPI
                 if latest_gen.load(Ordering::Acquire) != spec.gen {
-                    continue;
+                    return true;
                 }
 
                 let mut prev_default_saved = None;
@@ -345,7 +355,7 @@ fn worker_loop(
                             is_reconnect: spec.is_reconnect,
                         }));
                         wake();
-                        continue;
+                        return true;
                     }
                 } else if !vmic.ensure() {
                     let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Started {
@@ -361,7 +371,7 @@ fn worker_loop(
                         is_reconnect: spec.is_reconnect,
                     }));
                     wake();
-                    continue;
+                    return true;
                 }
 
                 // Resolve microphone (also falls back on autostart when saved device is unplugged!)
@@ -427,7 +437,7 @@ fn worker_loop(
                         is_reconnect: spec.is_reconnect,
                     }));
                     wake();
-                    continue;
+                    return true;
                 }
 
                 // Optional WebRTC AEC3
@@ -526,7 +536,7 @@ fn worker_loop(
                                     .as_deref()
                                     .or(switched_default_mic.then_some("")),
                             );
-                            continue;
+                            return true;
                         }
                         active_host = Some(h.clone());
                         if switched_default_mic {
@@ -539,7 +549,7 @@ fn worker_loop(
                         aec.close();
                         if latest_gen.load(Ordering::Acquire) != spec.gen {
                             // Superseded by a newer Start/Stop job — let the newer job own vmic & default mic!
-                            continue;
+                            return true;
                         }
                         if !spec.is_reconnect {
                             let _ = restore_saved_default(
@@ -575,6 +585,43 @@ fn worker_loop(
                     is_reconnect: spec.is_reconnect,
                 }));
                 wake();
+            }
+        }
+            true
+        }));
+        match step_res {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("unexpected internal error");
+                aec.close();
+                match job_kind {
+                    Some((0, gen, is_reconnect, _)) => {
+                        let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Started {
+                            gen,
+                            res: Err(format!("Internal audio worker panic: {msg}")),
+                            prev_default_saved: None,
+                            switched_default_mic: false,
+                            used_fallback_mic: None,
+                            aec_warn: None,
+                            is_reconnect,
+                        }));
+                        wake();
+                    }
+                    Some((1, gen, _, preserve_error)) => {
+                        let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Stopped {
+                            gen,
+                            preserve_error,
+                            restored_default: false,
+                        }));
+                        wake();
+                    }
+                    _ => {}
+                }
             }
         }
     }

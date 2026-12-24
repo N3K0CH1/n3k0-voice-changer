@@ -61,7 +61,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_rvc_import_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                let tx = c.borrow().ui_tx.clone();
+                let (demo, tx) = {
+                    let s = c.borrow();
+                    (s.demo_mode, s.ui_tx.clone())
+                };
+                if demo {
+                    return;
+                }
                 let _ = slint::spawn_local(async move {
                     if let Some(handles) = rfd::AsyncFileDialog::new()
                         .set_title("Import RVC v2 Persona Voice (.onnx / .index / .npy)")
@@ -85,6 +91,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     win.invoke_commit_and_refocus();
                 }
             }
+            if c.borrow().demo_mode {
+                return;
+            }
             let dir = c.borrow().paths.rvc_voices_dir.clone();
             let _ = fs::create_dir_all(&dir);
             let _ = open_folder_in_os(&dir);
@@ -99,6 +108,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
+                if s.demo_mode {
+                    return;
+                }
                 s.refresh_rvc_models(&win);
                 s.sync_dirty(&win);
             }
@@ -113,6 +125,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
+                if s.demo_mode {
+                    return;
+                }
                 if let Some(ref dl) = s.rvc_downloader {
                     if dl.is_running() {
                         dl.cancel();
@@ -178,7 +193,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_rvc_browse_index_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                let tx = c.borrow().ui_tx.clone();
+                let (demo, tx) = {
+                    let s = c.borrow();
+                    (s.demo_mode, s.ui_tx.clone())
+                };
+                if demo {
+                    return;
+                }
                 let _ = slint::spawn_local(async move {
                     if let Some(handle) = rfd::AsyncFileDialog::new()
                         .set_title("Select Feature Index (.index or .npy)")

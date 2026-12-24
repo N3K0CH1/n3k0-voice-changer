@@ -63,7 +63,9 @@ if [[ "${N3K0_ENGINE_ONLY:-0}" != "1" ]]; then
     exit 1
   fi
   cargo build --release --locked --workspace
-  cp -f target/release/n3k0-voice-changer.exe N3K0VoiceChanger.exe
-  cp -f target/release/n3k0vc-ctl.exe n3k0vc-ctl.exe
+  install -m755 target/release/n3k0-voice-changer.exe N3K0VoiceChanger.exe.tmp
+  mv -f N3K0VoiceChanger.exe.tmp N3K0VoiceChanger.exe
+  install -m755 target/release/n3k0vc-ctl.exe n3k0vc-ctl.exe.tmp
+  mv -f n3k0vc-ctl.exe.tmp n3k0vc-ctl.exe
   echo "Built $(pwd)/N3K0VoiceChanger.exe and $(pwd)/n3k0vc-ctl.exe (AEC=$USE_AEC)"
 fi

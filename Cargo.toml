@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "n3k0-voice-changer"
-version = "4.2.1"
+version = "4.2.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Real-time voice feminization and masculinization studio (Rust + Slint frontend over C11 DSP engine)"

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -16,8 +16,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const APP_NAME: &str = "N3K0 Voice Changer";
-pub const VERSION: &str = "4.2.1";
+pub const VERSION: &str = "4.2.2";
 pub const IS_WIN: bool = cfg!(target_os = "windows");
+
+pub const MIN_FULL_WIDTH: i32 = 1120;
+pub const MAX_WINDOW_WIDTH: i32 = 4096;
+pub const MIN_WINDOW_HEIGHT: i32 = 680;
+pub const MAX_WINDOW_HEIGHT: i32 = 2160;
+const MAX_CONFIG_BYTES: u64 = 8 * 1024 * 1024; // 8 MiB safety cap on config.json reads
 
 pub const PITCH_OFF: i32 = 0;
 pub const PITCH_FIXED: i32 = 1;
@@ -1031,16 +1037,16 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
         cfg.rvc_sid = v.clamp(0, 63) as i32;
     }
     if let Some(v) = obj.get("full_width").and_then(int_val) {
-        cfg.full_width = v.clamp(1120, 4096) as i32;
+        cfg.full_width = v.clamp(MIN_FULL_WIDTH as i64, MAX_WINDOW_WIDTH as i64) as i32;
     }
     if let Some(v) = obj.get("window_w").and_then(int_val) {
         if v > 0 {
-            cfg.window_w = v.clamp(1120, 4096) as i32;
+            cfg.window_w = v.clamp(MIN_FULL_WIDTH as i64, MAX_WINDOW_WIDTH as i64) as i32;
         }
     }
     if let Some(v) = obj.get("window_h").and_then(int_val) {
         if v > 0 {
-            cfg.window_h = v.clamp(640, 2160) as i32;
+            cfg.window_h = v.clamp(MIN_WINDOW_HEIGHT as i64, MAX_WINDOW_HEIGHT as i64) as i32;
         }
     }
     if let Some(v) = obj.get("window_x").and_then(int_val) {
@@ -1301,21 +1307,27 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
 }
 
 pub fn load_config(paths: &AppPaths) -> AppConfig {
-    if !paths.config_path.exists() {
+    let Ok(file) = fs::File::open(&paths.config_path) else {
+        return AppConfig::default();
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || (bytes.len() as u64) > MAX_CONFIG_BYTES
+    {
         return AppConfig::default();
     }
-    match fs::read(&paths.config_path) {
-        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(v) if v.is_object() => sanitize(Some(&v)),
-            Ok(_) | Err(_) => {
-                let bak = paths.config_path.with_extension("json.corrupt.bak");
-                if !bak.exists() {
-                    let _ = fs::write(&bak, &bytes);
-                }
-                AppConfig::default()
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(v) if v.is_object() => sanitize(Some(&v)),
+        Ok(_) | Err(_) => {
+            let bak = paths.config_path.with_extension("json.corrupt.bak");
+            if !bak.exists() {
+                let _ = fs::write(&bak, &bytes);
             }
-        },
-        Err(_) => AppConfig::default(),
+            AppConfig::default()
+        }
     }
 }
 
@@ -1324,7 +1336,16 @@ pub fn save_config(paths: &AppPaths, cfg: &AppConfig) -> std::io::Result<()> {
     let tmp = paths.config_path.with_extension("tmp");
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    fs::write(&tmp, json.as_bytes())?;
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     if let Err(e) = fs::rename(&tmp, &paths.config_path) {
         let _ = fs::remove_file(&tmp);
         return Err(e);

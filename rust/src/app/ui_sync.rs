@@ -854,7 +854,7 @@ impl StudioController {
                 dpr,
                 self.last_tel.h12_ema,
                 self.last_tel.h1_boost_db,
-                live && self.last_tel.h12_ema != 0.0,
+                live && self.last_tel.h12_ema.is_finite() && self.last_tel.h12_ema != 0.0,
                 true,
                 p,
             ));
@@ -875,7 +875,7 @@ impl StudioController {
                 dpr,
                 self.last_tel.h12_ema,
                 0.0,
-                live && self.last_tel.h12_ema != 0.0,
+                live && self.last_tel.h12_ema.is_finite() && self.last_tel.h12_ema != 0.0,
                 false,
                 p,
             ));

@@ -501,12 +501,42 @@ mod tests {
         assert_eq!(crate::config::parse_param_text("body", "-3.5 dB"), Some(-3.5));
         assert!(crate::config::parse_param_text("formant", "not-a-num").is_none());
         let win_cfg = sanitize(Some(&json!({ "window_w": 99999, "window_h": 50, "window_maximized": true })));
-        assert_eq!(win_cfg.window_w, 4096);
-        assert_eq!(win_cfg.window_h, 640);
+        assert_eq!(win_cfg.window_w, crate::config::MAX_WINDOW_WIDTH);
+        assert_eq!(win_cfg.window_h, crate::config::MIN_WINDOW_HEIGHT);
         assert!(win_cfg.window_maximized);
-        let min_win_cfg = sanitize(Some(&json!({ "window_w": 800, "full_width": 800 })));
-        assert_eq!(min_win_cfg.window_w, 1120);
-        assert_eq!(min_win_cfg.full_width, 1120);
+        let min_win_cfg = sanitize(Some(&json!({ "window_w": 800, "full_width": 800, "window_h": 679 })));
+        assert_eq!(min_win_cfg.window_w, crate::config::MIN_FULL_WIDTH);
+        assert_eq!(min_win_cfg.full_width, crate::config::MIN_FULL_WIDTH);
+        assert_eq!(min_win_cfg.window_h, crate::config::MIN_WINDOW_HEIGHT);
+        // Boundary round-trip: min (1120x680), ultrawide/4K (3840x2160), max (4096x2160) survive save/load intact
+        for &(bw, bh) in &[(1120, 680), (3840, 2160), (4096, 2160)] {
+            let mut rt_cfg = AppConfig {
+                window_w: bw,
+                full_width: bw,
+                window_h: bh,
+                ..Default::default()
+            };
+            let rt_dir = std::env::temp_dir().join(format!("n3k0-cfg-rt-{}-{bw}", std::process::id()));
+            let mut rt_paths = crate::config::AppPaths::resolve();
+            rt_paths.config_dir = rt_dir.clone();
+            rt_paths.config_path = rt_dir.join("config.json");
+            crate::config::save_config(&rt_paths, &rt_cfg).expect("save_config");
+            rt_cfg = crate::config::load_config(&rt_paths);
+            let _ = std::fs::remove_dir_all(&rt_dir);
+            assert_eq!(rt_cfg.window_w, bw);
+            assert_eq!(rt_cfg.full_width, bw);
+            assert_eq!(rt_cfg.window_h, bh);
+        }
+        // Oversized config.json (>8 MiB) must be safely ignored without panicking/OOM
+        let big_dir = std::env::temp_dir().join(format!("n3k0-cfg-big-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&big_dir);
+        let mut big_paths = crate::config::AppPaths::resolve();
+        big_paths.config_dir = big_dir.clone();
+        big_paths.config_path = big_dir.join("config.json");
+        std::fs::write(&big_paths.config_path, vec![b' '; 8 * 1024 * 1024 + 64]).unwrap();
+        let big_cfg = crate::config::load_config(&big_paths);
+        assert_eq!(big_cfg.preset, "Medium");
+        let _ = std::fs::remove_dir_all(&big_dir);
         // HiDPI HSV pickers render cleanly at 2x DPR and hue 360.0 doesn't panic or wrap
         let _ = crate::charts::render_hsv_sv_box_hidpi(404, 136, 2.0, 360.0, 1.0, 1.0);
         let _ = crate::charts::render_hsv_hue_bar_hidpi(404, 20, 2.0, 360.0);

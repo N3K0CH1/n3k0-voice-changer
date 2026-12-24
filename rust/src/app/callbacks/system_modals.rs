@@ -193,7 +193,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_backup_export_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                let tx = c.borrow().ui_tx.clone();
+                let (demo, tx) = {
+                    let s = c.borrow();
+                    (s.demo_mode, s.ui_tx.clone())
+                };
+                if demo {
+                    return;
+                }
                 let _ = slint::spawn_local(async move {
                     if let Some(handle) = rfd::AsyncFileDialog::new()
                         .set_title("Export Full N3K0 Profile Backup")
@@ -214,7 +220,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_backup_import_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                let tx = c.borrow().ui_tx.clone();
+                let (demo, tx) = {
+                    let s = c.borrow();
+                    (s.demo_mode, s.ui_tx.clone())
+                };
+                if demo {
+                    return;
+                }
                 let _ = slint::spawn_local(async move {
                     if let Some(handle) = rfd::AsyncFileDialog::new()
                         .set_title("Restore N3K0 Profile Backup")
@@ -236,8 +248,14 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<Theme>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
+                let (demo, tx) = {
+                    let s = c.borrow();
+                    (s.demo_mode, s.ui_tx.clone())
+                };
+                if demo {
+                    return;
+                }
                 win.set_update_text("Checking GitHub releases…".into());
-                let tx = c.borrow().ui_tx.clone();
                 thread::spawn(move || {
                     let res = check_github_updates();
                     let _ = tx.send(UiEvent::UpdateCheckDone(res));
@@ -247,11 +265,15 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         });
     }
     {
+        let c = ctrl.clone();
         let w = win.as_weak();
         win.on_open_update_url_clicked(move || {
             if let Some(win) = w.upgrade() {
                 if win.global::<Theme>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
+                }
+                if c.borrow().demo_mode {
+                    return;
                 }
                 let url = win.get_update_url().to_string();
                 if url.starts_with("https://github.com/") {
@@ -302,7 +324,11 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         });
     }
     {
+        let c = ctrl.clone();
         win.on_wiz_download_vbcable(move || {
+            if c.borrow().demo_mode {
+                return;
+            }
             let _ = webbrowser::open(crate::win_audio::VBCABLE_HOME_URL);
         });
     }
@@ -465,7 +491,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         win.on_diag_save(move || {
-            let tx = c.borrow().ui_tx.clone();
+            let (demo, tx) = {
+                let s = c.borrow();
+                (s.demo_mode, s.ui_tx.clone())
+            };
+            if demo {
+                return;
+            }
             let _ = slint::spawn_local(async move {
                 if let Some(handle) = rfd::AsyncFileDialog::new()
                     .set_title("Save Sanitized Diagnostics Report")
@@ -560,7 +592,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         win.on_share_export_json(move || {
-            let tx = c.borrow().ui_tx.clone();
+            let (demo, tx) = {
+                let s = c.borrow();
+                (s.demo_mode, s.ui_tx.clone())
+            };
+            if demo {
+                return;
+            }
             let _ = slint::spawn_local(async move {
                 if let Some(handle) = rfd::AsyncFileDialog::new()
                     .set_title("Export Voice Preset JSON")
@@ -577,7 +615,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         win.on_share_import_json(move || {
-            let tx = c.borrow().ui_tx.clone();
+            let (demo, tx) = {
+                let s = c.borrow();
+                (s.demo_mode, s.ui_tx.clone())
+            };
+            if demo {
+                return;
+            }
             let _ = slint::spawn_local(async move {
                 if let Some(handle) = rfd::AsyncFileDialog::new()
                     .set_title("Import Voice Preset JSON")

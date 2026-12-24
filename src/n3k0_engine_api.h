@@ -126,6 +126,7 @@ typedef struct {
 } N3k0OfflineStats;
 
 N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user);
+/* Stops the live session, joins worker threads, and frees `h` (invalidates pointer). */
 void n3k0_host_stop(N3k0Host *h);
 int n3k0_host_is_alive(const N3k0Host *h);
 int n3k0_host_set_param(N3k0Host *h, const char *key, double val);

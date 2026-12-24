@@ -75,6 +75,7 @@ jobs:
       - name: Run full pure-Rust parallel test suite (unit, DSP, adaptation, CLAP 1.2, ONNX, headless UI)
         env:
           N3K0_REQUIRE_ORT: "1"
+          N3K0_REQUIRE_ENGINE: "1"
         run: |
           set -euo pipefail
           cargo test --locked --workspace
@@ -170,6 +171,7 @@ jobs:
         env:
           REQUIRE_AEC: "1"
           N3K0_REQUIRE_ORT: "1"
+          N3K0_REQUIRE_ENGINE: "1"
         run: |
           set -euo pipefail
           # Isolate MSYS2 UCRT64 cargo/rustc/clippy from GitHub runner's preinstalled MSVC rustup ($CARGO_HOME/bin)

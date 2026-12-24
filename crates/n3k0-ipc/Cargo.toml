@@ -1,6 +1,6 @@
 [package]
 name = "n3k0-ipc"
-version = "4.2.1"
+version = "4.2.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Hardened local IPC transport for N3K0 Voice Changer and n3k0vc-ctl"

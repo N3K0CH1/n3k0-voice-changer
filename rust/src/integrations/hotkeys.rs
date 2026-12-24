@@ -148,8 +148,12 @@ impl GlobalHotkeyManager {
                             any_ok = true;
                         }
                     }
-                    let _ = tx.send((tid, any_ok));
-                    if !any_ok {
+                    if tx.send((tid, any_ok)).is_err() || !any_ok {
+                        for &(id, _, _, _) in &bindings {
+                            unsafe {
+                                UnregisterHotKey(std::ptr::null_mut(), id);
+                            }
+                        }
                         return;
                     }
                     while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {

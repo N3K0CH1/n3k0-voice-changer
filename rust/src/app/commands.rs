@@ -24,8 +24,9 @@ use crate::audio_sys::{
 use crate::charts::hex_to_hsv;
 use crate::config::{
     export_full_profile, import_full_profile, parse_param_text, preset_by_name, presets_for,
-    sanitize, virtual_mic_desc, CoachSession, PersonaProfile, DENOISE_GTCRN, IS_WIN, MODE_FEM,
-    MODE_MASC, PITCH_AUTO, PRESET_KEYS, RVC_FCPE_FILENAME, RVC_VEC_FILENAME, VERSION,
+    sanitize, virtual_mic_desc, CoachSession, PersonaProfile, DENOISE_GTCRN, IS_WIN,
+    MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_FULL_WIDTH, MIN_WINDOW_HEIGHT, MODE_FEM, MODE_MASC,
+    PITCH_AUTO, PRESET_KEYS, RVC_FCPE_FILENAME, RVC_VEC_FILENAME, VERSION,
 };
 use crate::engine_ffi::{
     process_offline_f32_cancellable, EngineEvent, FullTelemetry, OfflineProcessRequest,
@@ -1143,6 +1144,9 @@ impl StudioController {
     }
 
     pub fn refresh_rvc_models(&mut self, win: &MainWindow) {
+        if self.demo_mode {
+            return;
+        }
         let (vec, fcpe) = self.rvc_base_paths();
         let has_vec = valid_base_file(&vec);
         let has_fcpe = valid_base_file(&fcpe);
@@ -1607,7 +1611,7 @@ impl StudioController {
     }
 
     pub fn enqueue_rvc_file_import(&mut self, win: &MainWindow, files: Vec<PathBuf>) {
-        if files.is_empty() {
+        if self.demo_mode || files.is_empty() {
             return;
         }
         if let Some(ref w) = self.worker {
@@ -1895,7 +1899,6 @@ impl StudioController {
         win.set_lab_rec_btn_text(SharedString::from(format!("Record {} s", self.cfg.record_seconds)));
         let wet = self.recording_wet.take();
         let dry = self.recording_dry.take();
-        thread::sleep(Duration::from_millis(80));
         self.load_take_into_waveform(win, wet.clone(), dry);
         self.refresh_takes(win);
         if self.takes.first().is_some_and(|(w, _)| Some(w) == self.last_wet.as_ref()) {
@@ -2069,7 +2072,7 @@ impl StudioController {
 
     pub fn handle_dropped_file(&mut self, win: &MainWindow, path: PathBuf) {
         win.set_drop_hover(false);
-        if !path.is_file() {
+        if self.demo_mode || !path.is_file() {
             return;
         }
         let ext = path
@@ -2182,7 +2185,9 @@ impl StudioController {
         let sf = win.window().scale_factor().max(1.0);
         let sz = win.window().size();
         let cur_w_log = (sz.width as f32 / sf).round();
-        let cur_h_log = (sz.height as f32 / sf).round().max(680.0);
+        let cur_h_log = (sz.height as f32 / sf)
+            .round()
+            .clamp(MIN_WINDOW_HEIGHT as f32, MAX_WINDOW_HEIGHT as f32);
         if self.cfg.compact_mode {
             if self.coach.active {
                 self.finish_coach_session(win);
@@ -2193,7 +2198,8 @@ impl StudioController {
                 self.send_param("spectrum", 0.0);
             }
             if cur_w_log > 600.0 {
-                self.cfg.full_width = cur_w_log.clamp(1140.0, 2560.0) as i32;
+                self.cfg.full_width =
+                    cur_w_log.clamp(MIN_FULL_WIDTH as f32, MAX_WINDOW_WIDTH as f32) as i32;
                 self.cfg.window_w = self.cfg.full_width;
             }
             win.window().with_winit_window(|w| {
@@ -2204,7 +2210,7 @@ impl StudioController {
             self.cfg.window_maximized = false;
             win.window().set_size(LogicalSize::new(450.0, cur_h_log));
         } else {
-            let target_w = (self.cfg.full_width.clamp(1140, 2560)) as f32;
+            let target_w = self.cfg.full_width.clamp(MIN_FULL_WIDTH, MAX_WINDOW_WIDTH) as f32;
             win.window().set_size(LogicalSize::new(target_w, cur_h_log));
         }
         self.dirty.set(DirtyFlags::ALL_CHARTS);
@@ -3298,14 +3304,20 @@ impl StudioController {
             self.cfg.window_maximized = is_max;
             changed = true;
         }
-        if !is_max && !self.cfg.compact_mode && lw >= 1120 && lh >= 640 {
-            if self.cfg.window_w != lw {
-                self.cfg.window_w = lw;
-                self.cfg.full_width = lw.clamp(1120, 2560);
+        if !is_max
+            && !self.cfg.compact_mode
+            && lw >= MIN_FULL_WIDTH
+            && lh >= MIN_WINDOW_HEIGHT
+        {
+            let clamped_w = lw.clamp(MIN_FULL_WIDTH, MAX_WINDOW_WIDTH);
+            let clamped_h = lh.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+            if self.cfg.window_w != clamped_w {
+                self.cfg.window_w = clamped_w;
+                self.cfg.full_width = clamped_w;
                 changed = true;
             }
-            if self.cfg.window_h != lh {
-                self.cfg.window_h = lh;
+            if self.cfg.window_h != clamped_h {
+                self.cfg.window_h = clamped_h;
                 changed = true;
             }
         }

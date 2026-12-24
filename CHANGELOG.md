@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.2.2 (2026-12-24)
+
+Post-audit consistency, durability, demo-isolation, Windows edge-case, and CI/test hardening release.
+
+### Config Durability, Window Clamps & Demo Isolation (`rust/src/config.rs`, `rust/src/app/`)
+- **Unified Window Geometry Clamps:** Consolidated window width (`1120..=4096`, preserving ultrawide/4K displays across Compact Mode toggles) and height (`680..=2160`, matching UI `min-height: 680px`) onto shared constants across `config.rs`, `app/mod.rs`, and `commands.rs`, pinned with a save/load boundary round-trip test.
+- **Durable `config.json` Save & Read Cap (`rust/src/config.rs`):** Added `sync_all()` before atomic `rename` in `save_config` (protecting against zero-byte truncation on power loss) and an 8 MiB streaming read cap in `load_config`.
+- **Complete `--demo` Isolation (`rust/src/app/callbacks/{persona,system_modals}.rs`, `rust/src/app/commands.rs`):** Gated Persona callbacks (open folder, ~500 MB base-model downloader, import, refresh, browse index), System/modal disk & browser triggers (backup export/import, diagnostics save, preset JSON dialogs, update check, VB-Cable link), and drag-and-drop file import so `--demo` never creates folders, downloads models, or mutates host files.
+- **UI Thread Responsiveness & Defensive Guards (`rust/src/app/{commands,ui_sync,engine_worker}.rs`, `rust/src/audio_sys.rs`, `src/linux_audio.h`):** Removed the obsolete 80 ms UI-thread sleep in `finish_recording` (`wav_stop_all` is fully synchronous), added `.is_finite()` to both `h12_ema` vocal-weight gates (`ui_sync.rs`), tightened the Linux PipeWire sample-play connect timeout to 200 ms, backed `EchoCancel::active()` with a lock-free `AtomicBool`, and wrapped `EngineLifecycleWorker` jobs in a `catch_unwind` watchdog so an unexpected worker panic always reports a terminal error instead of stalling in `"starting"`.
+
+### Windows Edge Cases, C11 Hygiene & CI/Test Hardening (`rust/src/{win_audio,integrations/hotkeys}.rs`, `voicechanger_engine.c`, `src/`, `build_win.sh`, `.github/workflows/`, `tests/suite/`)
+- **Windows Installer & Global Hotkey Hardening:** Returned `Failed` (while still running `restore_defaults_if_hijacked`) when `ShellExecuteExW` yields a `NULL` process handle (`win_audio.rs`), unregistered hotkeys cleanly on `hotkeys.rs` init-timeout instead of leaking the message-loop thread, distinguished partial-substring virtual capture rejection (`win_find_device_filtered_ex` in `voicechanger_engine.c`/`n3k0_session.h`) with clearer CLI `--out <virtual-sink>` usage text, documented `n3k0_host_stop` pointer ownership in `src/n3k0_engine_api.h`, and switched `build_win.sh` release copies to atomic `install -m755` + `mv -f`.
+- **CI & Expanded Test Coverage:** Enforced `N3K0_REQUIRE_ENGINE=1` in `cli_and_ui.rs` and `.github/workflows/test.yml` (preventing silent CLI/engine test skips), added headless screenshot tests covering Persona, Coach, Test Lab, System, and compact Calibration/Diagnostics modals, and added automatic `gh release create` fallback in `.github/workflows/build.yml` `attach-release`.
+
 ## 4.2.1 (2026-12-24)
 
 Full-codebase bug-fix and polish release across the C11 audio/CLAP engine, Rust Windows/Linux audio backends, app lifecycle controller, Slint UI layouts, and packaging scripts.

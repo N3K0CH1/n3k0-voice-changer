@@ -1019,7 +1019,10 @@ mod win_com {
 
         let hproc = sei.hProcess;
         if hproc.is_null() {
-            return ElevateResult::Exited(0);
+            return ElevateResult::Failed(
+                "Windows did not return a process handle for VB-Cable setup — check whether the installer window opened and click Re-check."
+                    .into(),
+            );
         }
 
         let deadline = Instant::now() + Duration::from_secs(300);
@@ -1154,12 +1157,17 @@ mod win_com {
                     mic_restored,
                 }
             }
-            ElevateResult::Failed(e) => VbCableSetupOutcome {
-                kind: VbCableOutcomeKind::Failed,
-                message: e,
-                speakers_restored: false,
-                mic_restored: false,
-            },
+            ElevateResult::Failed(e) => {
+                // In case ShellExecuteExW launched the installer before failing to return/wait on a handle,
+                // still protect the user's original default speakers & microphone.
+                let (speakers_restored, mic_restored) = restore_defaults_if_hijacked(&snap);
+                VbCableSetupOutcome {
+                    kind: VbCableOutcomeKind::Failed,
+                    message: e,
+                    speakers_restored,
+                    mic_restored,
+                }
+            }
             ElevateResult::Exited(code) => {
                 on_progress(
                     85,

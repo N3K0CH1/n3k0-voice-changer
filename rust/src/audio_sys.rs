@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1065,6 +1066,7 @@ impl Drop for VirtualMic {
 
 pub struct EchoCancel {
     inner: Mutex<EchoInner>,
+    active_flag: AtomicBool,
 }
 
 struct EchoInner {
@@ -1089,23 +1091,18 @@ impl EchoCancel {
                 mon_sink: String::new(),
                 win_active: false,
             }),
+            active_flag: AtomicBool::new(false),
         }
     }
 
     pub fn active(&self) -> bool {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if IS_WIN {
-            return g.win_active;
-        }
-        if let Some(ref mut ch) = g.proc {
-            return matches!(ch.try_wait(), Ok(None));
-        }
-        false
+        self.active_flag.load(Ordering::Acquire)
     }
 
     pub fn set_win_active(&self, on: bool) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.win_active = on;
+        self.active_flag.store(on, Ordering::Release);
     }
 
     pub fn ensure(&self, paths: &AppPaths, mic_name: &str, mon_sink: &str) -> bool {
@@ -1138,6 +1135,7 @@ impl EchoCancel {
             if target_mon.is_empty() {
                 // Never spawn PipeWire AEC without a real speaker reference (it would auto-link to
                 // N3K0_VoiceChanger_Sink.monitor and cancel the user's own transformed voice!).
+                self.active_flag.store(false, Ordering::Release);
                 VirtualMic::kill_child(g.proc.take());
                 g.mic.clear();
                 g.mon_sink.clear();
@@ -1149,9 +1147,11 @@ impl EchoCancel {
                     && g.mon_sink == target_mon
                     && source_exists(&em)
                 {
+                    self.active_flag.store(true, Ordering::Release);
                     return true;
                 }
             }
+            self.active_flag.store(false, Ordering::Release);
             let had_old = g.proc.is_some();
             VirtualMic::kill_child(g.proc.take());
             g.mic.clear();
@@ -1236,9 +1236,11 @@ context.modules = [
                     g.proc = Some(child);
                     g.mic = mic_name.to_string();
                     g.mon_sink = target_mon;
+                    self.active_flag.store(true, Ordering::Release);
                     return true;
                 }
                 if !matches!(child.try_wait(), Ok(None)) {
+                    self.active_flag.store(false, Ordering::Release);
                     return false;
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -1247,8 +1249,10 @@ context.modules = [
                 g.proc = Some(child);
                 g.mic = mic_name.to_string();
                 g.mon_sink = target_mon;
+                self.active_flag.store(true, Ordering::Release);
                 true
             } else {
+                self.active_flag.store(false, Ordering::Release);
                 VirtualMic::kill_child(Some(child));
                 invalidate_linux_dev_cache();
                 false
@@ -1257,8 +1261,10 @@ context.modules = [
     }
 
     pub fn close(&self) {
+        self.active_flag.store(false, Ordering::Release);
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.win_active = false;
+        self.active_flag.store(false, Ordering::Release);
         g.mic.clear();
         g.mon_sink.clear();
         let had_child = g.proc.is_some();

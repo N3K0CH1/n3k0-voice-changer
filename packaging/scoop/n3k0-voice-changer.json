@@ -1,11 +1,11 @@
 {
-  "version": "4.2.1",
+  "version": "4.2.2",
   "description": "Real-time voice feminization and masculinization studio (native Rust + Slint over C11 HNM-PSOLA, GTCRN neural denoiser, FlashSR, and optional RVC v2 Persona mode).",
   "homepage": "https://github.com/N3K0CH1/n3k0-voice-changer",
   "license": "GPL-3.0-or-later",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/N3K0CH1/n3k0-voice-changer/releases/download/v4.2.1/n3k0-voice-changer-4.2.1-windows-x64.zip",
+      "url": "https://github.com/N3K0CH1/n3k0-voice-changer/releases/download/v4.2.2/n3k0-voice-changer-4.2.2-windows-x64.zip",
       "hash": "7a56c38998683d6318780ef0c6e659a3ecc93c1627b887aa70a5cb9e4b2ee0c0"
     }
   },

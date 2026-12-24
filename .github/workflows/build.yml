@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v4.2.1)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v4.2.2)"
         required: false
         type: string
 
@@ -438,13 +438,16 @@ jobs:
           test -f release_assets/n3k0-voice-changer-linux.tar.gz
           test -f release_assets/n3k0-voice-changer-linux.tar.gz.sha256
           test -f release_assets/SHA256SUMS.txt
-          for i in $(seq 1 15); do
+          for i in $(seq 1 12); do
             if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
               gh release upload "$TAG" --repo "${{ github.repository }}" "${ASSETS[@]}" --clobber
               exit 0
             fi
-            echo "Waiting for release $TAG to be created..."
-            sleep 10
+            echo "Waiting for release $TAG to be created ($i/12)..."
+            sleep 5
           done
-          echo "ERROR: GitHub Release $TAG was not found after 150 s; failed to attach release assets." >&2
-          exit 1
+          echo "Release $TAG not found yet — creating it automatically with attached assets..."
+          gh release create "$TAG" --repo "${{ github.repository }}" \
+            --title "N3K0 Voice Changer $TAG" \
+            --generate-notes \
+            "${ASSETS[@]}"

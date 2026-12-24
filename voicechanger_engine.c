@@ -364,6 +364,7 @@ static void n3k0_sync_rt_param_mirrors(const Params *p) {
     __atomic_store_n(&g_rt_rvc_en, p->rvc_enable ? 1 : 0, __ATOMIC_RELEASE);
 }
 #endif
+/* Internal TU-inclusion guard used by src/n3k0_engine_api.c (not a standalone compile mode). */
 #ifndef N3K0_ENGINE_NO_MAIN
 static int g_offline = 0;
 #endif
@@ -981,20 +982,37 @@ static int win_is_virtual_play_name(const char *name) {
            ci_contains(name, "virtual audio driver");
 }
 
-static const ma_device_id *win_find_device_filtered(const ma_device_info *list, ma_uint32 count,
-                                                    const char *wanted, int (*reject_fn)(const char *)) {
+static const ma_device_id *win_find_device_filtered_ex(const ma_device_info *list, ma_uint32 count,
+                                                       const char *wanted, int (*reject_fn)(const char *),
+                                                       int *rejected_out) {
+    if (rejected_out) *rejected_out = 0;
     if (!wanted || !*wanted) return NULL;
     for (ma_uint32 i = 0; i < count; i++) {
         if (!strcmp(list[i].name, wanted)) {
-            if (reject_fn && reject_fn(list[i].name)) return NULL;
+            if (reject_fn && reject_fn(list[i].name)) {
+                if (rejected_out) *rejected_out = 1;
+                return NULL;
+            }
             return &list[i].id;
         }
     }
+    int matched_rejected = 0;
     for (ma_uint32 i = 0; i < count; i++) {
-        if (reject_fn && reject_fn(list[i].name)) continue;
-        if (ci_contains(list[i].name, wanted)) return &list[i].id;
+        if (ci_contains(list[i].name, wanted)) {
+            if (reject_fn && reject_fn(list[i].name)) {
+                matched_rejected = 1;
+                continue;
+            }
+            return &list[i].id;
+        }
     }
+    if (rejected_out && matched_rejected) *rejected_out = 1;
     return NULL;
+}
+
+static const ma_device_id *win_find_device_filtered(const ma_device_info *list, ma_uint32 count,
+                                                    const char *wanted, int (*reject_fn)(const char *)) {
+    return win_find_device_filtered_ex(list, count, wanted, reject_fn, NULL);
 }
 
 static const ma_device_id *win_find_device(const ma_device_info *list, ma_uint32 count, const char *wanted) {
@@ -2946,7 +2964,7 @@ int main(int argc, char **argv) {
     (void)list_devs;
 #endif
     if (!in_dev || !out_dev) {
-        fprintf(stderr, "Usage: %s --in <source> --out <sink> [--mon <sink>] [--low-latency 0|1] "
+        fprintf(stderr, "Usage: %s --in <source> --out <virtual-sink> [--mon <sink>] [--low-latency 0|1] "
                         "[--echo-cancel 0|1] [--f0-init Hz] [--timbre-init Hz] [--h12-init dB] [--conf-init 0..1] "
                         "[--set key=value ...]\n",
                 argv[0]);

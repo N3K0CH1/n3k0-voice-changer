@@ -45,6 +45,12 @@ fn version_sync_across_all_manifests() {
 fn standalone_engine_cli_guards() {
     let engine = repo_root().join("voicechanger_engine");
     if !engine.is_file() {
+        if std::env::var("N3K0_REQUIRE_ENGINE").ok().as_deref() == Some("1") {
+            panic!(
+                "N3K0_REQUIRE_ENGINE=1 is set, but standalone engine binary is missing at {}",
+                engine.display()
+            );
+        }
         eprintln!("SKIP standalone voicechanger_engine binary not built");
         return;
     }
@@ -123,8 +129,37 @@ fn headless_screenshot_wizard_modal() {
 }
 
 #[test]
+fn headless_screenshot_persona_workspace() {
+    run_headless_screenshot("persona", &["--demo", "--workspace", "2", "--theme", "midnight"]);
+}
+
+#[test]
+fn headless_screenshot_coach_workspace() {
+    run_headless_screenshot("coach", &["--demo", "--workspace", "3", "--theme", "oled"]);
+}
+
+#[test]
+fn headless_screenshot_lab_workspace() {
+    run_headless_screenshot("lab", &["--demo", "--workspace", "4", "--theme", "abyss"]);
+}
+
+#[test]
+fn headless_screenshot_system_workspace() {
+    run_headless_screenshot("system", &["--demo", "--workspace", "5", "--theme", "midnight"]);
+}
+
+#[test]
+fn headless_screenshot_calib_and_diag_modals() {
+    run_headless_screenshot("calib", &["--demo", "--compact", "--modal", "calib"]);
+    run_headless_screenshot("diag", &["--demo", "--compact", "--modal", "diag"]);
+}
+
+#[test]
 fn ctl_help_and_offline_status() {
     let Some(ctl_bin) = find_workspace_bin("n3k0vc-ctl") else {
+        if std::env::var("N3K0_REQUIRE_ENGINE").ok().as_deref() == Some("1") {
+            panic!("N3K0_REQUIRE_ENGINE=1 is set, but n3k0vc-ctl binary was not built");
+        }
         eprintln!("SKIP n3k0vc-ctl binary not built yet (build with `cargo build --workspace --bins`)");
         return;
     };

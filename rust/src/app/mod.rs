@@ -24,7 +24,10 @@ use crate::audio_sys::{
     any_default_capture_is_virtual, is_own_virtual_mic, list_devices,
     restore_default_capture_target, EchoCancel, VirtualMic,
 };
-use crate::config::{load_config, save_config, AppConfig, AppPaths, APP_NAME, IS_WIN};
+use crate::config::{
+    load_config, save_config, AppConfig, AppPaths, APP_NAME, IS_WIN, MAX_WINDOW_HEIGHT,
+    MAX_WINDOW_WIDTH, MIN_FULL_WIDTH, MIN_WINDOW_HEIGHT,
+};
 use crate::integrations::{send_ipc_command, InstanceLock};
 
 pub use headless::render_headless_screenshot;
@@ -395,15 +398,23 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         if let Some((w, h)) = cli.size {
             (w as f32, h as f32, None, false)
         } else if s.cfg.compact_mode {
-            let h = if s.cfg.window_h >= 680 { s.cfg.window_h as f32 } else { 720.0 };
+            let h = if s.cfg.window_h >= MIN_WINDOW_HEIGHT {
+                s.cfg.window_h.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT) as f32
+            } else {
+                720.0
+            };
             (450.0, h, s.cfg.window_x.zip(s.cfg.window_y), false)
         } else {
-            let w = if s.cfg.window_w >= 1120 {
-                s.cfg.window_w as f32
+            let w = if s.cfg.window_w >= MIN_FULL_WIDTH {
+                s.cfg.window_w.clamp(MIN_FULL_WIDTH, MAX_WINDOW_WIDTH) as f32
             } else {
-                s.cfg.full_width.clamp(1140, 2560) as f32
+                s.cfg.full_width.clamp(MIN_FULL_WIDTH, MAX_WINDOW_WIDTH) as f32
             };
-            let h = if s.cfg.window_h >= 680 { s.cfg.window_h as f32 } else { 744.0 };
+            let h = if s.cfg.window_h >= MIN_WINDOW_HEIGHT {
+                s.cfg.window_h.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT) as f32
+            } else {
+                744.0
+            };
             (w, h, s.cfg.window_x.zip(s.cfg.window_y), s.cfg.window_maximized)
         }
     };
