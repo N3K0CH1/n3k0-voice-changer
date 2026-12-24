@@ -54,14 +54,15 @@ As an additional permission under Section 7 of the GNU General Public License ve
 | **Abseil C++ (`abseil-cpp`)** | Windows | Apache License 2.0 | <https://github.com/abseil/abseil-cpp> |
 | **MinGW-w64 / GCC Runtime** (`libgcc`, `libstdc++`, `libwinpthread`) | Windows | GPL-3.0-with-GCC-exception / MIT | <https://www.mingw-w64.org/> |
 
-### 5. Optional On-Demand Downloads (Persona / Neural Mode)
+### 5. Optional On-Demand Downloads (Persona Mode & Windows Virtual Cable)
 
-Not bundled in the repository or release archives; optionally downloaded by the user from inside the *Persona* workspace (SHA-256 verified against pinned commits):
+Not bundled in the repository, Windows installer, or release archives; optionally downloaded directly from upstream when initiated by the user (SHA-256 verified):
 
-| Model | License | Upstream |
+| Component | License | Upstream |
 |---|---|---|
 | **ContentVec v2** (`vec-768-layer-12.onnx`) | MIT License | <https://github.com/auspicious3000/contentvec> (ONNX mirror: <https://huggingface.co/ozada/onnx_rvc>) |
 | **FCPE** (`fcpe.onnx`, optional) | MIT License | <https://github.com/CNChTu/FCPE> (ONNX mirror: <https://huggingface.co/Scicom-intl/fcpe-onnx>) |
+| **VB-CABLE** (`VBCABLE_Driver_Pack46.zip`, Windows optional 1-click helper) | Proprietary Donationware (Copyright © V. Burel / VB-Audio Software — unmodified official download; all participations are welcome) | <https://www.vb-cable.com/> · <https://vb-audio.com/Services/licensing.htm> |
 
 ---
 

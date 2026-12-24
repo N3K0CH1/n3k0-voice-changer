@@ -8,9 +8,11 @@ use std::time::Instant;
 
 use slint::{ComponentHandle, SharedString};
 
-use crate::audio_sys::{default_device_fresh, is_own_virtual_mic, set_default_source};
+use crate::audio_sys::{
+    active_virtual_mic_target, default_device_fresh, is_own_virtual_mic, set_default_source,
+};
 use crate::charts::EQ_BANDS;
-use crate::config::{virtual_mic, DENOISE_BARK, DENOISE_GTCRN, IS_WIN, PITCH_AUTO};
+use crate::config::{DENOISE_BARK, DENOISE_GTCRN, IS_WIN, PITCH_AUTO};
 
 use super::super::state::{DirtyFlags, StudioController, ToastTone, UndoEntry};
 use super::super::{MainWindow, Theme};
@@ -252,19 +254,37 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     }
                     "set_default_mic" => {
                         s.cfg.set_default_mic = on;
-                        if !IS_WIN && s.engine_state == "live" {
-                            if on {
-                                let cur = default_device_fresh("sources");
-                                if !cur.is_empty() && !is_own_virtual_mic(&cur) {
-                                    s.cfg.prev_default_source = cur;
-                                    s.mark_dirty();
-                                    s.flush_save(true);
+                        if matches!(s.engine_state.as_str(), "live" | "reconnecting") {
+                            if on && s.engine_state == "live" {
+                                let target = active_virtual_mic_target();
+                                if target.is_empty() {
+                                    s.push_toast(
+                                        &win,
+                                        "Could not find virtual microphone endpoint to set as default",
+                                        ToastTone::Amber,
+                                        3400,
+                                    );
+                                } else {
+                                    let cur = default_device_fresh("sources");
+                                    if !cur.is_empty() && !is_own_virtual_mic(&cur) {
+                                        s.cfg.prev_default_source = cur;
+                                        s.mark_dirty();
+                                        s.flush_save(true);
+                                    }
+                                    if set_default_source(&target).is_ok() {
+                                        s.prev_default_restored = false;
+                                        let saved = s.valid_prev_default_source();
+                                        s.sync_worker_saved_default(Some(saved));
+                                    } else {
+                                        s.push_toast(
+                                            &win,
+                                            "Could not switch system default microphone",
+                                            ToastTone::Amber,
+                                            3200,
+                                        );
+                                    }
                                 }
-                                let _ = set_default_source(&virtual_mic());
-                                s.prev_default_restored = false;
-                                let saved = s.valid_prev_default_source();
-                                s.sync_worker_saved_default(Some(saved));
-                            } else {
+                            } else if !on {
                                 s.restore_default_source_if_needed();
                             }
                         }

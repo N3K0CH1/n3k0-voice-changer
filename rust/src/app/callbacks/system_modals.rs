@@ -273,13 +273,37 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_wiz_recheck_vmic(move || {
             if let Some(win) = w.upgrade() {
-                c.borrow().refresh_wizard_vmic(&win);
+                let mut s = c.borrow_mut();
+                s.refresh_wizard_vmic(&win);
+                s.refresh_devices_async(&win, true);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_wiz_install_vbcable(move || {
+            if let Some(win) = w.upgrade() {
+                if win.global::<Theme>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
+                c.borrow_mut().start_vbcable_install(&win);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_open_vmic_setup_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                win.invoke_commit_and_refocus();
+                c.borrow_mut().open_setup_wizard_at_step(&win, 1);
             }
         });
     }
     {
         win.on_wiz_download_vbcable(move || {
-            let _ = webbrowser::open("https://vb-audio.com/Cable/");
+            let _ = webbrowser::open(crate::win_audio::VBCABLE_HOME_URL);
         });
     }
     {

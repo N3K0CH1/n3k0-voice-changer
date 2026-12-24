@@ -25,6 +25,7 @@ use crate::integrations::{
     VrchatOscListener,
 };
 use crate::theme::{resolve_palette, ThemePalette};
+use crate::win_audio::{VbCableInstaller, VbCableOutcomeKind, VbCableSetupOutcome};
 
 use super::engine_worker::{EngineLifecycleWorker, WorkerResult};
 use super::{MainWindow, MiniHudWindow, ToastUi};
@@ -250,6 +251,7 @@ pub enum ToastTone {
 pub enum ToastActionKind {
     None,
     CancelReconnect,
+    OpenVirtualMicSetup,
 }
 
 #[derive(Debug, Clone)]
@@ -287,6 +289,15 @@ pub enum UiEvent {
         dl_gen: u64,
         ok: bool,
         msg: String,
+    },
+    VbCableSetupProgress {
+        setup_gen: u64,
+        pct: u32,
+        msg: String,
+    },
+    VbCableSetupDone {
+        setup_gen: u64,
+        outcome: VbCableSetupOutcome,
     },
     UpdateCheckDone(Result<UpdateCheckResult, String>),
     OfflineAuditionDone {
@@ -493,6 +504,12 @@ pub struct StudioController {
     pub sources: Vec<AudioDevice>,
     pub sinks: Vec<AudioDevice>,
     pub custom_names_cache: Vec<String>,
+    pub vmic_display: String,
+    pub vbcable_installer: Option<VbCableInstaller>,
+    pub vbcable_setup_gen: u64,
+    pub vbcable_missing: bool,
+    pub vbcable_needs_reboot: bool,
+    pub vbcable_last_outcome: Option<VbCableOutcomeKind>,
 
     // Persona / RVC
     pub rvc_voices: Vec<PathBuf>,
@@ -675,6 +692,12 @@ impl StudioController {
             sources: Vec::new(),
             sinks: Vec::new(),
             custom_names_cache: Vec::new(),
+            vmic_display: crate::config::virtual_mic_desc(),
+            vbcable_installer: None,
+            vbcable_setup_gen: 0,
+            vbcable_missing: false,
+            vbcable_needs_reboot: false,
+            vbcable_last_outcome: None,
             rvc_voices: Vec::new(),
             rvc_voice2_paths: Vec::new(),
             rvc_loaded_key: None,

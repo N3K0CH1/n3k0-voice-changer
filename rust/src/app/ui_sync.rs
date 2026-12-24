@@ -7,7 +7,6 @@ use std::hash::{Hash, Hasher};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::audio_sys::virtual_mic_display_name;
 use crate::charts::{
     render_hsv_hue_bar, render_hsv_sv_box, render_level_meter_hidpi, render_logo_hidpi,
     render_power_button_hidpi, render_resonance_bar_hidpi, render_vocal_weight_hidpi,
@@ -457,10 +456,10 @@ impl StudioController {
 
     pub fn sync_status_hero(&self, win: &MainWindow) {
         let p = &self.pal;
-        let vm_name = if self.demo_mode {
+        let vm_name = if self.demo_mode || self.vmic_display.is_empty() {
             virtual_mic_desc()
         } else {
-            virtual_mic_display_name(false)
+            self.vmic_display.clone()
         };
         win.set_vmic_name(SharedString::from(vm_name));
 

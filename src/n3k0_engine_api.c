@@ -545,11 +545,17 @@ int n3k0_sample_play_f32(const float *pcm, size_t n_samples, const char *device_
         return -1;
     }
     const ma_device_id *target_id = NULL;
-    if (device_name && device_name[0] && strcmp(device_name, "default") != 0) {
+    {
         ma_device_info *play = NULL, *cap = NULL;
         ma_uint32 nplay = 0, ncap = 0;
         if (ma_context_get_devices(&g_win_sp.ctx, &play, &nplay, &cap, &ncap) == MA_SUCCESS) {
-            target_id = win_find_device(play, nplay, device_name);
+            if (device_name && device_name[0] && strcmp(device_name, "default") != 0) {
+                target_id = win_find_device_filtered(play, nplay, device_name, win_is_virtual_play_name);
+            }
+            if (!target_id) {
+                /* Never fall back to Windows' default speaker if it is a virtual cable (CABLE Input)! */
+                target_id = win_find_non_virtual_default_or_first(play, nplay, win_is_virtual_play_name);
+            }
         }
     }
 

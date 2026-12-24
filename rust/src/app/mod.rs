@@ -21,8 +21,8 @@ use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, LogicalSize, PhysicalPosition};
 
 use crate::audio_sys::{
-    default_device_fresh, is_own_virtual_mic, list_devices, set_default_source, EchoCancel,
-    VirtualMic,
+    any_default_capture_is_virtual, is_own_virtual_mic, list_devices,
+    restore_default_capture_target, EchoCancel, VirtualMic,
 };
 use crate::config::{load_config, AppConfig, AppPaths, APP_NAME, IS_WIN};
 use crate::integrations::{send_ipc_command, InstanceLock};
@@ -316,11 +316,17 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         AppConfig::default()
     } else {
         let loaded = load_config(&paths);
-        if !IS_WIN && is_own_virtual_mic(&default_device_fresh("sources")) {
+        // On Linux, N3K0 owns its PipeWire virtual mic so always recover if stuck.
+        // On Windows, VB-Cable is a shared system driver — only recover if N3K0 had
+        // `set_default_mic` enabled or saved a `prev_default_source` before crashing.
+        let win_should_recover = !IS_WIN
+            || loaded.set_default_mic
+            || !loaded.prev_default_source.is_empty();
+        if win_should_recover && any_default_capture_is_virtual() {
             let saved = (!loaded.prev_default_source.is_empty()
                 && !is_own_virtual_mic(&loaded.prev_default_source))
             .then_some(loaded.prev_default_source.as_str());
-            let ok = saved.is_some_and(|s| set_default_source(s).is_ok());
+            let ok = saved.is_some_and(|s| restore_default_capture_target(s).is_ok());
             if !ok {
                 if let Some(fb) = list_devices("sources", true)
                     .into_iter()
@@ -331,7 +337,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                     })
                     .map(|d| d.name)
                 {
-                    let _ = set_default_source(&fb);
+                    let _ = restore_default_capture_target(&fb);
                 }
             }
         }

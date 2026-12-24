@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v4.1.0-7c3aed?style=for-the-badge"></a>
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v4.2.0-7c3aed?style=for-the-badge"></a>
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
   <img alt="engine" src="https://img.shields.io/badge/DSP%20%7C%20Neural%20%7C%20CLAP-C11%20HNM--PSOLA%20%2B%20GTCRN%20%2B%20FlashSR%20%2B%20RVC%20v2-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/Studio%20UI-Native%20Rust%20%2B%20Slint%20%C2%B7%206%20Themes-f97316?style=for-the-badge&logo=rust&logoColor=white">
@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="#-download--quick-start"><b>Download</b></a> ·
-  <a href="#-whats-new-in-v41">What's New in v4.1</a> ·
+  <a href="#-whats-new-in-v42">What's New in v4.2</a> ·
   <a href="#-features">Features</a> ·
   <a href="#-how-it-works">How it works</a> ·
   <a href="#-benchmarks--presets">Benchmarks</a> ·
@@ -37,7 +37,15 @@
 
 ---
 
-## 🌟 What's New in v4.1
+## 🌟 What's New in v4.2
+
+- **1-Click Windows Virtual Mic Setup & Automatic Speaker Protection (`rust/src/win_audio.rs`, `ui/`):** No more hunting for zips or losing PC sound after driver setup — on Windows, N3K0's Setup Wizard, Live Stage, and System tab now offer **1-Click Install VB-Cable** (user-initiated HTTPS download of official unmodified `VBCABLE_Driver_Pack46.zip` directly from `vb-audio.com`, SHA-256 verified, ZIP-slip hardened, with clear VB-Audio donationware attribution). N3K0 snapshots your Windows default playback & capture endpoints before launching VB-Audio's setup and **automatically restores your original speakers/headphones** if Windows switches them to `CABLE Input`!
+- **Windows Support for *"Make it the system default mic while live"* (`rust/src/win_audio.rs`, `rust/src/audio_sys.rs`, `ui/system.slint`):** Added native Windows Core Audio `IMMDeviceEnumerator` + `IPolicyConfig` (with `IPolicyConfigVista` fallback) default-device control across `eConsole`, `eMultimedia`, and `eCommunications` roles — automatically switching Windows' default mic to your virtual cable while live, restoring your real mic on stop or crash recovery, and keeping the microphone dropdown pinned to your physical mic on live device refreshes.
+- **Hardened Windows WASAPI Feedback-Loop & AEC3 Loopback Guards (`src/n3k0_session.h`, `voicechanger_engine.c`, `src/n3k0_engine_api.c`):** Added C11 virtual-capture rejection and resolved `ma_device_id` monitor/output collision guards on Windows, pinned WASAPI AEC3 loopback (`dev_loop`) strictly to a real non-virtual speaker endpoint (never `CABLE Input`) with corrected delay estimation and disconnect recovery, and prevented Test Lab playback from ever routing into `CABLE Input`.
+
+---
+
+## 🌟 Highlights from v4.1
 
 - **Ultra-Clean Rust Workspace, Zero GLib & Smaller Native Binaries:** Split shared IPC into `crates/n3k0-ipc` and `crates/n3k0vc-ctl` (eliminating duplicate Slint/DSP builds for the CLI), replaced `tray-icon` with a pure native Win32 `Shell_NotifyIconW` tray (removing all `glib` / `gtk` transitive crates — **0 Dependabot alerts**), deduplicated `tiny-skia 0.12` / `png 0.18` / `base64 0.23`, tuned `[profile.release]` (`opt-level = "s"`, fat LTO, hot-path `opt-level = 3`), and added native Windows `VS_VERSION_INFO` + PerMonitorV2 HiDPI manifests.
 - **Zero-Allocation C11 Engine FFI & Native In-Process Audio (`src/`, `rust/src/audio_sys.rs`):** Wait-free atomic seqlock telemetry (`n3k0_host_poll_telemetry`), unified shared live session lifecycle (`src/n3k0_session.h`), zero-fork native `libpulse` Linux device enumeration (eliminating subprocess `pactl` polling), pure-Rust **`symphonia`** audio decoding (MP3/FLAC/OGG/AAC/M4A/WAV without needing `ffmpeg`), and monitor-targeted in-memory playback via `n3k0_sample_play_f32`.
@@ -78,18 +86,16 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-4.1.0-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) or [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver) once, run the installer (no admin rights needed). Bundles native Rust+Slint binary, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, `SwiftF0`, `n3k0vc-ctl.exe`, and `N3K0VoiceChanger.clap`. |
-| **Windows (portable)** | [`n3k0-voice-changer-4.1.0-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-4.2.0-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Run the installer (no admin rights needed) and click **Install VB-Cable (1-Click)** in the first-run Setup Wizard (or use [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver)). Bundles native Rust+Slint binary, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, `SwiftF0`, `n3k0vc-ctl.exe`, and `N3K0VoiceChanger.clap`. |
+| **Windows (portable)** | [`n3k0-voice-changer-4.2.0-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` (includes the same built-in 1-click Virtual Mic Setup Wizard). |
 | **Linux (prebuilt x86_64)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — prebuilt native binary (zero Python / zero Qt / zero compiler needed). Bundles `n3k0-voice-changer`, `n3k0vc-ctl`, `N3K0VoiceChanger.clap`, `GTCRN`, `FlashSR`, `SwiftF0`, and ONNX Runtime `v1.32.0`. |
 
 ### Windows 10 / 11 (x64)
 
-1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed) or **[Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver)** (open-source), and reboot once if prompted.
-   - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
-2. Run **`n3k0-voice-changer-4.1.0-windows-x64-setup.exe`** (no admin rights required; upgrades cleanly over `v3.x` / `v4.0` installations).
+1. Run **`n3k0-voice-changer-4.2.0-windows-x64-setup.exe`** (no admin rights required; upgrades cleanly over `v3.x` / `v4.x` installations).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
-3. Open **N3K0 Voice Changer** (the first-run Setup Wizard walks you through mic check, noise recommendation, and optional calibration), and press the power button (or `Space`).
-4. In Discord, VRChat, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** (or **`Virtual Microphone`**) as your microphone.
+2. Open **N3K0 Voice Changer** — if no virtual audio cable is installed yet, click **Install VB-Cable (1-Click)** inside the Setup Wizard (or on the Live Stage banner). N3K0 downloads the verified official VB-Cable driver directly from [vb-cable.com](https://vb-cable.com/) (donationware by VB-Audio Software), launches its installer, and **automatically preserves your Windows default speakers**. *(Reboot once if prompted to finalize the driver.)*
+3. Press the power button (or `Space`), and either select **`CABLE Output (VB-Audio Virtual Cable)`** (or **`Virtual Microphone`**) in Discord / VRChat / OBS, or toggle **System → Make it the system default mic while live** to route default-mic apps automatically!
 
 *(Build from source on Windows using MSYS2 UCRT64 via `REQUIRE_AEC=1 ./build_win.sh` — see [`.github/workflows/build.yml`](.github/workflows/build.yml).)*
 

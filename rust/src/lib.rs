@@ -7,6 +7,7 @@ pub mod config;
 pub mod engine_ffi;
 pub mod integrations;
 pub mod theme;
+pub mod win_audio;
 
 #[cfg(test)]
 mod tests {
@@ -536,5 +537,164 @@ mod tests {
                 "PRESET_KEYS must not include safety/hardware key {forbidden}"
             );
         }
+    }
+
+    #[test]
+    fn test_win_audio_zip_extraction_and_security_guards() {
+        use flate2::write::DeflateEncoder;
+        use flate2::{Compression, Crc};
+        use crate::win_audio::{
+            extract_zip_safe, is_virtual_audio_name, match_endpoint_by_name, VBCABLE_ATTRIBUTION,
+            VBCABLE_DOWNLOAD_URL, VBCABLE_SHA256,
+        };
+
+        // Helper to build minimal valid ZIP archives in memory (Store or Deflate)
+        fn build_zip(entries: &[(&str, &[u8], u16, u32, u16)]) -> Vec<u8> {
+            let mut out = Vec::new();
+            let mut cd = Vec::new();
+            for &(name, data, method, ext_attr, flags) in entries {
+                let lfh_off = out.len() as u32;
+                let mut crc = Crc::new();
+                crc.update(data);
+                let crc_val = crc.sum();
+                let payload = if method == 8 {
+                    let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+                    enc.write_all(data).unwrap();
+                    enc.finish().unwrap()
+                } else {
+                    data.to_vec()
+                };
+                // Local file header
+                out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+                out.extend_from_slice(&20u16.to_le_bytes());
+                out.extend_from_slice(&flags.to_le_bytes());
+                out.extend_from_slice(&method.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes()); // mod time/date
+                out.extend_from_slice(&crc_val.to_le_bytes());
+                out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(name.as_bytes());
+                out.extend_from_slice(&payload);
+
+                // Central directory entry
+                cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+                cd.extend_from_slice(&((3u16 << 8) | 20u16).to_le_bytes()); // Unix made-by
+                cd.extend_from_slice(&20u16.to_le_bytes());
+                cd.extend_from_slice(&flags.to_le_bytes());
+                cd.extend_from_slice(&method.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&crc_val.to_le_bytes());
+                cd.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes()); // extra
+                cd.extend_from_slice(&0u16.to_le_bytes()); // comment
+                cd.extend_from_slice(&0u16.to_le_bytes()); // disk
+                cd.extend_from_slice(&0u16.to_le_bytes()); // int attr
+                cd.extend_from_slice(&ext_attr.to_le_bytes());
+                cd.extend_from_slice(&lfh_off.to_le_bytes());
+                cd.extend_from_slice(name.as_bytes());
+            }
+            let cd_off = out.len() as u32;
+            let cd_sz = cd.len() as u32;
+            out.extend_from_slice(&cd);
+            // EOCD
+            out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&cd_sz.to_le_bytes());
+            out.extend_from_slice(&cd_off.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out
+        }
+
+        // 1. Valid multi-entry Store + Deflate archive extracts cleanly
+        let dir = std::env::temp_dir().join(format!("n3k0-zip-ut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let good_zip = build_zip(&[
+            ("readme.txt", b"VB-CABLE test readme", 0, 0, 0),
+            ("sub/driver.inf", b"[Version]\nSignature=\"$Windows NT$\"\n", 8, 0, 0),
+        ]);
+        let files = extract_zip_safe(&good_zip, &dir).expect("valid zip must extract");
+        assert_eq!(files.len(), 2);
+        assert_eq!(std::fs::read(dir.join("readme.txt")).unwrap(), b"VB-CABLE test readme");
+        assert!(std::fs::read_to_string(dir.join("sub/driver.inf")).unwrap().contains("Windows NT"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 2. ZIP-slip, absolute paths, drive letters, Windows reserved names, symlinks, encrypted -> REJECTED
+        for bad_name in [
+            "../evil.exe",
+            "a/../../evil.exe",
+            "/etc/passwd",
+            "C:/Windows/win.ini",
+            "dir\\file.txt",
+            "CON.txt",
+            "CON .txt",
+            "sub/NUL",
+            "sub/NUL .inf",
+        ] {
+            let z = build_zip(&[(bad_name, b"x", 0, 0, 0)]);
+            assert!(
+                extract_zip_safe(&z, &dir).is_err(),
+                "unsafe ZIP entry {bad_name:?} must be rejected"
+            );
+        }
+        // Partial extraction cleanup: valid first file followed by unsafe second entry leaves zero files behind
+        let _ = std::fs::remove_dir_all(&dir);
+        let partial_zip = build_zip(&[
+            ("good_first.txt", b"should be cleaned up", 0, 0, 0),
+            ("../escape.txt", b"bad", 0, 0, 0),
+        ]);
+        assert!(extract_zip_safe(&partial_zip, &dir).is_err());
+        assert!(
+            !dir.join("good_first.txt").exists(),
+            "partially extracted file must be cleaned up on mid-archive error"
+        );
+        let symlink_zip = build_zip(&[("link", b"/etc/passwd", 0, (0o120777u32) << 16, 0)]);
+        assert!(extract_zip_safe(&symlink_zip, &dir).is_err(), "ZIP symlink must be rejected");
+        let enc_zip = build_zip(&[("secret.bin", b"abc", 0, 0, 1)]);
+        assert!(extract_zip_safe(&enc_zip, &dir).is_err(), "encrypted ZIP must be rejected");
+
+        // 3. Corrupted CRC-32 -> REJECTED
+        let mut bad_crc = build_zip(&[("a.bin", b"hello world", 8, 0, 0)]);
+        // Flip a byte in the CRC field of the Central Directory entry (signature 0x02014b50)
+        if let Some(cd_pos) = bad_crc.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()) {
+            bad_crc[cd_pos + 16] ^= 0xFF;
+        }
+        assert!(extract_zip_safe(&bad_crc, &dir).is_err(), "bad CRC-32 must be rejected");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 4. Windows endpoint matching & virtual audio detection
+        let eps = vec![
+            ("{0.0.1.00000000}.{1111}".into(), "Microphone (FIFINE K669)".into()),
+            ("{0.0.1.00000000}.{2222}".into(), "CABLE Output (VB-Audio Virtual Cable)".into()),
+        ];
+        assert_eq!(
+            match_endpoint_by_name(&eps, "sources", "microphone (fifine k669)"),
+            Some("{0.0.1.00000000}.{1111}")
+        );
+        assert_eq!(
+            match_endpoint_by_name(&eps, "sources", "{0.0.1.00000000}.{2222}"),
+            Some("{0.0.1.00000000}.{2222}")
+        );
+        assert_eq!(
+            match_endpoint_by_name(&eps, "sources", "CABLE Output"),
+            Some("{0.0.1.00000000}.{2222}")
+        );
+        assert_eq!(match_endpoint_by_name(&eps, "sources", "Nonexistent Mic"), None);
+        assert!(is_virtual_audio_name("CABLE Input (VB-Audio Virtual Cable)"));
+        assert!(is_virtual_audio_name("CABLE Output (VB-Audio Virtual Cable)"));
+        assert!(is_virtual_audio_name("Virtual Microphone (Virtual Audio Driver)"));
+        assert!(!is_virtual_audio_name("Speakers (Realtek High Definition Audio)"));
+
+        // 5. Verified official VB-Cable URL, SHA-256 & attribution constants
+        assert!(VBCABLE_DOWNLOAD_URL.starts_with("https://download.vb-audio.com/"));
+        assert_eq!(VBCABLE_SHA256.len(), 64);
+        assert!(VBCABLE_SHA256.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(VBCABLE_ATTRIBUTION.contains("vb-cable.com"));
     }
 }

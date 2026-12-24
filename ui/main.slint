@@ -214,7 +214,7 @@ export component MainWindow inherits Window {
     in-out property <bool> hud-visible: false;
     in-out property <bool> compact-mode: false;
     in-out property <bool> simple-mode: false;
-    in property <string> version-label: "v4.1.0";
+    in property <string> version-label: "v4.2.0";
     in-out property <int> active-workspace: 0; // 0=Stage, 1=Studio, 2=Persona, 3=Coach, 4=TestLab, 5=System
 
     // ---- Bottom Dock Telemetry
@@ -417,6 +417,10 @@ export component MainWindow inherits Window {
 
     // ---- System Properties
     in property <bool> is-windows: false;
+    in property <bool> vbcable-missing: false;
+    in property <bool> vbcable-busy: false;
+    in property <float> vbcable-progress: 0.0;
+    in property <string> vbcable-status: "";
     in property <[string]> sys-mic-names: [];
     in-out property <int> sys-mic-idx: 0;
     in property <[string]> sys-mon-names: [];
@@ -443,7 +447,7 @@ export component MainWindow inherits Window {
     in-out property <int> osc-port: 9001;
     in-out property <bool> api-enable: false;
     in-out property <int> api-port: 18730;
-    in property <string> update-text: "Running N3K0 Voice Changer v4.1.0";
+    in property <string> update-text: "Running N3K0 Voice Changer v4.2.0";
     in property <string> update-url: "";
 
     // ---- Modal Properties
@@ -593,7 +597,9 @@ export component MainWindow inherits Window {
     // Modals
     callback wiz-room-choice-changed(int);
     callback wiz-recheck-vmic();
+    callback wiz-install-vbcable();
     callback wiz-download-vbcable();
+    callback open-vmic-setup-clicked();
     callback wiz-finish(bool); // launch_calib
     callback wiz-skip();
     callback cal-restart();
@@ -681,6 +687,12 @@ export component MainWindow inherits Window {
 
     changed simple-mode => {
         if root.simple-mode && root.active-modal == "" && Theme.text-input-count == 0 && Theme.focus-owner == "simple-rail" {
+            key-scope.focus();
+        }
+    }
+
+    changed vbcable-missing => {
+        if !root.vbcable-missing && root.active-modal == "" && Theme.text-input-count == 0 && Theme.focus-owner == "vbcable-banner" {
             key-scope.focus();
         }
     }
@@ -1064,9 +1076,15 @@ export component MainWindow inherits Window {
                             prof-applied-sub: root.prof-applied-sub;
                             resonance-bar-img: root.resonance-bar-img;
                             signal-chain-img: root.signal-chain-img;
+                            vbcable-missing: root.vbcable-missing;
+                            vbcable-busy: root.vbcable-busy;
+                            vbcable-progress: root.vbcable-progress;
+                            vbcable-status: root.vbcable-status;
 
                             toggle-power => { root.toggle-power(); }
                             power-hover-changed(h) => { root.power-hover-changed(h); }
+                            install-vbcable-clicked => { root.wiz-install-vbcable(); }
+                            open-vmic-setup-clicked => { root.open-vmic-setup-clicked(); }
                             preset-clicked(n) => { root.preset-clicked(n); }
                             custom-preset-selected(i) => { root.custom-preset-selected(i); }
                             save-custom-clicked => {
@@ -1291,6 +1309,11 @@ export component MainWindow inherits Window {
                             low-latency <=> root.low-latency;
                             echo-cancel <=> root.echo-cancel;
                             set-default-mic <=> root.set-default-mic;
+                            vmic-name: root.vmic-name;
+                            vbcable-missing: root.vbcable-missing;
+                            vbcable-busy: root.vbcable-busy;
+                            vbcable-progress: root.vbcable-progress;
+                            vbcable-status: root.vbcable-status;
                             connected-apps-text: root.sys-connected-apps-text;
                             theme-labels: root.sys-theme-labels;
                             theme-idx <=> root.sys-theme-idx;
@@ -1328,6 +1351,8 @@ export component MainWindow inherits Window {
                             api-changed(on, p) => { root.api-changed(on, p); }
                             copy-obs-url-clicked => { root.copy-obs-url-clicked(); }
                             wizard-clicked => { root.open-wizard-clicked(); }
+                            install-vbcable-clicked => { root.wiz-install-vbcable(); }
+                            download-vbcable-clicked => { root.wiz-download-vbcable(); }
                             diagnostics-clicked => { root.open-diagnostics-clicked(); }
                             backup-export-clicked => { root.backup-export-clicked(); }
                             backup-import-clicked => { root.backup-import-clicked(); }
@@ -1497,10 +1522,15 @@ export component MainWindow inherits Window {
             vmic-status-color: root.wiz-vmic-color;
             vmic-status-desc: root.wiz-vmic-desc;
             vmic-name: root.vmic-name;
+            vbcable-missing: root.vbcable-missing;
+            vbcable-busy: root.vbcable-busy;
+            vbcable-progress: root.vbcable-progress;
+            vbcable-status: root.vbcable-status;
             ws-port: root.api-port;
             refresh-mics => { root.refresh-devices-clicked(); }
             room-choice-changed(c) => { root.wiz-room-choice-changed(c); }
             recheck-vmic => { root.wiz-recheck-vmic(); }
+            install-vbcable => { root.wiz-install-vbcable(); }
             download-vbcable => { root.wiz-download-vbcable(); }
             finish => { root.wiz-finish(false); }
             finish-and-calibrate => { root.wiz-finish(true); }

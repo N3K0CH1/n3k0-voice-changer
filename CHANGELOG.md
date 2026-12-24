@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.2.0 (2026-12-24)
+
+Major Windows usability & reliability release — bringing 1-click out-of-the-box Virtual Mic setup with automatic default-speaker preservation, native Windows *"Make it the system default mic while live"* support, and deep Windows WASAPI feedback-loop & AEC3 loopback hardening.
+
+### 1-Click Windows Virtual Mic Setup & Speaker Preservation (`rust/src/win_audio.rs`, `ui/{dialogs,stage,system,main}.slint`, `installer/n3k0vc.iss`)
+- **User-Initiated 1-Click VB-Cable Helper (`rust/src/win_audio.rs`):** Added a built-in Setup Wizard, Live Stage, and System tab **1-Click Install VB-Cable** flow on Windows (works in both `.exe` installer and portable `.zip` builds). Downloads the unmodified official `VBCABLE_Driver_Pack46.zip` directly over HTTPS (`rustls` + `webpki-roots`), enforces exact SHA-256 verification and a pure-Rust ZIP-slip/zip-bomb/symlink/CRC-32 hardened extractor (zero bundled proprietary files; full `www.vb-cable.com` donationware attribution), and launches VB-Audio's own elevated installer (`ShellExecuteExW` under STA COM) with clear exit-code and UAC-cancel handling.
+- **Automatic Default Speaker & Mic Preservation (`snapshot_win_defaults` / `restore_win_defaults_if_hijacked`):** Snapshots raw Windows Core Audio endpoint IDs (`eConsole` + `eCommunications`) before driver installation and polls post-exit PnP enumeration to immediately undo Windows auto-promoting `CABLE Input` as the default speaker (preventing the classic *"installing VB-Cable muted my PC"* issue).
+- **Compact & Accessible Slint UX:** Added compact missing-cable banner on Live Stage (sized for 1180×744, 450×720 Compact Mode, and 680 px min-height), live progress bars & reboot-required state persistence across Stage/System/Wizard, actionable `"Set up…"` toast on missing-cable Start attempts, focus-rescue when banners unmount, and full keyboard Tab accessibility in modals.
+
+### Windows System Default Mic Parity (`rust/src/win_audio.rs`, `rust/src/audio_sys.rs`, `rust/src/app/`)
+- **Native Windows Core Audio Default Device Control (`IMMDeviceEnumerator` + `IPolicyConfig` / `IPolicyConfigVista`):** Unlocked **System → Make it the system default mic while live** on Windows (switching `eConsole`, `eMultimedia`, and `eCommunications` to the paired virtual cable endpoint while live, restoring whichever role points at a virtual mic on stop, live toggle, backup restore, or crash recovery — without ever clobbering a user's deliberate Windows default mic when disabled).
+- **Live Device Refresh & Cross-Driver Pairing Fixes:** Paired `find_vbcable_source` with the active virtual playback sink tuple, cached `vmic_display` on `StudioController` (eliminating UI-thread WASAPI enumeration stalls), avoided double WASAPI scans on refresh, and pinned live mic selection against `prev_default_source` so refreshing devices while `set_default_mic` is active never jumps the dropdown to `sources[0]`.
+
+### Windows WASAPI C11 Feedback-Loop, AEC3 Loopback & Audit Fixes (`src/n3k0_session.h`, `voicechanger_engine.c`, `src/n3k0_engine_api.c`, `Cargo.toml`)
+- **Hardened Windows Self-Capture & Doubling Guards:** Added C11 virtual capture/playback filtering (`win_find_device_filtered`) so substring fallback can never bind `in_dev`, `mon_dev`, or Test Lab sample playback to a virtual cable (`CABLE Output` / `CABLE Input`), added resolved `ma_device_id` collision checks (`memcmp(mon_id, out_id)`), and explicitly failed `WorkerJob::Start` before touching system defaults if no physical microphone is available.
+- **Windows WASAPI AEC3 Loopback Fix (`src/n3k0_session.h`):** Pinned `dev_loop` strictly to a real non-virtual speaker endpoint instead of `NULL` (preventing AEC from capturing `CABLE Input` and cancelling the user's own voice), fixed delay-hint sign and trim stability, and added loopback disconnect detection with graceful warning.
+- **Clean Manifest & Tests:** Moved `libc` under `[target.'cfg(unix)'.dependencies]` (zero Windows unused-dependency warnings), updated `THIRD_PARTY_LICENSES.md`, and added unit tests covering safe ZIP extraction, ZIP-slip/reserved-name/partial-cleanup/CRC-32 guards, and Windows endpoint matching.
+
 ## 4.1.0 (2026-12-23)
 
 Comprehensive architectural, performance, visual-craft, and testing upgrade across the entire Rust + Slint + C11 workspace — eliminating all transitive GLib dependencies, cutting test-suite runtime by ~10× via a pure-Rust parallel integration suite, and delivering full `v3.1`+ Studio parity and tactile polish.

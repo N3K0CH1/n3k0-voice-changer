@@ -72,7 +72,14 @@ static int n3k0_run_live_session(const N3k0LiveSessionConfig *cfg) {
         win_mmcss_end(&mmcss);
         return 1;
     }
-    const ma_device_id *in_id = win_find_device(cap, ncap, in_dev);
+    if (win_is_virtual_cap_name(in_dev)) {
+        n3k0_sess_emit(cfg, N3K0_SESS_ERROR,
+                       "refusing to capture virtual microphone (would cause feedback loop)");
+        ma_context_uninit(&ctx);
+        win_mmcss_end(&mmcss);
+        return 2;
+    }
+    const ma_device_id *in_id = win_find_device_filtered(cap, ncap, in_dev, win_is_virtual_cap_name);
     if (!in_id) {
         char msg[640];
         snprintf(msg, sizeof(msg), "microphone not found: %s", in_dev);
@@ -90,11 +97,22 @@ static int n3k0_run_live_session(const N3k0LiveSessionConfig *cfg) {
         win_mmcss_end(&mmcss);
         return 3;
     }
-    const ma_device_id *mon_id = mon_dev ? win_find_device(play, nplay, mon_dev) : NULL;
-    if (mon_dev && !mon_id) {
-        char msg[640];
-        snprintf(msg, sizeof(msg), "monitor device not found: %s", mon_dev);
-        n3k0_sess_emit(cfg, N3K0_SESS_WARN, msg);
+    const ma_device_id *mon_id = NULL;
+    if (mon_dev) {
+        if (!strcmp(mon_dev, "default")) {
+            mon_id = win_find_non_virtual_default_or_first(play, nplay, win_is_virtual_play_name);
+        } else {
+            mon_id = win_find_device_filtered(play, nplay, mon_dev, win_is_virtual_play_name);
+        }
+        if (mon_id && memcmp(mon_id, out_id, sizeof(*out_id)) == 0) {
+            n3k0_sess_emit(cfg, N3K0_SESS_WARN,
+                           "ignoring monitor device matching virtual output (would double audio)");
+            mon_id = NULL;
+        } else if (!mon_id) {
+            char msg[640];
+            snprintf(msg, sizeof(msg), "monitor device not found: %s", mon_dev);
+            n3k0_sess_emit(cfg, N3K0_SESS_WARN, msg);
+        }
     }
 
     Engine *e = (Engine *)calloc(1, sizeof(Engine));
@@ -163,24 +181,35 @@ static int n3k0_run_live_session(const N3k0LiveSessionConfig *cfg) {
 
     if (echo_cancel) {
 #ifdef N3K0_HAVE_AEC
-        aec = aec_new(SAMPLE_RATE);
-        if (aec) {
-            ma_device_config c_loop = ma_device_config_init(ma_device_type_loopback);
-            c_loop.capture.pDeviceID = NULL;
-            c_loop.capture.format = ma_format_f32;
-            c_loop.capture.channels = 1;
-            c_loop.sampleRate = SAMPLE_RATE;
-            c_loop.periodSizeInFrames = BLOCK_SIZE;
-            c_loop.dataCallback = win_loop_cb;
-            if (ma_device_init(&ctx, &c_loop, &dev_loop) == MA_SUCCESS) {
-                has_loop = 1;
-            } else {
-                n3k0_sess_emit(cfg, N3K0_SESS_WARN, "echo cancellation loopback unavailable");
-                aec_free(aec);
-                aec = NULL;
-            }
+        /* Pin loopback to a real non-virtual playback endpoint so we NEVER capture CABLE Input
+           (which would feed our own transformed voice into AEC and cancel the speaker!). */
+        const ma_device_id *loop_id = mon_id
+            ? mon_id
+            : win_find_non_virtual_default_or_first(play, nplay, win_is_virtual_play_name);
+        if (loop_id && memcmp(loop_id, out_id, sizeof(*out_id)) == 0) loop_id = NULL;
+        if (!loop_id) {
+            n3k0_sess_emit(cfg, N3K0_SESS_WARN,
+                           "no non-virtual speaker found for echo cancellation loopback");
         } else {
-            n3k0_sess_emit(cfg, N3K0_SESS_WARN, "echo cancellation init failed");
+            aec = aec_new(SAMPLE_RATE);
+            if (aec) {
+                ma_device_config c_loop = ma_device_config_init(ma_device_type_loopback);
+                c_loop.capture.pDeviceID = loop_id;
+                c_loop.capture.format = ma_format_f32;
+                c_loop.capture.channels = 1;
+                c_loop.sampleRate = SAMPLE_RATE;
+                c_loop.periodSizeInFrames = BLOCK_SIZE;
+                c_loop.dataCallback = win_loop_cb;
+                if (ma_device_init(&ctx, &c_loop, &dev_loop) == MA_SUCCESS) {
+                    has_loop = 1;
+                } else {
+                    n3k0_sess_emit(cfg, N3K0_SESS_WARN, "echo cancellation loopback unavailable");
+                    aec_free(aec);
+                    aec = NULL;
+                }
+            } else {
+                n3k0_sess_emit(cfg, N3K0_SESS_WARN, "echo cancellation init failed");
+            }
         }
 #else
         n3k0_sess_emit(cfg, N3K0_SESS_WARN, "echo cancellation was not compiled into this build");
@@ -266,6 +295,7 @@ static int n3k0_run_live_session(const N3k0LiveSessionConfig *cfg) {
     int prev_mon_on = 0;
 #ifdef N3K0_HAVE_AEC
     int aec_idle_blocks = 0;
+    int loop_stopped_ticks = 0;
 #endif
     while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
         if (!ma_device_is_started(&dev_in)) {
@@ -278,6 +308,20 @@ static int n3k0_run_live_session(const N3k0LiveSessionConfig *cfg) {
             rc = 6;
             break;
         }
+#ifdef N3K0_HAVE_AEC
+        if (has_loop && !ma_device_is_started(&dev_loop)) {
+            if (++loop_stopped_ticks >= 25) {
+                n3k0_sess_emit(cfg, N3K0_SESS_WARN,
+                               "echo cancellation speaker loopback disconnected; continuing without AEC");
+                ma_device_uninit(&dev_loop);
+                has_loop = 0;
+                e->extra_lat_ms = 0.0;
+                if (aec) { aec_free(aec); aec = NULL; }
+            }
+        } else {
+            loop_stopped_ticks = 0;
+        }
+#endif
         if (rt_ring_count(&g_in_ring) < BLOCK_SIZE) {
             HANDLE ev_w = __atomic_load_n(&g_in_wake_ev, __ATOMIC_ACQUIRE);
             if (ev_w) WaitForSingleObject(ev_w, 50);
@@ -288,14 +332,18 @@ static int n3k0_run_live_session(const N3k0LiveSessionConfig *cfg) {
 
 #ifdef N3K0_HAVE_AEC
         if (aec && has_loop) {
-            int est_ms = (int)((rt_ring_count(&g_in_ring) + rt_ring_count(&g_aec_ref)) * 1000 / SAMPLE_RATE) + 16;
+            int in_ms = (int)(rt_ring_count(&g_in_ring) * 1000u / SAMPLE_RATE);
+            int ref_ms = (int)(rt_ring_count(&g_aec_ref) * 1000u / SAMPLE_RATE);
+            int est_ms = in_ms - ref_ms + 16;
+            if (est_ms < 8) est_ms = 8;
+            if (est_ms > 80) est_ms = 80;
             aec_set_delay_ms(aec, est_ms);
             if (rt_ring_count(&g_aec_ref) >= BLOCK_SIZE) {
-                unsigned rn = rt_ring_pop_raw(&g_aec_ref, ref, BLOCK_SIZE, 2048u, 512u);
+                unsigned rn = rt_ring_pop_raw(&g_aec_ref, ref, BLOCK_SIZE, 1024u, 512u);
                 if (rn > 0u) aec_render(aec, ref, (int)rn);
                 aec_idle_blocks = 0;
             } else if (++aec_idle_blocks >= 6) {
-                unsigned rn = rt_ring_pop_raw(&g_aec_ref, ref, BLOCK_SIZE, 2048u, 512u);
+                unsigned rn = rt_ring_pop_raw(&g_aec_ref, ref, BLOCK_SIZE, 1024u, 512u);
                 if (rn < BLOCK_SIZE) memset(ref + rn, 0, sizeof(float) * (BLOCK_SIZE - rn));
                 aec_render(aec, ref, BLOCK_SIZE);
             }

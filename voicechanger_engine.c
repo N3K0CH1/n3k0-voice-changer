@@ -966,12 +966,49 @@ static int ci_contains(const char *hay, const char *needle) {
     return 0;
 }
 
-static const ma_device_id *win_find_device(const ma_device_info *list, ma_uint32 count, const char *wanted) {
+static int win_is_virtual_cap_name(const char *name) {
+    if (!name || !*name) return 0;
+    return ci_contains(name, "cable output") ||
+           ci_contains(name, "virtual microphone") ||
+           ci_contains(name, "virtual mic driver");
+}
+
+static int win_is_virtual_play_name(const char *name) {
+    if (!name || !*name) return 0;
+    return ci_contains(name, "cable input") ||
+           ci_contains(name, "virtual speaker") ||
+           ci_contains(name, "virtual drivers") ||
+           ci_contains(name, "virtual audio driver");
+}
+
+static const ma_device_id *win_find_device_filtered(const ma_device_info *list, ma_uint32 count,
+                                                    const char *wanted, int (*reject_fn)(const char *)) {
     if (!wanted || !*wanted) return NULL;
-    for (ma_uint32 i = 0; i < count; i++)
-        if (!strcmp(list[i].name, wanted)) return &list[i].id;
-    for (ma_uint32 i = 0; i < count; i++)
+    for (ma_uint32 i = 0; i < count; i++) {
+        if (!strcmp(list[i].name, wanted)) {
+            if (reject_fn && reject_fn(list[i].name)) return NULL;
+            return &list[i].id;
+        }
+    }
+    for (ma_uint32 i = 0; i < count; i++) {
+        if (reject_fn && reject_fn(list[i].name)) continue;
         if (ci_contains(list[i].name, wanted)) return &list[i].id;
+    }
+    return NULL;
+}
+
+static const ma_device_id *win_find_device(const ma_device_info *list, ma_uint32 count, const char *wanted) {
+    return win_find_device_filtered(list, count, wanted, NULL);
+}
+
+static const ma_device_id *win_find_non_virtual_default_or_first(const ma_device_info *list, ma_uint32 count,
+                                                                 int (*reject_fn)(const char *)) {
+    for (ma_uint32 i = 0; i < count; i++) {
+        if (list[i].isDefault && (!reject_fn || !reject_fn(list[i].name))) return &list[i].id;
+    }
+    for (ma_uint32 i = 0; i < count; i++) {
+        if (!reject_fn || !reject_fn(list[i].name)) return &list[i].id;
+    }
     return NULL;
 }
 

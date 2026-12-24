@@ -1,6 +1,6 @@
 // Workspace 6 — System: Audio Devices, Appearance & Theme Studio, App Behaviour, OSC/HTTP/OBS & Diagnostics
 import { Theme } from "theme.slint";
-import { Card, ParamRow, ScrollBarThumb, StudioButton, StudioCombo, StudioSpinBox, ToggleRow } from "components.slint";
+import { Card, LinkButton, ParamRow, ScrollBarThumb, StudioButton, StudioCombo, StudioSpinBox, ThinBar, ToggleRow } from "components.slint";
 
 export component SystemWorkspace inherits Rectangle {
     in property <bool> is-windows: false;
@@ -16,6 +16,11 @@ export component SystemWorkspace inherits Rectangle {
     in-out property <bool> low-latency: false;
     in-out property <bool> echo-cancel: false;
     in-out property <bool> set-default-mic: false;
+    in property <string> vmic-name: "N3K0 Voice Changer Mic";
+    in property <bool> vbcable-missing: false;
+    in property <bool> vbcable-busy: false;
+    in property <float> vbcable-progress: 0.0;
+    in property <string> vbcable-status: "";
     in property <string> connected-apps-text: "Connected apps: waiting for live session…";
 
     // Appearance & Theme Studio
@@ -39,7 +44,7 @@ export component SystemWorkspace inherits Rectangle {
     in-out property <int> osc-port: 9001;
     in-out property <bool> api-enable: false;
     in-out property <int> api-port: 18730;
-    in property <string> update-text: "Running N3K0 Voice Changer v4.1.0";
+    in property <string> update-text: "Running N3K0 Voice Changer v4.2.0";
     in property <string> update-url: "";
 
     // Callbacks
@@ -60,6 +65,8 @@ export component SystemWorkspace inherits Rectangle {
     callback api-changed(bool, int);
     callback copy-obs-url-clicked();
     callback wizard-clicked();
+    callback install-vbcable-clicked();
+    callback download-vbcable-clicked();
     callback diagnostics-clicked();
     callback backup-export-clicked();
     callback backup-import-clicked();
@@ -177,7 +184,9 @@ export component SystemWorkspace inherits Rectangle {
 
                         ToggleRow {
                             title: "Low latency mode";
-                            subtitle: "Tighter 70 ms speech / 16 ms singing pipeline (128-sample PipeWire quantum).";
+                            subtitle: root.is-windows
+                                ? "Tighter 70 ms speech / 16 ms singing pipeline (lower WASAPI buffer)."
+                                : "Tighter 70 ms speech / 16 ms singing pipeline (128-sample PipeWire quantum).";
                             checked <=> root.low-latency;
                             toggled(v) => { root.flag-toggled("low_latency", v); }
                         }
@@ -189,14 +198,58 @@ export component SystemWorkspace inherits Rectangle {
                             toggled(v) => { root.flag-toggled("echo_cancel", v); }
                         }
 
-                        if !root.is-windows: ToggleRow {
+                        ToggleRow {
                             title: "Make it the system default mic while live";
-                            subtitle: "Automatically routes apps using the system default mic through N3K0 (Linux PipeWire).";
+                            subtitle: root.is-windows
+                                ? "Switches Windows' default microphone to your virtual cable while live, and restores your real mic on stop."
+                                : "Automatically routes apps using the system default mic through N3K0 (Linux PipeWire).";
                             checked <=> root.set-default-mic;
                             toggled(v) => { root.flag-toggled("set_default_mic", v); }
                         }
 
-                        Text {
+                        if root.is-windows && root.vbcable-missing: VerticalLayout {
+                            spacing: 5px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: (root.vbcable-busy || root.vbcable-status != "")
+                                        ? root.vbcable-status
+                                        : "No Windows virtual cable detected (VB-Cable donationware).";
+                                    font-size: 10.6px;
+                                    color: root.vbcable-busy ? Theme.accent-hi : Theme.amber;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                                StudioButton {
+                                    text: root.vbcable-busy ? "Installing…" : "1-Click Install";
+                                    primary: true;
+                                    min-h: 26px;
+                                    h-pad: 10px;
+                                    enabled: !root.vbcable-busy;
+                                    focus-tag: "vbcable-banner";
+                                    clicked => { root.install-vbcable-clicked(); }
+                                }
+                                LinkButton {
+                                    text: "vb-cable.com ↗";
+                                    font-size: 10.6px;
+                                    focus-tag: "vbcable-banner";
+                                    clicked => { root.download-vbcable-clicked(); }
+                                }
+                            }
+                            if root.vbcable-busy: ThinBar {
+                                progress: root.vbcable-progress;
+                            }
+                        }
+
+                        if root.is-windows && !root.vbcable-missing: Text {
+                            text: "Virtual mic ready: " + root.vmic-name;
+                            font-size: 10.8px;
+                            color: Theme.green;
+                            wrap: word-wrap;
+                        }
+
+                        if !root.is-windows: Text {
                             text: root.connected-apps-text;
                             font-size: 10.8px;
                             color: Theme.faint;

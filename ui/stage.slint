@@ -20,6 +20,10 @@ export component StageWorkspace inherits Rectangle {
     in property <string> connected-apps-text: "";
     in property <bool> compact-mode: false;
     in property <bool> rvc-active: false;
+    in property <bool> vbcable-missing: false;
+    in property <bool> vbcable-busy: false;
+    in property <float> vbcable-progress: 0.0;
+    in property <string> vbcable-status: "";
 
     // Presets
     in property <string> preset-name: "Medium";
@@ -74,6 +78,8 @@ export component StageWorkspace inherits Rectangle {
     // Callbacks
     callback toggle-power();
     callback power-hover-changed(bool);
+    callback install-vbcable-clicked();
+    callback open-vmic-setup-clicked();
     callback preset-clicked(string);
     callback custom-preset-selected(int);
     callback save-custom-clicked();
@@ -209,11 +215,58 @@ export component StageWorkspace inherits Rectangle {
                 }
             }
 
+            // ---- Windows One-Click Virtual Mic Setup Banner (compact so Compact Mode & 680px never clip)
+            if root.vbcable-missing: Rectangle {
+                border-radius: 10px;
+                background: Theme.notice-bg;
+                border-width: 1px;
+                border-color: Theme.notice-border;
+                VerticalLayout {
+                    padding-left: 9px;
+                    padding-right: 9px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: (root.vbcable-busy || root.vbcable-status != "")
+                                ? root.vbcable-status
+                                : "Virtual mic missing (VB-Cable · vb-cable.com)";
+                            font-size: 10.6px;
+                            color: root.vbcable-busy ? Theme.accent-hi : Theme.amber;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                        StudioButton {
+                            text: root.vbcable-busy ? "Installing…" : "1-Click Install";
+                            primary: true;
+                            min-h: 24px;
+                            h-pad: 9px;
+                            font-size: 11px;
+                            enabled: !root.vbcable-busy;
+                            focus-tag: "vbcable-banner";
+                            clicked => { root.install-vbcable-clicked(); }
+                        }
+                        LinkButton {
+                            text: "Setup →";
+                            font-size: 10.8px;
+                            focus-tag: "vbcable-banner";
+                            clicked => { root.open-vmic-setup-clicked(); }
+                        }
+                    }
+                    if root.vbcable-busy: ThinBar {
+                        progress: root.vbcable-progress;
+                    }
+                }
+            }
+
             // ---- Voice Presets & Quick Controls Card
             Card {
                 vertical-stretch: 1;
-                pad: 13px;
-                body-spacing: 8px;
+                pad: root.vbcable-missing ? 10px : 13px;
+                body-spacing: root.vbcable-missing ? 6px : 8px;
 
                 VerticalLayout {
                     spacing: 1px;

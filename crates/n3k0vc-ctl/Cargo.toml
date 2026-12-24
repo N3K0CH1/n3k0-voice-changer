@@ -1,6 +1,6 @@
 [package]
 name = "n3k0vc-ctl"
-version = "4.1.0"
+version = "4.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Lightweight CLI remote controller for N3K0 Voice Changer"

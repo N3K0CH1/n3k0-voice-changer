@@ -25,11 +25,16 @@ export component SetupWizardModal inherits Rectangle {
     in property <color> vmic-status-color: Theme.green;
     in property <string> vmic-status-desc: "";
     in property <string> vmic-name: "N3K0 Voice Changer Mic";
+    in property <bool> vbcable-missing: false;
+    in property <bool> vbcable-busy: false;
+    in property <float> vbcable-progress: 0.0;
+    in property <string> vbcable-status: "";
     in property <int> ws-port: 18730;
 
     callback refresh-mics();
     callback room-choice-changed(int);
     callback recheck-vmic();
+    callback install-vbcable();
     callback download-vbcable();
     callback finish();
     callback finish-and-calibrate();
@@ -63,15 +68,17 @@ export component SetupWizardModal inherits Rectangle {
             spacing: 12px;
 
             HorizontalLayout {
-                alignment: space-between;
+                spacing: 8px;
                 Text {
+                    horizontal-stretch: 1;
                     text: root.step == 0 ? "Step 1 of 4 — Microphone & Room Check"
                         : root.step == 1 ? "Step 2 of 4 — Virtual Microphone Verification"
                         : root.step == 2 ? "Step 3 of 4 — Configure Discord, VRChat & OBS"
                         : "Step 4 of 4 — Ready to Calibrate";
-                    font-size: 15.5px;
+                    font-size: 15px;
                     font-weight: 750;
                     color: Theme.text;
+                    overflow: elide;
                     vertical-alignment: center;
                 }
                 BadgePill {
@@ -154,7 +161,7 @@ export component SetupWizardModal inherits Rectangle {
             // ---- Step 2: Virtual Mic Verification
             if root.step == 1: VerticalLayout {
                 vertical-stretch: 1;
-                spacing: 11px;
+                spacing: 10px;
                 Text {
                     text: root.vmic-status-title;
                     font-size: 14px;
@@ -168,14 +175,53 @@ export component SetupWizardModal inherits Rectangle {
                     color: Theme.muted;
                     wrap: word-wrap;
                 }
+                if root.is-windows && (root.vbcable-busy || root.vbcable-status != ""): SubCard {
+                    pad: 10px;
+                    ThinBar {
+                        progress: root.vbcable-progress;
+                        locked: !root.vbcable-busy && !root.vbcable-missing;
+                    }
+                    Text {
+                        text: root.vbcable-status;
+                        font-size: 11.2px;
+                        color: root.vbcable-busy ? Theme.accent-hi : Theme.muted;
+                        wrap: word-wrap;
+                    }
+                }
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
-                    StudioButton { in-modal: true; text: "Re-check virtual mic"; clicked => { root.recheck-vmic(); } }
-                    if root.is-windows: StudioButton {
+                    if root.is-windows && root.vbcable-missing: StudioButton {
                         in-modal: true;
-                        text: "Download VB-Cable (Free)";
+                        text: root.vbcable-busy ? "Installing…" : "Install VB-Cable (1-Click)";
                         primary: true;
+                        h-pad: 10px;
+                        enabled: !root.vbcable-busy;
+                        clicked => { root.install-vbcable(); }
+                    }
+                    StudioButton {
+                        in-modal: true;
+                        text: "Re-check";
+                        h-pad: 10px;
+                        enabled: !root.vbcable-busy;
+                        clicked => { root.recheck-vmic(); }
+                    }
+                }
+                if root.is-windows: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "VB-CABLE (www.vb-cable.com) is donationware by VB-Audio Software — all participations are welcome. N3K0 verifies the official download checksum and automatically preserves your default speakers.";
+                        font-size: 10.5px;
+                        color: Theme.faint;
+                        wrap: word-wrap;
+                    }
+                    LinkButton {
+                        in-modal: true;
+                        text: "vb-cable.com ↗";
+                        font-size: 10.8px;
+                        focus-tag: "wiz-vbc-link";
                         clicked => { root.download-vbcable(); }
                     }
                 }

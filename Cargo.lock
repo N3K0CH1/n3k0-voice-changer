@@ -2811,7 +2811,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "n3k0-ipc"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -2821,7 +2821,7 @@ dependencies = [
 
 [[package]]
 name = "n3k0-voice-changer"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -2851,7 +2851,7 @@ dependencies = [
 
 [[package]]
 name = "n3k0vc-ctl"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "n3k0-ipc",
  "serde_json",

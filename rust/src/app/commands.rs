@@ -15,16 +15,17 @@ use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, LogicalSize, ModelRc, PhysicalPosition, SharedString, VecModel};
 
 use crate::audio_sys::{
-    decode_audio_to_48k_mono, default_device, default_device_fresh, detach_virtual_clients,
-    ensure_no_feedback, evacuate_stray_sink_writers, extract_wav_peaks, find_paired_dry,
-    find_vbcable_sink, inspect_virtual_graph, is_own_virtual_mic, list_devices, set_default_source,
-    virtual_mic_display_name, write_wav_16bit_48k_mono,
+    active_virtual_mic_target, any_default_capture_is_virtual, decode_audio_to_48k_mono,
+    default_device, default_device_fresh, detach_virtual_clients, ensure_no_feedback,
+    evacuate_stray_sink_writers, extract_wav_peaks, find_paired_dry, find_vbcable_sink,
+    inspect_virtual_graph, is_own_virtual_mic, list_devices, restore_default_capture_target,
+    set_default_source, virtual_mic_display_name, write_wav_16bit_48k_mono,
 };
 use crate::charts::hex_to_hsv;
 use crate::config::{
     export_full_profile, import_full_profile, parse_param_text, preset_by_name, presets_for,
-    sanitize, virtual_mic, virtual_mic_desc, CoachSession, PersonaProfile, DENOISE_GTCRN, IS_WIN,
-    MODE_FEM, MODE_MASC, PITCH_AUTO, PRESET_KEYS, RVC_FCPE_FILENAME, RVC_VEC_FILENAME, VERSION,
+    sanitize, virtual_mic_desc, CoachSession, PersonaProfile, DENOISE_GTCRN, IS_WIN, MODE_FEM,
+    MODE_MASC, PITCH_AUTO, PRESET_KEYS, RVC_FCPE_FILENAME, RVC_VEC_FILENAME, VERSION,
 };
 use crate::engine_ffi::{
     process_offline_f32_cancellable, EngineEvent, FullTelemetry, OfflineProcessRequest,
@@ -34,6 +35,7 @@ use crate::integrations::{
     LocalIpcServer, OscArg, SystemTrayController, TrayAction, TrayState, VrchatOscListener,
 };
 use crate::theme::parse_hex;
+use crate::win_audio::{VbCableInstaller, VbCableOutcomeKind};
 
 use super::engine_worker::{StartSpec, WorkerJob, WorkerResult};
 use super::state::{
@@ -76,15 +78,28 @@ impl StudioController {
             win.set_sys_mic_idx(0);
             win.set_sys_mon_idx(0);
             win.set_wiz_mic_idx(0);
+            self.vbcable_missing = false;
+            win.set_vbcable_missing(false);
             return;
         }
         let sources = list_devices("sources", force);
         let sinks = list_devices("sinks", force);
         let def_src = default_device("sources");
         let def_sink = default_device("sinks");
-        self.apply_refreshed_devices(win, sources, sinks, def_src, def_sink);
+        let vbcable_present = !IS_WIN || !find_vbcable_sink(false).is_empty();
+        let vmic_display = virtual_mic_display_name(false);
+        self.apply_refreshed_devices(
+            win,
+            sources,
+            sinks,
+            def_src,
+            def_sink,
+            vbcable_present,
+            vmic_display,
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_refreshed_devices(
         &mut self,
         win: &MainWindow,
@@ -92,7 +107,14 @@ impl StudioController {
         sinks: Vec<crate::audio_sys::AudioDevice>,
         default_source: String,
         default_sink: String,
+        vbcable_present: bool,
+        vmic_display: String,
     ) {
+        let prev_selected_mic = {
+            let cur_idx = win.get_sys_mic_idx();
+            (cur_idx >= 0 && (cur_idx as usize) < self.sources.len())
+                .then(|| self.sources[cur_idx as usize].name.clone())
+        };
         let prev_wiz_mic = if win.get_active_modal().as_str() == "wizard" {
             let widx = win.get_wiz_mic_idx();
             (widx >= 0 && (widx as usize) < self.sources.len())
@@ -116,10 +138,20 @@ impl StudioController {
         win.set_sys_mic_names(ModelRc::new(VecModel::from(mic_labels)));
         win.set_sys_mon_names(ModelRc::new(VecModel::from(mon_labels)));
 
-        let want_src = if self.cfg.input_device.is_empty() {
+        // When `set_default_mic` is live and `cfg.input_device` is empty, `default_source` points
+        // at our virtual mic (filtered out of `self.sources`) — resolve from `prev_default_source`
+        // or the previously selected physical mic so the dropdown never jumps to `sources[0]`!
+        let want_src = if !self.cfg.input_device.is_empty() {
+            self.cfg.input_device.clone()
+        } else if !default_source.is_empty() && !is_own_virtual_mic(&default_source) {
             default_source
         } else {
-            self.cfg.input_device.clone()
+            let saved = self.valid_prev_default_source();
+            if !saved.is_empty() {
+                saved
+            } else {
+                prev_selected_mic.unwrap_or_default()
+            }
         };
         let mic_idx = self
             .sources
@@ -143,6 +175,26 @@ impl StudioController {
             .position(|d| d.name == want_sink)
             .unwrap_or(0) as i32;
         win.set_sys_mon_idx(mon_idx);
+
+        if vbcable_present {
+            self.vbcable_needs_reboot = false;
+            if self.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady)
+                && !self.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
+            {
+                win.set_vbcable_status("".into());
+                win.set_vbcable_progress(0.0);
+            }
+        }
+        self.vmic_display = vmic_display.clone();
+        self.vbcable_missing = IS_WIN && !self.demo_mode && !vbcable_present;
+        win.set_vbcable_missing(self.vbcable_missing);
+        win.set_vmic_name(SharedString::from(vmic_display.as_str()));
+        if IS_WIN
+            && win.get_active_modal().as_str() == "wizard"
+            && !self.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
+        {
+            self.apply_wizard_vmic_ui(win, vbcable_present, &vmic_display);
+        }
     }
 
     pub fn selected_mic_name(&self, win: &MainWindow) -> String {
@@ -180,6 +232,16 @@ impl StudioController {
             self.dirty.set(DirtyFlags::STATUS | DirtyFlags::CHART_POWER | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
             self.sync_signal_chain_idle();
             self.sync_dirty(win);
+            return;
+        }
+        if !is_reconnect && self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
+            self.pending_wizard_calib = false;
+            self.push_toast(
+                win,
+                "VB-Cable installation is still in progress — please wait for it to finish",
+                ToastTone::Amber,
+                3600,
+            );
             return;
         }
         if !is_restart && !is_reconnect && (self.engine.is_some() || self.engine_busy) {
@@ -289,7 +351,7 @@ impl StudioController {
         }
         self.was_live = false;
         let host = self.engine.take();
-        let restore_target = if !IS_WIN && !keep_vmic && !self.prev_default_restored {
+        let restore_target = if !keep_vmic && !self.prev_default_restored {
             let t = if !self.cfg.prev_default_source.is_empty()
                 && !is_own_virtual_mic(&self.cfg.prev_default_source)
             {
@@ -494,9 +556,19 @@ impl StudioController {
                 sinks,
                 default_source,
                 default_sink,
+                vbcable_present,
+                vmic_display,
             } => {
                 if gen == self.device_gen {
-                    self.apply_refreshed_devices(win, sources, sinks, default_source, default_sink);
+                    self.apply_refreshed_devices(
+                        win,
+                        sources,
+                        sinks,
+                        default_source,
+                        default_sink,
+                        vbcable_present,
+                        vmic_display,
+                    );
                 }
             }
             WorkerResult::RvcFilesCopied {
@@ -627,16 +699,29 @@ impl StudioController {
                             self.pending_wizard_calib = false;
                             self.engine_state = "error".into();
                             self.log_warn(format!("Engine start failed: {err}"));
-                            self.push_toast(
-                                win,
-                                &if is_reconnect {
-                                    "Could not reconnect audio device — check Microphone in System".to_string()
-                                } else {
-                                    format!("Start failed: {err}")
-                                },
-                                ToastTone::Red,
-                                4500,
-                            );
+                            if IS_WIN && !is_reconnect && err.contains("VB-Cable") {
+                                self.vbcable_missing = true;
+                                win.set_vbcable_missing(true);
+                                self.push_toast_with_action(
+                                    win,
+                                    "Windows virtual mic not installed yet — set up VB-Cable in 1 click!",
+                                    ToastTone::Amber,
+                                    7000,
+                                    "Set up…",
+                                    ToastActionKind::OpenVirtualMicSetup,
+                                );
+                            } else {
+                                self.push_toast(
+                                    win,
+                                    &if is_reconnect {
+                                        "Could not reconnect audio device — check Microphone in System".to_string()
+                                    } else {
+                                        format!("Start failed: {err}")
+                                    },
+                                    ToastTone::Red,
+                                    4500,
+                                );
+                            }
                             // Cleanly reset all live UI/badge/chart/vmic state on any terminal start/restart failure
                             self.stop_engine_inner(win, false, true);
                             return;
@@ -667,11 +752,10 @@ impl StudioController {
     }
 
     pub fn restore_default_source_if_needed(&mut self) {
-        if IS_WIN || self.prev_default_restored {
+        if self.prev_default_restored {
             return;
         }
-        let cur = default_device_fresh("sources");
-        if is_own_virtual_mic(&cur) {
+        if any_default_capture_is_virtual() {
             let target = if !self.cfg.prev_default_source.is_empty()
                 && !is_own_virtual_mic(&self.cfg.prev_default_source)
             {
@@ -679,7 +763,7 @@ impl StudioController {
             } else {
                 String::new()
             };
-            if target.is_empty() || set_default_source(&target).is_err() {
+            if target.is_empty() || restore_default_capture_target(&target).is_err() {
                 if let Some(fb) = list_devices("sources", true)
                     .into_iter()
                     .find(|d| {
@@ -689,7 +773,7 @@ impl StudioController {
                     })
                     .map(|d| d.name)
                 {
-                    let _ = set_default_source(&fb);
+                    let _ = restore_default_capture_target(&fb);
                 }
             }
         }
@@ -2229,6 +2313,10 @@ impl StudioController {
     }
 
     pub fn open_setup_wizard(&mut self, win: &MainWindow) {
+        self.open_setup_wizard_at_step(win, 0);
+    }
+
+    pub fn open_setup_wizard_at_step(&mut self, win: &MainWindow, step: i32) {
         let cur_mic_idx = if !self.cfg.input_device.is_empty() {
             self.sources
                 .iter()
@@ -2241,7 +2329,7 @@ impl StudioController {
         win.set_wiz_mic_idx(cur_mic_idx);
         self.refresh_devices_async(win, true);
         self.wiz_room_touched = false;
-        win.set_wiz_step(0);
+        win.set_wiz_step(step.clamp(0, 3));
         // 3-state room choice: 0=Quiet(off), 1=Noisy(GTCRN), -1=Bark DSP active
         let rc = if self.cfg.denoise < 0.02 {
             0
@@ -2256,31 +2344,115 @@ impl StudioController {
         win.invoke_focus_shortcuts();
     }
 
-    pub fn refresh_wizard_vmic(&self, win: &MainWindow) {
+    fn apply_wizard_vmic_ui(&self, win: &MainWindow, present: bool, vm: &str) {
         if IS_WIN {
-            let sink = find_vbcable_sink(true);
-            let vm = virtual_mic_display_name(false);
-            win.set_vmic_name(SharedString::from(vm.as_str()));
-            if !sink.is_empty() {
-                win.set_wiz_vmic_title(SharedString::from(format!("Virtual audio cable detected: {vm}")));
+            if present {
+                win.set_wiz_vmic_title(SharedString::from(format!(
+                    "Virtual audio cable detected: {vm}"
+                )));
                 win.set_wiz_vmic_color(self.pal.green.to_slint());
-                win.set_wiz_vmic_desc("Windows virtual routing is ready out of the box.".into());
+                win.set_wiz_vmic_desc(
+                    "Windows virtual routing is ready out of the box. You can also toggle 'Make it the system default mic while live' in System.".into(),
+                );
+            } else if self.vbcable_needs_reboot {
+                win.set_wiz_vmic_title(
+                    "VB-Cable installed — restart Windows once to finalize".into(),
+                );
+                win.set_wiz_vmic_color(self.pal.amber.to_slint());
+                win.set_wiz_vmic_desc(
+                    "VB-Cable finished installing. Restart Windows once so Discord, VRChat, and N3K0 can see CABLE Input / Output, or click Re-check if you already restarted.".into(),
+                );
             } else {
                 win.set_wiz_vmic_title("Virtual audio cable not found yet".into());
                 win.set_wiz_vmic_color(self.pal.amber.to_slint());
                 win.set_wiz_vmic_desc(
-                    "Install VB-Cable (free) or Virtual-Audio-Driver so Discord, OBS, and VRChat can receive your transformed voice. Click Re-check right after installing.".into(),
+                    "Click 'Install VB-Cable (1-Click)' below to download the official verified VB-Cable driver from vb-audio.com and launch its installer. N3K0 automatically preserves your current Windows default speakers.".into(),
                 );
             }
         } else {
-            let vm = virtual_mic_desc();
-            win.set_vmic_name(SharedString::from(vm.as_str()));
-            win.set_wiz_vmic_title(SharedString::from(format!("PipeWire virtual microphone ready: {vm}")));
+            win.set_wiz_vmic_title(SharedString::from(format!(
+                "PipeWire virtual microphone ready: {vm}"
+            )));
             win.set_wiz_vmic_color(self.pal.green.to_slint());
             win.set_wiz_vmic_desc(
                 "On Linux (PipeWire), N3K0 creates its virtual microphone automatically the moment you go Live and safely detaches apps like VRChat before closing.".into(),
             );
         }
+    }
+
+    pub fn refresh_wizard_vmic(&mut self, win: &MainWindow) {
+        if IS_WIN {
+            if self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
+                win.set_wiz_vmic_title("Installing VB-Cable…".into());
+                win.set_wiz_vmic_color(self.pal.accent_hi.to_slint());
+                win.set_wiz_vmic_desc(
+                    "VB-Cable setup is in progress. Approve the Windows administrator prompt and follow the installer dialog — your default speakers will be preserved automatically.".into(),
+                );
+                return;
+            }
+            let present = !find_vbcable_sink(true).is_empty();
+            let vm = virtual_mic_display_name(false);
+            self.vmic_display = vm.clone();
+            if present {
+                self.vbcable_needs_reboot = false;
+                if self.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady) {
+                    win.set_vbcable_status("".into());
+                    win.set_vbcable_progress(0.0);
+                }
+            }
+            self.vbcable_missing = !self.demo_mode && !present;
+            win.set_vbcable_missing(self.vbcable_missing);
+            win.set_vmic_name(SharedString::from(vm.as_str()));
+            self.apply_wizard_vmic_ui(win, present, &vm);
+        } else {
+            let vm = virtual_mic_desc();
+            self.vmic_display = vm.clone();
+            self.vbcable_missing = false;
+            win.set_vbcable_missing(false);
+            win.set_vmic_name(SharedString::from(vm.as_str()));
+            self.apply_wizard_vmic_ui(win, true, &vm);
+        }
+    }
+
+    pub fn start_vbcable_install(&mut self, win: &MainWindow) {
+        if !IS_WIN || self.demo_mode {
+            return;
+        }
+        if self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
+            return;
+        }
+        self.vbcable_needs_reboot = false;
+        self.vbcable_last_outcome = None;
+        self.vbcable_setup_gen = self.vbcable_setup_gen.wrapping_add(1);
+        let setup_gen = self.vbcable_setup_gen;
+        win.set_vbcable_busy(true);
+        win.set_vbcable_progress(0.05);
+        win.set_vbcable_status("Preparing official VB-Cable download…".into());
+        if win.get_active_modal().as_str() == "wizard" {
+            win.set_wiz_vmic_title("Installing VB-Cable…".into());
+            win.set_wiz_vmic_color(self.pal.accent_hi.to_slint());
+            win.set_wiz_vmic_desc(
+                "Downloading and verifying VB-Cable from vb-audio.com. Approve the administrator prompt when it appears — N3K0 preserves your default speakers automatically.".into(),
+            );
+        }
+
+        let tx_p = self.ui_tx.clone();
+        let tx_d = self.ui_tx.clone();
+        let inst = VbCableInstaller::start(
+            Arc::new(move |pct, msg| {
+                let _ = tx_p.send(UiEvent::VbCableSetupProgress {
+                    setup_gen,
+                    pct,
+                    msg,
+                });
+                let _ = slint::invoke_from_event_loop(|| {});
+            }),
+            Arc::new(move |outcome| {
+                let _ = tx_d.send(UiEvent::VbCableSetupDone { setup_gen, outcome });
+                let _ = slint::invoke_from_event_loop(|| {});
+            }),
+        );
+        self.vbcable_installer = Some(inst);
     }
 
     // ========================================================================
@@ -2481,19 +2653,25 @@ impl StudioController {
             self.apply_hud_clickthrough();
         }
 
-        if !IS_WIN && self.engine_state == "live" && self.cfg.set_default_mic != prev_def_mic {
-            if self.cfg.set_default_mic {
-                let cur = default_device_fresh("sources");
-                if !cur.is_empty() && !is_own_virtual_mic(&cur) {
-                    self.cfg.prev_default_source = cur;
-                    self.mark_dirty();
-                    self.flush_save(true);
+        if matches!(self.engine_state.as_str(), "live" | "reconnecting")
+            && self.cfg.set_default_mic != prev_def_mic
+        {
+            if self.cfg.set_default_mic && self.engine_state == "live" {
+                let target = active_virtual_mic_target();
+                if !target.is_empty() {
+                    let cur = default_device_fresh("sources");
+                    if !cur.is_empty() && !is_own_virtual_mic(&cur) {
+                        self.cfg.prev_default_source = cur;
+                        self.mark_dirty();
+                        self.flush_save(true);
+                    }
+                    if set_default_source(&target).is_ok() {
+                        self.prev_default_restored = false;
+                        let saved = self.valid_prev_default_source();
+                        self.sync_worker_saved_default(Some(saved));
+                    }
                 }
-                let _ = set_default_source(&virtual_mic());
-                self.prev_default_restored = false;
-                let saved = self.valid_prev_default_source();
-                self.sync_worker_saved_default(Some(saved));
-            } else {
+            } else if !self.cfg.set_default_mic {
                 self.restore_default_source_if_needed();
             }
         }
@@ -2858,6 +3036,65 @@ impl StudioController {
                     );
                 }
             }
+            UiEvent::VbCableSetupProgress {
+                setup_gen,
+                pct,
+                msg,
+            } => {
+                if self.vbcable_setup_gen == setup_gen {
+                    win.set_vbcable_progress(pct as f32 / 100.0);
+                    win.set_vbcable_status(SharedString::from(msg));
+                }
+            }
+            UiEvent::VbCableSetupDone { setup_gen, outcome } => {
+                if self.vbcable_setup_gen == setup_gen {
+                    self.vbcable_installer = None;
+                    self.vbcable_last_outcome = Some(outcome.kind);
+                    win.set_vbcable_busy(false);
+                    win.set_vbcable_progress(match outcome.kind {
+                        VbCableOutcomeKind::InstalledReady
+                        | VbCableOutcomeKind::InstalledNeedsReboot => 1.0,
+                        _ => 0.0,
+                    });
+                    win.set_vbcable_status(SharedString::from(outcome.message.as_str()));
+                    match outcome.kind {
+                        VbCableOutcomeKind::InstalledReady => {
+                            self.vbcable_needs_reboot = false;
+                            self.vbcable_missing = false;
+                            win.set_vbcable_missing(false);
+                            if self.engine.is_none() && self.engine_state == "error" {
+                                self.engine_state = "stopped".into();
+                                self.dirty.set(
+                                    DirtyFlags::STATUS
+                                        | DirtyFlags::CHART_POWER
+                                        | DirtyFlags::HUD
+                                        | DirtyFlags::TRAY,
+                                );
+                                self.sync_dirty(win);
+                                self.refresh_status_snapshot();
+                            }
+                            self.refresh_wizard_vmic(win);
+                            self.refresh_devices_async(win, true);
+                            self.push_toast(win, &outcome.message, ToastTone::Green, 6000);
+                        }
+                        VbCableOutcomeKind::InstalledNeedsReboot => {
+                            self.vbcable_needs_reboot = true;
+                            self.refresh_wizard_vmic(win);
+                            self.refresh_devices_async(win, true);
+                            self.push_toast(win, &outcome.message, ToastTone::Amber, 7500);
+                        }
+                        VbCableOutcomeKind::Cancelled => {
+                            self.refresh_wizard_vmic(win);
+                            self.push_toast(win, &outcome.message, ToastTone::Muted, 3500);
+                        }
+                        VbCableOutcomeKind::Failed => {
+                            self.log_warn(format!("VB-Cable setup failed: {}", outcome.message));
+                            self.refresh_wizard_vmic(win);
+                            self.push_toast(win, &outcome.message, ToastTone::Red, 6500);
+                        }
+                    }
+                }
+            }
             UiEvent::UpdateCheckDone(res) => match res {
                 Ok(upd) if upd.is_newer => {
                     win.set_update_text(SharedString::from(format!(
@@ -3180,21 +3417,28 @@ impl StudioController {
                 EngineEvent::Ready(_) => {
                     self.engine_state = "live".into();
                     self.was_live = true;
-                    if !IS_WIN {
+                    {
                         let cur = default_device_fresh("sources");
                         if self.cfg.set_default_mic {
-                            if !is_own_virtual_mic(&cur) {
+                            let switched = if !is_own_virtual_mic(&cur) {
                                 if !cur.is_empty() {
                                     self.cfg.prev_default_source = cur;
                                     self.mark_dirty();
                                     self.flush_save(true);
                                 }
-                                let _ = set_default_source(&virtual_mic());
+                                let target = active_virtual_mic_target();
+                                !target.is_empty() && set_default_source(&target).is_ok()
+                            } else {
+                                true
+                            };
+                            if switched {
+                                self.prev_default_restored = false;
+                                let saved = self.valid_prev_default_source();
+                                self.sync_worker_saved_default(Some(saved));
                             }
-                            self.prev_default_restored = false;
-                            let saved = self.valid_prev_default_source();
-                            self.sync_worker_saved_default(Some(saved));
-                        } else if is_own_virtual_mic(&cur) {
+                        } else if (!IS_WIN || !self.prev_default_restored)
+                            && any_default_capture_is_virtual()
+                        {
                             self.prev_default_restored = false;
                             self.restore_default_source_if_needed();
                         }
@@ -3847,6 +4091,9 @@ impl StudioController {
         if let Some(ref dl) = self.rvc_downloader {
             dl.cancel();
         }
+        if let Some(ref vb) = self.vbcable_installer {
+            vb.cancel();
+        }
         self.player.stop();
         self.cancel_reconnect(win, false);
         if self.recording_active {
@@ -3904,5 +4151,6 @@ impl StudioController {
         self.hud_clickthrough_dirty = false;
         self.flush_save(true);
         drop(self.rvc_downloader.take());
+        drop(self.vbcable_installer.take());
     }
 }

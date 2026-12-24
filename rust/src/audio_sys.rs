@@ -220,6 +220,59 @@ pub fn find_vbcable_sink(force: bool) -> String {
     String::new()
 }
 
+pub fn find_vbcable_source(force: bool) -> String {
+    if !IS_WIN {
+        return crate::config::virtual_mic();
+    }
+    let (sources, sinks) = win_raw_devices(force);
+    // Match the capture endpoint paired with the active virtual playback sink first (no cross-driver mismatch!)
+    for &(play_hint, cap_hint, _lbl) in WIN_VIRTUAL_SINKS {
+        if sinks.iter().any(|d| d.name.to_lowercase().contains(play_hint)) {
+            if let Some(d) = sources.iter().find(|d| d.name.to_lowercase().contains(cap_hint)) {
+                return d.name.clone();
+            }
+        }
+    }
+    for &(_play_hint, cap_hint, _lbl) in WIN_VIRTUAL_SINKS {
+        if let Some(d) = sources.iter().find(|d| d.name.to_lowercase().contains(cap_hint)) {
+            return d.name.clone();
+        }
+    }
+    String::new()
+}
+
+/// Returns the OS-native identifier/name of the virtual microphone capture device
+/// to pass to `set_default_source` (PipeWire node name on Linux; WASAPI friendly name on Windows).
+pub fn active_virtual_mic_target() -> String {
+    if IS_WIN {
+        find_vbcable_source(true)
+    } else {
+        crate::config::virtual_mic()
+    }
+}
+
+/// Returns true if the system default microphone (either Console or Communications role on Windows)
+/// currently points at N3K0's own virtual microphone or Windows virtual cable.
+pub fn any_default_capture_is_virtual() -> bool {
+    if IS_WIN {
+        crate::win_audio::win_any_default_capture_is_virtual()
+    } else {
+        is_own_virtual_mic(&default_device_fresh("sources"))
+    }
+}
+
+/// Restores whichever default capture role is still pointing at a virtual mic to `name`.
+pub fn restore_default_capture_target(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("empty target".into());
+    }
+    if IS_WIN {
+        crate::win_audio::win_restore_virtual_capture_roles(name)
+    } else {
+        set_default_source(name)
+    }
+}
+
 pub fn virtual_mic_display_name(force: bool) -> String {
     if !IS_WIN {
         return virtual_mic_desc();
@@ -314,8 +367,8 @@ pub fn list_devices(kind: &str, force: bool) -> Vec<AudioDevice> {
 
 fn default_device_inner(kind: &str, force: bool) -> String {
     if IS_WIN {
-        let _ = (kind, force);
-        return String::new();
+        let _ = force;
+        return crate::win_audio::win_default_endpoint_name(kind);
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -348,8 +401,11 @@ fn invalidate_linux_dev_cache() {
 }
 
 pub fn set_default_source(name: &str) -> Result<(), String> {
-    if IS_WIN || name.is_empty() {
+    if name.is_empty() {
         return Ok(());
+    }
+    if IS_WIN {
+        return crate::win_audio::win_set_default_endpoint_by_name("sources", name);
     }
     let res = pactl(&["set-default-source", name]).map(|_| ());
     invalidate_linux_dev_cache();

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const APP_NAME: &str = "N3K0 Voice Changer";
-pub const VERSION: &str = "4.1.0";
+pub const VERSION: &str = "4.2.0";
 pub const IS_WIN: bool = cfg!(target_os = "windows");
 
 pub const PITCH_OFF: i32 = 0;
@@ -1103,7 +1103,12 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
     {
         cfg.monitor_device.clear();
     }
-    if vnames.contains(&cfg.prev_default_source) {
+    if vnames.contains(&cfg.prev_default_source)
+        || (IS_WIN
+            && WIN_VIRTUAL_SINKS
+                .iter()
+                .any(|(_, ch, _)| cfg.prev_default_source.to_lowercase().contains(ch)))
+    {
         cfg.prev_default_source.clear();
     }
     if let Some(Value::Object(hk_map)) = obj.get("hotkeys") {

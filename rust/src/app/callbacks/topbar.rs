@@ -366,6 +366,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_toast_action(move |id| {
             if let Some(win) = w.upgrade() {
+                if win.global::<Theme>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 {
                     let mut s = c.borrow_mut();
                     let act = s
@@ -375,8 +378,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         .map(|t| t.action)
                         .unwrap_or(ToastActionKind::None);
                     s.dismiss_toast(&win, id);
-                    if act == ToastActionKind::CancelReconnect {
-                        s.cancel_reconnect(&win, true);
+                    match act {
+                        ToastActionKind::CancelReconnect => s.cancel_reconnect(&win, true),
+                        ToastActionKind::OpenVirtualMicSetup => s.open_setup_wizard_at_step(&win, 1),
+                        ToastActionKind::None => {}
                     }
                 }
                 if win.get_active_modal().is_empty() {

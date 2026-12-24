@@ -10,10 +10,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::audio_sys::{
-    default_device, default_device_fresh, detach_virtual_clients, find_vbcable_sink,
-    is_own_virtual_mic, list_devices, set_default_source, AudioDevice, EchoCancel, VirtualMic,
+    active_virtual_mic_target, any_default_capture_is_virtual, default_device,
+    default_device_fresh, detach_virtual_clients, find_vbcable_sink, is_own_virtual_mic,
+    list_devices, restore_default_capture_target, set_default_source, virtual_mic_display_name,
+    AudioDevice, EchoCancel, VirtualMic,
 };
-use crate::config::{echo_mic, virtual_mic, virtual_sink, AppPaths, IS_WIN};
+use crate::config::{echo_mic, virtual_sink, AppPaths, IS_WIN};
 use crate::engine_ffi::{EngineHost, HostStartConfig};
 
 use super::state::UiEvent;
@@ -84,6 +86,8 @@ pub enum WorkerResult {
         sinks: Vec<AudioDevice>,
         default_source: String,
         default_sink: String,
+        vbcable_present: bool,
+        vmic_display: String,
     },
     RvcFilesCopied {
         count: usize,
@@ -150,10 +154,6 @@ fn worker_loop(
     let mut saved_prev_default: Option<String> = None;
 
     let restore_saved_default = |saved: &mut Option<String>, explicit: Option<&str>| -> bool {
-        if IS_WIN {
-            *saved = None;
-            return false;
-        }
         if explicit.is_none() && saved.is_none() {
             return false;
         }
@@ -162,11 +162,10 @@ fn worker_loop(
             .map(str::to_string)
             .or_else(|| saved.take().filter(|t| !t.is_empty() && !is_own_virtual_mic(t)));
         *saved = None;
-        let cur = default_device_fresh("sources");
-        if is_own_virtual_mic(&cur) {
+        if any_default_capture_is_virtual() {
             let restored = target
                 .as_deref()
-                .is_some_and(|t| set_default_source(t).is_ok());
+                .is_some_and(|t| restore_default_capture_target(t).is_ok());
             if !restored {
                 if let Some(fb) = list_devices("sources", true)
                     .into_iter()
@@ -177,7 +176,7 @@ fn worker_loop(
                     })
                     .map(|d| d.name)
                 {
-                    let _ = set_default_source(&fb);
+                    let _ = restore_default_capture_target(&fb);
                 }
             }
         }
@@ -208,15 +207,21 @@ fn worker_loop(
             }
             WorkerJob::RefreshDevices { gen, force } => {
                 let sources = list_devices("sources", force);
-                let sinks = list_devices("sinks", force);
+                // On Windows, `list_devices("sources", force)` already refreshed `WIN_DEV_CACHE`
+                // with both capture and playback endpoints; avoid enumerating WASAPI twice!
+                let sinks = list_devices("sinks", if IS_WIN { false } else { force });
                 let default_source = default_device("sources");
                 let default_sink = default_device("sinks");
+                let vbcable_present = !IS_WIN || !find_vbcable_sink(false).is_empty();
+                let vmic_display = virtual_mic_display_name(false);
                 let _ = ui_tx.send(UiEvent::Worker(WorkerResult::DevicesRefreshed {
                     gen,
                     sources,
                     sinks,
                     default_source,
                     default_sink,
+                    vbcable_present,
+                    vmic_display,
                 }));
                 wake();
             }
@@ -279,14 +284,12 @@ fn worker_loop(
                 aec.close();
                 let mut restored_default = false;
                 if !keep_vmic {
-                    if !IS_WIN {
-                        restored_default = restore_saved_default(
-                            &mut saved_prev_default,
-                            restore_default_target.as_deref(),
-                        );
-                        if detach_virtual_clients(&detach_fallback) > 0 {
-                            thread::sleep(Duration::from_millis(200));
-                        }
+                    restored_default = restore_saved_default(
+                        &mut saved_prev_default,
+                        restore_default_target.as_deref(),
+                    );
+                    if !IS_WIN && detach_virtual_clients(&detach_fallback) > 0 {
+                        thread::sleep(Duration::from_millis(200));
                     }
                     vmic.close();
                 }
@@ -318,13 +321,9 @@ fn worker_loop(
                 let mut prev_default_saved = None;
                 let mut used_fallback_mic = None;
                 let mut aec_warn = None;
-                // Capture OS default source BEFORE vmic.ensure() so WirePlumber auto-switching
-                // to our new virtual source cannot hide the user's real default mic!
-                let pre_vmic_def = if !IS_WIN {
-                    default_device_fresh("sources")
-                } else {
-                    String::new()
-                };
+                // Capture OS default source BEFORE vmic.ensure() / default-mic switch so
+                // WirePlumber or Windows Core Audio switching cannot hide the user's real default mic!
+                let pre_vmic_def = default_device_fresh("sources");
 
                 // Ensure virtual mic / VB-Cable exists
                 if IS_WIN {
@@ -333,7 +332,7 @@ fn worker_loop(
                         let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Started {
                             gen: spec.gen,
                             res: Err(
-                                "VB-Cable / virtual audio driver not found — open Setup Wizard to install"
+                                "VB-Cable / virtual audio driver not found — click 'Install VB-Cable (1-Click)' in Setup Wizard"
                                     .into(),
                             ),
                             prev_default_saved,
@@ -377,7 +376,17 @@ fn worker_loop(
                     {
                         pre_vmic_def.clone()
                     } else {
-                        default_device("sources")
+                        let d = default_device("sources");
+                        if !d.is_empty() && !is_own_virtual_mic(&d) && !d.ends_with(".monitor") {
+                            d
+                        } else if !spec.prev_default_source.is_empty()
+                            && !is_own_virtual_mic(&spec.prev_default_source)
+                            && srcs.iter().any(|s| s.name == spec.prev_default_source)
+                        {
+                            spec.prev_default_source.clone()
+                        } else {
+                            String::new()
+                        }
                     };
                     if !def.is_empty() && !is_own_virtual_mic(&def) && !def.ends_with(".monitor") {
                         if spec.is_reconnect && !real_mic.is_empty() && def != real_mic {
@@ -397,6 +406,27 @@ fn worker_loop(
                     }
                 }
 
+                // Never proceed (or touch system default mic) if no physical microphone is available!
+                if real_mic.is_empty() || is_own_virtual_mic(&real_mic) {
+                    if !spec.is_reconnect {
+                        vmic.close();
+                    }
+                    let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Started {
+                        gen: spec.gen,
+                        res: Err(
+                            "No physical microphone found — connect a microphone and try again"
+                                .into(),
+                        ),
+                        prev_default_saved,
+                        switched_default_mic: false,
+                        used_fallback_mic,
+                        aec_warn,
+                        is_reconnect: spec.is_reconnect,
+                    }));
+                    wake();
+                    continue;
+                }
+
                 // Optional WebRTC AEC3
                 let mut cap_dev = real_mic.clone();
                 if spec.echo_cancel {
@@ -412,23 +442,26 @@ fn worker_loop(
                     }
                 }
 
-                // Optional Linux system default mic switch (also record pre-vmic default to guard
-                // against WirePlumber auto-promoting N3K0_VoiceChanger_Mic when set_default_mic=false!)
-                let switched_default_mic = !IS_WIN && spec.set_default_mic;
-                if !IS_WIN {
-                    let cur_def = if !pre_vmic_def.is_empty() && !is_own_virtual_mic(&pre_vmic_def) {
-                        pre_vmic_def
-                    } else if switched_default_mic {
-                        default_device_fresh("sources")
-                    } else {
-                        String::new()
-                    };
-                    if !cur_def.is_empty() && !is_own_virtual_mic(&cur_def) {
-                        prev_default_saved = Some(cur_def);
-                    }
-                    if switched_default_mic {
-                        let _ = set_default_source(&virtual_mic());
-                    }
+                // Optional system default mic switch (Linux PipeWire + Windows IPolicyConfig).
+                // Also record pre-vmic default to guard against auto-promotion when set_default_mic=false.
+                let vmic_target = if spec.set_default_mic {
+                    active_virtual_mic_target()
+                } else {
+                    String::new()
+                };
+                let mut switched_default_mic = false;
+                let cur_def = if !pre_vmic_def.is_empty() && !is_own_virtual_mic(&pre_vmic_def) {
+                    pre_vmic_def
+                } else if spec.set_default_mic {
+                    default_device_fresh("sources")
+                } else {
+                    String::new()
+                };
+                if !cur_def.is_empty() && !is_own_virtual_mic(&cur_def) {
+                    prev_default_saved = Some(cur_def);
+                }
+                if spec.set_default_mic && !vmic_target.is_empty() && set_default_source(&vmic_target).is_ok() {
+                    switched_default_mic = true;
                 }
 
                 let out_dev = if IS_WIN {
