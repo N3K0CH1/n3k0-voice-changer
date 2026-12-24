@@ -1311,11 +1311,11 @@ export component StudioSpinBox inherits Rectangle {
                 enabled: root.enabled;
                 mouse-cursor: pointer;
                 clicked => {
-                    if root.editing || ti.has-focus {
-                        root.editing = false;
-                        root.commit-draft();
-                    }
-                    let nv = max(root.minimum, root.value - root.step);
+                    let base = (root.editing || ti.has-focus) && root.draft-text.is-float()
+                        ? clamp(round(root.draft-text.to-float()), root.minimum, root.maximum)
+                        : root.value;
+                    root.editing = false;
+                    let nv = max(root.minimum, base - root.step);
                     if nv != root.value {
                         root.value = nv;
                         root.changed(nv);
@@ -1407,11 +1407,11 @@ export component StudioSpinBox inherits Rectangle {
                 enabled: root.enabled;
                 mouse-cursor: pointer;
                 clicked => {
-                    if root.editing || ti.has-focus {
-                        root.editing = false;
-                        root.commit-draft();
-                    }
-                    let nv = min(root.maximum, root.value + root.step);
+                    let base = (root.editing || ti.has-focus) && root.draft-text.is-float()
+                        ? clamp(round(root.draft-text.to-float()), root.minimum, root.maximum)
+                        : root.value;
+                    root.editing = false;
+                    let nv = min(root.maximum, base + root.step);
                     if nv != root.value {
                         root.value = nv;
                         root.changed(nv);
@@ -1453,6 +1453,7 @@ export component PresetCard inherits Rectangle {
     in property <bool> selected: false;
     in property <bool> modified: false;
     in property <string> focus-tag: "";
+    in property <length> card-min-h: 92px;
     callback clicked();
 
     border-radius: 12px;
@@ -1463,7 +1464,7 @@ export component PresetCard inherits Rectangle {
     background: root.selected
         ? @linear-gradient(155deg, Theme.accent-lo 0%, Theme.card-2 100%)
         : (ta.has-hover ? Theme.card-2 : Theme.input);
-    min-height: 92px;
+    min-height: root.card-min-h;
 
     fs := FocusScope {
         focus-on-tab-navigation: !Theme.modal-open;

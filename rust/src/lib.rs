@@ -504,6 +504,16 @@ mod tests {
         assert_eq!(win_cfg.window_w, 4096);
         assert_eq!(win_cfg.window_h, 640);
         assert!(win_cfg.window_maximized);
+        let min_win_cfg = sanitize(Some(&json!({ "window_w": 800, "full_width": 800 })));
+        assert_eq!(min_win_cfg.window_w, 1120);
+        assert_eq!(min_win_cfg.full_width, 1120);
+        // HiDPI HSV pickers render cleanly at 2x DPR and hue 360.0 doesn't panic or wrap
+        let _ = crate::charts::render_hsv_sv_box_hidpi(404, 136, 2.0, 360.0, 1.0, 1.0);
+        let _ = crate::charts::render_hsv_hue_bar_hidpi(404, 20, 2.0, 360.0);
+        // EqCanvasState renders cleanly at compact 140px height with heavy De-Ess cut
+        let mut eq_deess = crate::charts::EqCanvasState::default();
+        eq_deess.gains[2] = -8.0;
+        let _ = eq_deess.render_hidpi(400, 140, 2.0, &pal);
         // Share code preserves pitch_mode & auto_formant
         let payload_sc = json!({
             "name": "FixedCustom",

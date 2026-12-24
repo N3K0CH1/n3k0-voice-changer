@@ -1,9 +1,9 @@
 ; Inno Setup script for N3K0 Voice Changer (Windows x64).
 ; Build from repo root with:
-;   ISCC.exe /DAppVersion=4.2.0 installer\n3k0vc.iss
+;   ISCC.exe /DAppVersion=4.2.1 installer\n3k0vc.iss
 
 #ifndef AppVersion
-  #define AppVersion "4.2.0"
+  #define AppVersion "4.2.1"
 #endif
 
 #define AppName "N3K0 Voice Changer"
@@ -64,5 +64,5 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}} (includes 1-click Virtual Mic Setup Wizard)"; Flags: nowait postinstall skipifsilent
-Filename: "https://vb-cable.com/"; Description: "Visit vb-cable.com (VB-Cable donationware by VB-Audio Software)"; Flags: shellexec postinstall unchecked skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}} (includes 1-click Virtual Mic Setup Wizard)"; Flags: nowait postinstall runasoriginaluser skipifsilent
+Filename: "https://vb-cable.com/"; Description: "Visit vb-cable.com (VB-Cable donationware by VB-Audio Software)"; Flags: shellexec postinstall runasoriginaluser unchecked skipifsilent

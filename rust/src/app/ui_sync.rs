@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::charts::{
-    render_hsv_hue_bar, render_hsv_sv_box, render_level_meter_hidpi, render_logo_hidpi,
+    render_hsv_hue_bar_hidpi, render_hsv_sv_box_hidpi, render_level_meter_hidpi, render_logo_hidpi,
     render_power_button_hidpi, render_resonance_bar_hidpi, render_vocal_weight_hidpi,
 };
 use crate::config::{
@@ -890,8 +890,9 @@ impl StudioController {
         if self.calib.active && self.dirty.take(DirtyFlags::CHART_CALIB) {
             let in_db = if live { self.mic_meter.rms_db } else { -90.0 };
             let in_pk = if live { self.mic_meter.peak_hold_db } else { -90.0 };
+            let cal_w = len_px(win.get_cal_meter_w(), 520, 120);
             win.set_cal_meter_img(render_level_meter_hidpi(
-                520,
+                cal_w,
                 18,
                 dpr,
                 in_db,
@@ -907,8 +908,8 @@ impl StudioController {
 
         if win.get_active_modal().as_str() == "accent" && self.dirty.take(DirtyFlags::CHART_ACCENT) {
             let (h, s, v) = self.accent_hsv;
-            win.set_accent_sv_img(render_hsv_sv_box(360, 136, h, s, v));
-            win.set_accent_hue_img(render_hsv_hue_bar(360, 20, h));
+            win.set_accent_sv_img(render_hsv_sv_box_hidpi(404, 136, dpr, h, s, v));
+            win.set_accent_hue_img(render_hsv_hue_bar_hidpi(404, 20, dpr, h));
         }
     }
 

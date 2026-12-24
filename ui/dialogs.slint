@@ -50,7 +50,7 @@ export component SetupWizardModal inherits Rectangle {
         dismiss => { root.skip(); }
     }
 
-    Rectangle {
+    wiz-card := Rectangle {
         width: min(690px, parent.width - 48px);
         height: min(500px, parent.height - 48px);
         x: (parent.width - self.width) / 2;
@@ -123,7 +123,7 @@ export component SetupWizardModal inherits Rectangle {
                         color: Theme.muted;
                         wrap: word-wrap;
                     }
-                    HorizontalLayout {
+                    if wiz-card.width >= 500px: HorizontalLayout {
                         spacing: 8px;
                         ChipButton {
                             in-modal: true;
@@ -142,6 +142,29 @@ export component SetupWizardModal inherits Rectangle {
                             text: "Noisy / Keyboard (GTCRN Neural Studio)";
                             checked: root.room-choice == 1;
                             min-h: 32px;
+                            clicked => {
+                                root.room-choice = 1;
+                                root.room-choice-changed(1);
+                            }
+                        }
+                    }
+                    if wiz-card.width < 500px: VerticalLayout {
+                        spacing: 6px;
+                        ChipButton {
+                            in-modal: true;
+                            text: "Quiet room (Denoiser off)";
+                            checked: root.room-choice == 0;
+                            min-h: 30px;
+                            clicked => {
+                                root.room-choice = 0;
+                                root.room-choice-changed(0);
+                            }
+                        }
+                        ChipButton {
+                            in-modal: true;
+                            text: "Noisy / Keyboard (GTCRN Neural)";
+                            checked: root.room-choice == 1;
+                            min-h: 30px;
                             clicked => {
                                 root.room-choice = 1;
                                 root.room-choice-changed(1);
@@ -197,6 +220,7 @@ export component SetupWizardModal inherits Rectangle {
                         primary: true;
                         h-pad: 10px;
                         enabled: !root.vbcable-busy;
+                        focus-tag: "vbcable-banner";
                         clicked => { root.install-vbcable(); }
                     }
                     StudioButton {
@@ -219,9 +243,10 @@ export component SetupWizardModal inherits Rectangle {
                     }
                     LinkButton {
                         in-modal: true;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
                         text: "vb-cable.com ↗";
                         font-size: 10.8px;
-                        focus-tag: "wiz-vbc-link";
                         clicked => { root.download-vbcable(); }
                     }
                 }
@@ -238,44 +263,103 @@ export component SetupWizardModal inherits Rectangle {
                     color: Theme.muted;
                     wrap: word-wrap;
                 }
-                HorizontalLayout {
+                Rectangle {
                     vertical-stretch: 1;
-                    spacing: 8px;
-                    SubCard {
-                        horizontal-stretch: 1;
-                        Text { text: "Discord"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
-                        Text {
-                            text: "1. Input Device → " + root.vmic-name + "\n2. Turn OFF Krisp Noise Suppression\n3. Turn OFF Echo Cancellation & AGC";
-                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    background: transparent;
+                    clip: true;
+
+                    apps-flick := Flickable {
+                        width: 100%;
+                        height: 100%;
+                        content-height: apps-col.preferred-height + 4px;
+
+                        apps-col := VerticalLayout {
+                            width: apps-flick.width - 10px;
+                            spacing: 8px;
+
+                            if wiz-card.width >= 520px: VerticalLayout {
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    SubCard {
+                                        horizontal-stretch: 1;
+                                        Text { text: "Discord"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
+                                        Text {
+                                            text: "1. Input Device → " + root.vmic-name + "\n2. Turn OFF Krisp Noise Suppression\n3. Turn OFF Echo Cancellation & AGC";
+                                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                        }
+                                    }
+                                    SubCard {
+                                        horizontal-stretch: 1;
+                                        Text { text: "VRChat / Games"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
+                                        Text {
+                                            text: "1. Audio → Microphone → " + root.vmic-name + "\n2. Enable N3K0 Echo Cancellation if using speakers\n3. Optional: enable VRChat OSC in System";
+                                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    SubCard {
+                                        horizontal-stretch: 1;
+                                        Text { text: "OBS Studio"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
+                                        Text {
+                                            text: "1. Audio Input Capture → " + root.vmic-name + "\n2. Or load the native N3K0 CLAP plugin\n3. Overlay:\n   http://127.0.0.1:" + root.ws-port + "/overlay";
+                                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                        }
+                                    }
+                                    SubCard {
+                                        horizontal-stretch: 1;
+                                        Text { text: "Zoom / Teams"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
+                                        Text {
+                                            text: "1. Microphone → " + root.vmic-name + "\n2. Set Background Noise Suppression to Low/Off\n3. Disable Automatic Gain Control if voice pumps";
+                                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if wiz-card.width < 520px: VerticalLayout {
+                                spacing: 8px;
+                                SubCard {
+                                    Text { text: "Discord"; font-size: 12.2px; font-weight: 700; color: Theme.text; }
+                                    Text {
+                                        text: "1. Input Device → " + root.vmic-name + "\n2. Turn OFF Krisp Noise Suppression\n3. Turn OFF Echo Cancellation & AGC";
+                                        font-size: 10.8px; color: Theme.muted; wrap: word-wrap;
+                                    }
+                                }
+                                SubCard {
+                                    Text { text: "VRChat / Games"; font-size: 12.2px; font-weight: 700; color: Theme.text; }
+                                    Text {
+                                        text: "1. Audio → Microphone → " + root.vmic-name + "\n2. Enable N3K0 Echo Cancellation for speakers\n3. Optional: enable VRChat OSC in System";
+                                        font-size: 10.8px; color: Theme.muted; wrap: word-wrap;
+                                    }
+                                }
+                                SubCard {
+                                    Text { text: "OBS Studio"; font-size: 12.2px; font-weight: 700; color: Theme.text; }
+                                    Text {
+                                        text: "1. Audio Input Capture → " + root.vmic-name + "\n2. Or load the native N3K0 CLAP plugin\n3. Overlay:\nhttp://127.0.0.1:" + root.ws-port + "/overlay";
+                                        font-size: 10.8px; color: Theme.muted; wrap: word-wrap;
+                                    }
+                                }
+                                SubCard {
+                                    Text { text: "Zoom / Teams"; font-size: 12.2px; font-weight: 700; color: Theme.text; }
+                                    Text {
+                                        text: "1. Microphone → " + root.vmic-name + "\n2. Set Background Noise Suppression to Low/Off\n3. Disable Automatic Gain Control if voice pumps";
+                                        font-size: 10.8px; color: Theme.muted; wrap: word-wrap;
+                                    }
+                                }
+                            }
                         }
                     }
-                    SubCard {
-                        horizontal-stretch: 1;
-                        Text { text: "VRChat / Games"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
-                        Text {
-                            text: "1. Audio → Microphone → " + root.vmic-name + "\n2. Enable N3K0 Echo Cancellation if using speakers\n3. Optional: enable VRChat OSC in System";
-                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    vertical-stretch: 1;
-                    spacing: 8px;
-                    SubCard {
-                        horizontal-stretch: 1;
-                        Text { text: "OBS Studio"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
-                        Text {
-                            text: "1. Audio Input Capture → " + root.vmic-name + "\n2. Or load the native N3K0 CLAP plugin\n3. Overlay: http://127.0.0.1:" + root.ws-port + "/overlay";
-                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
-                        }
-                    }
-                    SubCard {
-                        horizontal-stretch: 1;
-                        Text { text: "Zoom / Teams"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
-                        Text {
-                            text: "1. Microphone → " + root.vmic-name + "\n2. Set Background Noise Suppression to Low/Off\n3. Disable Automatic Gain Control if voice pumps";
-                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
-                        }
+
+                    ScrollBarThumb {
+                        x: parent.width - 5px;
+                        y: 2px;
+                        height: max(1px, parent.height - 4px);
+                        viewport-h: apps-flick.height;
+                        content-h: apps-flick.content-height;
+                        viewport-y: apps-flick.content-y;
                     }
                 }
             }
@@ -358,9 +442,9 @@ export component CalibrationModal inherits Rectangle {
         dismiss => { root.cancel(); }
     }
 
-    Rectangle {
+    cal-card := Rectangle {
         width: min(580px, parent.width - 48px);
-        height: min(430px, parent.height - 48px);
+        height: min(500px, parent.height - 48px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: 16px;
@@ -411,13 +495,13 @@ export component CalibrationModal inherits Rectangle {
             }
 
             HorizontalLayout {
-                spacing: 8px;
+                spacing: cal-card.width < 460px ? 6px : 8px;
                 alignment: start;
                 Text { text: "Vowel clusters"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                BadgePill { text: "Cluster 1"; live: root.vbins-locked >= 1; }
-                BadgePill { text: "Cluster 2"; live: root.vbins-locked >= 2; }
-                BadgePill { text: "Cluster 3"; live: root.vbins-locked >= 3; }
-                BadgePill { text: "Cluster 4"; live: root.vbins-locked >= 4; }
+                BadgePill { text: cal-card.width < 460px ? "1" : "Cluster 1"; live: root.vbins-locked >= 1; }
+                BadgePill { text: cal-card.width < 460px ? "2" : "Cluster 2"; live: root.vbins-locked >= 2; }
+                BadgePill { text: cal-card.width < 460px ? "3" : "Cluster 3"; live: root.vbins-locked >= 3; }
+                BadgePill { text: cal-card.width < 460px ? "4" : "Cluster 4"; live: root.vbins-locked >= 4; }
             }
 
             Image {
@@ -487,6 +571,7 @@ export component DiagnosticsModal inherits Rectangle {
                 font-size: 14px;
                 font-weight: 700;
                 color: Theme.text;
+                wrap: word-wrap;
             }
 
             Rectangle {

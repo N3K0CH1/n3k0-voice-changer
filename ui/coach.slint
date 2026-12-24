@@ -1,6 +1,6 @@
 // Workspace 4 — Voice Coach Studio (Pitch Corridor, 2D F1xF2 Vowel Cloud, Reading Passages & Session History)
 import { Theme } from "theme.slint";
-import { Card, LinkButton, StudioButton, StudioCombo, SubCard, ToggleRow } from "components.slint";
+import { Card, LinkButton, ScrollBarThumb, StudioButton, StudioCombo, SubCard, ToggleRow } from "components.slint";
 
 export component CoachWorkspace inherits Rectangle {
     out property <length> cpitch-w: cpitch-box.width;
@@ -154,7 +154,7 @@ export component CoachWorkspace inherits Rectangle {
 
                 cpitch-box := Rectangle {
                     vertical-stretch: 1;
-                    min-height: 165px;
+                    min-height: 130px;
                     border-radius: 10px;
                     background: Theme.bg;
                     clip: true;
@@ -180,7 +180,7 @@ export component CoachWorkspace inherits Rectangle {
 
                 cvowel-box := Rectangle {
                     vertical-stretch: 1;
-                    min-height: 125px;
+                    min-height: 95px;
                     border-radius: 10px;
                     background: Theme.bg;
                     clip: true;
@@ -257,11 +257,33 @@ export component CoachWorkspace inherits Rectangle {
                     }
                 }
 
-                Text {
-                    text: root.history-text;
-                    font-size: 11px;
-                    color: Theme.muted;
-                    wrap: word-wrap;
+                Rectangle {
+                    height: 82px;
+                    background: transparent;
+                    clip: true;
+
+                    hist-flick := Flickable {
+                        width: 100%;
+                        height: 100%;
+                        content-height: max(self.height, hist-txt.preferred-height + 4px);
+
+                        hist-txt := Text {
+                            width: max(1px, parent.width - 10px);
+                            text: root.history-text;
+                            font-size: 11px;
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    ScrollBarThumb {
+                        x: parent.width - 5px;
+                        y: 2px;
+                        height: max(1px, parent.height - 4px);
+                        viewport-h: hist-flick.height;
+                        content-h: hist-flick.content-height;
+                        viewport-y: hist-flick.content-y;
+                    }
                 }
             }
         }

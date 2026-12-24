@@ -558,6 +558,12 @@ int n3k0_sample_play_f32(const float *pcm, size_t n_samples, const char *device_
             }
         }
     }
+    if (!target_id) {
+        ma_context_uninit(&g_win_sp.ctx);
+        free(copy);
+        pthread_mutex_unlock(&g_win_sp.lock);
+        return -1;
+    }
 
     g_win_sp.pcm = copy;
     g_win_sp.start_frame = start_f;

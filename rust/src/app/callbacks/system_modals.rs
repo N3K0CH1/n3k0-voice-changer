@@ -412,17 +412,40 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_cal_apply(move || {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
-                if s.calib.f0 > 50.0 { s.cfg.f0_est = s.calib.f0; }
-                if s.calib.vtl > 400.0 { s.cfg.timbre_est = s.calib.vtl; }
-                if s.calib.h12 != 0.0 { s.cfg.h12_est = Some(s.calib.h12); }
-                if s.calib.conf > 0.0 { s.cfg.profile_conf = s.calib.conf; }
-                s.calib.active = false;
-                win.set_active_modal("".into());
-                win.invoke_focus_shortcuts();
-                s.dirty.set(DirtyFlags::PROFILE);
-                s.sync_dirty(&win);
-                s.mark_dirty();
-                s.push_toast(&win, "Saved calibrated voice baseline!", ToastTone::Green, 2800);
+                let measured = s.calib.f0 > 50.0 || s.calib.vtl > 400.0;
+                if measured {
+                    if s.calib.f0 > 50.0 { s.cfg.f0_est = s.calib.f0; }
+                    if s.calib.vtl > 400.0 { s.cfg.timbre_est = s.calib.vtl; }
+                    if s.calib.h12 != 0.0 { s.cfg.h12_est = Some(s.calib.h12); }
+                    if s.calib.conf > 0.0 { s.cfg.profile_conf = s.calib.conf; }
+                    s.calib.active = false;
+                    win.set_active_modal("".into());
+                    win.invoke_focus_shortcuts();
+                    s.dirty.set(DirtyFlags::PROFILE);
+                    s.sync_dirty(&win);
+                    s.mark_dirty();
+                    s.push_toast(&win, "Saved calibrated voice baseline!", ToastTone::Green, 2800);
+                } else {
+                    let had_prev = s.calib.prev_f0 > 50.0 || s.calib.prev_timbre > 400.0;
+                    s.cfg.f0_est = s.calib.prev_f0;
+                    s.cfg.timbre_est = s.calib.prev_timbre;
+                    s.cfg.h12_est = s.calib.prev_h12;
+                    s.cfg.profile_conf = s.calib.prev_conf;
+                    s.calib.active = false;
+                    win.set_active_modal("".into());
+                    win.invoke_focus_shortcuts();
+                    s.dirty.set(DirtyFlags::PROFILE);
+                    s.sync_dirty(&win);
+                    if had_prev && s.engine.is_some() {
+                        s.restart_engine_if_live(&win);
+                    }
+                    s.push_toast(
+                        &win,
+                        "No speech captured — kept previous voice profile",
+                        ToastTone::Amber,
+                        3200,
+                    );
+                }
             }
         });
     }
@@ -595,7 +618,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
                 let (_, sat, val) = s.accent_hsv;
-                s.accent_hsv = (hue.rem_euclid(360.0), sat, val);
+                s.accent_hsv = (hue.clamp(0.0, 360.0), sat, val);
                 let hex = hsv_to_hex(s.accent_hsv.0, s.accent_hsv.1, s.accent_hsv.2);
                 s.accent_staged_hex = hex.clone();
                 win.set_accent_hex_input(SharedString::from(hex.as_str()));

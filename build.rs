@@ -4,7 +4,7 @@ use std::process::Command;
 
 const WIN_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="4.2.0.0" processorArchitecture="*" name="N3K0CH1.N3K0VoiceChanger" type="win32"/>
+  <assemblyIdentity version="4.2.1.0" processorArchitecture="*" name="N3K0CH1.N3K0VoiceChanger" type="win32"/>
   <description>N3K0 Voice Changer — Real-Time Voice Feminization &amp; Masculinization Studio</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
@@ -31,8 +31,8 @@ const WIN_RC: &str = r#"1 ICON "n3k0_icon.ico"
 1 24 "n3k0.manifest"
 
 1 VERSIONINFO
-FILEVERSION 4,2,0,0
-PRODUCTVERSION 4,2,0,0
+FILEVERSION 4,2,1,0
+PRODUCTVERSION 4,2,1,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -45,12 +45,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "N3K0CH1\0"
       VALUE "FileDescription", "N3K0 Voice Changer\0"
-      VALUE "FileVersion", "4.2.0.0\0"
+      VALUE "FileVersion", "4.2.1.0\0"
       VALUE "InternalName", "n3k0-voice-changer\0"
       VALUE "LegalCopyright", "GPL-3.0-or-later\0"
       VALUE "OriginalFilename", "N3K0VoiceChanger.exe\0"
       VALUE "ProductName", "N3K0 Voice Changer\0"
-      VALUE "ProductVersion", "4.2.0\0"
+      VALUE "ProductVersion", "4.2.1\0"
     END
   END
   BLOCK "VarFileInfo"

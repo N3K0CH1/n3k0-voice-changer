@@ -79,7 +79,9 @@ static int n3k0_run_live_session(const N3k0LiveSessionConfig *cfg) {
         win_mmcss_end(&mmcss);
         return 2;
     }
-    const ma_device_id *in_id = win_find_device_filtered(cap, ncap, in_dev, win_is_virtual_cap_name);
+    const ma_device_id *in_id = !strcmp(in_dev, "default")
+        ? win_find_non_virtual_default_or_first(cap, ncap, win_is_virtual_cap_name)
+        : win_find_device_filtered(cap, ncap, in_dev, win_is_virtual_cap_name);
     if (!in_id) {
         char msg[640];
         snprintf(msg, sizeof(msg), "microphone not found: %s", in_dev);
@@ -183,7 +185,7 @@ static int n3k0_run_live_session(const N3k0LiveSessionConfig *cfg) {
 #ifdef N3K0_HAVE_AEC
         /* Pin loopback to a real non-virtual playback endpoint so we NEVER capture CABLE Input
            (which would feed our own transformed voice into AEC and cancel the speaker!). */
-        const ma_device_id *loop_id = mon_id
+        const ma_device_id *loop_id = has_mon
             ? mon_id
             : win_find_non_virtual_default_or_first(play, nplay, win_is_virtual_play_name);
         if (loop_id && memcmp(loop_id, out_id, sizeof(*out_id)) == 0) loop_id = NULL;

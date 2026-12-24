@@ -627,9 +627,29 @@ fn clap_plugin_abi_full_lifecycle() {
             assert!(out_l.iter().all(|v| v.is_finite()) && out_r.iter().all(|v| v.is_finite()));
         }
 
-        assert!(hstate.cb_req > 0);
+        assert_eq!(
+            hstate.cb_req, 1,
+            "latency change while active must request_callback once, not spam every block"
+        );
         (p.on_main_thread.unwrap())(p_ptr);
-        assert!(hstate.restart_req > 0);
+        assert_eq!(hstate.restart_req, 1);
+        // Further blocks before host actually restarts must NOT re-spam request_callback
+        let pr_post = ClapProcess {
+            steady_time: 0,
+            frames_count: 512,
+            transport: ptr::null(),
+            audio_inputs: &ib,
+            audio_outputs: &mut ob,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: ptr::null(),
+            out_events: ptr::null(),
+        };
+        assert_eq!((p.process.unwrap())(p_ptr, &pr_post), 1);
+        assert_eq!(
+            hstate.cb_req, 1,
+            "deferred host restart must not re-trigger request_callback"
+        );
         (p.stop_processing.unwrap())(p_ptr);
         (p.deactivate.unwrap())(p_ptr);
         assert!((p.activate.unwrap())(p_ptr, 48000.0, 64, 1024));

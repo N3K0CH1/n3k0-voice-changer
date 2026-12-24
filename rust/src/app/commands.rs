@@ -232,6 +232,10 @@ impl StudioController {
             self.dirty.set(DirtyFlags::STATUS | DirtyFlags::CHART_POWER | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
             self.sync_signal_chain_idle();
             self.sync_dirty(win);
+            if self.pending_wizard_calib {
+                self.pending_wizard_calib = false;
+                self.open_calibration(win);
+            }
             return;
         }
         if !is_reconnect && self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
@@ -244,7 +248,7 @@ impl StudioController {
             );
             return;
         }
-        if !is_restart && !is_reconnect && (self.engine.is_some() || self.engine_busy) {
+        if !is_restart && !is_reconnect && (self.engine.is_some() || self.engine_state == "starting") {
             return;
         }
         let was_reconnecting = self.reconnect.active;
@@ -295,7 +299,9 @@ impl StudioController {
             self.mic_meter.reset();
             self.out_meter.reset();
             self.last_level_hint.clear();
+            self.last_tel.seq = 0;
             self.last_tel.rvc_state = 0;
+            self.last_spk_sw = 0;
             self.rvc_last_state = 0;
             win.set_dock_level_hint("".into());
             win.set_dock_badge_text("starting".into());
@@ -610,6 +616,11 @@ impl StudioController {
             } => {
                 if restored_default {
                     self.prev_default_restored = true;
+                    if IS_WIN && !self.cfg.prev_default_source.is_empty() {
+                        self.cfg.prev_default_source.clear();
+                        self.mark_dirty();
+                        self.flush_save(true);
+                    }
                 }
                 if gen != self.engine_gen {
                     return;
@@ -662,6 +673,8 @@ impl StudioController {
                         self.engine = Some(host);
                         // Re-push live params/mute/bypass/monitor/spectrum in case any were toggled mid-start!
                         self.push_all_params_to_engine();
+                        self.last_tel.seq = 0;
+                        self.last_spk_sw = 0;
                         self.rvc_loaded_key = None;
                         self.rvc_last_state = 0;
                         self.pitch_graph.live = true;
@@ -779,6 +792,11 @@ impl StudioController {
         }
         self.prev_default_restored = true;
         self.sync_worker_saved_default(None);
+        if IS_WIN && !self.cfg.prev_default_source.is_empty() {
+            self.cfg.prev_default_source.clear();
+            self.mark_dirty();
+            self.flush_save(true);
+        }
     }
 
     pub fn send_param(&self, key: &str, val: f64) {
@@ -1742,6 +1760,9 @@ impl StudioController {
     // ========================================================================
 
     pub fn refresh_takes(&mut self, win: &MainWindow) {
+        if self.demo_mode {
+            return;
+        }
         self.takes.clear();
         if let Ok(rd) = fs::read_dir(&self.paths.record_dir) {
             let mut dated: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
@@ -1904,15 +1925,10 @@ impl StudioController {
         win.set_lab_rec_btn_text(SharedString::from(format!("Record {} s", self.cfg.record_seconds)));
         let wet = self.recording_wet.take();
         let dry = self.recording_dry.take();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_millis(300));
-            for p in [wet, dry].into_iter().flatten() {
-                if fs::remove_file(&p).is_err() {
-                    thread::sleep(Duration::from_millis(400));
-                    let _ = fs::remove_file(&p);
-                }
-            }
-        });
+        for p in [wet, dry].into_iter().flatten() {
+            let _ = fs::remove_file(&p);
+        }
+        win.set_lab_status_text("".into());
     }
 
     pub fn build_offline_request(&self, samples: Vec<f32>) -> OfflineProcessRequest {
@@ -2608,6 +2624,7 @@ impl StudioController {
         win.set_custom_preset_idx(-1);
         win.set_has_custom_selected(false);
         self.rvc_load_error = false;
+        self.apply_theme(win);
         self.refresh_rvc_models(win);
 
         let want_api = self.cfg.ws_enable;
@@ -2676,7 +2693,13 @@ impl StudioController {
             }
         }
 
-        self.apply_theme(win);
+        if self.calib.active {
+            self.calib.active = false;
+            if win.get_active_modal().as_str() == "calib" {
+                win.set_active_modal("".into());
+                win.invoke_focus_shortcuts();
+            }
+        }
         self.dirty.set(DirtyFlags::ALL);
         self.sync_dirty(win);
         let active_or_booting =
@@ -2684,16 +2707,8 @@ impl StudioController {
         if active_or_booting
             && (self.cfg.low_latency != prev_ll || self.cfg.echo_cancel != prev_aec)
         {
-            if self.calib.active {
-                self.calib.active = false;
-                win.set_active_modal("".into());
-                win.invoke_focus_shortcuts();
-            }
             self.restart_engine_if_live(win);
         } else {
-            if self.calib.active {
-                win.set_cal_warn_text(SharedString::from(self.calib_warning_text()));
-            }
             self.push_all_params_to_engine();
             if self.cfg.rvc_enable && self.engine_state == "live" {
                 self.ensure_rvc_loaded_or_disarm(win, true);
@@ -3198,8 +3213,10 @@ impl StudioController {
                     .and_then(|txt| fs::write(&dst, txt).map_err(|e| e.to_string()))
                 {
                     Ok(()) => {
-                        win.set_active_modal("".into());
-                        win.invoke_focus_shortcuts();
+                        if win.get_active_modal().as_str() == "share" {
+                            win.set_active_modal("".into());
+                            win.invoke_focus_shortcuts();
+                        }
                         self.push_toast(win, "Exported preset JSON", ToastTone::Green, 2500);
                     }
                     Err(e) => {
@@ -3256,7 +3273,7 @@ impl StudioController {
     }
 
     pub fn capture_window_geometry(&mut self, win: &MainWindow) {
-        if self.demo_mode || self.quitting {
+        if self.demo_mode || self.quitting || !self.window_visible {
             return;
         }
         let sf = win.window().scale_factor().max(1.0);
@@ -3265,21 +3282,26 @@ impl StudioController {
         let lh = (sz.height as f32 / sf).round() as i32;
         let mut changed = false;
         let mut is_max = false;
+        let mut is_min = false;
         let mut pos_opt = None;
         win.window().with_winit_window(|w| {
             is_max = w.is_maximized();
+            is_min = w.is_minimized().unwrap_or(false);
             if let Ok(p) = w.outer_position() {
                 pos_opt = Some((p.x, p.y));
             }
         });
+        if is_min {
+            return;
+        }
         if self.cfg.window_maximized != is_max {
             self.cfg.window_maximized = is_max;
             changed = true;
         }
-        if !is_max && !self.cfg.compact_mode && lw >= 960 && lh >= 640 {
+        if !is_max && !self.cfg.compact_mode && lw >= 1120 && lh >= 640 {
             if self.cfg.window_w != lw {
                 self.cfg.window_w = lw;
-                self.cfg.full_width = lw.clamp(1140, 2560);
+                self.cfg.full_width = lw.clamp(1120, 2560);
                 changed = true;
             }
             if self.cfg.window_h != lh {
@@ -3404,7 +3426,10 @@ impl StudioController {
 
         let mut got_telemetry = false;
         let mut pending_events = Vec::new();
-        let mut polled_tel = FullTelemetry::default();
+        let mut polled_tel = FullTelemetry {
+            seq: self.last_tel.seq,
+            ..Default::default()
+        };
         if let Some(ref host) = self.engine {
             pending_events = host.drain_events();
             if host.poll_telemetry(&mut polled_tel) {

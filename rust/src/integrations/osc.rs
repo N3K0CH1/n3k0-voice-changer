@@ -98,7 +98,7 @@ impl VrchatOscListener {
     }
 
     pub fn port(&self) -> u16 {
-        self.port.load(Ordering::Relaxed)
+        self.port.load(Ordering::Acquire)
     }
 
     /// Binds new UDP port first; preserves existing listener if bind fails.
@@ -121,6 +121,8 @@ impl VrchatOscListener {
         let stop_bg = stop.clone();
         let port_bg = self.port.clone();
         let cb = self.callback.clone();
+        // Publish bound_port BEFORE spawning so an early thread error-exit cannot be overwritten!
+        self.port.store(bound_port, Ordering::Release);
         let th = match thread::Builder::new()
             .name("n3k0-osc".into())
             .spawn(move || {
@@ -141,13 +143,15 @@ impl VrchatOscListener {
                         Err(_) => break,
                     }
                 }
-                port_bg.store(0, Ordering::Relaxed);
+                port_bg.store(0, Ordering::Release);
             }) {
             Ok(t) => t,
-            Err(_) => return false,
+            Err(_) => {
+                self.port.store(0, Ordering::Release);
+                return false;
+            }
         };
 
-        self.port.store(bound_port, Ordering::Relaxed);
         self.stop = Some(stop);
         self.thread = Some(th);
         true
@@ -160,7 +164,7 @@ impl VrchatOscListener {
         if let Some(th) = self.thread.take() {
             let _ = th.join();
         }
-        self.port.store(0, Ordering::Relaxed);
+        self.port.store(0, Ordering::Release);
     }
 }
 

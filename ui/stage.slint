@@ -236,13 +236,15 @@ export component StageWorkspace inherits Rectangle {
                                 : "Virtual mic missing (VB-Cable · vb-cable.com)";
                             font-size: 10.6px;
                             color: root.vbcable-busy ? Theme.accent-hi : Theme.amber;
-                            wrap: word-wrap;
+                            overflow: elide;
                             vertical-alignment: center;
                         }
                         StudioButton {
                             text: root.vbcable-busy ? "Installing…" : "1-Click Install";
                             primary: true;
+                            height: 24px;
                             min-h: 24px;
+                            y: (parent.height - self.height) / 2;
                             h-pad: 9px;
                             font-size: 11px;
                             enabled: !root.vbcable-busy;
@@ -251,6 +253,8 @@ export component StageWorkspace inherits Rectangle {
                         }
                         LinkButton {
                             text: "Setup →";
+                            height: 24px;
+                            y: (parent.height - self.height) / 2;
                             font-size: 10.8px;
                             focus-tag: "vbcable-banner";
                             clicked => { root.open-vmic-setup-clicked(); }
@@ -316,6 +320,7 @@ export component StageWorkspace inherits Rectangle {
                     spacing: 8px;
                     PresetCard {
                         horizontal-stretch: 1;
+                        card-min-h: (root.vbcable-missing || root.rvc-active) ? 76px : 92px;
                         name: "Light";
                         desc: root.light-desc;
                         dots: 1;
@@ -326,6 +331,7 @@ export component StageWorkspace inherits Rectangle {
                     }
                     PresetCard {
                         horizontal-stretch: 1;
+                        card-min-h: (root.vbcable-missing || root.rvc-active) ? 76px : 92px;
                         name: "Medium";
                         desc: root.medium-desc;
                         dots: 2;
@@ -336,6 +342,7 @@ export component StageWorkspace inherits Rectangle {
                     }
                     PresetCard {
                         horizontal-stretch: 1;
+                        card-min-h: (root.vbcable-missing || root.rvc-active) ? 76px : 92px;
                         name: "Strong";
                         desc: root.strong-desc;
                         dots: 3;
@@ -717,7 +724,7 @@ export component StageWorkspace inherits Rectangle {
                         color: Theme.text;
                     }
                     Text {
-                        text: "click any module to jump to its controls (click Polish to toggle FlashSR)";
+                        text: "click any module to jump to its controls (click FlashSR to toggle)";
                         font-size: 10.4px;
                         color: Theme.muted;
                     }

@@ -84,8 +84,6 @@ pub fn render_headless_screenshot(cli: &CliArgs) -> Result<(), String> {
         let mut s = ctrl.borrow_mut();
         s.apply_theme(&win);
         s.refresh_devices_sync(&win, false);
-        s.refresh_rvc_models(&win);
-        s.refresh_takes(&win);
         s.seed_demo_data(&win);
         if let Some(ref m) = cli.modal {
             match m.as_str() {

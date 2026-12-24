@@ -127,9 +127,21 @@ fn win_raw_devices(force: bool) -> (Vec<AudioDevice>, Vec<AudioDevice>) {
         }
     }
     let Some(json_str) = engine_ffi::list_win_devices_json() else {
+        if force {
+            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+            g.0 = None;
+            g.1.clear();
+            g.2.clear();
+        }
         return (Vec::new(), Vec::new());
     };
     let Ok(val) = serde_json::from_str::<Value>(&json_str) else {
+        if force {
+            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+            g.0 = None;
+            g.1.clear();
+            g.2.clear();
+        }
         return (Vec::new(), Vec::new());
     };
     let parse_arr = |k: &str| -> Vec<AudioDevice> {
@@ -207,38 +219,44 @@ fn linux_native_devices(force: bool) -> Option<LinuxDevSnap> {
     Some(snap)
 }
 
+/// Selects the best active Windows virtual audio cable `(sink_name, source_name, display_label)`.
+/// Prefers the first `WIN_VIRTUAL_SINKS` driver that has BOTH playback sink and capture source active,
+/// preventing cross-driver mismatch if one cable's capture endpoint is disabled.
+fn pick_win_virtual_pair(force: bool) -> Option<(String, String, &'static str)> {
+    let (sources, sinks) = win_raw_devices(force);
+    // Pass 1: complete pair (both playback sink and capture source active)
+    for &(play_hint, cap_hint, lbl) in WIN_VIRTUAL_SINKS {
+        if let Some(sink) = sinks.iter().find(|d| d.name.to_lowercase().contains(play_hint)) {
+            if let Some(src) = sources.iter().find(|d| d.name.to_lowercase().contains(cap_hint)) {
+                return Some((sink.name.clone(), src.name.clone(), lbl));
+            }
+        }
+    }
+    // Pass 2: playback sink active even if capture endpoint is currently disabled
+    for &(play_hint, _cap_hint, lbl) in WIN_VIRTUAL_SINKS {
+        if let Some(sink) = sinks.iter().find(|d| d.name.to_lowercase().contains(play_hint)) {
+            return Some((sink.name.clone(), String::new(), lbl));
+        }
+    }
+    None
+}
+
 pub fn find_vbcable_sink(force: bool) -> String {
     if !IS_WIN {
         return virtual_sink();
     }
-    let (_sources, sinks) = win_raw_devices(force);
-    for &(play_hint, _cap, _lbl) in WIN_VIRTUAL_SINKS {
-        if let Some(d) = sinks.iter().find(|d| d.name.to_lowercase().contains(play_hint)) {
-            return d.name.clone();
-        }
-    }
-    String::new()
+    pick_win_virtual_pair(force)
+        .map(|(sink, _, _)| sink)
+        .unwrap_or_default()
 }
 
 pub fn find_vbcable_source(force: bool) -> String {
     if !IS_WIN {
         return crate::config::virtual_mic();
     }
-    let (sources, sinks) = win_raw_devices(force);
-    // Match the capture endpoint paired with the active virtual playback sink first (no cross-driver mismatch!)
-    for &(play_hint, cap_hint, _lbl) in WIN_VIRTUAL_SINKS {
-        if sinks.iter().any(|d| d.name.to_lowercase().contains(play_hint)) {
-            if let Some(d) = sources.iter().find(|d| d.name.to_lowercase().contains(cap_hint)) {
-                return d.name.clone();
-            }
-        }
-    }
-    for &(_play_hint, cap_hint, _lbl) in WIN_VIRTUAL_SINKS {
-        if let Some(d) = sources.iter().find(|d| d.name.to_lowercase().contains(cap_hint)) {
-            return d.name.clone();
-        }
-    }
-    String::new()
+    pick_win_virtual_pair(force)
+        .map(|(_, src, _)| src)
+        .unwrap_or_default()
 }
 
 /// Returns the OS-native identifier/name of the virtual microphone capture device
@@ -277,13 +295,9 @@ pub fn virtual_mic_display_name(force: bool) -> String {
     if !IS_WIN {
         return virtual_mic_desc();
     }
-    let (_sources, sinks) = win_raw_devices(force);
-    for &(play_hint, _cap, lbl) in WIN_VIRTUAL_SINKS {
-        if sinks.iter().any(|d| d.name.to_lowercase().contains(play_hint)) {
-            return lbl.to_string();
-        }
-    }
-    virtual_mic_desc()
+    pick_win_virtual_pair(force)
+        .map(|(_, _, lbl)| lbl.to_string())
+        .unwrap_or_else(virtual_mic_desc)
 }
 
 pub fn is_own_virtual_mic(name: &str) -> bool {
@@ -867,7 +881,12 @@ pub fn detach_virtual_clients(fallback_source: &str) -> usize {
             .collect();
         if !vs_idxs.is_empty() {
             let bad = all_virtual_sinks();
-            let n3k0_out: HashSet<String> = HashSet::from([pw_out_node(), "n3k0_virtual_out".to_string()]);
+            let n3k0_out: HashSet<String> = HashSet::from([
+                pw_out_node(),
+                pw_mon_node(),
+                "n3k0_processed_voice".to_string(),
+                "n3k0_voice_monitor".to_string(),
+            ]);
             let def_sink = {
                 let c = default_device("sinks");
                 if !c.is_empty() && !bad.contains(&c) {
@@ -1116,6 +1135,14 @@ impl EchoCancel {
                     list_devices("sinks", true).into_iter().next().map(|x| x.name).unwrap_or_default()
                 }
             };
+            if target_mon.is_empty() {
+                // Never spawn PipeWire AEC without a real speaker reference (it would auto-link to
+                // N3K0_VoiceChanger_Sink.monitor and cancel the user's own transformed voice!).
+                VirtualMic::kill_child(g.proc.take());
+                g.mic.clear();
+                g.mon_sink.clear();
+                return false;
+            }
             if let Some(ref mut ch) = g.proc {
                 if matches!(ch.try_wait(), Ok(None))
                     && g.mic == mic_name

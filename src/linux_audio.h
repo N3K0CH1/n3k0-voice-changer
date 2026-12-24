@@ -1483,6 +1483,7 @@ typedef struct {
     uint32_t gain_bits; /* atomic IEEE-754 float */
     int playing;        /* atomic */
     int drain_blocks;   /* atomic */
+    int pw_state;       /* atomic: N3K0_PW_STATE_* */
     PwApi pw;
     void *pw_loop;
     void *pw_stream;
@@ -1549,7 +1550,9 @@ static void la_sp_pw_state_cb(void *data, int old_s, int new_s, const char *err)
     (void)old_s;
     (void)err;
     LinuxSamplePlayer *sp = (LinuxSamplePlayer *)data;
-    if (sp && new_s == N3K0_PW_STATE_ERROR) {
+    if (!sp) return;
+    __atomic_store_n(&sp->pw_state, new_s, __ATOMIC_RELEASE);
+    if (new_s == N3K0_PW_STATE_ERROR) {
         __atomic_store_n(&sp->playing, 0, __ATOMIC_RELEASE);
     }
 }
@@ -1655,8 +1658,11 @@ static int la_sample_play_f32(const float *pcm, size_t n_samples, const char *de
     la_store_f32(&g_linux_sp.gain_bits, gain > 0.0f ? gain : 1.0f);
     __atomic_store_n(&g_linux_sp.playing, 1, __ATOMIC_RELEASE);
 
-    /* 1. Try native PipeWire first (supports exact target.object monitor routing!) */
-    if (la_acquire_pw_api(&g_linux_sp.pw) == 0) {
+    /* 1. Try native PipeWire first unless N3K0_AUDIO_BACKEND=pulse is requested */
+    const char *be_pref = getenv("N3K0_AUDIO_BACKEND");
+    int force_pa = (be_pref && (!strcmp(be_pref, "pulse") || !strcmp(be_pref, "pa")));
+    if (!force_pa && la_acquire_pw_api(&g_linux_sp.pw) == 0) {
+        __atomic_store_n(&g_linux_sp.pw_state, N3K0_PW_STATE_UNCONNECTED, __ATOMIC_RELEASE);
         g_linux_sp.pw_loop = g_linux_sp.pw.tloop_new("n3k0-audition", NULL);
         if (g_linux_sp.pw_loop) {
             memset(&g_linux_sp.pw_ev, 0, sizeof(g_linux_sp.pw_ev));
@@ -1684,13 +1690,33 @@ static int la_sample_play_f32(const float *pcm, size_t n_samples, const char *de
                 g_linux_sp.pw_stream = st;
                 g_linux_sp.backend = LA_PIPEWIRE;
                 g_linux_sp.pw.tloop_unlock(g_linux_sp.pw_loop);
-                pthread_mutex_unlock(&g_linux_sp.lock);
-                return 0;
+                /* Wait briefly so PulseAudio-only hosts fall through cleanly if PW cannot connect */
+                int pw_ok = 0;
+                for (int w = 0; w < 50; w++) {
+                    int ps = __atomic_load_n(&g_linux_sp.pw_state, __ATOMIC_ACQUIRE);
+                    if (ps == N3K0_PW_STATE_STREAMING) { pw_ok = 1; break; }
+                    if (ps == N3K0_PW_STATE_ERROR) break;
+                    usleep(10000);
+                }
+                if (pw_ok) {
+                    pthread_mutex_unlock(&g_linux_sp.lock);
+                    return 0;
+                }
+                g_linux_sp.pw.tloop_stop(g_linux_sp.pw_loop);
+                g_linux_sp.pw.stream_destroy(g_linux_sp.pw_stream);
+                g_linux_sp.pw_stream = NULL;
+                g_linux_sp.pw.tloop_destroy(g_linux_sp.pw_loop);
+                g_linux_sp.pw_loop = NULL;
+                g_linux_sp.backend = LA_NONE;
+                __atomic_store_n(&g_linux_sp.cursor, start_f, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_linux_sp.drain_blocks, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_linux_sp.playing, 1, __ATOMIC_RELEASE);
+            } else {
+                if (st) g_linux_sp.pw.stream_destroy(st);
+                g_linux_sp.pw.tloop_unlock(g_linux_sp.pw_loop);
+                g_linux_sp.pw.tloop_destroy(g_linux_sp.pw_loop);
+                g_linux_sp.pw_loop = NULL;
             }
-            if (st) g_linux_sp.pw.stream_destroy(st);
-            g_linux_sp.pw.tloop_unlock(g_linux_sp.pw_loop);
-            g_linux_sp.pw.tloop_destroy(g_linux_sp.pw_loop);
-            g_linux_sp.pw_loop = NULL;
         }
     }
 

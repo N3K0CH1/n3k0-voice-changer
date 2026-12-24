@@ -131,7 +131,7 @@ export component MainWindow inherits Window {
     icon: root.logo-img;
     preferred-width: 1180px;
     preferred-height: 744px;
-    min-width: 440px;
+    min-width: root.compact-mode ? 440px : 1120px;
     min-height: 680px;
     forward-focus: key-scope;
     background: @linear-gradient(155deg, Theme.bg 0%, Theme.bg-alt 100%);
@@ -159,6 +159,7 @@ export component MainWindow inherits Window {
     out property <length> lab-wave-h: lab-ws.wave-h;
     out property <length> dock-mic-w: dock-mic-box.width;
     out property <length> dock-out-w: dock-out-box.width;
+    out property <length> cal-meter-w: max(120px, min(580px, root.width - 48px) - 40px);
 
     public function focus-shortcuts() {
         Theme.text-input-count = 0;
@@ -214,7 +215,7 @@ export component MainWindow inherits Window {
     in-out property <bool> hud-visible: false;
     in-out property <bool> compact-mode: false;
     in-out property <bool> simple-mode: false;
-    in property <string> version-label: "v4.2.0";
+    in property <string> version-label: "v4.2.1";
     in-out property <int> active-workspace: 0; // 0=Stage, 1=Studio, 2=Persona, 3=Coach, 4=TestLab, 5=System
 
     // ---- Bottom Dock Telemetry
@@ -447,7 +448,7 @@ export component MainWindow inherits Window {
     in-out property <int> osc-port: 9001;
     in-out property <bool> api-enable: false;
     in-out property <int> api-port: 18730;
-    in property <string> update-text: "Running N3K0 Voice Changer v4.2.0";
+    in property <string> update-text: "Running N3K0 Voice Changer v4.2.1";
     in property <string> update-url: "";
 
     // ---- Modal Properties
@@ -692,7 +693,7 @@ export component MainWindow inherits Window {
     }
 
     changed vbcable-missing => {
-        if !root.vbcable-missing && root.active-modal == "" && Theme.text-input-count == 0 && Theme.focus-owner == "vbcable-banner" {
+        if !root.vbcable-missing && (root.active-modal == "" || root.active-modal == "wizard") && Theme.text-input-count == 0 && Theme.focus-owner == "vbcable-banner" {
             key-scope.focus();
         }
     }

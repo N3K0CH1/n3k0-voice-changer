@@ -237,6 +237,14 @@ fn worker_loop(
                     if fname.contains('|') || fname.contains('\n') || fname.contains('\r') {
                         continue;
                     }
+                    let ext = src
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if !matches!(ext.as_str(), "onnx" | "index" | "npy") {
+                        continue;
+                    }
                     let dst = dst_dir.join(fname);
                     let tmp = dst.with_extension("part");
                     let copy_ok = if src == dst {
@@ -246,11 +254,6 @@ fn worker_loop(
                     };
                     if copy_ok {
                         count += 1;
-                        let ext = src
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .unwrap_or("")
-                            .to_ascii_lowercase();
                         if ext == "onnx" {
                             last_onnx = dst.to_string_lossy().into_owned();
                         } else if ext == "index" || ext == "npy" {
@@ -443,24 +446,32 @@ fn worker_loop(
                 }
 
                 // Optional system default mic switch (Linux PipeWire + Windows IPolicyConfig).
-                // Also record pre-vmic default to guard against auto-promotion when set_default_mic=false.
+                // On Linux, also record pre-vmic default even when set_default_mic=false to guard
+                // against WirePlumber auto-promoting our virtual source; on Windows, VB-Cable is a
+                // shared system driver so only record/restore default mic when set_default_mic=true!
                 let vmic_target = if spec.set_default_mic {
                     active_virtual_mic_target()
                 } else {
                     String::new()
                 };
                 let mut switched_default_mic = false;
-                let cur_def = if !pre_vmic_def.is_empty() && !is_own_virtual_mic(&pre_vmic_def) {
-                    pre_vmic_def
-                } else if spec.set_default_mic {
-                    default_device_fresh("sources")
-                } else {
-                    String::new()
-                };
-                if !cur_def.is_empty() && !is_own_virtual_mic(&cur_def) {
-                    prev_default_saved = Some(cur_def);
+                if !IS_WIN || spec.set_default_mic {
+                    let cur_def = if !pre_vmic_def.is_empty() && !is_own_virtual_mic(&pre_vmic_def)
+                    {
+                        pre_vmic_def
+                    } else if spec.set_default_mic {
+                        default_device_fresh("sources")
+                    } else {
+                        String::new()
+                    };
+                    if !cur_def.is_empty() && !is_own_virtual_mic(&cur_def) {
+                        prev_default_saved = Some(cur_def);
+                    }
                 }
-                if spec.set_default_mic && !vmic_target.is_empty() && set_default_source(&vmic_target).is_ok() {
+                if spec.set_default_mic
+                    && !vmic_target.is_empty()
+                    && set_default_source(&vmic_target).is_ok()
+                {
                     switched_default_mic = true;
                 }
 
@@ -526,6 +537,10 @@ fn worker_loop(
                     }
                     Err(_) => {
                         aec.close();
+                        if latest_gen.load(Ordering::Acquire) != spec.gen {
+                            // Superseded by a newer Start/Stop job — let the newer job own vmic & default mic!
+                            continue;
+                        }
                         if !spec.is_reconnect {
                             let _ = restore_saved_default(
                                 &mut saved_prev_default,
@@ -543,8 +558,10 @@ fn worker_loop(
                             vmic.close();
                         } else if switched_default_mic {
                             saved_prev_default = Some(fallback_saved.unwrap_or_default());
-                        } else if let Some(ref prev) = prev_default_saved {
-                            saved_prev_default = Some(prev.clone());
+                        } else if !IS_WIN {
+                            if let Some(ref prev) = prev_default_saved {
+                                saved_prev_default = Some(prev.clone());
+                            }
                         }
                     }
                 }

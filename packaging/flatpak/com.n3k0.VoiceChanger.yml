@@ -46,7 +46,7 @@ modules:
         Icon=com.n3k0.VoiceChanger
         Categories=AudioVideo;Audio;
         Terminal=false
-        StartupWMClass=n3k0-voice-changer
+        StartupWMClass=com.n3k0.VoiceChanger
         EOF
     sources:
       - type: dir

@@ -92,6 +92,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     win.invoke_commit_and_refocus();
                 }
             }
+            if c.borrow().demo_mode {
+                return;
+            }
             let dir = c.borrow().paths.record_dir.clone();
             let _ = fs::create_dir_all(&dir);
             let _ = open_folder_in_os(&dir);
@@ -127,7 +130,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
                 let mut s = c.borrow_mut();
-                if s.recording_active || s.lab_busy {
+                if s.demo_mode || s.recording_active || s.lab_busy {
                     return;
                 }
                 if s.player.is_playing() && !s.player.playing_dry() {
@@ -153,7 +156,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
                 let mut s = c.borrow_mut();
-                if s.recording_active || s.lab_busy {
+                if s.demo_mode || s.recording_active || s.lab_busy {
                     return;
                 }
                 if s.player.is_playing() && s.player.playing_dry() {
@@ -200,7 +203,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_lab_take_selected(move |idx| {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
-                if s.recording_active || s.lab_busy {
+                if s.demo_mode || s.recording_active || s.lab_busy {
                     return;
                 }
                 if idx >= 0 && (idx as usize) < s.takes.len() {
@@ -221,7 +224,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
                 let mut s = c.borrow_mut();
-                if s.recording_active || s.lab_busy {
+                if s.demo_mode || s.recording_active || s.lab_busy {
                     return;
                 }
                 let idx = win.get_lab_selected_take_idx();
@@ -263,7 +266,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 win.invoke_commit_and_refocus();
                 let (busy, tx) = {
                     let s = c.borrow();
-                    (s.lab_busy || s.recording_active, s.ui_tx.clone())
+                    (s.demo_mode || s.lab_busy || s.recording_active, s.ui_tx.clone())
                 };
                 if busy {
                     return;
@@ -287,7 +290,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_lab_waveform_drag(move |frac| {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
-                if s.recording_active || s.lab_busy {
+                if s.demo_mode || s.recording_active || s.lab_busy {
                     return;
                 }
                 s.waveform.dragging = true;

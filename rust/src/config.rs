@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const APP_NAME: &str = "N3K0 Voice Changer";
-pub const VERSION: &str = "4.2.0";
+pub const VERSION: &str = "4.2.1";
 pub const IS_WIN: bool = cfg!(target_os = "windows");
 
 pub const PITCH_OFF: i32 = 0;
@@ -1031,11 +1031,11 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
         cfg.rvc_sid = v.clamp(0, 63) as i32;
     }
     if let Some(v) = obj.get("full_width").and_then(int_val) {
-        cfg.full_width = v.clamp(960, 4096) as i32;
+        cfg.full_width = v.clamp(1120, 4096) as i32;
     }
     if let Some(v) = obj.get("window_w").and_then(int_val) {
         if v > 0 {
-            cfg.window_w = v.clamp(960, 4096) as i32;
+            cfg.window_w = v.clamp(1120, 4096) as i32;
         }
     }
     if let Some(v) = obj.get("window_h").and_then(int_val) {

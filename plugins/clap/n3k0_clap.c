@@ -229,6 +229,7 @@ typedef struct {
     uint64_t pvals_bits[P_COUNT]; /* atomic IEEE-754 double bits (lock-free audio<->main sync) */
     uint32_t pvals_dirty_mask;    /* atomic bitmask set by par_flush/state_load, drained lock-free in plug_process */
     uint32_t reported_lat;        /* atomic reported latency (samples) */
+    uint32_t restart_req_lat;     /* atomic last latency already requested via request_restart */
     int lat_dirty;                /* atomic flag requesting host restart/latency update on main thread */
     int is_active;                /* main-thread active state per CLAP 1.2 contract */
     float in_fifo[256];
@@ -259,7 +260,7 @@ static const clap_plugin_descriptor_t kDesc = {
     .url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .manual_url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .support_url = "https://github.com/N3K0CH1/n3k0-voice-changer/issues",
-    .version = "4.2.0",
+    .version = "4.2.1",
     .description = "Real-time adaptive voice feminization & masculinization DSP plugin",
     .features = kFeatures,
 };
@@ -453,6 +454,7 @@ static bool plug_activate(const clap_plugin_t *p, double sr, uint32_t min_f, uin
     uint32_t prev_lat = __atomic_load_n(&inst->reported_lat, __ATOMIC_ACQUIRE);
     uint32_t new_lat = 256u + n3k0_dsp_get_latency_samples(inst->dsp);
     __atomic_store_n(&inst->reported_lat, new_lat, __ATOMIC_RELEASE);
+    __atomic_store_n(&inst->restart_req_lat, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&inst->lat_dirty, 0, __ATOMIC_RELEASE);
     inst->is_active = 1;
     if (new_lat != prev_lat && inst->host && inst->host->get_extension) {
@@ -485,7 +487,8 @@ static void plug_reset(const clap_plugin_t *p) {
             }
             n3k0_dsp_reset(inst->dsp);
             uint32_t new_lat = 256u + n3k0_dsp_get_latency_samples(inst->dsp);
-            if (new_lat != __atomic_load_n(&inst->reported_lat, __ATOMIC_RELAXED)) {
+            if (new_lat != __atomic_load_n(&inst->reported_lat, __ATOMIC_RELAXED) &&
+                __atomic_exchange_n(&inst->restart_req_lat, new_lat, __ATOMIC_ACQ_REL) != new_lat) {
                 if (!__atomic_exchange_n(&inst->lat_dirty, 1, __ATOMIC_ACQ_REL) &&
                     inst->host && inst->host->request_callback) {
                     inst->host->request_callback(inst->host);
@@ -555,8 +558,9 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
             n3k0_dsp_process_block(inst->dsp, inst->in_fifo, inst->out_fifo);
             inst->fill = 0;
             uint32_t new_lat = 256u + n3k0_dsp_get_latency_samples(inst->dsp);
-            if (new_lat != __atomic_load_n(&inst->reported_lat, __ATOMIC_RELAXED)) {
-                /* Hold reported_lat stable while active per CLAP 1.2 contract; request main-thread restart */
+            if (new_lat != __atomic_load_n(&inst->reported_lat, __ATOMIC_RELAXED) &&
+                __atomic_exchange_n(&inst->restart_req_lat, new_lat, __ATOMIC_ACQ_REL) != new_lat) {
+                /* Hold reported_lat stable while active per CLAP 1.2 contract; request main-thread restart once per latency change */
                 if (!__atomic_exchange_n(&inst->lat_dirty, 1, __ATOMIC_ACQ_REL) &&
                     inst->host && inst->host->request_callback) {
                     inst->host->request_callback(inst->host);

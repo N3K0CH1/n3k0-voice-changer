@@ -45,10 +45,9 @@ fn sanitize_dpr(dpr: f32) -> f32 {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn make_pixmap(w_px: u32, h_px: u32, min_w: u32, min_h: u32) -> Option<Pixmap> {
-    let w = w_px.clamp(min_w.min(MAX_CANVAS_DIM), MAX_CANVAS_DIM);
-    let h = h_px.clamp(min_h.min(MAX_CANVAS_DIM), MAX_CANVAS_DIM);
-    Pixmap::new(w, h)
+    make_hidpi_pixmap(w_px, h_px, min_w, min_h, 1.0).map(|(pm, ..)| pm)
 }
 
 fn make_hidpi_pixmap(w_log: u32, h_log: u32, min_w: u32, min_h: u32, dpr: f32) -> Option<(Pixmap, f32, f32, f32)> {
@@ -1225,7 +1224,12 @@ impl EqCanvasState {
             let txt = format!("{} {:+.1}", b.label, db);
             let lw = measure_text(&txt, 10.0, FontKind::Mono) + 12.0;
             let lh = 16.0;
-            let mut ty = if b.key == "eq_sib" || ny - 25.0 <= py { ny + 11.0 } else { ny - 24.0 };
+            let want_below = (b.key == "eq_sib" || ny - 25.0 <= py) && (ny + 11.0 + lh <= pb - 2.0);
+            let mut ty = clamp_safe(
+                if want_below { ny + 11.0 } else { ny - 24.0 },
+                py + 2.0,
+                pb - lh - 2.0,
+            );
             let tx = clamp_safe(nx - lw * 0.5, px + 2.0, pr - lw - 2.0);
             for &(ox, oy, ow, oh) in &placed {
                 let overlaps = tx < ox + ow && tx + lw > ox && ty < oy + oh && ty + lh > oy;
@@ -2416,7 +2420,18 @@ pub fn hex_to_hsv(hex: &str) -> (f32, f32, f32) {
 }
 
 pub fn render_hsv_sv_box(w_log: u32, h_log: u32, hue_deg: f32, sat: f32, val: f32) -> Image {
-    let Some(mut pm) = make_pixmap(w_log, h_log, 64, 48) else {
+    render_hsv_sv_box_hidpi(w_log, h_log, 1.0, hue_deg, sat, val)
+}
+
+pub fn render_hsv_sv_box_hidpi(
+    w_log: u32,
+    h_log: u32,
+    dpr: f32,
+    hue_deg: f32,
+    sat: f32,
+    val: f32,
+) -> Image {
+    let Some((mut pm, lw, lh, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 64, 48, dpr) else {
         return Image::default();
     };
     let w = pm.width();
@@ -2432,17 +2447,22 @@ pub fn render_hsv_sv_box(w_log: u32, h_log: u32, hue_deg: f32, sat: f32, val: f3
             }
         }
     }
-    let cx = sat.clamp(0.0, 1.0) * (w as f32 - 1.0);
-    let cy = (1.0 - val.clamp(0.0, 1.0)) * (h as f32 - 1.0);
+    let xf = Transform::from_scale(eff_dpr, eff_dpr);
+    let cx = sat.clamp(0.0, 1.0) * (lw - 1.0);
+    let cy = (1.0 - val.clamp(0.0, 1.0)) * (lh - 1.0);
     if let Some(c) = circle_path(cx, cy, 6.5) {
-        stroke_solid(&mut pm, &c, Rgba::rgb(0, 0, 0), 3.0, None, Transform::identity());
-        stroke_solid(&mut pm, &c, Rgba::rgb(255, 255, 255), 1.8, None, Transform::identity());
+        stroke_solid(&mut pm, &c, Rgba::rgb(0, 0, 0), 3.0, None, xf);
+        stroke_solid(&mut pm, &c, Rgba::rgb(255, 255, 255), 1.8, None, xf);
     }
     pixmap_to_slint(&pm)
 }
 
 pub fn render_hsv_hue_bar(w_log: u32, h_log: u32, hue_deg: f32) -> Image {
-    let Some(mut pm) = make_pixmap(w_log, h_log, 64, 14) else {
+    render_hsv_hue_bar_hidpi(w_log, h_log, 1.0, hue_deg)
+}
+
+pub fn render_hsv_hue_bar_hidpi(w_log: u32, h_log: u32, dpr: f32, hue_deg: f32) -> Image {
+    let Some((mut pm, lw, lh, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 64, 14, dpr) else {
         return Image::default();
     };
     let w = pm.width();
@@ -2457,10 +2477,17 @@ pub fn render_hsv_hue_bar(w_log: u32, h_log: u32, hue_deg: f32) -> Image {
             }
         }
     }
-    let hx = (hue_deg.rem_euclid(360.0) / 360.0) * (w as f32 - 1.0);
-    if let Some(r) = rounded_rect_path(clamp_safe(hx - 3.0, 1.0, w as f32 - 7.0), 1.0, 6.0, h as f32 - 2.0, 3.0) {
-        stroke_solid(&mut pm, &r, Rgba::rgb(0, 0, 0), 2.6, None, Transform::identity());
-        stroke_solid(&mut pm, &r, Rgba::rgb(255, 255, 255), 1.4, None, Transform::identity());
+    let xf = Transform::from_scale(eff_dpr, eff_dpr);
+    let hx = (hue_deg.clamp(0.0, 360.0) / 360.0) * (lw - 1.0);
+    if let Some(r) = rounded_rect_path(
+        clamp_safe(hx - 3.0, 1.0, lw - 7.0),
+        1.0,
+        6.0,
+        lh - 2.0,
+        3.0,
+    ) {
+        stroke_solid(&mut pm, &r, Rgba::rgb(0, 0, 0), 2.6, None, xf);
+        stroke_solid(&mut pm, &r, Rgba::rgb(255, 255, 255), 1.4, None, xf);
     }
     pixmap_to_slint(&pm)
 }

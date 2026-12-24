@@ -139,18 +139,25 @@ impl BaseModelDownloader {
         let running = Arc::new(AtomicBool::new(true));
         let c_bg = cancel_flag.clone();
         let r_bg = running.clone();
+        let on_done_bg = on_done.clone();
 
-        let th = thread::Builder::new()
+        let th = match thread::Builder::new()
             .name("n3k0-dl".into())
             .spawn(move || {
                 let res = run_base_download(&paths, verify_existing, &c_bg, &on_progress);
                 r_bg.store(false, Ordering::SeqCst);
                 match res {
-                    Ok(msg) => on_done(true, msg),
-                    Err(msg) => on_done(false, msg),
+                    Ok(msg) => on_done_bg(true, msg),
+                    Err(msg) => on_done_bg(false, msg),
                 }
-            })
-            .ok();
+            }) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                running.store(false, Ordering::SeqCst);
+                on_done(false, format!("Could not start download worker thread: {e}"));
+                None
+            }
+        };
 
         Self {
             cancel_flag,

@@ -31,7 +31,7 @@ ARCH_FLAGS=()
 if [[ "${N3K0_MARCH_V2:-0}" == "1" && "$(uname -m)" == "x86_64" ]]; then
   ARCH_FLAGS=(-march=x86-64-v2)
 fi
-trap 'rm -f voicechanger_engine.tmp N3K0VoiceChanger.clap.tmp' EXIT
+trap 'rm -f voicechanger_engine.tmp N3K0VoiceChanger.clap.tmp n3k0-voice-changer.tmp n3k0vc-ctl.tmp' EXIT
 
 # 1. Standalone C11 DSP engine (CLI --offline / DSP benchmarks & tests)
 # shellcheck disable=SC2086
@@ -58,7 +58,9 @@ if [[ "${N3K0_ENGINE_ONLY:-0}" != "1" ]]; then
     exit 1
   fi
   cargo build --release --locked --workspace
-  cp -f target/release/n3k0-voice-changer n3k0-voice-changer
-  cp -f target/release/n3k0vc-ctl n3k0vc-ctl
+  install -m755 target/release/n3k0-voice-changer n3k0-voice-changer.tmp
+  mv -f n3k0-voice-changer.tmp n3k0-voice-changer
+  install -m755 target/release/n3k0vc-ctl n3k0vc-ctl.tmp
+  mv -f n3k0vc-ctl.tmp n3k0vc-ctl
   echo "Built $(pwd)/n3k0-voice-changer and $(pwd)/n3k0vc-ctl"
 fi

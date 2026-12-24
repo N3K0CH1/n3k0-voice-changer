@@ -24,7 +24,7 @@ use crate::audio_sys::{
     any_default_capture_is_virtual, is_own_virtual_mic, list_devices,
     restore_default_capture_target, EchoCancel, VirtualMic,
 };
-use crate::config::{load_config, AppConfig, AppPaths, APP_NAME, IS_WIN};
+use crate::config::{load_config, save_config, AppConfig, AppPaths, APP_NAME, IS_WIN};
 use crate::integrations::{send_ipc_command, InstanceLock};
 
 pub use headless::render_headless_screenshot;
@@ -315,7 +315,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
     let cfg = if cli.demo {
         AppConfig::default()
     } else {
-        let loaded = load_config(&paths);
+        let mut loaded = load_config(&paths);
         // On Linux, N3K0 owns its PipeWire virtual mic so always recover if stuck.
         // On Windows, VB-Cable is a shared system driver — only recover if N3K0 had
         // `set_default_mic` enabled or saved a `prev_default_source` before crashing.
@@ -339,6 +339,10 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                 {
                     let _ = restore_default_capture_target(&fb);
                 }
+            }
+            if IS_WIN && !loaded.prev_default_source.is_empty() {
+                loaded.prev_default_source.clear();
+                let _ = save_config(&paths, &loaded);
             }
         }
         loaded
@@ -394,7 +398,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
             let h = if s.cfg.window_h >= 680 { s.cfg.window_h as f32 } else { 720.0 };
             (450.0, h, s.cfg.window_x.zip(s.cfg.window_y), false)
         } else {
-            let w = if s.cfg.window_w >= 960 {
+            let w = if s.cfg.window_w >= 1120 {
                 s.cfg.window_w as f32
             } else {
                 s.cfg.full_width.clamp(1140, 2560) as f32
@@ -454,11 +458,11 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         let mut s = ctrl.borrow_mut();
         s.apply_theme(&win);
         s.refresh_devices_async(&win, false);
-        s.refresh_rvc_models(&win);
-        s.refresh_takes(&win);
         if s.demo_mode {
             s.seed_demo_data(&win);
         } else {
+            s.refresh_rvc_models(&win);
+            s.refresh_takes(&win);
             s.sync_ui(&win);
             s.start_integrations(&win);
             if s.cfg.hud_visible {

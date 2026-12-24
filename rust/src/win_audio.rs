@@ -858,11 +858,25 @@ mod win_com {
             .unwrap_or_default()
     }
 
+    fn is_virtual_endpoint_name(data_flow: i32, name: &str) -> bool {
+        if name.is_empty() {
+            return false;
+        }
+        let low = name.to_ascii_lowercase();
+        WIN_VIRTUAL_SINKS.iter().any(|&(play, cap, _)| {
+            if data_flow == eCapture {
+                low.contains(cap)
+            } else {
+                low.contains(play)
+            }
+        })
+    }
+
     pub fn any_default_capture_is_virtual() -> bool {
         let console_virt = get_default_endpoint_pair(eCapture, eConsole)
-            .is_some_and(|(_, name)| is_virtual_audio_name(&name));
+            .is_some_and(|(_, name)| is_virtual_endpoint_name(eCapture, &name));
         let comm_virt = get_default_endpoint_pair(eCapture, eCommunications)
-            .is_some_and(|(_, name)| is_virtual_audio_name(&name));
+            .is_some_and(|(_, name)| is_virtual_endpoint_name(eCapture, &name));
         console_virt || comm_virt
     }
 
@@ -882,13 +896,13 @@ mod win_com {
             .ok_or_else(|| format!("Windows capture endpoint not found: {target_name}"))?;
         let mut roles = Vec::with_capacity(3);
         if get_default_endpoint_pair(eCapture, eConsole)
-            .is_some_and(|(_, name)| is_virtual_audio_name(&name))
+            .is_some_and(|(_, name)| is_virtual_endpoint_name(eCapture, &name))
         {
             roles.push(eConsole);
             roles.push(eMultimedia);
         }
         if get_default_endpoint_pair(eCapture, eCommunications)
-            .is_some_and(|(_, name)| is_virtual_audio_name(&name))
+            .is_some_and(|(_, name)| is_virtual_endpoint_name(eCapture, &name))
         {
             roles.push(eCommunications);
         }
@@ -901,7 +915,7 @@ mod win_com {
     pub fn snapshot_defaults() -> WinDefaultSnapshot {
         let pick_real = |flow: i32, role: i32| -> Option<String> {
             let (id, name) = get_default_endpoint_pair(flow, role)?;
-            if is_virtual_audio_name(&name) {
+            if is_virtual_endpoint_name(flow, &name) {
                 None
             } else {
                 Some(id)
@@ -924,7 +938,7 @@ mod win_com {
         if let Some(ref orig_id) = snap.render_console {
             if let Some((cur_id, cur_name)) = get_default_endpoint_pair(eRender, eConsole) {
                 if cur_id != *orig_id
-                    && is_virtual_audio_name(&cur_name)
+                    && is_virtual_endpoint_name(eRender, &cur_name)
                     && set_default_endpoint_id_for_roles(orig_id, &[eConsole, eMultimedia]).is_ok()
                 {
                     speakers_restored = true;
@@ -934,7 +948,7 @@ mod win_com {
         if let Some(ref orig_id) = snap.render_comm {
             if let Some((cur_id, cur_name)) = get_default_endpoint_pair(eRender, eCommunications) {
                 if cur_id != *orig_id
-                    && is_virtual_audio_name(&cur_name)
+                    && is_virtual_endpoint_name(eRender, &cur_name)
                     && set_default_endpoint_id_for_roles(orig_id, &[eCommunications]).is_ok()
                 {
                     speakers_restored = true;
@@ -944,7 +958,7 @@ mod win_com {
         if let Some(ref orig_id) = snap.capture_console {
             if let Some((cur_id, cur_name)) = get_default_endpoint_pair(eCapture, eConsole) {
                 if cur_id != *orig_id
-                    && is_virtual_audio_name(&cur_name)
+                    && is_virtual_endpoint_name(eCapture, &cur_name)
                     && set_default_endpoint_id_for_roles(orig_id, &[eConsole, eMultimedia]).is_ok()
                 {
                     mic_restored = true;
@@ -954,7 +968,7 @@ mod win_com {
         if let Some(ref orig_id) = snap.capture_comm {
             if let Some((cur_id, cur_name)) = get_default_endpoint_pair(eCapture, eCommunications) {
                 if cur_id != *orig_id
-                    && is_virtual_audio_name(&cur_name)
+                    && is_virtual_endpoint_name(eCapture, &cur_name)
                     && set_default_endpoint_id_for_roles(orig_id, &[eCommunications]).is_ok()
                 {
                     mic_restored = true;
@@ -1120,18 +1134,26 @@ mod win_com {
                 speakers_restored: false,
                 mic_restored: false,
             },
-            ElevateResult::StillRunningOnQuit => VbCableSetupOutcome {
-                kind: VbCableOutcomeKind::Cancelled,
-                message: "Setup interrupted because N3K0 is closing.".into(),
-                speakers_restored: false,
-                mic_restored: false,
-            },
-            ElevateResult::TimedOut => VbCableSetupOutcome {
-                kind: VbCableOutcomeKind::Failed,
-                message: "Timed out waiting for VB-Cable setup window to finish — finish the installer window and click Re-check.".into(),
-                speakers_restored: false,
-                mic_restored: false,
-            },
+            ElevateResult::StillRunningOnQuit => {
+                // VB-Cable installs the driver BEFORE showing its blocking modal OK dialog —
+                // undo any speaker/mic hijack even if N3K0 is closing early!
+                let (speakers_restored, mic_restored) = restore_defaults_if_hijacked(&snap);
+                VbCableSetupOutcome {
+                    kind: VbCableOutcomeKind::Cancelled,
+                    message: "Setup interrupted because N3K0 is closing.".into(),
+                    speakers_restored,
+                    mic_restored,
+                }
+            }
+            ElevateResult::TimedOut => {
+                let (speakers_restored, mic_restored) = restore_defaults_if_hijacked(&snap);
+                VbCableSetupOutcome {
+                    kind: VbCableOutcomeKind::Failed,
+                    message: "Timed out waiting for VB-Cable setup window to finish — finish the installer window and click Re-check.".into(),
+                    speakers_restored,
+                    mic_restored,
+                }
+            }
             ElevateResult::Failed(e) => VbCableSetupOutcome {
                 kind: VbCableOutcomeKind::Failed,
                 message: e,
@@ -1146,10 +1168,11 @@ mod win_com {
                 let mut speakers_restored = false;
                 let mut mic_restored = false;
                 let mut detected_step: Option<usize> = None;
-                // Windows PnP often finishes enumerating CABLE Input & promoting it 300-1500 ms
+                // Windows PnP often finishes enumerating CABLE Input & promoting it 300-2500 ms
                 // after VBCABLE_Setup_x64.exe exits — keep polling at least 750 ms AFTER first
-                // detection so Windows Audio Policy Service cannot hijack default speakers late!
-                for step in 0..12 {
+                // detection (up to 3.75 s max) so Windows Audio Policy Service cannot hijack late!
+                let mut step = 0usize;
+                while step < 15 && (step < 12 || detected_step.is_some_and(|d| step < d + 3)) {
                     let (sr, mr) = restore_defaults_if_hijacked(&snap);
                     speakers_restored |= sr;
                     mic_restored |= mr;
@@ -1165,6 +1188,7 @@ mod win_com {
                         break;
                     }
                     thread::sleep(Duration::from_millis(250));
+                    step += 1;
                 }
                 let (sr, mr) = restore_defaults_if_hijacked(&snap);
                 speakers_restored |= sr;
@@ -1307,8 +1331,9 @@ impl VbCableInstaller {
         let running = Arc::new(AtomicBool::new(true));
         let c_bg = cancel_flag.clone();
         let r_bg = running.clone();
+        let on_done_bg = on_done.clone();
 
-        let th = thread::Builder::new()
+        let th = match thread::Builder::new()
             .name("n3k0-vbcable".into())
             .spawn(move || {
                 #[cfg(target_os = "windows")]
@@ -1324,9 +1349,20 @@ impl VbCableInstaller {
                     }
                 };
                 r_bg.store(false, Ordering::SeqCst);
-                on_done(outcome);
-            })
-            .ok();
+                on_done_bg(outcome);
+            }) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                running.store(false, Ordering::SeqCst);
+                on_done(VbCableSetupOutcome {
+                    kind: VbCableOutcomeKind::Failed,
+                    message: format!("Could not start VB-Cable setup worker thread: {e}"),
+                    speakers_restored: false,
+                    mic_restored: false,
+                });
+                None
+            }
+        };
 
         Self {
             cancel_flag,

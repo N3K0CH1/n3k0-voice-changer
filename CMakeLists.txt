@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(n3k0_voice_changer VERSION 4.2.0 LANGUAGES C)
+project(n3k0_voice_changer VERSION 4.2.1 LANGUAGES C)
 
 if(APPLE)
     option(N3K0_BUILD_ENGINE "Build standalone realtime DSP engine (Linux/Windows only)" OFF)

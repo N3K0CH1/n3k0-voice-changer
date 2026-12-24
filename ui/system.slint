@@ -44,7 +44,7 @@ export component SystemWorkspace inherits Rectangle {
     in-out property <int> osc-port: 9001;
     in-out property <bool> api-enable: false;
     in-out property <int> api-port: 18730;
-    in property <string> update-text: "Running N3K0 Voice Changer v4.2.0";
+    in property <string> update-text: "Running N3K0 Voice Changer v4.2.1";
     in property <string> update-url: "";
 
     // Callbacks
@@ -224,7 +224,9 @@ export component SystemWorkspace inherits Rectangle {
                                 StudioButton {
                                     text: root.vbcable-busy ? "Installing…" : "1-Click Install";
                                     primary: true;
+                                    height: 26px;
                                     min-h: 26px;
+                                    y: (parent.height - self.height) / 2;
                                     h-pad: 10px;
                                     enabled: !root.vbcable-busy;
                                     focus-tag: "vbcable-banner";
@@ -232,6 +234,8 @@ export component SystemWorkspace inherits Rectangle {
                                 }
                                 LinkButton {
                                     text: "vb-cable.com ↗";
+                                    height: 24px;
+                                    y: (parent.height - self.height) / 2;
                                     font-size: 10.6px;
                                     focus-tag: "vbcable-banner";
                                     clicked => { root.download-vbcable-clicked(); }
@@ -405,7 +409,7 @@ export component SystemWorkspace inherits Rectangle {
                             toggled(v) => { root.flag-toggled("global_hotkeys", v); }
                         }
 
-                        Text {
+                        if !root.is-windows: Text {
                             text: "Wayland tip: bind compositor shortcuts directly to `n3k0vc-ctl bypass toggle`, `n3k0vc-ctl preset Strong`, or `n3k0vc-ctl mode toggle`!";
                             font-size: 10.4px;
                             color: Theme.faint;

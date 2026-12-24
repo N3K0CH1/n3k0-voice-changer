@@ -566,7 +566,7 @@ pub fn list_win_devices_json() -> Option<String> {
         return None;
     }
     let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8(buf[..nul].to_vec()).ok()
+    Some(String::from_utf8_lossy(&buf[..nul]).into_owned())
 }
 
 pub fn list_linux_devices_json() -> Option<String> {
@@ -576,7 +576,7 @@ pub fn list_linux_devices_json() -> Option<String> {
         return None;
     }
     let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8(buf[..nul].to_vec()).ok()
+    Some(String::from_utf8_lossy(&buf[..nul]).into_owned())
 }
 
 pub fn set_ort_lib_hint(path: &str) {
