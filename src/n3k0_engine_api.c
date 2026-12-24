@@ -1,11 +1,16 @@
 /* ------------------------------------------------------------------ */
-/* N3K0 In-Process Engine Host API Implementation (v4.0)               */
+/* N3K0 In-Process Engine Host API Implementation (v4.1)               */
 /* Compiles voicechanger_engine.c without main() and exposes direct    */
-/* C FFI lifecycle, lock-free telemetry, WAV recording & offline DSP.  */
+/* C FFI lifecycle, wait-free seqlock telemetry, native device list,   */
+/* monitor-targeted in-memory sample playback, and parallel offline    */
+/* DSP processing + test instrumentation.                              */
 /* ------------------------------------------------------------------ */
 #define N3K0_ENGINE_NO_MAIN 1
 #include "../voicechanger_engine.c"
+#include "n3k0_session.h"
 #include "n3k0_engine_api.h"
+
+#define N3K0_TEL_WORDS ((sizeof(N3k0FullTelemetry) + 3u) / 4u)
 
 struct N3k0Host {
     char in_dev[256];
@@ -26,9 +31,10 @@ struct N3k0Host {
     int th_started;
     int alive; /* atomic */
 
-    pthread_mutex_t tel_lock;
+    /* True wait-free C11 seqlock (zero mutex locks on the RT DSP audio thread!) */
+    uint64_t tel_seq; /* atomic: odd = write in progress, even = coherent snapshot */
     uint64_t pub_counter;
-    N3k0FullTelemetry tel_snap;
+    uint32_t tel_words[N3K0_TEL_WORDS];
 };
 
 static pthread_mutex_t g_host_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -43,7 +49,13 @@ static void host_emit(N3k0Host *h, int kind, const char *msg) {
     pthread_mutex_unlock(&h->cb_lock);
 }
 
-static void host_publish_telemetry(N3k0Host *h, Engine *e) {
+static void host_sess_event(int kind, const char *msg, void *user) {
+    host_emit((N3k0Host *)user, kind, msg);
+}
+
+/* 100% wait-free RT telemetry publisher (zero mutexes, zero syscalls) */
+static void host_publish_telemetry(Engine *e, void *user) {
+    N3k0Host *h = (N3k0Host *)user;
     if (!h || !e || e->m_blocks < 8) return;
     double n = (double)e->m_blocks * BLOCK_SIZE;
     double pitch_prog = e->pt.ready ? 1.0 : (double)e->pt.init_n / PT_INIT_N;
@@ -56,13 +68,11 @@ static void host_publish_telemetry(N3k0Host *h, Engine *e) {
     double np_lat_ms = (e->np.mix > 0.01 && __atomic_load_n(&e->np.available, __ATOMIC_ACQUIRE))
                            ? (1000.0 * __atomic_load_n(&e->np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
                            : 0.0;
-    pthread_mutex_lock(&g_lock);
-    int np_en = g_p.neural_polish;
-    double dn_s = g_p.denoise;
-    int dn_mode = g_p.denoise_mode;
-    int spec_en = g_p.spec_enable;
-    int rvc_en = g_p.rvc_enable;
-    pthread_mutex_unlock(&g_lock);
+    int np_en = __atomic_load_n(&g_rt_np_en, __ATOMIC_ACQUIRE);
+    double dn_s = (double)n3k0_load_f32_bits(&g_rt_dn_bits);
+    int dn_mode = __atomic_load_n(&g_rt_dn_mode, __ATOMIC_ACQUIRE);
+    int spec_en = __atomic_load_n(&g_rt_spec_en, __ATOMIC_ACQUIRE);
+    int rvc_en = __atomic_load_n(&g_rt_rvc_en, __ATOMIC_ACQUIRE);
 
     double dn_lat_ms = 0.0;
     double dn_att_db = 0.0;
@@ -154,9 +164,11 @@ static void host_publish_telemetry(N3k0Host *h, Engine *e) {
         }
     }
 
-    pthread_mutex_lock(&h->tel_lock);
-    h->tel_snap = snap;
-    pthread_mutex_unlock(&h->tel_lock);
+    uint64_t s = __atomic_load_n(&h->tel_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&h->tel_seq, s + 1u, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    n3k0_seqlock_write_words(h->tel_words, &snap, sizeof(snap));
+    __atomic_store_n(&h->tel_seq, s + 2u, __ATOMIC_RELEASE);
 
     e->m_in_sq = e->m_in_peak = e->m_out_sq = e->m_peak = 0.0;
     e->m_blocks = 0;
@@ -164,451 +176,27 @@ static void host_publish_telemetry(N3k0Host *h, Engine *e) {
 
 static void *n3k0_live_thread(void *arg) {
     N3k0Host *h = (N3k0Host *)arg;
-    const char *in_dev = h->in_dev;
-    const char *out_dev = h->out_dev;
-    const char *mon_dev = h->mon_dev[0] ? h->mon_dev : NULL;
-    int low_latency = h->low_latency;
-    int echo_cancel = h->echo_cancel;
-    int rc = 0;
+    N3k0LiveSessionConfig scfg;
+    memset(&scfg, 0, sizeof(scfg));
+    scfg.in_dev = h->in_dev;
+    scfg.out_dev = h->out_dev;
+    scfg.mon_dev = h->mon_dev[0] ? h->mon_dev : NULL;
+    scfg.low_latency = h->low_latency;
+    scfg.echo_cancel = h->echo_cancel;
+    scfg.f0_init = h->f0_init;
+    scfg.timbre_init = h->timbre_init;
+    scfg.h12_init = h->h12_init;
+    scfg.conf_init = h->conf_init;
+    scfg.spawn_stdin_thread = 0;
+    scfg.on_event = host_sess_event;
+    scfg.on_meter = host_publish_telemetry;
+    scfg.user = h;
 
-    if (mon_dev && !strcmp(mon_dev, out_dev)) {
-        host_emit(h, N3K0_EV_WARN, "ignoring monitor device matching virtual output (would double audio)");
-        mon_dev = NULL;
-    }
-
-#ifdef _WIN32
-    WinMmcss mmcss;
-    win_mmcss_begin(&mmcss);
-
-    ma_context ctx;
-    ma_backend backends[] = {ma_backend_wasapi};
-    if (ma_context_init(backends, 1, NULL, &ctx) != MA_SUCCESS) {
-        host_emit(h, N3K0_EV_ERROR, "cannot initialize WASAPI context");
-        win_mmcss_end(&mmcss);
-        rc = 1;
-        goto done_exit;
-    }
-    ma_device_info *play = NULL, *cap = NULL;
-    ma_uint32 nplay = 0, ncap = 0;
-    if (ma_context_get_devices(&ctx, &play, &nplay, &cap, &ncap) != MA_SUCCESS) {
-        host_emit(h, N3K0_EV_ERROR, "cannot enumerate WASAPI devices");
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        rc = 1;
-        goto done_exit;
-    }
-    const ma_device_id *in_id = win_find_device(cap, ncap, in_dev);
-    if (!in_id) {
-        char msg[640];
-        snprintf(msg, sizeof(msg), "microphone not found: %s", in_dev);
-        host_emit(h, N3K0_EV_ERROR, msg);
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        rc = 2;
-        goto done_exit;
-    }
-    const ma_device_id *out_id = win_find_device(play, nplay, out_dev);
-    if (!out_id) {
-        char msg[640];
-        snprintf(msg, sizeof(msg), "virtual output not found: %s (install VB-Cable)", out_dev);
-        host_emit(h, N3K0_EV_ERROR, msg);
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        rc = 3;
-        goto done_exit;
-    }
-    const ma_device_id *mon_id = (mon_dev && mon_dev[0]) ? win_find_device(play, nplay, mon_dev) : NULL;
-    if (mon_dev && mon_dev[0] && !mon_id) {
-        char msg[640];
-        snprintf(msg, sizeof(msg), "monitor device not found: %s", mon_dev);
-        host_emit(h, N3K0_EV_WARN, msg);
-    }
-
-    Engine *e = (Engine *)calloc(1, sizeof(Engine));
-    if (!e || engine_init(e, low_latency, h->f0_init, h->timbre_init, h->h12_init, h->conf_init) != 0) {
-        free(e);
-        host_emit(h, N3K0_EV_ERROR, "cannot initialise DSP engine");
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        rc = 4;
-        goto done_exit;
-    }
-
-    ma_device dev_in, dev_out, dev_mon, dev_loop;
-    int has_mon = 0, has_loop = 0;
-#ifdef N3K0_HAVE_AEC
-    AecState *aec = NULL;
-#endif
-
-    ma_device_config c_in = ma_device_config_init(ma_device_type_capture);
-    c_in.capture.pDeviceID = in_id;
-    c_in.capture.format = ma_format_f32;
-    c_in.capture.channels = 1;
-    c_in.sampleRate = SAMPLE_RATE;
-    c_in.periodSizeInFrames = BLOCK_SIZE;
-    c_in.dataCallback = win_cap_cb;
-    if (ma_device_init(&ctx, &c_in, &dev_in) != MA_SUCCESS) {
-        char msg[640];
-        snprintf(msg, sizeof(msg), "cannot open microphone '%s'", in_dev);
-        host_emit(h, N3K0_EV_ERROR, msg);
-        engine_free(e);
-        free(e);
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        rc = 2;
-        goto done_exit;
-    }
-
-    ma_device_config c_out = ma_device_config_init(ma_device_type_playback);
-    c_out.playback.pDeviceID = out_id;
-    c_out.playback.format = ma_format_f32;
-    c_out.playback.channels = 2;
-    c_out.sampleRate = SAMPLE_RATE;
-    c_out.periodSizeInFrames = BLOCK_SIZE;
-    c_out.dataCallback = win_out_cb;
-    if (ma_device_init(&ctx, &c_out, &dev_out) != MA_SUCCESS) {
-        char msg[640];
-        snprintf(msg, sizeof(msg), "cannot open virtual output '%s'", out_dev);
-        host_emit(h, N3K0_EV_ERROR, msg);
-        ma_device_uninit(&dev_in);
-        engine_free(e);
-        free(e);
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        rc = 3;
-        goto done_exit;
-    }
-
-    if (mon_id) {
-        ma_device_config c_mon = ma_device_config_init(ma_device_type_playback);
-        c_mon.playback.pDeviceID = mon_id;
-        c_mon.playback.format = ma_format_f32;
-        c_mon.playback.channels = 2;
-        c_mon.sampleRate = SAMPLE_RATE;
-        c_mon.periodSizeInFrames = BLOCK_SIZE;
-        c_mon.dataCallback = win_mon_cb;
-        if (ma_device_init(&ctx, &c_mon, &dev_mon) == MA_SUCCESS) has_mon = 1;
-        else host_emit(h, N3K0_EV_WARN, "monitor device unavailable");
-    }
-
-    if (echo_cancel) {
-#ifdef N3K0_HAVE_AEC
-        aec = aec_new(SAMPLE_RATE);
-        if (aec) {
-            ma_device_config c_loop = ma_device_config_init(ma_device_type_loopback);
-            c_loop.capture.pDeviceID = NULL;
-            c_loop.capture.format = ma_format_f32;
-            c_loop.capture.channels = 1;
-            c_loop.sampleRate = SAMPLE_RATE;
-            c_loop.periodSizeInFrames = BLOCK_SIZE;
-            c_loop.dataCallback = win_loop_cb;
-            if (ma_device_init(&ctx, &c_loop, &dev_loop) == MA_SUCCESS) {
-                has_loop = 1;
-            } else {
-                host_emit(h, N3K0_EV_WARN, "echo cancellation loopback unavailable");
-                aec_free(aec);
-                aec = NULL;
-            }
-        } else {
-            host_emit(h, N3K0_EV_WARN, "echo cancellation init failed");
-        }
-#else
-        host_emit(h, N3K0_EV_WARN, "echo cancellation was not compiled into this build");
-#endif
-    }
-
-    HANDLE ev_init = CreateEventW(NULL, FALSE, FALSE, NULL);
-    pthread_mutex_lock(&g_wake_lock);
-    __atomic_store_n(&g_in_wake_ev, ev_init, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&g_wake_lock);
-    rt_ring_init(&g_in_ring, 512.0);
-    rt_ring_init(&g_out_ring, (double)(BLOCK_SIZE * 3));
-    rt_ring_init(&g_mon_ring, (double)(BLOCK_SIZE * 3));
-    __atomic_store_n(&g_win_mon_enabled, 0, __ATOMIC_RELEASE);
-#ifdef N3K0_HAVE_AEC
-    rt_ring_init(&g_aec_ref, 512.0);
-#endif
-    rt_ring_push_zeros(&g_out_ring, BLOCK_SIZE * 3, 6144u);
-    rt_ring_push_zeros(&g_mon_ring, BLOCK_SIZE * 3, 6144u);
-    if (ma_device_start(&dev_in) != MA_SUCCESS || ma_device_start(&dev_out) != MA_SUCCESS) {
-        host_emit(h, N3K0_EV_ERROR, "failed to start audio streams");
-        if (has_loop) ma_device_uninit(&dev_loop);
-#ifdef N3K0_HAVE_AEC
-        if (aec) aec_free(aec);
-#endif
-        if (has_mon) ma_device_uninit(&dev_mon);
-        ma_device_uninit(&dev_out);
-        ma_device_uninit(&dev_in);
-        pthread_mutex_lock(&g_wake_lock);
-        HANDLE ev_cl = __atomic_load_n(&g_in_wake_ev, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_in_wake_ev, NULL, __ATOMIC_RELEASE);
-        pthread_mutex_unlock(&g_wake_lock);
-        if (ev_cl) CloseHandle(ev_cl);
-        engine_free(e);
-        free(e);
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        rc = 5;
-        goto done_exit;
-    }
-    if (has_mon && ma_device_start(&dev_mon) != MA_SUCCESS) {
-        host_emit(h, N3K0_EV_WARN, "monitor device failed to start");
-        ma_device_uninit(&dev_mon);
-        has_mon = 0;
-    }
-    if (has_loop && ma_device_start(&dev_loop) != MA_SUCCESS) {
-        host_emit(h, N3K0_EV_WARN, "echo cancellation loopback failed to start");
-        ma_device_uninit(&dev_loop);
-        has_loop = 0;
-#ifdef N3K0_HAVE_AEC
-        if (aec) { aec_free(aec); aec = NULL; }
-#endif
-    }
-
-    e->extra_lat_ms = has_loop ? 10.0 : 0.0;
-    pthread_mutex_lock(&g_lock);
-    int np_init_en = g_p.neural_polish;
-    double dn_init = g_p.denoise;
-    int dnm_init = g_p.denoise_mode;
-    pthread_mutex_unlock(&g_lock);
-    double np_ready_ms = (__atomic_load_n(&e->np.available, __ATOMIC_ACQUIRE) && np_init_en)
-                             ? (1000.0 * __atomic_load_n(&e->np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
-                             : 0.0;
-    double dn_ready_ms =
-        (dn_init > 0.001)
-            ? (1000.0 *
-               ((dnm_init == 1 && __atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE)) ? GT_LAT : DN_HOP) /
-               SAMPLE_RATE)
-            : 0.0;
-    double lat_ms = 1000.0 * (e->latency + 3 * BLOCK_SIZE) / SAMPLE_RATE + e->extra_lat_ms + np_ready_ms + dn_ready_ms;
-    {
-        char ready_msg[128];
-        snprintf(ready_msg, sizeof(ready_msg), "latency_ms=%.0f mode=%s aec=%d backend=wasapi",
-                 lat_ms, low_latency ? "short" : "standard", has_loop);
-        host_emit(h, N3K0_EV_READY, ready_msg);
-    }
-
-    float in[BLOCK_SIZE], out[BLOCK_SIZE], ref[BLOCK_SIZE];
-    double win_io_ema = (double)(BLOCK_SIZE * 3);
-    int prev_mon_on = 0;
-#ifdef N3K0_HAVE_AEC
-    int aec_idle_blocks = 0;
-#endif
-    while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
-        if (rt_ring_count(&g_in_ring) < BLOCK_SIZE) {
-            HANDLE ev_w = __atomic_load_n(&g_in_wake_ev, __ATOMIC_ACQUIRE);
-            if (ev_w) WaitForSingleObject(ev_w, 50);
-            else Sleep(2);
-        }
-        if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE) || rt_ring_count(&g_in_ring) < BLOCK_SIZE) continue;
-        if (rt_ring_pop_cap(&g_in_ring, in, BLOCK_SIZE, 512u, 1280u, (!e->det_open && e->byp < 0.01)) < BLOCK_SIZE) continue;
-
-#ifdef N3K0_HAVE_AEC
-        if (aec && has_loop) {
-            int est_ms = (int)((rt_ring_count(&g_in_ring) + rt_ring_count(&g_aec_ref)) * 1000 / SAMPLE_RATE) + 16;
-            aec_set_delay_ms(aec, est_ms);
-            if (rt_ring_count(&g_aec_ref) >= BLOCK_SIZE) {
-                unsigned rn = rt_ring_pop_raw(&g_aec_ref, ref, BLOCK_SIZE, 2048u, 512u);
-                if (rn > 0u) aec_render(aec, ref, (int)rn);
-                aec_idle_blocks = 0;
-            } else if (++aec_idle_blocks >= 6) {
-                unsigned rn = rt_ring_pop_raw(&g_aec_ref, ref, BLOCK_SIZE, 2048u, 512u);
-                if (rn < BLOCK_SIZE) memset(ref + rn, 0, sizeof(float) * (BLOCK_SIZE - rn));
-                aec_render(aec, ref, BLOCK_SIZE);
-            }
-            aec_process(aec, in, BLOCK_SIZE);
-        }
-#else
-        (void)ref;
-#endif
-        engine_process(e, in, out);
-        rt_ring_push(&g_out_ring, out, BLOCK_SIZE, 6144u);
-        int mon_on;
-        float mon_gain;
-        pthread_mutex_lock(&g_lock);
-        mon_on = g_p.mon_enable;
-        mon_gain = (float)pow(10.0, g_p.mon_gain_db / 20.0);
-        pthread_mutex_unlock(&g_lock);
-        win_store_f32(&g_win_mon_gain_bits, mon_gain);
-        if (mon_on && has_mon) {
-            if (!prev_mon_on) {
-                unsigned cur_mon = rt_ring_count(&g_mon_ring);
-                if (cur_mon < (unsigned)(BLOCK_SIZE * 3))
-                    rt_ring_push_zeros(&g_mon_ring, (unsigned)(BLOCK_SIZE * 3) - cur_mon, 6144u);
-            }
-            __atomic_store_n(&g_win_mon_enabled, 1, __ATOMIC_RELEASE);
-            rt_ring_push(&g_mon_ring, out, BLOCK_SIZE, 6144u);
-        } else {
-            __atomic_store_n(&g_win_mon_enabled, 0, __ATOMIC_RELEASE);
-        }
-        prev_mon_on = (mon_on && has_mon);
-        double cur_fill = (double)(rt_ring_count(&g_in_ring) + rt_ring_count(&g_out_ring));
-        win_io_ema += 0.04 * (cur_fill - win_io_ema);
-        e->io_lat_samples = win_io_ema;
-        e->io_xruns = __atomic_load_n(&g_in_ring.recoveries, __ATOMIC_RELAXED) +
-                      __atomic_load_n(&g_in_ring.producer_drops, __ATOMIC_RELAXED) +
-                      __atomic_load_n(&g_out_ring.recoveries, __ATOMIC_RELAXED) +
-                      __atomic_load_n(&g_out_ring.producer_drops, __ATOMIC_RELAXED) +
-                      __atomic_load_n(&g_out_ring.underruns, __ATOMIC_RELAXED);
-        wav_write_pair(out, e->dry_aligned, BLOCK_SIZE);
-        host_publish_telemetry(h, e);
-    }
-
-    wav_stop_all();
-    __atomic_store_n(&g_win_mon_enabled, 0, __ATOMIC_RELEASE);
-    if (has_loop) ma_device_uninit(&dev_loop);
-#ifdef N3K0_HAVE_AEC
-    if (aec) aec_free(aec);
-#endif
-    if (has_mon) ma_device_uninit(&dev_mon);
-    ma_device_uninit(&dev_out);
-    ma_device_uninit(&dev_in);
-    pthread_mutex_lock(&g_wake_lock);
-    HANDLE ev_done = __atomic_load_n(&g_in_wake_ev, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_in_wake_ev, NULL, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&g_wake_lock);
-    if (ev_done) CloseHandle(ev_done);
-    engine_free(e);
-    free(e);
-    ma_context_uninit(&ctx);
-    win_mmcss_end(&mmcss);
-#else
-    if (!strcmp(in_dev, "N3K0_VoiceChanger_Mic") || !strcmp(in_dev, "N3K0_VoiceChanger_Sink") ||
-        !strcmp(in_dev, "N3K0_VoiceChanger_Sink.monitor") || !strcmp(in_dev, out_dev)) {
-        host_emit(h, N3K0_EV_ERROR, "refusing to capture own virtual device (would cause feedback loop)");
-        rc = 2;
-        goto done_exit;
-    }
-    {
-        char out_mon[560];
-        snprintf(out_mon, sizeof(out_mon), "%.500s.monitor", out_dev);
-        if (!strcmp(in_dev, out_mon)) {
-            host_emit(h, N3K0_EV_ERROR, "refusing to capture own virtual device (would cause feedback loop)");
-            rc = 2;
-            goto done_exit;
-        }
-        char vp[64];
-        la_sanitize_virtual_prefix(vp, sizeof(vp));
-        if (vp[0]) {
-            char v_mic[128], v_sink[128], v_mon[140];
-            snprintf(v_mic, sizeof(v_mic), "%s_Mic", vp);
-            snprintf(v_sink, sizeof(v_sink), "%s_Sink", vp);
-            snprintf(v_mon, sizeof(v_mon), "%s_Sink.monitor", vp);
-            if (!strcmp(in_dev, v_mic) || !strcmp(in_dev, v_sink) || !strcmp(in_dev, v_mon)) {
-                host_emit(h, N3K0_EV_ERROR, "refusing to capture own virtual device (would cause feedback loop)");
-                rc = 2;
-                goto done_exit;
-            }
-            if (mon_dev && (!strcmp(mon_dev, v_sink) || !strcmp(mon_dev, "N3K0_VoiceChanger_Sink"))) {
-                host_emit(h, N3K0_EV_WARN, "ignoring monitor device targeting virtual sink");
-                mon_dev = NULL;
-            }
-        } else if (mon_dev && !strcmp(mon_dev, "N3K0_VoiceChanger_Sink")) {
-            host_emit(h, N3K0_EV_WARN, "ignoring monitor device targeting virtual sink");
-            mon_dev = NULL;
-        }
-    }
-
-    Engine *e = (Engine *)calloc(1, sizeof(Engine));
-    if (!e || engine_init(e, low_latency, h->f0_init, h->timbre_init, h->h12_init, h->conf_init) != 0) {
-        free(e);
-        host_emit(h, N3K0_EV_ERROR, "cannot initialise DSP engine");
-        rc = 4;
-        goto done_exit;
-    }
-
-    LinuxAudio *la = (LinuxAudio *)calloc(1, sizeof(LinuxAudio));
-    if (!la) {
-        engine_free(e);
-        free(e);
-        host_emit(h, N3K0_EV_ERROR, "out of memory allocating LinuxAudio");
-        rc = 4;
-        goto done_exit;
-    }
-    int la_rc = linux_audio_open(la, in_dev, out_dev, mon_dev, low_latency, echo_cancel);
-    if (la_rc != 0) {
-        host_emit(h, N3K0_EV_ERROR, la->err_msg[0] ? la->err_msg : "could not open PipeWire/PulseAudio streams");
-        free(la);
-        engine_free(e);
-        free(e);
-        rc = la_rc;
-        goto done_exit;
-    }
-    pthread_mutex_lock(&g_wake_lock);
-    __atomic_store_n(&g_la_active, la, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&g_wake_lock);
-    if (echo_cancel) e->extra_lat_ms = 10.0;
-    e->io_lat_samples = linux_audio_io_lat_samples(la);
-
-    pthread_mutex_lock(&g_lock);
-    int np_init_en = g_p.neural_polish;
-    double dn_init = g_p.denoise;
-    int dn_mode_init = g_p.denoise_mode;
-    pthread_mutex_unlock(&g_lock);
-    double np_ready_ms = (__atomic_load_n(&e->np.available, __ATOMIC_ACQUIRE) && np_init_en)
-                             ? (1000.0 * __atomic_load_n(&e->np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
-                             : 0.0;
-    double dn_ready_ms = 0.0;
-    if (dn_init > 0.001) {
-        dn_ready_ms = (dn_mode_init == 1 && __atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE))
-                          ? (1000.0 * GT_LAT / SAMPLE_RATE)
-                          : (1000.0 * DN_HOP / SAMPLE_RATE);
-    }
-    double lat_ms = 1000.0 * ((double)e->latency + e->io_lat_samples) / SAMPLE_RATE + e->extra_lat_ms + np_ready_ms + dn_ready_ms;
-    {
-        char ready_msg[160];
-        snprintf(ready_msg, sizeof(ready_msg), "latency_ms=%.0f mode=%s backend=%s",
-                 lat_ms, low_latency ? "short" : "standard",
-                 la->backend == LA_PIPEWIRE ? "pipewire" : "pulse-async");
-        host_emit(h, N3K0_EV_READY, ready_msg);
-    }
-
-    n3k0_linux_boost_dsp_thread();
-
-    float in[BLOCK_SIZE], out[BLOCK_SIZE];
-    while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
-        int wrc = linux_audio_wait_block(la, in, (!e->det_open && e->byp < 0.01), &g_running);
-        if (wrc != 0) {
-            if (wrc < 0 && __atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
-                host_emit(h, N3K0_EV_ERROR,
-                          wrc == -5 ? "microphone disconnected or read failed"
-                                    : "virtual output disconnected or write failed");
-                rc = -wrc;
-            }
-            break;
-        }
-        engine_process(e, in, out);
-        int mon_on;
-        float mon_gain;
-        pthread_mutex_lock(&g_lock);
-        mon_on = g_p.mon_enable;
-        mon_gain = (float)pow(10.0, g_p.mon_gain_db / 20.0);
-        pthread_mutex_unlock(&g_lock);
-        linux_audio_push_out(la, out, mon_on, mon_gain);
-        e->io_lat_samples = linux_audio_io_lat_samples(la);
-        e->io_xruns = linux_audio_xruns(la);
-        wav_write_pair(out, e->dry_aligned, BLOCK_SIZE);
-        host_publish_telemetry(h, e);
-    }
-
-    wav_stop_all();
-    engine_free(e);
-    free(e);
-    /* Synchronize with any concurrent wake_all() before closing wake_fd and freeing la */
-    pthread_mutex_lock(&g_wake_lock);
-    __atomic_store_n(&g_la_active, NULL, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&g_wake_lock);
-    linux_audio_close(la);
-    free(la);
-#endif
-
-done_exit:
+    int rc = n3k0_run_live_session(&scfg);
     __atomic_store_n(&h->alive, 0, __ATOMIC_RELEASE);
-    {
-        char code_buf[32];
-        snprintf(code_buf, sizeof(code_buf), "%d", rc);
-        host_emit(h, N3K0_EV_EXITED, code_buf);
-    }
+    char code_buf[32];
+    snprintf(code_buf, sizeof(code_buf), "%d", rc);
+    host_emit(h, N3K0_EV_EXITED, code_buf);
     return NULL;
 }
 
@@ -636,7 +224,6 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
     h->cb = cb;
     h->user = user;
     pthread_mutex_init(&h->cb_lock, NULL);
-    pthread_mutex_init(&h->tel_lock, NULL);
 
     /* Reset global session parameters cleanly before starting */
     pthread_mutex_lock(&g_lock);
@@ -651,6 +238,7 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
                 apply_param_locked(&g_p, &g_relearn, cfg->param_keys[i], cfg->param_vals[i]);
         }
     }
+    n3k0_sync_rt_param_mirrors(&g_p);
     if (cfg->rvc_voice && cfg->rvc_voice[0] && cfg->rvc_vec && cfg->rvc_vec[0]) {
         snprintf(g_rvc_voice, sizeof(g_rvc_voice), "%s", cfg->rvc_voice);
         snprintf(g_rvc_voice2, sizeof(g_rvc_voice2), "%s", cfg->rvc_voice2 ? cfg->rvc_voice2 : "");
@@ -665,7 +253,6 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
     __atomic_store_n(&h->alive, 1, __ATOMIC_RELEASE);
     if (pthread_create(&h->th, NULL, n3k0_live_thread, h) != 0) {
         __atomic_store_n(&h->alive, 0, __ATOMIC_RELEASE);
-        pthread_mutex_destroy(&h->tel_lock);
         pthread_mutex_destroy(&h->cb_lock);
         free(h);
         pthread_mutex_unlock(&g_host_lifecycle_lock);
@@ -693,7 +280,6 @@ void n3k0_host_stop(N3k0Host *h) {
     }
     wav_shutdown_threads();
     g_host_active = 0;
-    pthread_mutex_destroy(&h->tel_lock);
     pthread_mutex_destroy(&h->cb_lock);
     free(h);
     pthread_mutex_unlock(&g_host_lifecycle_lock);
@@ -716,7 +302,10 @@ int n3k0_host_set_params_batch(N3k0Host *h, const char *const *keys, const doubl
     for (int i = 0; i < count; i++) {
         if (keys[i] && apply_param_locked(&g_p, &g_relearn, keys[i], vals[i])) applied++;
     }
-    if (applied > 0) g_dirty = 1;
+    if (applied > 0) {
+        n3k0_sync_rt_param_mirrors(&g_p);
+        g_dirty = 1;
+    }
     pthread_mutex_unlock(&g_lock);
     return applied;
 }
@@ -762,12 +351,24 @@ void n3k0_host_rvc_unload(N3k0Host *h) {
 int n3k0_host_poll_telemetry(N3k0Host *h, N3k0FullTelemetry *out) {
     if (!h || !out) return 0;
     uint64_t prev_seq = out->seq;
-    pthread_mutex_lock(&h->tel_lock);
-    N3k0FullTelemetry snap = h->tel_snap;
-    pthread_mutex_unlock(&h->tel_lock);
-    if (snap.seq == 0 || snap.seq == prev_seq) return 0;
-    *out = snap;
-    return 1;
+    N3k0FullTelemetry snap;
+    for (int attempt = 0; attempt < 8; attempt++) {
+        uint64_t s1 = __atomic_load_n(&h->tel_seq, __ATOMIC_ACQUIRE);
+        if (s1 == 0u || (s1 & 1u) != 0u) continue;
+        n3k0_seqlock_read_words(&snap, h->tel_words, sizeof(snap));
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint64_t s2 = __atomic_load_n(&h->tel_seq, __ATOMIC_ACQUIRE);
+        if (s1 == s2) {
+            if (snap.seq == 0u || snap.seq == prev_seq) return 0;
+            *out = snap;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void n3k0_host_set_ort_lib_hint(const char *path) {
+    n3k0_ort_set_lib_hint(path);
 }
 
 #ifdef _WIN32
@@ -844,15 +445,229 @@ int n3k0_host_list_win_devices(char *json_buf, size_t buf_cap) {
 #endif
 }
 
-int n3k0_host_process_offline_f32(
+int n3k0_host_list_linux_devices(char *json_buf, size_t buf_cap) {
+#ifndef _WIN32
+    return la_list_linux_devices_json(json_buf, buf_cap);
+#else
+    (void)json_buf;
+    (void)buf_cap;
+    return -1;
+#endif
+}
+
+/* ------------------------------------------------------------------ */
+/* Native In-Memory Sample Player (Windows WASAPI / Linux PW+PA)      */
+/* ------------------------------------------------------------------ */
+#ifdef _WIN32
+typedef struct {
+    pthread_mutex_t lock;
+    int initialized;
+    ma_context ctx;
+    ma_device dev;
+    float *pcm;
+    size_t total;
+    size_t start_frame;
+    size_t cursor;      /* atomic */
+    uint32_t gain_bits; /* atomic IEEE-754 float */
+    int playing;              /* atomic */
+    int drain_blocks;         /* atomic */
+    ULONGLONG stopped_since;  /* protected by lock; grace window for default-device reroute */
+} WinSamplePlayer;
+
+static WinSamplePlayer g_win_sp = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static void win_sp_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
+    (void)dev;
+    (void)in;
+    if (!out || frames == 0) return;
+    float *dst = (float *)out;
+    size_t cur = __atomic_load_n(&g_win_sp.cursor, __ATOMIC_ACQUIRE);
+    size_t tot = g_win_sp.total;
+    float gain = n3k0_load_f32_bits(&g_win_sp.gain_bits);
+    if (!g_win_sp.pcm || cur >= tot || !__atomic_load_n(&g_win_sp.playing, __ATOMIC_ACQUIRE)) {
+        memset(dst, 0, (size_t)frames * 2u * sizeof(float));
+        if (cur >= tot) {
+            int dr = __atomic_fetch_add(&g_win_sp.drain_blocks, 1, __ATOMIC_RELAXED) + 1;
+            if (dr >= 3) __atomic_store_n(&g_win_sp.playing, 0, __ATOMIC_RELEASE);
+        }
+        return;
+    }
+    ma_uint32 i = 0;
+    for (; i < frames && cur < tot; i++, cur++) {
+        float s = g_win_sp.pcm[cur] * gain;
+        size_t rel = cur >= g_win_sp.start_frame ? (cur - g_win_sp.start_frame) : 0u;
+        if (rel < 64u) s *= (float)rel / 64.0f;
+        if (tot - cur <= 64u) s *= (float)(tot - cur) / 64.0f;
+        dst[2u * i] = s;
+        dst[2u * i + 1u] = s;
+    }
+    if (i < frames) memset(dst + 2u * i, 0, (size_t)(frames - i) * 2u * sizeof(float));
+    __atomic_store_n(&g_win_sp.cursor, cur, __ATOMIC_RELEASE);
+}
+
+static void win_sp_stop_locked(void) {
+    __atomic_store_n(&g_win_sp.playing, 0, __ATOMIC_RELEASE);
+    if (g_win_sp.initialized) {
+        ma_device_uninit(&g_win_sp.dev);
+        ma_context_uninit(&g_win_sp.ctx);
+        g_win_sp.initialized = 0;
+    }
+    free(g_win_sp.pcm);
+    g_win_sp.pcm = NULL;
+    g_win_sp.stopped_since = 0;
+    __atomic_store_n(&g_win_sp.total, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_win_sp.cursor, 0u, __ATOMIC_RELEASE);
+}
+#endif
+
+int n3k0_sample_play_f32(const float *pcm, size_t n_samples, const char *device_name,
+                         float gain, double start_frac) {
+#ifdef _WIN32
+    if (!pcm || n_samples == 0 || n_samples > SIZE_MAX / sizeof(float)) return -1;
+    pthread_mutex_lock(&g_win_sp.lock);
+    win_sp_stop_locked();
+
+    float *copy = (float *)malloc(n_samples * sizeof(float));
+    if (!copy) {
+        pthread_mutex_unlock(&g_win_sp.lock);
+        return -1;
+    }
+    memcpy(copy, pcm, n_samples * sizeof(float));
+    if (!isfinite(start_frac) || start_frac < 0.0) start_frac = 0.0;
+    if (start_frac > 0.995) start_frac = 0.995;
+    size_t start_f = (size_t)((double)n_samples * start_frac);
+    if (start_f >= n_samples) start_f = 0;
+
+    ma_backend backends[] = {ma_backend_wasapi};
+    if (ma_context_init(backends, 1, NULL, &g_win_sp.ctx) != MA_SUCCESS) {
+        free(copy);
+        pthread_mutex_unlock(&g_win_sp.lock);
+        return -1;
+    }
+    const ma_device_id *target_id = NULL;
+    if (device_name && device_name[0] && strcmp(device_name, "default") != 0) {
+        ma_device_info *play = NULL, *cap = NULL;
+        ma_uint32 nplay = 0, ncap = 0;
+        if (ma_context_get_devices(&g_win_sp.ctx, &play, &nplay, &cap, &ncap) == MA_SUCCESS) {
+            target_id = win_find_device(play, nplay, device_name);
+        }
+    }
+
+    g_win_sp.pcm = copy;
+    g_win_sp.start_frame = start_f;
+    __atomic_store_n(&g_win_sp.total, n_samples, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_win_sp.cursor, start_f, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_win_sp.drain_blocks, 0, __ATOMIC_RELEASE);
+    n3k0_store_f32_bits(&g_win_sp.gain_bits, gain > 0.0f ? gain : 1.0f);
+    __atomic_store_n(&g_win_sp.playing, 1, __ATOMIC_RELEASE);
+
+    ma_device_config dc = ma_device_config_init(ma_device_type_playback);
+    dc.playback.pDeviceID = target_id;
+    dc.playback.format = ma_format_f32;
+    dc.playback.channels = 2;
+    dc.sampleRate = SAMPLE_RATE;
+    dc.periodSizeInFrames = 512;
+    dc.dataCallback = win_sp_cb;
+    int dev_inited = (ma_device_init(&g_win_sp.ctx, &dc, &g_win_sp.dev) == MA_SUCCESS);
+    if (!dev_inited || ma_device_start(&g_win_sp.dev) != MA_SUCCESS) {
+        if (dev_inited) ma_device_uninit(&g_win_sp.dev);
+        ma_context_uninit(&g_win_sp.ctx);
+        free(g_win_sp.pcm);
+        g_win_sp.pcm = NULL;
+        __atomic_store_n(&g_win_sp.total, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_win_sp.cursor, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_win_sp.playing, 0, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&g_win_sp.lock);
+        return -1;
+    }
+    g_win_sp.initialized = 1;
+    g_win_sp.stopped_since = 0;
+    pthread_mutex_unlock(&g_win_sp.lock);
+    return 0;
+#else
+    return la_sample_play_f32(pcm, n_samples, device_name, gain, start_frac);
+#endif
+}
+
+void n3k0_sample_stop(void) {
+#ifdef _WIN32
+    pthread_mutex_lock(&g_win_sp.lock);
+    win_sp_stop_locked();
+    pthread_mutex_unlock(&g_win_sp.lock);
+#else
+    la_sample_stop();
+#endif
+}
+
+int n3k0_sample_is_playing(void) {
+#ifdef _WIN32
+    if (!__atomic_load_n(&g_win_sp.playing, __ATOMIC_ACQUIRE)) return 0;
+    pthread_mutex_lock(&g_win_sp.lock);
+    int alive = __atomic_load_n(&g_win_sp.playing, __ATOMIC_ACQUIRE);
+    if (!alive || !g_win_sp.initialized) {
+        __atomic_store_n(&g_win_sp.playing, 0, __ATOMIC_RELEASE);
+        g_win_sp.stopped_since = 0;
+        pthread_mutex_unlock(&g_win_sp.lock);
+        return 0;
+    }
+    if (!ma_device_is_started(&g_win_sp.dev)) {
+        ULONGLONG now = GetTickCount64();
+        if (g_win_sp.stopped_since == 0) {
+            g_win_sp.stopped_since = now;
+        } else if (now - g_win_sp.stopped_since >= 500u) {
+            __atomic_store_n(&g_win_sp.playing, 0, __ATOMIC_RELEASE);
+            g_win_sp.stopped_since = 0;
+            pthread_mutex_unlock(&g_win_sp.lock);
+            return 0;
+        }
+    } else {
+        g_win_sp.stopped_since = 0;
+    }
+    pthread_mutex_unlock(&g_win_sp.lock);
+    return 1;
+#else
+    return la_sample_is_playing();
+#endif
+}
+
+double n3k0_sample_progress_frac(void) {
+#ifdef _WIN32
+    size_t tot = __atomic_load_n(&g_win_sp.total, __ATOMIC_ACQUIRE);
+    if (tot == 0) return 0.0;
+    size_t cur = __atomic_load_n(&g_win_sp.cursor, __ATOMIC_ACQUIRE);
+    if (cur >= tot) return 1.0;
+    return (double)cur / (double)tot;
+#else
+    return la_sample_progress_frac();
+#endif
+}
+
+/* ------------------------------------------------------------------ */
+/* Parallel Reentrant Offline DSP Processor + Extended Test API        */
+/* ------------------------------------------------------------------ */
+static void record_latency_seen(N3k0OfflineStats *st, uint32_t lat) {
+    if (!st) return;
+    for (int i = 0; i < st->latencies_count; i++) {
+        if (st->latencies_seen[i] == lat) return;
+    }
+    if (st->latencies_count < 8) {
+        st->latencies_seen[st->latencies_count++] = lat;
+    }
+}
+
+int n3k0_host_process_offline_ex(
     const float *in_f32, float *out_f32, size_t n_samples,
     int low_latency, double f0_init, double timbre_init, double h12_init, double conf_init,
     const char *const *param_keys, const double *param_vals, int param_count,
+    const N3k0ScheduledParam *sched, int sched_count,
     const char *rvc_voice, const char *rvc_voice2, const char *rvc_vec,
     const char *rvc_fcpe, const char *rvc_index,
-    unsigned *out_latency_samples) {
+    int trim_latency, const volatile int *cancel_flag,
+    N3k0OfflineStats *out_stats) {
     if (!in_f32 || !out_f32 || n_samples == 0 ||
         n_samples > (SIZE_MAX / sizeof(float)) - 65536u) return -1;
+    if (out_stats) memset(out_stats, 0, sizeof(*out_stats));
+
     Params p = g_p_defaults;
     int dummy_rl = 0;
     if (param_keys && param_vals && param_count > 0) {
@@ -883,13 +698,40 @@ int n3k0_host_process_offline_f32(
         free(e);
         return -1;
     }
-    if (out_latency_samples) *out_latency_samples = total_lat;
+    if (out_stats) {
+        out_stats->initial_latency_samples = total_lat;
+        record_latency_seen(out_stats, total_lat);
+    }
 
-    /* Process input + flush latency tail so output is exact sample-aligned with input */
+    int sched_done[64];
+    int n_sched = (sched && sched_count > 0) ? (sched_count > 64 ? 64 : sched_count) : 0;
+    memset(sched_done, 0, sizeof(sched_done));
+
     float blk_in[BLOCK_SIZE], blk_out[BLOCK_SIZE];
-    size_t total_in = n_samples + (size_t)total_lat;
+    size_t skip = trim_latency ? (size_t)total_lat : 0u;
+    size_t total_in = n_samples + skip;
     size_t out_written = 0;
+    long blocks = 0;
+    int cancelled = 0;
+
     for (size_t pos = 0; pos < total_in; pos += BLOCK_SIZE) {
+        if (cancel_flag && __atomic_load_n(cancel_flag, __ATOMIC_ACQUIRE)) {
+            cancelled = 1;
+            break;
+        }
+        double cur_sec = (double)blocks * BLOCK_SIZE / SAMPLE_RATE;
+        for (int k = 0; k < n_sched; k++) {
+            if (!sched_done[k] && cur_sec >= sched[k].at_sec) {
+                if (sched[k].key) {
+                    int rl = 0;
+                    if (apply_param_locked(&e->iso_p, &rl, sched[k].key, sched[k].val)) {
+                        if (rl) e->iso_relearn = 1;
+                        e->iso_dirty = 1;
+                    }
+                }
+                sched_done[k] = 1;
+            }
+        }
         for (size_t i = 0; i < BLOCK_SIZE; i++) {
             size_t idx = pos + i;
             blk_in[i] = (idx < n_samples) ? in_f32[idx] : 0.0f;
@@ -897,13 +739,145 @@ int n3k0_host_process_offline_f32(
         engine_process(e, blk_in, blk_out);
         for (size_t i = 0; i < BLOCK_SIZE; i++) {
             size_t abs_i = pos + i;
-            if (abs_i >= (size_t)total_lat && out_written < n_samples) {
+            if (abs_i >= skip && out_written < n_samples) {
                 out_f32[out_written++] = blk_out[i];
             }
         }
+        blocks++;
+        if (out_stats && (blocks % 24 == 0)) {
+            int rvc_cur = e->rvc_active_last && e->rvc.mix > 0.5;
+            unsigned np_cur = (!rvc_cur && __atomic_load_n(&e->np.available, __ATOMIC_ACQUIRE) && e->np.mix > 0.5)
+                                  ? (unsigned)__atomic_load_n(&e->np.active_lat, __ATOMIC_ACQUIRE)
+                                  : 0;
+            unsigned cur_lat = (rvc_cur ? (unsigned)e->rvc.latency_samples : e->latency) +
+                               (e->gtcrn.active ? GT_LAT : (e->dn.active ? DN_HOP : 0)) + np_cur;
+            record_latency_seen(out_stats, cur_lat);
+        }
     }
     while (out_written < n_samples) out_f32[out_written++] = 0.0f;
+
+    if (out_stats) {
+        int rvc_fin = e->rvc_active_last && e->rvc.mix > 0.5;
+        unsigned np_fin_lat = (!rvc_fin && __atomic_load_n(&e->np.available, __ATOMIC_ACQUIRE) && e->np.mix > 0.5)
+                                  ? (unsigned)__atomic_load_n(&e->np.active_lat, __ATOMIC_ACQUIRE)
+                                  : 0;
+        unsigned fin_lat = (rvc_fin ? (unsigned)e->rvc.latency_samples : e->latency) +
+                           (e->gtcrn.active ? GT_LAT : (e->dn.active ? DN_HOP : 0)) + np_fin_lat;
+        record_latency_seen(out_stats, fin_lat);
+        out_stats->f0_est = e->pt.ready ? pow(2.0, e->pt.est_log2) : 0.0;
+        out_stats->timbre = e->tt.ready ? pow(2.0, e->tt.est_log2) : 0.0;
+        out_stats->shift_st = e->cur_st;
+        out_stats->formant = e->formant_cur;
+        out_stats->noise_db = e->noise_db;
+        out_stats->gthr_db = e->gate_thr_db;
+        out_stats->lvl_gain_db = e->lvl_gain_db;
+        out_stats->sf_voiced = e->backend == BK_CEP ? (double)e->cep.voiced_frames / (e->cep.frames + 1)
+                                                    : (double)e->sf.voiced_frames / (e->sf.frames + 1);
+        out_stats->sf_fric = e->backend == BK_CEP ? (double)e->cep.fric_frames / (e->cep.frames + 1)
+                                                  : (double)e->sf.fric_frames / (e->sf.frames + 1);
+        out_stats->h12_ema = e->backend == BK_CEP ? e->cep.h12_ema : e->sf.h12_ema;
+        out_stats->h1_boost_db = e->backend == BK_CEP ? e->cep.h1_boost_db : e->sf.h1_boost_db;
+        out_stats->ps_voiced = (double)e->ps.voiced_frames / (e->ps.frames + 1);
+        out_stats->rvc_ms = 0.1 * (double)__atomic_load_n(&e->rvc.last_ms_x10, __ATOMIC_ACQUIRE);
+        out_stats->underflows_dry = e->dry.underflows;
+        out_stats->ps_underflows = e->ps.underflows;
+        out_stats->final_latency_samples = fin_lat;
+        out_stats->backend = rvc_fin ? 2 : (e->backend == BK_PSOLA ? 1 : 0);
+        out_stats->ps_lat = e->ps.lat;
+        out_stats->vbins = e->tt.n_vbins;
+        out_stats->spk_sw = e->spk_sw_count;
+        out_stats->np_ready = __atomic_load_n(&e->np.available, __ATOMIC_ACQUIRE) ? 1 : 0;
+        out_stats->gtcrn_ready = __atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE) ? 1 : 0;
+        out_stats->rvc_ready = __atomic_load_n(&e->rvc.ready, __ATOMIC_ACQUIRE) ? 1 : 0;
+        out_stats->rvc_sr = __atomic_load_n(&e->rvc.sr_pub, __ATOMIC_ACQUIRE);
+    }
+
     engine_free(e);
     free(e);
+    return cancelled ? -4 : 0;
+}
+
+int n3k0_host_process_offline_f32(
+    const float *in_f32, float *out_f32, size_t n_samples,
+    int low_latency, double f0_init, double timbre_init, double h12_init, double conf_init,
+    const char *const *param_keys, const double *param_vals, int param_count,
+    const char *rvc_voice, const char *rvc_voice2, const char *rvc_vec,
+    const char *rvc_fcpe, const char *rvc_index,
+    unsigned *out_latency_samples) {
+    N3k0OfflineStats st;
+    int rc = n3k0_host_process_offline_ex(
+        in_f32, out_f32, n_samples, low_latency, f0_init, timbre_init, h12_init, conf_init,
+        param_keys, param_vals, param_count, NULL, 0,
+        rvc_voice, rvc_voice2, rvc_vec, rvc_fcpe, rvc_index,
+        1, NULL, &st);
+    if (out_latency_samples) *out_latency_samples = (unsigned)st.initial_latency_samples;
+    return rc;
+}
+
+/* Cross-platform in-process GTCRN async-load mid-stream transition regression test.
+ * Verifies that when GTCRN finishes loading asynchronously mid-stream (switching from
+ * Bark DSP fallback to GTCRN without user action), zero-sample dropout runs stay < 64 samples. */
+int n3k0_host_test_gtcrn_async_zero_gap(int *out_max_zero_run, int *out_active) {
+    if (out_max_zero_run) *out_max_zero_run = 0;
+    if (out_active) *out_active = 0;
+
+    Params p = g_p_defaults;
+    p.denoise = 0.85;
+    p.denoise_mode = 1;
+    p.pitch_mode = PITCH_OFF;
+    p.formant = 1.0;
+    p.auto_formant = 0;
+    p.auto_gate = 0;
+    p.gate_db = -90.0;
+    p.auto_level = 0;
+    p.comp = 0.0;
+    p.wet = 1.0;
+
+    Engine *e = (Engine *)calloc(1, sizeof(Engine));
+    if (!e) return -2;
+    if (engine_init_ex(e, &p, 0, 0.0, 0.0, NAN, NAN, NULL, NULL, NULL, NULL, NULL) != 0) {
+        free(e);
+        return -3;
+    }
+    if (!__atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE)) {
+        engine_free(e);
+        free(e);
+        return 1; /* ORT or gtcrn_simple.onnx unavailable */
+    }
+
+    /* Simulate live startup where GTCRN is still loading asynchronously: hide availability initially */
+    __atomic_store_n(&e->gtcrn.available, 0, __ATOMIC_RELEASE);
+    float in[BLOCK_SIZE], out[BLOCK_SIZE];
+    int max_zero = 0, cur_zero = 0;
+    const double sr = (double)SAMPLE_RATE;
+    size_t sample_idx = 0;
+
+    for (int blk = 0; blk < 180; blk++) {
+        if (blk == 60) {
+            /* Mid-stream async load completion! */
+            __atomic_store_n(&e->gtcrn.available, 1, __ATOMIC_RELEASE);
+        }
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            double t = (double)(sample_idx++) / sr;
+            in[i] = (float)(0.25 * sin(2.0 * M_PI * 220.0 * t) + 0.12 * sin(2.0 * M_PI * 440.0 * t));
+        }
+        engine_process(e, in, out);
+        if (blk >= 45) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                if (fabsf(out[i]) < 1e-6f) {
+                    cur_zero++;
+                    if (cur_zero > max_zero) max_zero = cur_zero;
+                } else {
+                    cur_zero = 0;
+                }
+            }
+        }
+    }
+
+    int active = e->gtcrn.active ? 1 : 0;
+    engine_free(e);
+    free(e);
+    if (out_max_zero_run) *out_max_zero_run = max_zero;
+    if (out_active) *out_active = active;
     return 0;
 }

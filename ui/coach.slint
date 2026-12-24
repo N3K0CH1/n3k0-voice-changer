@@ -3,6 +3,13 @@ import { Theme } from "theme.slint";
 import { Card, LinkButton, StudioButton, StudioCombo, SubCard, ToggleRow } from "components.slint";
 
 export component CoachWorkspace inherits Rectangle {
+    out property <length> cpitch-w: cpitch-box.width;
+    out property <length> cpitch-h: cpitch-box.height;
+    out property <length> cvowel-w: cvowel-box.width;
+    out property <length> cvowel-h: cvowel-box.height;
+    out property <length> cweight-w: cweight-box.width;
+    out property <length> cweight-h: cweight-box.height;
+
     in property <string> notice-text: "";
     in property <bool> show-notice-start: false;
 
@@ -29,6 +36,7 @@ export component CoachWorkspace inherits Rectangle {
     callback toggle-practice();
     callback passage-changed(int);
     callback clear-history();
+    callback focus-released();
 
     background: transparent;
 
@@ -60,6 +68,7 @@ export component CoachWorkspace inherits Rectangle {
                     text: "Start Engine";
                     primary: true;
                     min-h: 26px;
+                    focus-tag: "coach-start";
                     clicked => { root.start-engine-clicked(); }
                 }
             }
@@ -88,6 +97,7 @@ export component CoachWorkspace inherits Rectangle {
                         "Masculine target (90–135 Hz · warm resonance)"
                     ];
                     current-index <=> root.goal-idx;
+                    opened => { root.focus-released(); }
                     selected(i) => { root.goal-changed(i); }
                 }
                 ToggleRow {
@@ -152,7 +162,7 @@ export component CoachWorkspace inherits Rectangle {
                         width: 100%;
                         height: 100%;
                         source: root.pitch-corridor-img;
-                        image-fit: fill;
+                        image-fit: contain;
                     }
                 }
             }
@@ -178,15 +188,15 @@ export component CoachWorkspace inherits Rectangle {
                         width: 100%;
                         height: 100%;
                         source: root.vowel-space-img;
-                        image-fit: fill;
+                        image-fit: contain;
                     }
                 }
 
-                Image {
+                cweight-box := Image {
                     height: 44px;
                     width: 100%;
                     source: root.vocal-weight-img;
-                    image-fit: fill;
+                    image-fit: contain;
                 }
             }
         }
@@ -209,12 +219,14 @@ export component CoachWorkspace inherits Rectangle {
                     }
                     StudioCombo {
                         width: 240px;
+                        open-upward: true;
                         model: [
                             "Rainbow Passage (Classic)",
                             "Harvard Sentences (Balanced Vowels)",
                             "Everyday Conversational"
                         ];
                         current-index <=> root.passage-idx;
+                        opened => { root.focus-released(); }
                         selected(i) => { root.passage-changed(i); }
                     }
                 }

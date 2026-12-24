@@ -62,7 +62,7 @@ if [[ "${N3K0_ENGINE_ONLY:-0}" != "1" ]]; then
     echo "cargo not found on PATH; install mingw-w64-ucrt-x86_64-rust or rustup (x86_64-pc-windows-gnu)." >&2
     exit 1
   fi
-  cargo build --release --locked
+  cargo build --release --locked --workspace
   cp -f target/release/n3k0-voice-changer.exe N3K0VoiceChanger.exe
   cp -f target/release/n3k0vc-ctl.exe n3k0vc-ctl.exe
   echo "Built $(pwd)/N3K0VoiceChanger.exe and $(pwd)/n3k0vc-ctl.exe (AEC=$USE_AEC)"

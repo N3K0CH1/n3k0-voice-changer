@@ -2,10 +2,69 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
+const WIN_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="4.1.0.0" processorArchitecture="*" name="N3K0CH1.N3K0VoiceChanger" type="win32"/>
+  <description>N3K0 Voice Changer — Real-Time Voice Feminization &amp; Masculinization Studio</description>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+
+const WIN_RC: &str = r#"1 ICON "n3k0_icon.ico"
+1 24 "n3k0.manifest"
+
+1 VERSIONINFO
+FILEVERSION 4,1,0,0
+PRODUCTVERSION 4,1,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "N3K0CH1\0"
+      VALUE "FileDescription", "N3K0 Voice Changer\0"
+      VALUE "FileVersion", "4.1.0.0\0"
+      VALUE "InternalName", "n3k0-voice-changer\0"
+      VALUE "LegalCopyright", "GPL-3.0-or-later\0"
+      VALUE "OriginalFilename", "N3K0VoiceChanger.exe\0"
+      VALUE "ProductName", "N3K0 Voice Changer\0"
+      VALUE "ProductVersion", "4.1.0\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
+"#;
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let host = env::var("HOST").unwrap_or_default();
     let target = env::var("TARGET").unwrap_or_default();
 
@@ -16,12 +75,16 @@ fn main() {
         );
     }
 
-    // Watch C/C++ engine and Slint UI files
+    // Watch C/C++ engine, third-party headers, and Slint UI files
     for rel in [
         "voicechanger_engine.c",
         "neural_polish.h",
         "aec_win.h",
         "aec_win.cpp",
+        "third_party/miniaudio.h",
+        "third_party/ort/onnxruntime_c_api.h",
+        "src/n3k0_dsp.h",
+        "src/n3k0_session.h",
         "src/n3k0_engine_api.h",
         "src/n3k0_engine_api.c",
         "src/dsp_math.h",
@@ -50,6 +113,7 @@ fn main() {
         println!("cargo:rerun-if-changed={rel}");
     }
     println!("cargo:rerun-if-env-changed=REQUIRE_AEC");
+    println!("cargo:rerun-if-env-changed=N3K0_MARCH_V2");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_ALLOW_CROSS");
@@ -65,6 +129,9 @@ fn main() {
         .flag_if_supported("-Wall")
         .flag_if_supported("-Wextra")
         .flag_if_supported("-Wno-unused-parameter");
+    if env::var("N3K0_MARCH_V2").unwrap_or_default() == "1" && target_arch == "x86_64" {
+        c_build.flag_if_supported("-march=x86-64-v2");
+    }
     let third_party = manifest_dir.join("third_party");
     if c_build.get_compiler().is_like_gnu() || c_build.get_compiler().is_like_clang() {
         c_build.flag("-isystem").flag(&third_party);
@@ -75,9 +142,6 @@ fn main() {
     let mut win_aec_flags: Option<(Vec<String>, Vec<String>)> = None;
     if target_os == "windows" {
         c_build.define("WIN32_LEAN_AND_MEAN", None);
-        // Detect WebRTC AEC3 via pkg-config in MSYS2 UCRT64 (define BEFORE compiling C,
-        // but link libn3k0_aec_win.a + webrtc libs AFTER libn3k0_engine_api.a for GNU ld!).
-        // Never invoke bare host pkg-config during cross-compilation unless explicitly opted in.
         let require_aec = env::var("REQUIRE_AEC").unwrap_or_default() == "1";
         let allow_pkg_config = host == target
             || env::var_os("PKG_CONFIG").is_some()
@@ -125,6 +189,9 @@ fn main() {
             .include(&manifest_dir)
             .opt_level(3)
             .flag_if_supported("-std=c++17");
+        if env::var("N3K0_MARCH_V2").unwrap_or_default() == "1" && target_arch == "x86_64" {
+            cpp_build.flag_if_supported("-march=x86-64-v2");
+        }
         for tok in &cflags {
             if let Some(inc) = tok.strip_prefix("-I") {
                 cpp_build.flag("-isystem").flag(inc);
@@ -148,17 +215,19 @@ fn main() {
         for lib in ["ole32", "winmm", "ksuser", "shell32", "uuid", "pthread"] {
             println!("cargo:rustc-link-lib={lib}");
         }
-        // Embed assets/icon.ico into the Windows GUI binary for Explorer/Taskbar/Start Menu
+        // Embed assets/icon.ico + VS_VERSION_INFO + Per-Monitor DPI v2 / asInvoker manifest
         let icon = manifest_dir.join("assets/icon.ico");
         println!("cargo:rerun-if-changed=assets/icon.ico");
         if icon.is_file() {
             let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
             let ico_local = out_dir.join("n3k0_icon.ico");
+            let manifest_path = out_dir.join("n3k0.manifest");
             let rc_path = out_dir.join("n3k0_icon.rc");
             let res_obj = out_dir.join("n3k0_icon.o");
             let mut embedded = false;
             if std::fs::copy(&icon, &ico_local).is_ok()
-                && std::fs::write(&rc_path, "1 ICON \"n3k0_icon.ico\"\n").is_ok()
+                && std::fs::write(&manifest_path, WIN_MANIFEST).is_ok()
+                && std::fs::write(&rc_path, WIN_RC).is_ok()
             {
                 for wr in ["windres", "x86_64-w64-mingw32-windres"] {
                     if let Ok(st) = Command::new(wr)
@@ -175,7 +244,7 @@ fn main() {
                 }
             }
             if !embedded {
-                println!("cargo:warning=Could not embed assets/icon.ico via windres; Windows exe will lack an embedded icon.");
+                println!("cargo:warning=Could not embed Windows resources via windres; Windows exe will lack icon/manifest/version info.");
             }
         }
     } else if target_os == "linux" {

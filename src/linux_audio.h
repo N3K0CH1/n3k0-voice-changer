@@ -1274,5 +1274,471 @@ static void linux_audio_close(LinuxAudio *la) {
     la->backend = LA_NONE;
 }
 
+#ifdef N3K0_ENGINE_NO_MAIN
+/* ------------------------------------------------------------------ */
+/* Native Linux Device Enumeration via libpulse.so.0 (Zero Fork!)     */
+/* Emits JSON: {"sources":[[n,d],...],"sinks":[[n,d],...],            */
+/*              "default_source":"...","default_sink":"..."}          */
+/* ------------------------------------------------------------------ */
+static int la_json_append_str(char *buf, size_t cap, size_t *pos, const char *s) {
+    size_t n = strlen(s);
+    if (*pos + n >= cap) return -1;
+    memcpy(buf + *pos, s, n);
+    *pos += n;
+    buf[*pos] = '\0';
+    return 0;
+}
+
+static int la_json_append_esc(char *buf, size_t cap, size_t *pos, const char *s) {
+    if (la_json_append_str(buf, cap, pos, "\"") != 0) return -1;
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+            char esc[8];
+            if (*p == '"' || *p == '\\') {
+                esc[0] = '\\';
+                esc[1] = (char)*p;
+                esc[2] = '\0';
+                if (la_json_append_str(buf, cap, pos, esc) != 0) return -1;
+            } else if (*p < 0x20) {
+                snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)*p);
+                if (la_json_append_str(buf, cap, pos, esc) != 0) return -1;
+            } else {
+                esc[0] = (char)*p;
+                esc[1] = '\0';
+                if (la_json_append_str(buf, cap, pos, esc) != 0) return -1;
+            }
+        }
+    }
+    return la_json_append_str(buf, cap, pos, "\"");
+}
+
+/* Frozen ABI prefix of pa_source_info & pa_sink_info since PulseAudio 0.9.0 */
+struct n3k0_pa_dev_head {
+    const char *name;
+    uint32_t index;
+    const char *description;
+};
+
+/* Frozen ABI prefix of pa_server_info since PulseAudio 0.9.0 */
+struct n3k0_pa_server_info {
+    const char *user_name;
+    const char *host_name;
+    const char *server_version;
+    const char *server_name;
+    N3k0PaSpec sample_spec;
+    const char *default_sink_name;
+    const char *default_source_name;
+};
+
+typedef struct {
+    void *ml;
+    void (*ml_signal)(void *, int);
+    char *buf;
+    size_t cap;
+    size_t pos;
+    int count;
+    int err;
+    int done;
+    char def_sink[256];
+    char def_src[256];
+} LaListCtx;
+
+static void la_list_ctx_state_cb(void *ctx, void *ud) {
+    (void)ctx;
+    LaListCtx *c = (LaListCtx *)ud;
+    if (c && c->ml && c->ml_signal) c->ml_signal(c->ml, 0);
+}
+
+static void la_list_dev_cb(void *ctx, const struct n3k0_pa_dev_head *info, int eol, void *ud) {
+    (void)ctx;
+    LaListCtx *c = (LaListCtx *)ud;
+    if (!c) return;
+    if (eol != 0) {
+        if (eol < 0) c->err = 1;
+        c->done = 1;
+        c->ml_signal(c->ml, 0);
+        return;
+    }
+    if (!info || !info->name || c->err) return;
+    const char *desc = (info->description && info->description[0]) ? info->description : info->name;
+    if (c->count > 0 && la_json_append_str(c->buf, c->cap, &c->pos, ",") != 0) { c->err = 1; return; }
+    if (la_json_append_str(c->buf, c->cap, &c->pos, "[") != 0 ||
+        la_json_append_esc(c->buf, c->cap, &c->pos, info->name) != 0 ||
+        la_json_append_str(c->buf, c->cap, &c->pos, ",") != 0 ||
+        la_json_append_esc(c->buf, c->cap, &c->pos, desc) != 0 ||
+        la_json_append_str(c->buf, c->cap, &c->pos, "]") != 0) {
+        c->err = 1;
+        return;
+    }
+    c->count++;
+}
+
+static void la_list_srv_cb(void *ctx, const struct n3k0_pa_server_info *info, void *ud) {
+    (void)ctx;
+    LaListCtx *c = (LaListCtx *)ud;
+    if (!c) return;
+    if (info) {
+        if (info->default_sink_name) snprintf(c->def_sink, sizeof(c->def_sink), "%s", info->default_sink_name);
+        if (info->default_source_name) snprintf(c->def_src, sizeof(c->def_src), "%s", info->default_source_name);
+    }
+    c->done = 1;
+    c->ml_signal(c->ml, 0);
+}
+
+static int la_list_wait_op(PaAsyncApi *pa, void *ctx, LaListCtx *lc, void *op) {
+    if (!op) return -1;
+    while (!lc->done) {
+        int st = pa->ctx_get_state(ctx);
+        if (st == N3K0_PA_CTX_FAILED || st == N3K0_PA_CTX_TERMINATED) {
+            pa->op_unref(op);
+            return -1;
+        }
+        pa->ml_wait(lc->ml);
+    }
+    pa->op_unref(op);
+    return lc->err ? -1 : 0;
+}
+
+static int la_list_linux_devices_json(char *json_buf, size_t buf_cap) {
+    if (!json_buf || buf_cap < 64) return -1;
+    PaAsyncApi pa;
+    if (n3k0_load_pa_async_api(&pa) != 0) return -1;
+    typedef void *(*fn_get_devs)(void *, void (*)(void *, const struct n3k0_pa_dev_head *, int, void *), void *);
+    typedef void *(*fn_get_srv)(void *, void (*)(void *, const struct n3k0_pa_server_info *, void *), void *);
+    fn_get_devs get_sources = (fn_get_devs)dlsym(pa.dl, "pa_context_get_source_info_list");
+    fn_get_devs get_sinks = (fn_get_devs)dlsym(pa.dl, "pa_context_get_sink_info_list");
+    fn_get_srv get_srv = (fn_get_srv)dlsym(pa.dl, "pa_context_get_server_info");
+    if (!get_sources || !get_sinks || !get_srv) {
+        dlclose(pa.dl);
+        return -1;
+    }
+
+    void *ml = pa.ml_new();
+    if (!ml) { dlclose(pa.dl); return -1; }
+    void *ctx = pa.ctx_new(pa.ml_get_api(ml), "N3K0 Device Probe");
+    if (!ctx) { pa.ml_free(ml); dlclose(pa.dl); return -1; }
+
+    LaListCtx lc;
+    memset(&lc, 0, sizeof(lc));
+    lc.ml = ml;
+    lc.ml_signal = pa.ml_signal;
+    lc.buf = json_buf;
+    lc.cap = buf_cap;
+    json_buf[0] = '\0';
+
+    pa.ctx_set_state_cb(ctx, la_list_ctx_state_cb, &lc);
+    pa.ml_lock(ml);
+    int rc = -1;
+    if (pa.ml_start(ml) == 0 && pa.ctx_connect(ctx, NULL, 0, NULL) == 0) {
+        int ready = 0;
+        for (;;) {
+            int cs = pa.ctx_get_state(ctx);
+            if (cs == N3K0_PA_CTX_READY) { ready = 1; break; }
+            if (cs == N3K0_PA_CTX_FAILED || cs == N3K0_PA_CTX_TERMINATED) break;
+            pa.ml_wait(ml);
+        }
+        if (ready && la_json_append_str(lc.buf, lc.cap, &lc.pos, "{\"sources\":[") == 0) {
+            lc.count = 0; lc.done = 0;
+            void *op1 = get_sources(ctx, la_list_dev_cb, &lc);
+            if (la_list_wait_op(&pa, ctx, &lc, op1) == 0 &&
+                la_json_append_str(lc.buf, lc.cap, &lc.pos, "],\"sinks\":[") == 0) {
+                lc.count = 0; lc.done = 0;
+                void *op2 = get_sinks(ctx, la_list_dev_cb, &lc);
+                if (la_list_wait_op(&pa, ctx, &lc, op2) == 0) {
+                    lc.done = 0;
+                    void *op3 = get_srv(ctx, la_list_srv_cb, &lc);
+                    if (la_list_wait_op(&pa, ctx, &lc, op3) == 0 &&
+                        la_json_append_str(lc.buf, lc.cap, &lc.pos, "],\"default_source\":") == 0 &&
+                        la_json_append_esc(lc.buf, lc.cap, &lc.pos, lc.def_src) == 0 &&
+                        la_json_append_str(lc.buf, lc.cap, &lc.pos, ",\"default_sink\":") == 0 &&
+                        la_json_append_esc(lc.buf, lc.cap, &lc.pos, lc.def_sink) == 0 &&
+                        la_json_append_str(lc.buf, lc.cap, &lc.pos, "}") == 0) {
+                        rc = 0;
+                    }
+                }
+            }
+        }
+    }
+    pa.ml_unlock(ml);
+    pa.ml_stop(ml);
+    pa.ctx_disconnect(ctx);
+    pa.ctx_unref(ctx);
+    pa.ml_free(ml);
+    dlclose(pa.dl);
+    return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* Native In-Memory Linux Sample Player (PipeWire -> PulseAudio)      */
+/* Targets selected Monitor Output device with zero temp WAV files    */
+/* and sample-accurate playhead progress.                             */
+/* ------------------------------------------------------------------ */
+typedef struct {
+    pthread_mutex_t lock;
+    int backend; /* LA_PIPEWIRE or LA_PULSE_ASYNC */
+    float *pcm;
+    size_t total;
+    size_t cursor;      /* atomic */
+    size_t start_frame;
+    uint32_t gain_bits; /* atomic IEEE-754 float */
+    int playing;        /* atomic */
+    int drain_blocks;   /* atomic */
+    PwApi pw;
+    void *pw_loop;
+    void *pw_stream;
+    struct n3k0_pw_stream_events pw_ev;
+    PaAsyncApi pa;
+    void *pa_ml;
+    void *pa_ctx;
+    void *pa_st;
+} LinuxSamplePlayer;
+
+static LinuxSamplePlayer g_linux_sp = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static void la_sp_fill_stereo(LinuxSamplePlayer *sp, float *dst, uint32_t nf) {
+    size_t cur = __atomic_load_n(&sp->cursor, __ATOMIC_ACQUIRE);
+    size_t tot = sp->total;
+    float gain = la_load_f32(&sp->gain_bits);
+    if (!sp->pcm || cur >= tot || !__atomic_load_n(&sp->playing, __ATOMIC_ACQUIRE)) {
+        memset(dst, 0, (size_t)nf * 2u * sizeof(float));
+        if (cur >= tot) {
+            int dr = __atomic_fetch_add(&sp->drain_blocks, 1, __ATOMIC_RELAXED) + 1;
+            if (dr >= 3) __atomic_store_n(&sp->playing, 0, __ATOMIC_RELEASE);
+        }
+        return;
+    }
+    uint32_t i = 0;
+    for (; i < nf && cur < tot; i++, cur++) {
+        float s = sp->pcm[cur] * gain;
+        /* Soft 64-sample fade-in/out to prevent clicks on start/seek/end */
+        size_t rel = cur >= sp->start_frame ? (cur - sp->start_frame) : 0u;
+        if (rel < 64u) s *= (float)rel / 64.0f;
+        if (tot - cur <= 64u) s *= (float)(tot - cur) / 64.0f;
+        dst[2u * i] = s;
+        dst[2u * i + 1u] = s;
+    }
+    if (i < nf) {
+        memset(dst + 2u * i, 0, (size_t)(nf - i) * 2u * sizeof(float));
+    }
+    __atomic_store_n(&sp->cursor, cur, __ATOMIC_RELEASE);
+}
+
+static void la_sp_pw_process(void *ud) {
+    LinuxSamplePlayer *sp = (LinuxSamplePlayer *)ud;
+    if (!sp || !sp->pw_stream) return;
+    struct n3k0_pw_buffer *b = sp->pw.stream_dequeue(sp->pw_stream);
+    if (!b) return;
+    if (b->buffer && b->buffer->n_datas > 0u) {
+        struct n3k0_spa_data *sd = &b->buffer->datas[0];
+        uint32_t max_f = sd->maxsize / 8u;
+        uint64_t req = sp->pw.has_requested ? b->requested : 0u;
+        uint32_t nf = (req > 0u && req <= max_f) ? (uint32_t)req : (max_f < 512u ? max_f : 512u);
+        if (sd->data && nf > 0u) {
+            la_sp_fill_stereo(sp, (float *)sd->data, nf);
+            if (sd->chunk) {
+                sd->chunk->offset = 0u;
+                sd->chunk->stride = 8;
+                sd->chunk->size = nf * 8u;
+            }
+        }
+    }
+    sp->pw.stream_queue(sp->pw_stream, b);
+}
+
+static void la_sp_pw_state_cb(void *data, int old_s, int new_s, const char *err) {
+    (void)old_s;
+    (void)err;
+    LinuxSamplePlayer *sp = (LinuxSamplePlayer *)data;
+    if (sp && new_s == N3K0_PW_STATE_ERROR) {
+        __atomic_store_n(&sp->playing, 0, __ATOMIC_RELEASE);
+    }
+}
+
+static void la_sp_pa_ctx_cb(void *ctx, void *ud) {
+    LinuxSamplePlayer *sp = (LinuxSamplePlayer *)ud;
+    if (!sp) return;
+    if (ctx && sp->pa.ctx_get_state) {
+        int cs = sp->pa.ctx_get_state(ctx);
+        if (cs == N3K0_PA_CTX_FAILED || cs == N3K0_PA_CTX_TERMINATED) {
+            __atomic_store_n(&sp->playing, 0, __ATOMIC_RELEASE);
+        }
+    }
+    if (sp->pa_ml) sp->pa.ml_signal(sp->pa_ml, 0);
+}
+
+static void la_sp_pa_st_cb(void *st, void *ud) {
+    LinuxSamplePlayer *sp = (LinuxSamplePlayer *)ud;
+    if (!sp) return;
+    if (st && sp->pa.st_get_state) {
+        int ss = sp->pa.st_get_state(st);
+        if (ss == N3K0_PA_ST_FAILED || ss == N3K0_PA_ST_TERMINATED) {
+            __atomic_store_n(&sp->playing, 0, __ATOMIC_RELEASE);
+        }
+    }
+    if (sp->pa_ml) sp->pa.ml_signal(sp->pa_ml, 0);
+}
+
+static void la_sp_pa_write_cb(void *st, size_t nbytes, void *ud) {
+    LinuxSamplePlayer *sp = (LinuxSamplePlayer *)ud;
+    uint32_t nf = (uint32_t)(nbytes / 8u);
+    float stereo[2048];
+    uint32_t done = 0u;
+    while (done < nf) {
+        uint32_t chunk = nf - done;
+        if (chunk > 1024u) chunk = 1024u;
+        la_sp_fill_stereo(sp, stereo, chunk);
+        if (sp->pa.st_write(st, stereo, (size_t)chunk * 8u, NULL, 0, N3K0_PA_SEEK_REL) < 0) break;
+        done += chunk;
+    }
+}
+
+static void la_sample_stop_locked(LinuxSamplePlayer *sp) {
+    __atomic_store_n(&sp->playing, 0, __ATOMIC_RELEASE);
+    if (sp->pw_loop) {
+        sp->pw.tloop_stop(sp->pw_loop);
+        if (sp->pw_stream) { sp->pw.stream_destroy(sp->pw_stream); sp->pw_stream = NULL; }
+        sp->pw.tloop_destroy(sp->pw_loop);
+        sp->pw_loop = NULL;
+    }
+    if (sp->pa_ml) sp->pa.ml_stop(sp->pa_ml);
+    if (sp->pa_st) { sp->pa.st_disconnect(sp->pa_st); sp->pa.st_unref(sp->pa_st); sp->pa_st = NULL; }
+    if (sp->pa_ctx) { sp->pa.ctx_disconnect(sp->pa_ctx); sp->pa.ctx_unref(sp->pa_ctx); sp->pa_ctx = NULL; }
+    if (sp->pa_ml) { sp->pa.ml_free(sp->pa_ml); sp->pa_ml = NULL; }
+    if (sp->pa.dl) { dlclose(sp->pa.dl); sp->pa.dl = NULL; }
+    sp->backend = LA_NONE;
+    free(sp->pcm);
+    sp->pcm = NULL;
+    __atomic_store_n(&sp->total, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&sp->cursor, 0u, __ATOMIC_RELEASE);
+}
+
+static void la_sample_stop(void) {
+    pthread_mutex_lock(&g_linux_sp.lock);
+    la_sample_stop_locked(&g_linux_sp);
+    pthread_mutex_unlock(&g_linux_sp.lock);
+}
+
+static int la_sample_is_playing(void) {
+    return __atomic_load_n(&g_linux_sp.playing, __ATOMIC_ACQUIRE);
+}
+
+static double la_sample_progress_frac(void) {
+    size_t tot = __atomic_load_n(&g_linux_sp.total, __ATOMIC_ACQUIRE);
+    if (tot == 0) return 0.0;
+    size_t cur = __atomic_load_n(&g_linux_sp.cursor, __ATOMIC_ACQUIRE);
+    if (cur >= tot) return 1.0;
+    return (double)cur / (double)tot;
+}
+
+static int la_sample_play_f32(const float *pcm, size_t n_samples, const char *device_name,
+                              float gain, double start_frac) {
+    if (!pcm || n_samples == 0 || n_samples > SIZE_MAX / sizeof(float)) return -1;
+    pthread_mutex_lock(&g_linux_sp.lock);
+    la_sample_stop_locked(&g_linux_sp);
+
+    float *copy = (float *)malloc(n_samples * sizeof(float));
+    if (!copy) {
+        pthread_mutex_unlock(&g_linux_sp.lock);
+        return -1;
+    }
+    memcpy(copy, pcm, n_samples * sizeof(float));
+    if (!isfinite(start_frac) || start_frac < 0.0) start_frac = 0.0;
+    if (start_frac > 0.995) start_frac = 0.995;
+    size_t start_f = (size_t)((double)n_samples * start_frac);
+    if (start_f >= n_samples) start_f = 0;
+
+    g_linux_sp.pcm = copy;
+    g_linux_sp.start_frame = start_f;
+    __atomic_store_n(&g_linux_sp.total, n_samples, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_linux_sp.cursor, start_f, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_linux_sp.drain_blocks, 0, __ATOMIC_RELEASE);
+    la_store_f32(&g_linux_sp.gain_bits, gain > 0.0f ? gain : 1.0f);
+    __atomic_store_n(&g_linux_sp.playing, 1, __ATOMIC_RELEASE);
+
+    /* 1. Try native PipeWire first (supports exact target.object monitor routing!) */
+    if (la_acquire_pw_api(&g_linux_sp.pw) == 0) {
+        g_linux_sp.pw_loop = g_linux_sp.pw.tloop_new("n3k0-audition", NULL);
+        if (g_linux_sp.pw_loop) {
+            memset(&g_linux_sp.pw_ev, 0, sizeof(g_linux_sp.pw_ev));
+            g_linux_sp.pw_ev.version = 2u;
+            g_linux_sp.pw_ev.state_changed = la_sp_pw_state_cb;
+            g_linux_sp.pw_ev.process = la_sp_pw_process;
+            g_linux_sp.pw.tloop_lock(g_linux_sp.pw_loop);
+            void *props = g_linux_sp.pw.props_new("media.type", "Audio", "media.category", "Playback",
+                                                  "media.role", "Test", "application.name", "N3K0 Voice Changer",
+                                                  "node.name", "n3k0_audition_preview",
+                                                  "node.description", "Test Lab Preview", NULL);
+            if (props && device_name && device_name[0] && strcmp(device_name, "default") != 0) {
+                g_linux_sp.pw.props_set(props, "target.object", device_name);
+            }
+            void *st = props ? g_linux_sp.pw.stream_new_simple(
+                                   g_linux_sp.pw.tloop_get_loop(g_linux_sp.pw_loop),
+                                   "Test Lab Preview", props, &g_linux_sp.pw_ev, &g_linux_sp)
+                             : NULL;
+            struct n3k0_spa_audio_fmt_pod pod;
+            n3k0_build_pw_fmt_pod(&pod, 48000u, 2u);
+            const struct n3k0_spa_pod *pp = &pod.pod;
+            int flags = N3K0_PW_FLAG_AUTOCONNECT | N3K0_PW_FLAG_MAP_BUFFERS | N3K0_PW_FLAG_RT_PROCESS;
+            if (st && g_linux_sp.pw.stream_connect(st, N3K0_PW_DIR_OUTPUT, 0xFFFFFFFFu, flags, &pp, 1u) == 0 &&
+                g_linux_sp.pw.tloop_start(g_linux_sp.pw_loop) == 0) {
+                g_linux_sp.pw_stream = st;
+                g_linux_sp.backend = LA_PIPEWIRE;
+                g_linux_sp.pw.tloop_unlock(g_linux_sp.pw_loop);
+                pthread_mutex_unlock(&g_linux_sp.lock);
+                return 0;
+            }
+            if (st) g_linux_sp.pw.stream_destroy(st);
+            g_linux_sp.pw.tloop_unlock(g_linux_sp.pw_loop);
+            g_linux_sp.pw.tloop_destroy(g_linux_sp.pw_loop);
+            g_linux_sp.pw_loop = NULL;
+        }
+    }
+
+    /* 2. Fallback: PulseAudio async playback targeting device_name */
+    if (n3k0_load_pa_async_api(&g_linux_sp.pa) == 0) {
+        g_linux_sp.pa_ml = g_linux_sp.pa.ml_new();
+        g_linux_sp.pa_ctx = g_linux_sp.pa_ml ? g_linux_sp.pa.ctx_new(g_linux_sp.pa.ml_get_api(g_linux_sp.pa_ml), "N3K0 Test Lab") : NULL;
+        if (g_linux_sp.pa_ctx) {
+            g_linux_sp.pa.ctx_set_state_cb(g_linux_sp.pa_ctx, la_sp_pa_ctx_cb, &g_linux_sp);
+            g_linux_sp.pa.ml_lock(g_linux_sp.pa_ml);
+            int ok = 0;
+            if (g_linux_sp.pa.ml_start(g_linux_sp.pa_ml) == 0 &&
+                g_linux_sp.pa.ctx_connect(g_linux_sp.pa_ctx, NULL, 0, NULL) == 0) {
+                for (;;) {
+                    int cs = g_linux_sp.pa.ctx_get_state(g_linux_sp.pa_ctx);
+                    if (cs == N3K0_PA_CTX_READY) { ok = 1; break; }
+                    if (cs == N3K0_PA_CTX_FAILED || cs == N3K0_PA_CTX_TERMINATED) break;
+                    g_linux_sp.pa.ml_wait(g_linux_sp.pa_ml);
+                }
+            }
+            if (ok) {
+                N3k0PaSpec ss = {N3K0_PA_SAMPLE_F32LE, 48000u, 2};
+                uint32_t blk = 512u * 2u * (uint32_t)sizeof(float);
+                N3k0PaBufAttr attr = {blk * 4u, blk * 2u, blk, blk, (uint32_t)-1};
+                void *st = g_linux_sp.pa.st_new(g_linux_sp.pa_ctx, "Test Lab Preview", &ss, NULL);
+                if (st) {
+                    g_linux_sp.pa.st_set_state_cb(st, la_sp_pa_st_cb, &g_linux_sp);
+                    g_linux_sp.pa.st_set_write_cb(st, la_sp_pa_write_cb, &g_linux_sp);
+                    const char *dev = (device_name && device_name[0] && strcmp(device_name, "default") != 0) ? device_name : NULL;
+                    if (g_linux_sp.pa.st_connect_play(st, dev, &attr, N3K0_PA_FLAG_ADJ_LAT, NULL, NULL) == 0) {
+                        g_linux_sp.pa_st = st;
+                        g_linux_sp.backend = LA_PULSE_ASYNC;
+                        g_linux_sp.pa.ml_unlock(g_linux_sp.pa_ml);
+                        pthread_mutex_unlock(&g_linux_sp.lock);
+                        return 0;
+                    }
+                    g_linux_sp.pa.st_unref(st);
+                }
+            }
+            g_linux_sp.pa.ml_unlock(g_linux_sp.pa_ml);
+        }
+    }
+
+    la_sample_stop_locked(&g_linux_sp);
+    pthread_mutex_unlock(&g_linux_sp.lock);
+    return -1;
+}
+#endif /* N3K0_ENGINE_NO_MAIN */
+
 #endif /* !_WIN32 && !N3K0_ENGINE_AS_LIB */
 #endif /* N3K0_LINUX_AUDIO_H */

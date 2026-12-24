@@ -1,0 +1,531 @@
+//! Dedicated serialized background `EngineLifecycleWorker` thread.
+//! Keeps PipeWire `pw-loopback` startup, `pactl`/WASAPI enumeration, `pthread_join` teardown,
+//! 200 ms VRChat detach grace sleep, and 50–400 MB `.onnx` file copies completely off the UI thread!
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crate::audio_sys::{
+    default_device, default_device_fresh, detach_virtual_clients, find_vbcable_sink,
+    is_own_virtual_mic, list_devices, set_default_source, AudioDevice, EchoCancel, VirtualMic,
+};
+use crate::config::{echo_mic, virtual_mic, virtual_sink, AppPaths, IS_WIN};
+use crate::engine_ffi::{EngineHost, HostStartConfig};
+
+use super::state::UiEvent;
+
+pub struct StartSpec {
+    pub gen: u64,
+    pub paths: AppPaths,
+    pub real_mic: String,
+    pub mon_dev: String,
+    pub low_latency: bool,
+    pub echo_cancel: bool,
+    pub set_default_mic: bool,
+    pub prev_default_source: String,
+    pub f0_init: f64,
+    pub timbre_init: f64,
+    pub h12_init: Option<f64>,
+    pub conf_init: f64,
+    pub params: Vec<(String, f64)>,
+    pub is_reconnect: bool,
+    pub existing_host: Option<Arc<EngineHost>>,
+    pub keep_vmic_on_restart: bool,
+}
+
+pub enum WorkerJob {
+    Start(Box<StartSpec>),
+    Stop {
+        gen: u64,
+        host: Option<Arc<EngineHost>>,
+        keep_vmic: bool,
+        restore_default_target: Option<String>,
+        detach_fallback: String,
+        preserve_error: bool,
+    },
+    DisposeHost {
+        host: Arc<EngineHost>,
+        close_aec: bool,
+    },
+    RefreshDevices {
+        gen: u64,
+        force: bool,
+    },
+    CopyRvcFiles {
+        files: Vec<PathBuf>,
+        dst_dir: PathBuf,
+    },
+    SyncSavedDefault(Option<String>),
+    Shutdown,
+}
+
+pub enum WorkerResult {
+    Started {
+        gen: u64,
+        res: Result<Arc<EngineHost>, String>,
+        prev_default_saved: Option<String>,
+        switched_default_mic: bool,
+        used_fallback_mic: Option<(String, String)>,
+        aec_warn: Option<String>,
+        is_reconnect: bool,
+    },
+    Stopped {
+        gen: u64,
+        preserve_error: bool,
+        restored_default: bool,
+    },
+    DevicesRefreshed {
+        gen: u64,
+        sources: Vec<AudioDevice>,
+        sinks: Vec<AudioDevice>,
+        default_source: String,
+        default_sink: String,
+    },
+    RvcFilesCopied {
+        count: usize,
+        last_onnx: String,
+        last_idx: String,
+    },
+}
+
+pub struct EngineLifecycleWorker {
+    tx: mpsc::Sender<WorkerJob>,
+    latest_gen: Arc<AtomicU64>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl EngineLifecycleWorker {
+    pub fn spawn(
+        vmic: Arc<VirtualMic>,
+        aec: Arc<EchoCancel>,
+        ui_tx: mpsc::Sender<UiEvent>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel::<WorkerJob>();
+        let latest_gen = Arc::new(AtomicU64::new(0));
+        let lg = latest_gen.clone();
+        let handle = thread::Builder::new()
+            .name("n3k0-lifecycle".into())
+            .spawn(move || {
+                worker_loop(rx, lg, vmic, aec, ui_tx, wake);
+            })
+            .ok();
+        Self {
+            tx,
+            latest_gen,
+            handle,
+        }
+    }
+
+    pub fn set_latest_gen(&self, gen: u64) {
+        self.latest_gen.store(gen, Ordering::Release);
+    }
+
+    pub fn send(&self, job: WorkerJob) {
+        let _ = self.tx.send(job);
+    }
+
+    pub fn shutdown(mut self) {
+        self.latest_gen.store(u64::MAX, Ordering::Release);
+        let _ = self.tx.send(WorkerJob::Shutdown);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn worker_loop(
+    rx: mpsc::Receiver<WorkerJob>,
+    latest_gen: Arc<AtomicU64>,
+    vmic: Arc<VirtualMic>,
+    aec: Arc<EchoCancel>,
+    ui_tx: mpsc::Sender<UiEvent>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) {
+    let mut active_host: Option<Arc<EngineHost>> = None;
+    let mut saved_prev_default: Option<String> = None;
+
+    let restore_saved_default = |saved: &mut Option<String>, explicit: Option<&str>| -> bool {
+        if IS_WIN {
+            *saved = None;
+            return false;
+        }
+        if explicit.is_none() && saved.is_none() {
+            return false;
+        }
+        let target = explicit
+            .filter(|t| !t.is_empty() && !is_own_virtual_mic(t))
+            .map(str::to_string)
+            .or_else(|| saved.take().filter(|t| !t.is_empty() && !is_own_virtual_mic(t)));
+        *saved = None;
+        let cur = default_device_fresh("sources");
+        if is_own_virtual_mic(&cur) {
+            let restored = target
+                .as_deref()
+                .is_some_and(|t| set_default_source(t).is_ok());
+            if !restored {
+                if let Some(fb) = list_devices("sources", true)
+                    .into_iter()
+                    .find(|d| {
+                        target.as_deref() != Some(d.name.as_str())
+                            && !is_own_virtual_mic(&d.name)
+                            && !d.name.ends_with(".monitor")
+                    })
+                    .map(|d| d.name)
+                {
+                    let _ = set_default_source(&fb);
+                }
+            }
+        }
+        true
+    };
+
+    while let Ok(job) = rx.recv() {
+        match job {
+            WorkerJob::SyncSavedDefault(next) => {
+                saved_prev_default = next;
+            }
+            WorkerJob::Shutdown => {
+                if let Some(h) = active_host.take() {
+                    h.stop_shared();
+                }
+                aec.close();
+                let _ = restore_saved_default(&mut saved_prev_default, None);
+                break;
+            }
+            WorkerJob::DisposeHost { host, close_aec } => {
+                host.stop_shared();
+                if active_host.as_ref().is_some_and(|a| Arc::ptr_eq(a, &host)) {
+                    active_host = None;
+                }
+                if close_aec {
+                    aec.close();
+                }
+            }
+            WorkerJob::RefreshDevices { gen, force } => {
+                let sources = list_devices("sources", force);
+                let sinks = list_devices("sinks", force);
+                let default_source = default_device("sources");
+                let default_sink = default_device("sinks");
+                let _ = ui_tx.send(UiEvent::Worker(WorkerResult::DevicesRefreshed {
+                    gen,
+                    sources,
+                    sinks,
+                    default_source,
+                    default_sink,
+                }));
+                wake();
+            }
+            WorkerJob::CopyRvcFiles { files, dst_dir } => {
+                let _ = fs::create_dir_all(&dst_dir);
+                let mut count = 0usize;
+                let mut last_onnx = String::new();
+                let mut last_idx = String::new();
+                for src in files {
+                    let Some(fname) = src.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if fname.contains('|') || fname.contains('\n') || fname.contains('\r') {
+                        continue;
+                    }
+                    let dst = dst_dir.join(fname);
+                    let tmp = dst.with_extension("part");
+                    let copy_ok = if src == dst {
+                        true
+                    } else {
+                        fs::copy(&src, &tmp).and_then(|_| fs::rename(&tmp, &dst)).is_ok()
+                    };
+                    if copy_ok {
+                        count += 1;
+                        let ext = src
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if ext == "onnx" {
+                            last_onnx = dst.to_string_lossy().into_owned();
+                        } else if ext == "index" || ext == "npy" {
+                            last_idx = dst.to_string_lossy().into_owned();
+                        }
+                    } else {
+                        let _ = fs::remove_file(&tmp);
+                    }
+                }
+                let _ = ui_tx.send(UiEvent::Worker(WorkerResult::RvcFilesCopied {
+                    count,
+                    last_onnx,
+                    last_idx,
+                }));
+                wake();
+            }
+            WorkerJob::Stop {
+                gen,
+                host,
+                keep_vmic,
+                restore_default_target,
+                detach_fallback,
+                preserve_error,
+            } => {
+                if let Some(h) = host {
+                    h.stop_shared();
+                }
+                if let Some(h) = active_host.take() {
+                    h.stop_shared();
+                }
+                aec.close();
+                let mut restored_default = false;
+                if !keep_vmic {
+                    if !IS_WIN {
+                        restored_default = restore_saved_default(
+                            &mut saved_prev_default,
+                            restore_default_target.as_deref(),
+                        );
+                        if detach_virtual_clients(&detach_fallback) > 0 {
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                    }
+                    vmic.close();
+                }
+                let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Stopped {
+                    gen,
+                    preserve_error,
+                    restored_default,
+                }));
+                wake();
+            }
+            WorkerJob::Start(mut spec) => {
+                // Always stop any prior/in-flight host so C11 `g_host_active` is guaranteed 0!
+                if let Some(old) = spec.existing_host.take() {
+                    old.stop_shared();
+                }
+                if let Some(prev) = active_host.take() {
+                    prev.stop_shared();
+                }
+                aec.close();
+                if !spec.keep_vmic_on_restart && !spec.is_reconnect {
+                    vmic.close();
+                }
+
+                // Skip superseded Start jobs immediately before touching PipeWire/WASAPI
+                if latest_gen.load(Ordering::Acquire) != spec.gen {
+                    continue;
+                }
+
+                let mut prev_default_saved = None;
+                let mut used_fallback_mic = None;
+                let mut aec_warn = None;
+                // Capture OS default source BEFORE vmic.ensure() so WirePlumber auto-switching
+                // to our new virtual source cannot hide the user's real default mic!
+                let pre_vmic_def = if !IS_WIN {
+                    default_device_fresh("sources")
+                } else {
+                    String::new()
+                };
+
+                // Ensure virtual mic / VB-Cable exists
+                if IS_WIN {
+                    let sink = find_vbcable_sink(true);
+                    if sink.is_empty() {
+                        let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Started {
+                            gen: spec.gen,
+                            res: Err(
+                                "VB-Cable / virtual audio driver not found — open Setup Wizard to install"
+                                    .into(),
+                            ),
+                            prev_default_saved,
+                            switched_default_mic: false,
+                            used_fallback_mic,
+                            aec_warn,
+                            is_reconnect: spec.is_reconnect,
+                        }));
+                        wake();
+                        continue;
+                    }
+                } else if !vmic.ensure() {
+                    let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Started {
+                        gen: spec.gen,
+                        res: Err(
+                            "Could not create PipeWire virtual mic — check that PipeWire / pactl is running"
+                                .into(),
+                        ),
+                        prev_default_saved,
+                        switched_default_mic: false,
+                        used_fallback_mic,
+                        aec_warn,
+                        is_reconnect: spec.is_reconnect,
+                    }));
+                    wake();
+                    continue;
+                }
+
+                // Resolve microphone (also falls back on autostart when saved device is unplugged!)
+                let mut real_mic = spec.real_mic.clone();
+                let srcs = list_devices("sources", spec.is_reconnect);
+                let exists = !real_mic.is_empty()
+                    && !is_own_virtual_mic(&real_mic)
+                    && srcs.iter().any(|d| d.name == real_mic);
+                if !exists
+                    && (!srcs.is_empty() || real_mic.is_empty() || is_own_virtual_mic(&real_mic))
+                {
+                    let def = if !pre_vmic_def.is_empty()
+                        && !is_own_virtual_mic(&pre_vmic_def)
+                        && !pre_vmic_def.ends_with(".monitor")
+                    {
+                        pre_vmic_def.clone()
+                    } else {
+                        default_device("sources")
+                    };
+                    if !def.is_empty() && !is_own_virtual_mic(&def) && !def.ends_with(".monitor") {
+                        if spec.is_reconnect && !real_mic.is_empty() && def != real_mic {
+                            let desc = srcs
+                                .iter()
+                                .find(|d| d.name == def)
+                                .map(|d| d.desc.clone())
+                                .unwrap_or_else(|| def.clone());
+                            used_fallback_mic = Some((def.clone(), desc));
+                        }
+                        real_mic = def;
+                    } else if let Some(first) = srcs.first() {
+                        if spec.is_reconnect && !real_mic.is_empty() && first.name != real_mic {
+                            used_fallback_mic = Some((first.name.clone(), first.desc.clone()));
+                        }
+                        real_mic = first.name.clone();
+                    }
+                }
+
+                // Optional WebRTC AEC3
+                let mut cap_dev = real_mic.clone();
+                if spec.echo_cancel {
+                    if IS_WIN {
+                        aec.set_win_active(true);
+                    } else if aec.ensure(&spec.paths, &real_mic, &spec.mon_dev) {
+                        cap_dev = echo_mic();
+                    } else {
+                        aec_warn = Some(
+                            "PipeWire WebRTC AEC3 module unavailable; running without echo cancel"
+                                .into(),
+                        );
+                    }
+                }
+
+                // Optional Linux system default mic switch (also record pre-vmic default to guard
+                // against WirePlumber auto-promoting N3K0_VoiceChanger_Mic when set_default_mic=false!)
+                let switched_default_mic = !IS_WIN && spec.set_default_mic;
+                if !IS_WIN {
+                    let cur_def = if !pre_vmic_def.is_empty() && !is_own_virtual_mic(&pre_vmic_def) {
+                        pre_vmic_def
+                    } else if switched_default_mic {
+                        default_device_fresh("sources")
+                    } else {
+                        String::new()
+                    };
+                    if !cur_def.is_empty() && !is_own_virtual_mic(&cur_def) {
+                        prev_default_saved = Some(cur_def);
+                    }
+                    if switched_default_mic {
+                        let _ = set_default_source(&virtual_mic());
+                    }
+                }
+
+                let out_dev = if IS_WIN {
+                    find_vbcable_sink(false)
+                } else {
+                    virtual_sink()
+                };
+
+                let start_cfg = HostStartConfig {
+                    in_dev: cap_dev,
+                    out_dev,
+                    mon_dev: spec.mon_dev.clone(),
+                    low_latency: spec.low_latency,
+                    echo_cancel: (IS_WIN && spec.echo_cancel) || (!IS_WIN && aec.active()),
+                    f0_init: spec.f0_init,
+                    timbre_init: spec.timbre_init,
+                    h12_init: spec.h12_init,
+                    conf_init: spec.conf_init,
+                    rvc_voice: String::new(),
+                    rvc_voice2: String::new(),
+                    rvc_vec: String::new(),
+                    rvc_fcpe: String::new(),
+                    rvc_index: String::new(),
+                    params: spec.params,
+                };
+
+                let fallback_saved = prev_default_saved
+                    .as_deref()
+                    .or_else(|| {
+                        saved_prev_default
+                            .as_deref()
+                            .filter(|s| !s.is_empty() && !is_own_virtual_mic(s))
+                    })
+                    .or_else(|| {
+                        (!spec.prev_default_source.is_empty()
+                            && !is_own_virtual_mic(&spec.prev_default_source))
+                        .then_some(spec.prev_default_source.as_str())
+                    })
+                    .map(str::to_string);
+
+                let res = EngineHost::start(&start_cfg).map(Arc::new);
+                match &res {
+                    Ok(h) => {
+                        if latest_gen.load(Ordering::Acquire) != spec.gen {
+                            // Superseded while starting — tear down immediately without surfacing stale host!
+                            h.stop_shared();
+                            aec.close();
+                            let _ = restore_saved_default(
+                                &mut saved_prev_default,
+                                fallback_saved
+                                    .as_deref()
+                                    .or(switched_default_mic.then_some("")),
+                            );
+                            continue;
+                        }
+                        active_host = Some(h.clone());
+                        if switched_default_mic {
+                            saved_prev_default = Some(fallback_saved.unwrap_or_default());
+                        } else if let Some(ref prev) = prev_default_saved {
+                            saved_prev_default = Some(prev.clone());
+                        }
+                    }
+                    Err(_) => {
+                        aec.close();
+                        if !spec.is_reconnect {
+                            let _ = restore_saved_default(
+                                &mut saved_prev_default,
+                                fallback_saved
+                                    .as_deref()
+                                    .or(switched_default_mic.then_some("")),
+                            );
+                            if !IS_WIN && spec.keep_vmic_on_restart {
+                                let fb = fallback_saved.unwrap_or_else(|| real_mic.clone());
+                                let fb_arg = if is_own_virtual_mic(&fb) { "" } else { fb.as_str() };
+                                if detach_virtual_clients(fb_arg) > 0 {
+                                    thread::sleep(Duration::from_millis(200));
+                                }
+                            }
+                            vmic.close();
+                        } else if switched_default_mic {
+                            saved_prev_default = Some(fallback_saved.unwrap_or_default());
+                        } else if let Some(ref prev) = prev_default_saved {
+                            saved_prev_default = Some(prev.clone());
+                        }
+                    }
+                }
+                let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Started {
+                    gen: spec.gen,
+                    res,
+                    prev_default_saved,
+                    switched_default_mic,
+                    used_fallback_mic,
+                    aec_warn,
+                    is_reconnect: spec.is_reconnect,
+                }));
+                wake();
+            }
+        }
+    }
+}

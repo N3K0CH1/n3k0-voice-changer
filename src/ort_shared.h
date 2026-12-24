@@ -50,6 +50,16 @@ static const OrtApi *g_n3k0_ort_api = NULL;
 static OrtEnv *g_n3k0_ort_env = NULL;
 static OrtMemoryInfo *g_n3k0_ort_mem = NULL;
 static int g_n3k0_ort_refs = 0;
+static char g_n3k0_ort_lib_hint[2048] = "";
+
+#ifdef N3K0_ENGINE_NO_MAIN
+static void n3k0_ort_set_lib_hint(const char *path) {
+    pthread_mutex_lock(&g_n3k0_ort_lock);
+    if (path && path[0]) snprintf(g_n3k0_ort_lib_hint, sizeof(g_n3k0_ort_lib_hint), "%s", path);
+    else g_n3k0_ort_lib_hint[0] = '\0';
+    pthread_mutex_unlock(&g_n3k0_ort_lock);
+}
+#endif
 
 static const char *n3k0_ort_ep_name(int ep_active) {
     switch (ep_active) {
@@ -221,6 +231,10 @@ static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryI
 #ifdef _WIN32
     const wchar_t *env_lib = _wgetenv(L"N3K0_ORT_LIB");
     if (env_lib && env_lib[0]) lib = n3k0_load_dll_w(env_lib);
+    if (!lib && g_n3k0_ort_lib_hint[0]) {
+        wchar_t whint[2048];
+        if (n3k0_utf8_to_wide(g_n3k0_ort_lib_hint, whint, 2048)) lib = n3k0_load_dll_w(whint);
+    }
     wchar_t dir[1024];
     n3k0_exe_dir_w(dir, 1024);
     const wchar_t *lib_cands[] = {
@@ -249,6 +263,7 @@ static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryI
 #else
     const char *env_lib = getenv("N3K0_ORT_LIB");
     if (env_lib && env_lib[0]) lib = dlopen(env_lib, RTLD_NOW | RTLD_LOCAL);
+    if (!lib && g_n3k0_ort_lib_hint[0]) lib = dlopen(g_n3k0_ort_lib_hint, RTLD_NOW | RTLD_LOCAL);
     char dir[1024];
     n3k0_exe_dir(dir, sizeof(dir));
     const char *lib_cands[] = {
@@ -390,7 +405,7 @@ static int n3k0_ort_configure_options(const OrtApi *api, void *lib, OrtSessionOp
     }
 
 #ifdef _WIN32
-    /* 2) DirectML (Windows DX12: AMD RX 9070 XT, NVIDIA, Intel Arc/iGPU) */
+    /* 2) DirectML (Windows DX12: AMD Radeon, NVIDIA, Intel Arc/iGPU) */
     if (lib && n3k0_ort_has_provider(api, "DmlExecutionProvider")) {
         n3k0_fn_AppendDML fn_dml =
             (n3k0_fn_AppendDML)(void *)GetProcAddress((HMODULE)lib, "OrtSessionOptionsAppendExecutionProvider_DML");

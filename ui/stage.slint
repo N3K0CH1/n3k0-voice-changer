@@ -1,8 +1,16 @@
-// Workspace 1 — Live Stage (zero-scroll hero view at 1140x740 + Compact Mode)
+// Workspace 1 — Live Stage (zero-scroll hero view at 1180x744 + Compact Mode)
 import { Theme } from "theme.slint";
 import { Card, ChipButton, LinkButton, ParamRow, PresetCard, Segmented3, StudioButton, StudioCombo, ThinBar, ToggleRow } from "components.slint";
 
 export component StageWorkspace inherits Rectangle {
+    // Exported exact physical-layout container sizes for 1:1 HiDPI chart rendering
+    out property <length> pitch-w: pitch-box.width;
+    out property <length> pitch-h: pitch-box.height;
+    out property <length> res-w: res-box.width;
+    out property <length> res-h: res-box.height;
+    out property <length> chain-w: chain-box.width;
+    out property <length> chain-h: chain-box.height;
+
     // Power hero state
     in property <image> power-img;
     in property <string> status-title: "Ready";
@@ -24,14 +32,17 @@ export component StageWorkspace inherits Rectangle {
     in-out property <int> custom-preset-idx: -1;
     in property <bool> has-custom-selected: false;
 
-    // Pitch & core controls
+    // Pitch & core controls + preset default ghost marks
     in-out property <int> pitch-mode: 2; // 0=Off, 1=Fixed, 2=Auto
     in-out property <float> formant-val: 1.19;
     in property <string> formant-txt: "1.19×";
+    in property <float> def-formant: 1.19;
     in-out property <float> target-hz-val: 185.0;
     in property <string> target-hz-txt: "185 Hz";
+    in property <float> def-target-hz: 185.0;
     in-out property <float> pitch-st-val: 0.0;
     in property <string> pitch-st-txt: "+0.0 st";
+    in property <float> def-pitch-st: 6.0;
     in property <string> pitch-hint: "Average pitch moves to ≈185 Hz (up to ±8.0 st); natural intonation kept.";
     in property <int> stage-denoise-choice: 0; // 0=Off, 1=Bark 5ms, 2=GTCRN
     in-out property <bool> adapt-enabled: true;
@@ -41,6 +52,8 @@ export component StageWorkspace inherits Rectangle {
     in property <int> pitch-window-sec: 10; // 5, 10, 30
     in property <color> pitch-in-color: Theme.cyan;
     in property <color> pitch-out-color: Theme.pink-hi;
+    in property <bool> pitch-target-hover: false;
+    in property <bool> pitch-target-visible: true;
 
     // Voice profile
     in property <string> prof-pitch-val: "—";
@@ -60,6 +73,7 @@ export component StageWorkspace inherits Rectangle {
 
     // Callbacks
     callback toggle-power();
+    callback power-hover-changed(bool);
     callback preset-clicked(string);
     callback custom-preset-selected(int);
     callback save-custom-clicked();
@@ -68,25 +82,51 @@ export component StageWorkspace inherits Rectangle {
     callback pitch-mode-changed(int);
     callback param-changed(string, float);
     callback param-reset(string);
+    callback param-text-submitted(string, string);
     callback stage-denoise-clicked(int);
     callback tune-clicked();
     callback open-persona-clicked();
     callback adapt-toggled(bool);
     callback pitch-window-changed(int);
-    callback pitch-graph-drag(float, float, float, float); // x, y, w, h
+    callback pitch-graph-down(float, float, float, float);
+    callback pitch-graph-move(float, float, float, float, bool);
+    callback pitch-graph-up();
+    callback pitch-graph-exit();
     callback calibrate-clicked();
     callback relearn-clicked();
-    callback signal-chain-click(float, float, float, float); // x, y, w, h
+    callback signal-chain-click(float, float, float, float);
+    callback signal-chain-hover(float, float, float, float);
+    callback signal-chain-exit();
+    callback focus-released();
+
+    public function commit-inputs() {
+        p-formant.commit();
+        p-target.commit();
+        p-pitch-st.commit();
+    }
+
+    public function cancel-edits() {
+        p-formant.cancel-edit();
+        p-target.cancel-edit();
+        p-pitch-st.cancel-edit();
+    }
 
     background: transparent;
 
+    TouchArea {
+        clicked => {
+            root.commit-inputs();
+            root.focus-released();
+        }
+    }
+
     HorizontalLayout {
-        spacing: 12px;
+        spacing: root.compact-mode ? 0px : 12px;
 
         // ============================================================ LEFT COLUMN (Hero + Voice Controls)
         VerticalLayout {
             horizontal-stretch: root.compact-mode ? 1 : 0;
-            preferred-width: 408px;
+            preferred-width: root.compact-mode ? 426px : 408px;
             min-width: 380px;
             max-width: root.compact-mode ? 1200px : 412px;
             spacing: 10px;
@@ -100,7 +140,7 @@ export component StageWorkspace inherits Rectangle {
                     spacing: 14px;
                     alignment: start;
 
-                    // Power button image + click hitbox
+                    // Power button image + click/hover hitbox
                     Rectangle {
                         width: 88px;
                         height: 88px;
@@ -113,9 +153,10 @@ export component StageWorkspace inherits Rectangle {
                             image-fit: contain;
                         }
 
-                        TouchArea {
+                        pwr-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.toggle-power(); }
+                            changed has-hover => { root.power-hover-changed(self.has-hover); }
                         }
 
                         accessible-role: button;
@@ -189,7 +230,6 @@ export component StageWorkspace inherits Rectangle {
                     }
                 }
 
-                // Voice Presets & Quick Controls Card
                 if root.rvc-active: Rectangle {
                     border-radius: 9px;
                     background: Theme.notice-bg;
@@ -212,6 +252,7 @@ export component StageWorkspace inherits Rectangle {
                         if !root.compact-mode: LinkButton {
                             text: "Persona →";
                             font-size: 11px;
+                            focus-tag: "rvc-banner";
                             clicked => { root.open-persona-clicked(); }
                         }
                     }
@@ -260,6 +301,7 @@ export component StageWorkspace inherits Rectangle {
                         model: root.custom-preset-names;
                         current-index <=> root.custom-preset-idx;
                         placeholder: "Custom presets…";
+                        opened => { root.commit-inputs(); root.focus-released(); }
                         selected(i) => { root.custom-preset-selected(i); }
                     }
                     StudioButton {
@@ -290,7 +332,6 @@ export component StageWorkspace inherits Rectangle {
                     opt0: "Auto · speech";
                     opt1: "Fixed shift";
                     opt2: "Off · singing";
-                    // UI order: 0=Auto(2), 1=Fixed(1), 2=Off(0)
                     selected: root.pitch-mode == 2 ? 0 : (root.pitch-mode == 1 ? 1 : 2);
                     changed(idx) => {
                         root.pitch-mode-changed(idx == 0 ? 2 : (idx == 1 ? 1 : 0));
@@ -298,7 +339,7 @@ export component StageWorkspace inherits Rectangle {
                 }
 
                 // Timbre slider
-                ParamRow {
+                p-formant := ParamRow {
                     label: "Timbre";
                     display-value: root.formant-txt;
                     value <=> root.formant-val;
@@ -307,38 +348,67 @@ export component StageWorkspace inherits Rectangle {
                     step: 0.01;
                     has-origin: true;
                     origin: 1.0;
+                    has-default-mark: true;
+                    default-val: root.def-formant;
                     label-width: 84px;
                     value-width: 58px;
                     changed(v) => { root.param-changed("formant", v); }
                     reset => { root.param-reset("formant"); }
+                    text-submitted(t) => { root.param-text-submitted("formant", t); }
+                    focus-released => { root.focus-released(); }
                 }
 
-                // Target Pitch (Auto) OR Pitch Shift (Fixed)
-                if root.pitch-mode == 2: ParamRow {
-                    label: "Target pitch";
-                    display-value: root.target-hz-txt;
-                    value <=> root.target-hz-val;
-                    minimum: 85.0;
-                    maximum: 260.0;
-                    step: 1.0;
-                    label-width: 84px;
-                    value-width: 58px;
-                    changed(v) => { root.param-changed("target_hz", v); }
-                    reset => { root.param-reset("target_hz"); }
-                }
-                if root.pitch-mode == 1: ParamRow {
-                    label: "Pitch shift";
-                    display-value: root.pitch-st-txt;
-                    value <=> root.pitch-st-val;
-                    minimum: -12.0;
-                    maximum: 12.0;
-                    step: 0.1;
-                    has-origin: true;
-                    origin: 0.0;
-                    label-width: 84px;
-                    value-width: 58px;
-                    changed(v) => { root.param-changed("pitch_st", v); }
-                    reset => { root.param-reset("pitch_st"); }
+                // Target Pitch (Auto) OR Pitch Shift (Fixed) — always mounted so commit/cancel is synchronous
+                Rectangle {
+                    height: root.pitch-mode == 0 ? 0px : 26px;
+                    visible: root.pitch-mode != 0;
+                    clip: true;
+                    background: transparent;
+
+                    p-target := ParamRow {
+                        width: 100%;
+                        height: 26px;
+                        visible: root.pitch-mode == 2;
+                        enabled: root.pitch-mode == 2;
+                        focus-tag: "pitch-param";
+                        label: "Target pitch";
+                        display-value: root.target-hz-txt;
+                        value <=> root.target-hz-val;
+                        minimum: 85.0;
+                        maximum: 260.0;
+                        step: 1.0;
+                        has-default-mark: true;
+                        default-val: root.def-target-hz;
+                        label-width: 84px;
+                        value-width: 58px;
+                        changed(v) => { root.param-changed("target_hz", v); }
+                        reset => { root.param-reset("target_hz"); }
+                        text-submitted(t) => { root.param-text-submitted("target_hz", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-pitch-st := ParamRow {
+                        width: 100%;
+                        height: 26px;
+                        visible: root.pitch-mode == 1;
+                        enabled: root.pitch-mode == 1;
+                        focus-tag: "pitch-param";
+                        label: "Pitch shift";
+                        display-value: root.pitch-st-txt;
+                        value <=> root.pitch-st-val;
+                        minimum: -12.0;
+                        maximum: 12.0;
+                        step: 0.1;
+                        has-origin: true;
+                        origin: 0.0;
+                        has-default-mark: true;
+                        default-val: root.def-pitch-st;
+                        label-width: 84px;
+                        value-width: 58px;
+                        changed(v) => { root.param-changed("pitch_st", v); }
+                        reset => { root.param-reset("pitch_st"); }
+                        text-submitted(t) => { root.param-text-submitted("pitch_st", t); }
+                        focus-released => { root.focus-released(); }
+                    }
                 }
 
                 Text {
@@ -394,9 +464,18 @@ export component StageWorkspace inherits Rectangle {
         }
 
         // ============================================================ RIGHT COLUMN (Live Pitch + Profile + Signal Chain)
-        if !root.compact-mode: VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 10px;
+        Rectangle {
+            horizontal-stretch: root.compact-mode ? 0 : 1;
+            min-width: 0px;
+            max-width: root.compact-mode ? 0px : 99999px;
+            visible: !root.compact-mode;
+            clip: true;
+            background: transparent;
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 10px;
 
             // ---- Live Pitch Monitor Card
             Card {
@@ -425,7 +504,7 @@ export component StageWorkspace inherits Rectangle {
                             Rectangle { width: 7px; height: 7px; y: 9px; border-radius: 3.5px; background: root.pitch-out-color; }
                             Text { text: "output"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
                         }
-                        Text { text: "-- target (drag)"; font-size: 11px; color: Theme.amber; vertical-alignment: center; }
+                        if root.pitch-target-visible: Text { text: "-- target (drag)"; font-size: 11px; color: Theme.amber; vertical-alignment: center; }
 
                         HorizontalLayout {
                             spacing: 4px;
@@ -465,20 +544,25 @@ export component StageWorkspace inherits Rectangle {
                         width: 100%;
                         height: 100%;
                         source: root.pitch-graph-img;
-                        image-fit: fill;
+                        image-fit: contain;
                     }
 
                     TouchArea {
-                        mouse-cursor: row-resize;
+                        mouse-cursor: root.pitch-target-hover ? row-resize : crosshair;
+                        changed has-hover => {
+                            if !self.has-hover {
+                                root.pitch-graph-exit();
+                            }
+                        }
                         pointer-event(ev) => {
-                            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down)
-                                || (self.pressed && ev.kind == PointerEventKind.move) {
-                                root.pitch-graph-drag(
-                                    self.mouse-x / 1px,
-                                    self.mouse-y / 1px,
-                                    max(1.0, self.width / 1px),
-                                    max(1.0, self.height / 1px)
-                                );
+                            let w = max(1.0, self.width / 1px);
+                            let h = max(1.0, self.height / 1px);
+                            if ev.kind == PointerEventKind.move {
+                                root.pitch-graph-move(self.mouse-x / 1px, self.mouse-y / 1px, w, h, self.pressed);
+                            } else if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                                root.pitch-graph-down(self.mouse-x / 1px, self.mouse-y / 1px, w, h);
+                            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                root.pitch-graph-up();
                             }
                         }
                     }
@@ -555,7 +639,7 @@ export component StageWorkspace inherits Rectangle {
                     height: 30px;
                     width: 100%;
                     source: root.resonance-bar-img;
-                    image-fit: fill;
+                    image-fit: contain;
                 }
 
                 ToggleRow {
@@ -580,7 +664,7 @@ export component StageWorkspace inherits Rectangle {
                         color: Theme.text;
                     }
                     Text {
-                        text: "click any module to jump to its controls";
+                        text: "click any module to jump to its controls (click Polish to toggle FlashSR)";
                         font-size: 10.4px;
                         color: Theme.muted;
                     }
@@ -594,11 +678,26 @@ export component StageWorkspace inherits Rectangle {
                         width: 100%;
                         height: 100%;
                         source: root.signal-chain-img;
-                        image-fit: fill;
+                        image-fit: contain;
                     }
 
                     TouchArea {
                         mouse-cursor: pointer;
+                        changed has-hover => {
+                            if !self.has-hover {
+                                root.signal-chain-exit();
+                            }
+                        }
+                        pointer-event(ev) => {
+                            if ev.kind == PointerEventKind.move {
+                                root.signal-chain-hover(
+                                    self.mouse-x / 1px,
+                                    self.mouse-y / 1px,
+                                    max(1.0, self.width / 1px),
+                                    max(1.0, self.height / 1px)
+                                );
+                            }
+                        }
                         clicked => {
                             root.signal-chain-click(
                                 self.mouse-x / 1px,
@@ -609,6 +708,7 @@ export component StageWorkspace inherits Rectangle {
                         }
                     }
                 }
+            }
             }
         }
     }

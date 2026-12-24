@@ -1,6 +1,10 @@
+[workspace]
+members = [".", "crates/n3k0-ipc", "crates/n3k0vc-ctl"]
+resolver = "2"
+
 [package]
 name = "n3k0-voice-changer"
-version = "4.0.0"
+version = "4.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Real-time voice feminization and masculinization studio (Rust + Slint frontend over C11 DSP engine)"
@@ -15,20 +19,19 @@ path = "rust/src/lib.rs"
 name = "n3k0-voice-changer"
 path = "rust/src/main.rs"
 
-[[bin]]
-name = "n3k0vc-ctl"
-path = "rust/src/bin/n3k0vc_ctl.rs"
-
 [dependencies]
+n3k0-ipc = { path = "crates/n3k0-ipc" }
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "unstable-winit-030", "renderer-femtovg", "renderer-software", "accessibility"] }
-tiny-skia = "0.11"
+tiny-skia = "0.12"
 ab_glyph = "0.2"
-png = "0.17"
+fontdb = "0.24"
+png = "0.18"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "aac", "isomp4", "pcm", "wav"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 flate2 = "1"
 sha2 = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 rosc = "0.11"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -43,17 +46,19 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "a
 
 [target.'cfg(target_os = "windows")'.dependencies]
 rfd = "0.15"
-tray-icon = "0.21"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -62,7 +67,32 @@ slint-build = "1.19"
 cc = "1"
 
 [profile.release]
-opt-level = 3
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
+panic = "abort"
 strip = "symbols"
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.ab_glyph]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.ab_glyph]
+opt-level = 3
+
+[profile.dev.package.i-slint-renderer-software]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2

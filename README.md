@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v4.0.0-7c3aed?style=for-the-badge"></a>
+  <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="version" src="https://img.shields.io/badge/release-v4.1.0-7c3aed?style=for-the-badge"></a>
   <img alt="platform" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%7C%20WASAPI-06b6d4?style=for-the-badge">
   <img alt="engine" src="https://img.shields.io/badge/DSP%20%7C%20Neural%20%7C%20CLAP-C11%20HNM--PSOLA%20%2B%20GTCRN%20%2B%20FlashSR%20%2B%20RVC%20v2-ec4899?style=for-the-badge">
   <img alt="ui" src="https://img.shields.io/badge/Studio%20UI-Native%20Rust%20%2B%20Slint%20%C2%B7%206%20Themes-f97316?style=for-the-badge&logo=rust&logoColor=white">
@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="#-download--quick-start"><b>Download</b></a> ·
-  <a href="#-whats-new-in-v40">What's New in v4.0</a> ·
+  <a href="#-whats-new-in-v41">What's New in v4.1</a> ·
   <a href="#-features">Features</a> ·
   <a href="#-how-it-works">How it works</a> ·
   <a href="#-benchmarks--presets">Benchmarks</a> ·
@@ -37,14 +37,14 @@
 
 ---
 
-## 🌟 What's New in v4.0
+## 🌟 What's New in v4.1
 
-- **Native Rust + Slint Studio Rewrite (Zero Python, Zero Qt, Zero Subprocess IPC):** Replaced the Python / PySide6 desktop frontend and PyInstaller bundle with a compiled **Rust + Slint 1.19** native application (`n3k0-voice-changer` / `N3K0VoiceChanger.exe`) plus a native Rust `n3k0vc-ctl` CLI binary.
-  - **Instant cold startup, tiny footprint, zero runtime dependencies:** Prebuilt Linux & Windows releases require **no Python, no `.venv`, no PySide6/Qt 6, and no compiler on the user's machine** (`ldd` on Linux links only `libc`, `libm`, `libgcc_s`, and `libfontconfig`).
-  - **In-Process C11 Engine FFI (`src/n3k0_engine_api.{h,c}`):** Links our battle-tested C11 HNM-PSOLA v2, GTCRN, FlashSR, SwiftF0, RVC v2, and WebRTC AEC3 engine directly into the app process via a lock-free C11 ABI — **100% bit-identical DSP & voice quality** with zero stdin/stdout pipe parsing overhead and instant clean teardown.
-  - **Drop-In `config.json` Upgrade:** 100% schema-compatible with `v3.x` settings, presets, speaker adaptation profiles, Coach history, Persona profiles, Discord Share Codes, and `.n3k0profile` backups.
-- **Full Feature & UI/UX Parity — Plus Studio Upgrades:** All 6 workspaces (**Live Stage · Voice Studio · Persona · Coach · Test Lab · System**), all 6 WCAG-verified themes, GPU-accelerated + software-fallback vector charts (`tiny-skia` + `ab_glyph`), floating click-through **Mini-HUD**, native OS tray (`ksni` / `tray-icon`), Windows global hotkeys, VRChat OSC `#bundle`, Local HTTP API + OBS Overlay (`/overlay`), headless zero-display `--screenshot` rendering, and native `CLAP 1.2` plugin bundled in both Linux & Windows releases.
-- **Hardened Through a 7-Pass Adversarial Security & Correctness Audit:** Verified down to **0 leftover findings** across C11/FFI (`-Werror` GCC + Clang + MinGW-w64), Rust backend/security (DNS-rebinding `Host` & `Sec-Fetch-Site` CSRF guards, fail-closed Windows Named Pipe SDDL DACLs, symlink-safe `0700` POSIX IPC sockets, bounded zip-bomb-proof share code & backup parsing, TLS `rustls` + `webpki-roots` SHA-256 downloader, atomic-word C11 seqlocks, PipeWire < 0.3.49 LTS symbol compatibility), and Slint UI/controller lifecycle (`PendingWindowOps` borrow-safe window management).
+- **Ultra-Clean Rust Workspace, Zero GLib & Smaller Native Binaries:** Split shared IPC into `crates/n3k0-ipc` and `crates/n3k0vc-ctl` (eliminating duplicate Slint/DSP builds for the CLI), replaced `tray-icon` with a pure native Win32 `Shell_NotifyIconW` tray (removing all `glib` / `gtk` transitive crates — **0 Dependabot alerts**), deduplicated `tiny-skia 0.12` / `png 0.18` / `base64 0.23`, tuned `[profile.release]` (`opt-level = "s"`, fat LTO, hot-path `opt-level = 3`), and added native Windows `VS_VERSION_INFO` + PerMonitorV2 HiDPI manifests.
+- **Zero-Allocation C11 Engine FFI & Native In-Process Audio (`src/`, `rust/src/audio_sys.rs`):** Wait-free atomic seqlock telemetry (`n3k0_host_poll_telemetry`), unified shared live session lifecycle (`src/n3k0_session.h`), zero-fork native `libpulse` Linux device enumeration (eliminating subprocess `pactl` polling), pure-Rust **`symphonia`** audio decoding (MP3/FLAC/OGG/AAC/M4A/WAV without needing `ffmpeg`), and monitor-targeted in-memory playback via `n3k0_sample_play_f32`.
+- **HiDPI Studio Visuals, Tactile Slint Polish & Full `v3.1`+ Feature Completeness (`ui/`, `rust/src/charts.rs`, `rust/src/app/`):**
+  - Native HiDPI `tiny-skia` chart rendering with premultiplied zero-copy upload, rasterized glyph cache, static background layer caching, `fontdb` + IPA/symbol fallback, `MeterSmoother` peak-hold & clip latching, draggable Mic gate threshold, and an interactive **HSV Accent Color Picker**.
+  - Non-blocking background **EngineLifecycleWorker** (zero UI freezes during start/stop), **hotplug auto-reconnect** with cancellable recovery toasts, non-blocking async file pickers (`rfd::AsyncFileDialog`), OS file **drag-and-drop** for Persona `.onnx`/`.index` and Test Lab audio files, full keyboard focus rings & AccessKit accessibility, animated sliding `Segmented` pills, preset-default ghost marks + `Shift`-drag `0.15×` fine slider precision, click-to-type inline parameter editing, and restored window geometry/position.
+- **Pure-Rust Parallel Test Suite & Cached Zero-Python CI (`tests/suite/`, `.github/workflows/test.yml`):** Ported every DSP oracle, speaker-adaptation scenario, cross-platform **CLAP 1.2 ABI host** (now running natively on both Linux and Windows!), ONNX Runtime (GTCRN/FlashSR/RVC) check, headless Slint screenshot test, and isolated PipeWire smoke test into one parallel Rust integration suite (`cargo test --locked --workspace` runs in ~2 seconds with **zero Python in CI**).
 
 <p align="center">
   <img src="docs/screenshot_studio.png" width="49%" alt="Voice Studio — Live 32-band FFT, Draggable Parametric EQ, 2D Vowel Space & Vocal Weight">
@@ -78,15 +78,15 @@
 
 | Platform | Download | Setup |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-4.0.0-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) or [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver) once, run the installer (no admin rights needed). Bundles native Rust+Slint binary, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, `SwiftF0`, `n3k0vc-ctl.exe`, and `N3K0VoiceChanger.clap`. |
-| **Windows (portable)** | [`n3k0-voice-changer-4.0.0-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
+| **Windows 10 / 11 (x64)** | [`n3k0-voice-changer-4.1.0-windows-x64-setup.exe`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Install [VB-Cable](https://vb-audio.com/Cable/) or [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver) once, run the installer (no admin rights needed). Bundles native Rust+Slint binary, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, `SwiftF0`, `n3k0vc-ctl.exe`, and `N3K0VoiceChanger.clap`. |
+| **Windows (portable)** | [`n3k0-voice-changer-4.1.0-windows-x64.zip`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe`. |
 | **Linux (prebuilt x86_64)** | [`n3k0-voice-changer-linux.tar.gz`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent URL — prebuilt native binary (zero Python / zero Qt / zero compiler needed). Bundles `n3k0-voice-changer`, `n3k0vc-ctl`, `N3K0VoiceChanger.clap`, `GTCRN`, `FlashSR`, `SwiftF0`, and ONNX Runtime `v1.32.0`. |
 
 ### Windows 10 / 11 (x64)
 
 1. Install **[VB-Cable](https://vb-audio.com/Cable/)** (free, WHQL-signed) or **[Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver)** (open-source), and reboot once if prompted.
    - *Tip:* If PC sound goes quiet afterward, switch your Windows default output device back to your headphones/speakers.
-2. Run **`n3k0-voice-changer-4.0.0-windows-x64-setup.exe`** (no admin rights required; upgrades cleanly over `v3.x` installations).
+2. Run **`n3k0-voice-changer-4.1.0-windows-x64-setup.exe`** (no admin rights required; upgrades cleanly over `v3.x` / `v4.0` installations).
    - Because the build is unsigned, **Windows SmartScreen** will show *"Windows protected your PC"* → click **More info → Run anyway**.
 3. Open **N3K0 Voice Changer** (the first-run Setup Wizard walks you through mic check, noise recommendation, and optional calibration), and press the power button (or `Space`).
 4. In Discord, VRChat, OBS, games, or your browser, select **`CABLE Output (VB-Audio Virtual Cable)`** (or **`Virtual Microphone`**) as your microphone.
@@ -177,7 +177,7 @@ All objective scores use **UTMOS** (naturalness predictor, 1–5) and **ECAPA-TD
 
 > **Important:** Persona models replace your vocal timbre with a different voice identity — they will **not** sound like your own voice. Keep Persona Mode OFF in the *Persona* workspace (or pick *Pure DSP* in the top bar) to use the Pure-DSP voice changer.
 
-| Configuration (`woman_1.onnx`, CPU Ryzen 7 9800X3D) | `P(female)` | `UTMOS` | `F0-r` (prosody) | Compute / Chunk |
+| Configuration (`woman_1.onnx`, 8-core desktop CPU) | `P(female)` | `UTMOS` | `F0-r` (prosody) | Compute / Chunk |
 |---|---:|---:|---:|---:|
 | Uncalibrated initial prototype (`160 ms`) | 0.980 | 2.704 | 0.606 | ~95 ms / 160 ms |
 | **Calibrated `v3.0+ / v4.0` (`160 ms`, SwiftF0 / FCPE + polyphase + FAISS `.index`)** | **0.982** *(LibriSpeech 0.992)* | **2.843** *(low register: 3.11)* | **0.916** (`+0.310`!) | **73.3 ms / 160 ms** (CPU; ~8–15 ms GPU) |
@@ -303,16 +303,12 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 # Build native Rust + Slint binaries, standalone engine, and CLAP plugin
 ./build.sh
 
-# Strict C11 checks + Rust lints & unit/security tests
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+# Strict Rust lints + full pure-Rust parallel test suite (unit, DSP, adaptation, CLAP 1.2, ONNX, headless UI)
+cargo clippy --locked --workspace --all-targets -- -D warnings
+N3K0_REQUIRE_ORT=1 cargo test --locked --workspace
 
-# Python DSP oracles, CLAP 1.2 C host harness & live PipeWire smoke test
-python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-N3K0_REQUIRE_ORT=1 .venv/bin/python tests/offline_test.py          # alignment, pitch accuracy, gate, limiter, dropouts
-.venv/bin/python tests/adaptation_test.py                          # speaker adaptation (feminine & masculine voices)
-N3K0_REQUIRE_ORT=1 .venv/bin/python tests/integration_test.py      # CLAP 1.2 C host, GTCRN/RVC ONNX, headless UI & version sync
-.venv/bin/python tests/gui_smoke_test.py                           # isolated live PipeWire GUI + IPC smoke test
+# Optional isolated live PipeWire GUI + IPC smoke test (Linux desktop session)
+cargo test --test suite live_pipewire -- --ignored
 ```
 
 Offline CLI mode (mono `float32` raw PCM @ 48 kHz):
@@ -325,30 +321,33 @@ Offline CLI mode (mono `float32` raw PCM @ 48 kHz):
 ### Project layout
 
 ```
-Cargo.toml / build.rs      Rust + Slint studio crate & build script (compiles C11 engine + WebRTC AEC3 + Slint UI)
+Cargo.toml / build.rs      Cargo workspace root & build script (C11 engine + WebRTC AEC3 + Slint UI + Win32 metadata)
+crates/                    Standalone lightweight workspace crates:
+  n3k0-ipc/                  zero-dependency owner-only IPC (POSIX socket / Windows SDDL Named Pipe)
+  n3k0vc-ctl/                ~0.6 MB remote CLI controller for Wayland hotkeys & Stream Deck
 rust/src/                  Native Rust Studio frontend & backend:
   main.rs / lib.rs           binary entrypoint, crate root & unit/security/WCAG/FFI tests (`mod tests`)
-  bin/n3k0vc_ctl.rs          native Rust remote CLI controller for Wayland hotkeys & Stream Deck
-  app.rs                     reactive Slint StudioController, 6 workspaces, PendingWindowOps, headless --screenshot
-  engine_ffi.rs              safe Rust wrapper around in-process C11 N3k0EngineHost ABI
-  audio_sys.rs               PipeWire/PulseAudio virtual mic, WebRTC AEC, WASAPI device/cable detection, WAV playback
-  charts.rs                  tiny-skia + ab_glyph real-time vector charts (Pitch, EQ/FFT, Vowel, Weight, Chain, Waveform)
+  app/                       modular reactive Slint controller (`state`, `engine_worker`, `ui_sync`, `commands`, `demo`, `headless`, `callbacks/*`)
+  engine_ffi.rs              safe Rust wrapper around in-process C11 N3k0EngineHost ABI & wait-free telemetry
+  audio_sys.rs               PipeWire/PulseAudio virtual mic, WebRTC AEC, WASAPI routing, pure-Rust symphonia decoding & in-memory audition
+  charts.rs                  HiDPI tiny-skia + ab_glyph + fontdb vector charts with glyph/layer caching & HSV picker
   theme.rs                   6 WCAG-verified color palettes (Midnight, Abyss, Daylight, OLED, High-Contrast, Custom)
   config.rs                  v3/v4 schema-compatible config, presets, share codes, .n3k0profile backup/restore
-  integrations.rs            owner-only IPC (POSIX socket / Windows SDDL Named Pipe), HTTP API/OBS overlay, VRChat OSC, tray, hotkeys & SHA-256 TLS RVC downloader
+  integrations/              modular `lock`, `http_api`, `osc`, `tray` (ksni / native Win32), `hotkeys`, `updater`, `diagnostics`
 ui/                        Declarative Slint 1.19 Studio UI:
   main.slint / theme.slint   Studio shell, top command bar, nav rail, persistent dock & live theme tokens
-  components.slint           Card, StudioButton, StudioSlider, StudioCombo, StudioSpinBox, ToggleRow, Segmented controls
+  components.slint           Card, StudioButton, StudioSlider, StudioCombo, StudioSpinBox, ToggleRow, Segmented controls, ParamRow
   stage.slint / studio.slint Live Stage & Voice Studio workspaces
   persona.slint / coach.slint Persona / Neural (RVC v2) & Voice Coach workspaces
   test_lab.slint / system.slint Test & Audition Lab & System settings workspaces
-  dialogs.slint / hud.slint  Setup Wizard, 2-phase Calibration, Diagnostics, Share/Save/Accent modals & Mini-HUD
+  dialogs.slint / hud.slint  Setup Wizard, 2-phase Calibration, Diagnostics, Share/Save/HSV Accent modals & Mini-HUD
 voicechanger_engine.c      real-time C11 DSP engine driver (standalone CLI + in-process library host)
 CMakeLists.txt             unified cross-platform CMake build (engine, libn3k0dsp, CLAP 1.2 plugin)
 src/                       modular Pure-DSP, neural, FFI & library C headers:
+  n3k0_session.h             unified PipeWire/PulseAudio/WASAPI live audio processing session loop
   n3k0_engine_api.h / .c     in-process C11 FFI host bridge linked directly into the Rust binary
   rt_ring.h                  lock-free self-healing SPSC audio ring buffer (capture, playback, monitor)
-  linux_audio.h              native libpipewire-0.3 + async libpulse Linux backend & RTKit boost
+  linux_audio.h              native libpipewire-0.3 + async libpulse Linux backend, device listing & RTKit boost
   dsp_math.h                 SIMD-friendly split-radix radix-2/4 real/complex FFT
   denoise.h                  22-band Bark Gerkmann-Hendriks SPP + Ephraim-Malah MMSE-LSA denoiser
   gtcrn_denoise.h            bundled 524 KB GTCRN neural studio denoiser (48 kHz HF-preserving, async load)
@@ -366,8 +365,8 @@ third_party/               vendored miniaudio.h (v0.11.26) & minimal ONNX Runtim
 assets/                    SVG + multi-size ICO icons and bundled ONNX models (flashsr, gtcrn_simple, swiftf0)
 packaging/                 AUR PKGBUILD, Flatpak manifest, AppImage builder, WinGet & Scoop manifests
 installer/n3k0vc.iss       Inno Setup script for Windows x64 installer
-.github/workflows/         CI tests & release builds (prebuilt Linux tarball + Windows .zip/.exe with DirectML GPU)
-tests/                     offline DSP, adaptation, CLAP 1.2 / ONNX / headless UI integration, and live PipeWire smoke tests
+.github/workflows/         CI tests (pure Rust + C11, cached) & release builds (Linux tarball + Windows .zip/.exe with DirectML GPU)
+tests/suite/               pure-Rust parallel test suite (offline DSP, adaptation, cross-platform CLAP 1.2 ABI, ONNX, headless UI & PipeWire smoke)
 build.sh / build_win.sh    Linux / MSYS2 UCRT64 native build scripts
 launch.sh / install.sh     Linux launcher & desktop menu / CLI / CLAP installer
 install-linux.sh           one-command Linux prebuilt release installer/updater

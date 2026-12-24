@@ -1,8 +1,10 @@
 //! Safe Rust FFI bindings to `src/n3k0_engine_api.h` (battle-tested C11 in-process DSP engine).
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_double, c_int, c_uint, c_void};
+use std::os::raw::{c_char, c_double, c_float, c_int, c_void};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Mutex, RwLock};
 
 #[repr(C)]
 struct N3k0HostOpaque {
@@ -126,20 +128,91 @@ impl Default for FullTelemetry {
     }
 }
 
+#[repr(C)]
+struct N3k0ScheduledParamRaw {
+    at_sec: c_double,
+    key: *const c_char,
+    val: c_double,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OfflineStats {
+    pub f0_est: f64,
+    pub timbre: f64,
+    pub shift_st: f64,
+    pub formant: f64,
+    pub noise_db: f64,
+    pub gthr_db: f64,
+    pub lvl_gain_db: f64,
+    pub sf_voiced: f64,
+    pub sf_fric: f64,
+    pub h12_ema: f64,
+    pub h1_boost_db: f64,
+    pub ps_voiced: f64,
+    pub rvc_ms: f64,
+    pub underflows_dry: u32,
+    pub ps_underflows: u32,
+    pub initial_latency_samples: u32,
+    pub final_latency_samples: u32,
+    pub latencies_seen: [u32; 8],
+    pub latencies_count: c_int,
+    pub backend: c_int,
+    pub ps_lat: c_int,
+    pub vbins: c_int,
+    pub spk_sw: c_int,
+    pub np_ready: c_int,
+    pub gtcrn_ready: c_int,
+    pub rvc_ready: c_int,
+    pub rvc_sr: c_int,
+}
+
 extern "C" {
-    fn n3k0_host_start(cfg: *const N3k0HostConfigRaw, cb: Option<N3k0EventCb>, user: *mut c_void) -> *mut N3k0HostOpaque;
+    fn n3k0_host_start(
+        cfg: *const N3k0HostConfigRaw,
+        cb: Option<N3k0EventCb>,
+        user: *mut c_void,
+    ) -> *mut N3k0HostOpaque;
     fn n3k0_host_stop(h: *mut N3k0HostOpaque);
     fn n3k0_host_is_alive(h: *const N3k0HostOpaque) -> c_int;
     fn n3k0_host_set_param(h: *mut N3k0HostOpaque, key: *const c_char, val: c_double) -> c_int;
-    fn n3k0_host_set_params_batch(h: *mut N3k0HostOpaque, keys: *const *const c_char, vals: *const c_double, count: c_int) -> c_int;
+    fn n3k0_host_set_params_batch(
+        h: *mut N3k0HostOpaque,
+        keys: *const *const c_char,
+        vals: *const c_double,
+        count: c_int,
+    ) -> c_int;
     fn n3k0_host_relearn(h: *mut N3k0HostOpaque);
-    fn n3k0_host_record_start(h: *mut N3k0HostOpaque, wet_path: *const c_char, dry_path: *const c_char);
+    fn n3k0_host_record_start(
+        h: *mut N3k0HostOpaque,
+        wet_path: *const c_char,
+        dry_path: *const c_char,
+    );
     fn n3k0_host_record_stop(h: *mut N3k0HostOpaque);
-    fn n3k0_host_rvc_load(h: *mut N3k0HostOpaque, voice: *const c_char, voice2: *const c_char, vec: *const c_char, fcpe: *const c_char, index: *const c_char);
+    fn n3k0_host_rvc_load(
+        h: *mut N3k0HostOpaque,
+        voice: *const c_char,
+        voice2: *const c_char,
+        vec: *const c_char,
+        fcpe: *const c_char,
+        index: *const c_char,
+    );
     fn n3k0_host_rvc_unload(h: *mut N3k0HostOpaque);
     fn n3k0_host_poll_telemetry(h: *mut N3k0HostOpaque, out: *mut FullTelemetry) -> c_int;
     fn n3k0_host_list_win_devices(json_buf: *mut c_char, buf_cap: usize) -> c_int;
-    fn n3k0_host_process_offline_f32(
+    fn n3k0_host_list_linux_devices(json_buf: *mut c_char, buf_cap: usize) -> c_int;
+    fn n3k0_host_set_ort_lib_hint(path: *const c_char);
+    fn n3k0_sample_play_f32(
+        pcm: *const c_float,
+        n_samples: usize,
+        device_name: *const c_char,
+        gain: c_float,
+        start_frac: c_double,
+    ) -> c_int;
+    fn n3k0_sample_stop();
+    fn n3k0_sample_is_playing() -> c_int;
+    fn n3k0_sample_progress_frac() -> c_double;
+    fn n3k0_host_process_offline_ex(
         in_f32: *const f32,
         out_f32: *mut f32,
         n_samples: usize,
@@ -151,12 +224,20 @@ extern "C" {
         param_keys: *const *const c_char,
         param_vals: *const c_double,
         param_count: c_int,
+        sched: *const N3k0ScheduledParamRaw,
+        sched_count: c_int,
         rvc_voice: *const c_char,
         rvc_voice2: *const c_char,
         rvc_vec: *const c_char,
         rvc_fcpe: *const c_char,
         rvc_index: *const c_char,
-        out_latency_samples: *mut c_uint,
+        trim_latency: c_int,
+        cancel_flag: *const c_int,
+        out_stats: *mut OfflineStats,
+    ) -> c_int;
+    fn n3k0_host_test_gtcrn_async_zero_gap(
+        out_max_zero_run: *mut c_int,
+        out_active: *mut c_int,
     ) -> c_int;
 }
 
@@ -207,14 +288,19 @@ pub struct HostStartConfig {
     pub params: Vec<(String, f64)>,
 }
 
-pub struct EngineHost {
+struct HostInner {
     raw: *mut N3k0HostOpaque,
     cb_box: *mut Sender<EngineEvent>,
-    rx: Receiver<EngineEvent>,
 }
 
-// EngineHost methods synchronize via C pthread mutexes and atomics.
+pub struct EngineHost {
+    inner: RwLock<HostInner>,
+    rx: Mutex<Receiver<EngineEvent>>,
+}
+
+// EngineHost synchronizes host lifecycle via RwLock and C11 pthread mutexes / atomics.
 unsafe impl Send for EngineHost {}
+unsafe impl Sync for EngineHost {}
 
 fn to_cstring(s: &str) -> CString {
     let clean: String = s.chars().filter(|&c| c != '\0').collect();
@@ -242,85 +328,158 @@ impl EngineHost {
         let raw_cfg = N3k0HostConfigRaw {
             in_dev: c_in.as_ptr(),
             out_dev: c_out.as_ptr(),
-            mon_dev: if cfg.mon_dev.is_empty() { std::ptr::null() } else { c_mon.as_ptr() },
+            mon_dev: if cfg.mon_dev.is_empty() {
+                std::ptr::null()
+            } else {
+                c_mon.as_ptr()
+            },
             low_latency: if cfg.low_latency { 1 } else { 0 },
             echo_cancel: if cfg.echo_cancel { 1 } else { 0 },
             f0_init: cfg.f0_init,
             timbre_init: cfg.timbre_init,
             h12_init: cfg.h12_init.unwrap_or(f64::NAN),
-            conf_init: if cfg.f0_init > 0.0 || cfg.timbre_init > 0.0 { cfg.conf_init } else { f64::NAN },
-            rvc_voice: if cfg.rvc_voice.is_empty() { std::ptr::null() } else { c_rv.as_ptr() },
-            rvc_voice2: if cfg.rvc_voice2.is_empty() { std::ptr::null() } else { c_rv2.as_ptr() },
-            rvc_vec: if cfg.rvc_vec.is_empty() { std::ptr::null() } else { c_vec.as_ptr() },
-            rvc_fcpe: if cfg.rvc_fcpe.is_empty() { std::ptr::null() } else { c_fcpe.as_ptr() },
-            rvc_index: if cfg.rvc_index.is_empty() { std::ptr::null() } else { c_idx.as_ptr() },
-            param_keys: if key_ptrs.is_empty() { std::ptr::null() } else { key_ptrs.as_ptr() },
-            param_vals: if vals.is_empty() { std::ptr::null() } else { vals.as_ptr() },
+            conf_init: if cfg.f0_init > 0.0 || cfg.timbre_init > 0.0 {
+                cfg.conf_init
+            } else {
+                f64::NAN
+            },
+            rvc_voice: if cfg.rvc_voice.is_empty() {
+                std::ptr::null()
+            } else {
+                c_rv.as_ptr()
+            },
+            rvc_voice2: if cfg.rvc_voice2.is_empty() {
+                std::ptr::null()
+            } else {
+                c_rv2.as_ptr()
+            },
+            rvc_vec: if cfg.rvc_vec.is_empty() {
+                std::ptr::null()
+            } else {
+                c_vec.as_ptr()
+            },
+            rvc_fcpe: if cfg.rvc_fcpe.is_empty() {
+                std::ptr::null()
+            } else {
+                c_fcpe.as_ptr()
+            },
+            rvc_index: if cfg.rvc_index.is_empty() {
+                std::ptr::null()
+            } else {
+                c_idx.as_ptr()
+            },
+            param_keys: if key_ptrs.is_empty() {
+                std::ptr::null()
+            } else {
+                key_ptrs.as_ptr()
+            },
+            param_vals: if vals.is_empty() {
+                std::ptr::null()
+            } else {
+                vals.as_ptr()
+            },
             param_count: key_ptrs.len() as c_int,
         };
 
         let raw = unsafe { n3k0_host_start(&raw_cfg, Some(event_trampoline), cb_box as *mut c_void) };
         if raw.is_null() {
-            unsafe { drop(Box::from_raw(cb_box)); }
+            unsafe {
+                drop(Box::from_raw(cb_box));
+            }
             return Err("Failed to start embedded N3K0 DSP engine".to_string());
         }
-        Ok(Self { raw, cb_box, rx })
+        Ok(Self {
+            inner: RwLock::new(HostInner { raw, cb_box }),
+            rx: Mutex::new(rx),
+        })
     }
 
     pub fn is_alive(&self) -> bool {
-        if self.raw.is_null() {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if g.raw.is_null() {
             return false;
         }
-        unsafe { n3k0_host_is_alive(self.raw) != 0 }
+        unsafe { n3k0_host_is_alive(g.raw) != 0 }
     }
 
     pub fn set_param(&self, key: &str, val: f64) {
-        if self.raw.is_null() || !val.is_finite() {
+        if !val.is_finite() {
+            return;
+        }
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if g.raw.is_null() {
             return;
         }
         let ck = to_cstring(key);
         unsafe {
-            n3k0_host_set_param(self.raw, ck.as_ptr(), val);
+            n3k0_host_set_param(g.raw, ck.as_ptr(), val);
         }
     }
 
     pub fn set_params_batch(&self, pairs: &[(String, f64)]) {
-        if self.raw.is_null() || pairs.is_empty() {
+        if pairs.is_empty() {
             return;
         }
-        let c_keys: Vec<CString> = pairs.iter().filter(|(_, v)| v.is_finite()).map(|(k, _)| to_cstring(k)).collect();
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if g.raw.is_null() {
+            return;
+        }
+        let c_keys: Vec<CString> = pairs
+            .iter()
+            .filter(|(_, v)| v.is_finite())
+            .map(|(k, _)| to_cstring(k))
+            .collect();
         let key_ptrs: Vec<*const c_char> = c_keys.iter().map(|s| s.as_ptr()).collect();
-        let vals: Vec<c_double> = pairs.iter().filter(|(_, v)| v.is_finite()).map(|(_, v)| *v).collect();
+        let vals: Vec<c_double> = pairs
+            .iter()
+            .filter(|(_, v)| v.is_finite())
+            .map(|(_, v)| *v)
+            .collect();
         if !key_ptrs.is_empty() {
             unsafe {
-                n3k0_host_set_params_batch(self.raw, key_ptrs.as_ptr(), vals.as_ptr(), key_ptrs.len() as c_int);
+                n3k0_host_set_params_batch(
+                    g.raw,
+                    key_ptrs.as_ptr(),
+                    vals.as_ptr(),
+                    key_ptrs.len() as c_int,
+                );
             }
         }
     }
 
     pub fn relearn(&self) {
-        if !self.raw.is_null() {
-            unsafe { n3k0_host_relearn(self.raw); }
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if !g.raw.is_null() {
+            unsafe {
+                n3k0_host_relearn(g.raw);
+            }
         }
     }
 
     pub fn record_start(&self, wet_path: &str, dry_path: &str) {
-        if self.raw.is_null() {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if g.raw.is_null() {
             return;
         }
         let cw = to_cstring(wet_path);
         let cd = to_cstring(dry_path);
-        unsafe { n3k0_host_record_start(self.raw, cw.as_ptr(), cd.as_ptr()); }
+        unsafe {
+            n3k0_host_record_start(g.raw, cw.as_ptr(), cd.as_ptr());
+        }
     }
 
     pub fn record_stop(&self) {
-        if !self.raw.is_null() {
-            unsafe { n3k0_host_record_stop(self.raw); }
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if !g.raw.is_null() {
+            unsafe {
+                n3k0_host_record_stop(g.raw);
+            }
         }
     }
 
     pub fn rvc_load(&self, voice: &str, voice2: &str, vec: &str, fcpe: &str, index: &str) {
-        if self.raw.is_null() {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if g.raw.is_null() {
             return;
         }
         let cv = to_cstring(voice);
@@ -329,53 +488,74 @@ impl EngineHost {
         let cfc = to_cstring(fcpe);
         let cidx = to_cstring(index);
         unsafe {
-            n3k0_host_rvc_load(self.raw, cv.as_ptr(), cv2.as_ptr(), cvec.as_ptr(), cfc.as_ptr(), cidx.as_ptr());
+            n3k0_host_rvc_load(
+                g.raw,
+                cv.as_ptr(),
+                cv2.as_ptr(),
+                cvec.as_ptr(),
+                cfc.as_ptr(),
+                cidx.as_ptr(),
+            );
         }
     }
 
     pub fn rvc_unload(&self) {
-        if !self.raw.is_null() {
-            unsafe { n3k0_host_rvc_unload(self.raw); }
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if !g.raw.is_null() {
+            unsafe {
+                n3k0_host_rvc_unload(g.raw);
+            }
         }
     }
 
     pub fn poll_telemetry(&self, tel: &mut FullTelemetry) -> bool {
-        if self.raw.is_null() {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if g.raw.is_null() {
             return false;
         }
-        unsafe { n3k0_host_poll_telemetry(self.raw, tel as *mut FullTelemetry) != 0 }
+        unsafe { n3k0_host_poll_telemetry(g.raw, tel as *mut FullTelemetry) != 0 }
     }
 
     pub fn drain_events(&self) -> Vec<EngineEvent> {
         let mut out = Vec::new();
-        while let Ok(ev) = self.rx.try_recv() {
-            out.push(ev);
+        if let Ok(rx) = self.rx.lock() {
+            while let Ok(ev) = rx.try_recv() {
+                out.push(ev);
+            }
         }
         out
     }
 
-    pub fn stop(mut self) {
-        self.stop_inner();
+    pub fn stop(self) {
+        self.stop_shared();
     }
 
-    fn stop_inner(&mut self) {
-        if !self.raw.is_null() {
-            let ptr = self.raw;
-            self.raw = std::ptr::null_mut();
-            // Joins audio thread and clears callback before freeing cb_box
-            unsafe { n3k0_host_stop(ptr); }
+    /// Idempotent, thread-safe teardown (safe to invoke through `Arc<EngineHost>`).
+    pub fn stop_shared(&self) {
+        let (ptr, bx) = {
+            let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let ptr = g.raw;
+            let bx = g.cb_box;
+            g.raw = std::ptr::null_mut();
+            g.cb_box = std::ptr::null_mut();
+            (ptr, bx)
+        };
+        if !ptr.is_null() {
+            unsafe {
+                n3k0_host_stop(ptr);
+            }
         }
-        if !self.cb_box.is_null() {
-            let bx = self.cb_box;
-            self.cb_box = std::ptr::null_mut();
-            unsafe { drop(Box::from_raw(bx)); }
+        if !bx.is_null() {
+            unsafe {
+                drop(Box::from_raw(bx));
+            }
         }
     }
 }
 
 impl Drop for EngineHost {
     fn drop(&mut self) {
-        self.stop_inner();
+        self.stop_shared();
     }
 }
 
@@ -387,6 +567,57 @@ pub fn list_win_devices_json() -> Option<String> {
     }
     let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     String::from_utf8(buf[..nul].to_vec()).ok()
+}
+
+pub fn list_linux_devices_json() -> Option<String> {
+    let mut buf = vec![0u8; 131072];
+    let rc = unsafe { n3k0_host_list_linux_devices(buf.as_mut_ptr() as *mut c_char, buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8(buf[..nul].to_vec()).ok()
+}
+
+pub fn set_ort_lib_hint(path: &str) {
+    let cp = to_cstring(path);
+    unsafe {
+        n3k0_host_set_ort_lib_hint(cp.as_ptr());
+    }
+}
+
+pub fn sample_play_f32(pcm: &[f32], device_name: &str, gain: f32, start_frac: f64) -> bool {
+    if pcm.is_empty() {
+        return false;
+    }
+    let cdev = to_cstring(device_name);
+    let dev_ptr = if device_name.is_empty() {
+        std::ptr::null()
+    } else {
+        cdev.as_ptr()
+    };
+    unsafe { n3k0_sample_play_f32(pcm.as_ptr(), pcm.len(), dev_ptr, gain, start_frac) == 0 }
+}
+
+pub fn sample_stop() {
+    unsafe {
+        n3k0_sample_stop();
+    }
+}
+
+pub fn sample_is_playing() -> bool {
+    unsafe { n3k0_sample_is_playing() != 0 }
+}
+
+pub fn sample_progress_frac() -> f64 {
+    unsafe { n3k0_sample_progress_frac() }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScheduledParam {
+    pub at_sec: f64,
+    pub key: String,
+    pub val: f64,
 }
 
 pub struct OfflineProcessRequest {
@@ -404,7 +635,12 @@ pub struct OfflineProcessRequest {
     pub rvc_index: String,
 }
 
-pub fn process_offline_f32(req: &OfflineProcessRequest) -> Result<(Vec<f32>, u32), String> {
+pub fn process_offline_f32_ex(
+    req: &OfflineProcessRequest,
+    sched: &[ScheduledParam],
+    trim_latency: bool,
+    cancel_flag: Option<&AtomicI32>,
+) -> Result<(Vec<f32>, OfflineStats), String> {
     if req.input_f32.is_empty() {
         return Err("Empty input audio".to_string());
     }
@@ -412,15 +648,32 @@ pub fn process_offline_f32(req: &OfflineProcessRequest) -> Result<(Vec<f32>, u32
     let c_keys: Vec<CString> = req.params.iter().map(|(k, _)| to_cstring(k)).collect();
     let key_ptrs: Vec<*const c_char> = c_keys.iter().map(|s| s.as_ptr()).collect();
     let vals: Vec<c_double> = req.params.iter().map(|(_, v)| *v).collect();
+    let s_keys: Vec<CString> = sched.iter().map(|s| to_cstring(&s.key)).collect();
+    let s_raw: Vec<N3k0ScheduledParamRaw> = sched
+        .iter()
+        .zip(s_keys.iter())
+        .map(|(s, ck)| N3k0ScheduledParamRaw {
+            at_sec: s.at_sec,
+            key: ck.as_ptr(),
+            val: s.val,
+        })
+        .collect();
     let c_rv = to_cstring(&req.rvc_voice);
     let c_rv2 = to_cstring(&req.rvc_voice2);
     let c_vec = to_cstring(&req.rvc_vec);
     let c_fcpe = to_cstring(&req.rvc_fcpe);
     let c_idx = to_cstring(&req.rvc_index);
-    let mut lat_samples: c_uint = 0;
+    let mut stats = OfflineStats::default();
+    let cancel_ptr: *const c_int = match cancel_flag {
+        Some(cf) => {
+            let _ = cf.load(Ordering::Relaxed);
+            cf.as_ptr() as *const c_int
+        }
+        None => std::ptr::null(),
+    };
 
     let rc = unsafe {
-        n3k0_host_process_offline_f32(
+        n3k0_host_process_offline_ex(
             req.input_f32.as_ptr(),
             out.as_mut_ptr(),
             req.input_f32.len(),
@@ -428,20 +681,91 @@ pub fn process_offline_f32(req: &OfflineProcessRequest) -> Result<(Vec<f32>, u32
             req.f0_init,
             req.timbre_init,
             req.h12_init.unwrap_or(f64::NAN),
-            if req.f0_init > 0.0 || req.timbre_init > 0.0 { req.conf_init } else { f64::NAN },
-            if key_ptrs.is_empty() { std::ptr::null() } else { key_ptrs.as_ptr() },
-            if vals.is_empty() { std::ptr::null() } else { vals.as_ptr() },
+            if req.f0_init > 0.0 || req.timbre_init > 0.0 {
+                req.conf_init
+            } else {
+                f64::NAN
+            },
+            if key_ptrs.is_empty() {
+                std::ptr::null()
+            } else {
+                key_ptrs.as_ptr()
+            },
+            if vals.is_empty() {
+                std::ptr::null()
+            } else {
+                vals.as_ptr()
+            },
             key_ptrs.len() as c_int,
-            if req.rvc_voice.is_empty() { std::ptr::null() } else { c_rv.as_ptr() },
-            if req.rvc_voice2.is_empty() { std::ptr::null() } else { c_rv2.as_ptr() },
-            if req.rvc_vec.is_empty() { std::ptr::null() } else { c_vec.as_ptr() },
-            if req.rvc_fcpe.is_empty() { std::ptr::null() } else { c_fcpe.as_ptr() },
-            if req.rvc_index.is_empty() { std::ptr::null() } else { c_idx.as_ptr() },
-            &mut lat_samples as *mut c_uint,
+            if s_raw.is_empty() {
+                std::ptr::null()
+            } else {
+                s_raw.as_ptr()
+            },
+            s_raw.len() as c_int,
+            if req.rvc_voice.is_empty() {
+                std::ptr::null()
+            } else {
+                c_rv.as_ptr()
+            },
+            if req.rvc_voice2.is_empty() {
+                std::ptr::null()
+            } else {
+                c_rv2.as_ptr()
+            },
+            if req.rvc_vec.is_empty() {
+                std::ptr::null()
+            } else {
+                c_vec.as_ptr()
+            },
+            if req.rvc_fcpe.is_empty() {
+                std::ptr::null()
+            } else {
+                c_fcpe.as_ptr()
+            },
+            if req.rvc_index.is_empty() {
+                std::ptr::null()
+            } else {
+                c_idx.as_ptr()
+            },
+            if trim_latency { 1 } else { 0 },
+            cancel_ptr,
+            &mut stats as *mut OfflineStats,
         )
     };
+    if rc == -4 {
+        return Err("Offline DSP cancelled".to_string());
+    }
     if rc != 0 {
         return Err(format!("Offline DSP engine returned error {rc}"));
     }
-    Ok((out, lat_samples))
+    Ok((out, stats))
+}
+
+pub fn process_offline_f32(req: &OfflineProcessRequest) -> Result<(Vec<f32>, u32), String> {
+    let (out, st) = process_offline_f32_ex(req, &[], true, None)?;
+    Ok((out, st.initial_latency_samples))
+}
+
+pub fn process_offline_f32_cancellable(
+    req: &OfflineProcessRequest,
+    cancel_flag: &AtomicI32,
+) -> Result<(Vec<f32>, u32), String> {
+    let (out, st) = process_offline_f32_ex(req, &[], true, Some(cancel_flag))?;
+    Ok((out, st.initial_latency_samples))
+}
+
+/// Runs the in-process GTCRN async-load transition regression hook.
+/// Returns `Ok(None)` if ORT / `gtcrn_simple.onnx` is unavailable, or `Ok(Some((max_zero_run, active)))`.
+pub fn test_gtcrn_async_zero_gap() -> Result<Option<(i32, bool)>, String> {
+    let mut max_zero: c_int = 0;
+    let mut active: c_int = 0;
+    let rc = unsafe { n3k0_host_test_gtcrn_async_zero_gap(&mut max_zero, &mut active) };
+    if rc == 1 {
+        return Ok(None);
+    }
+    if rc != 0 {
+        return Err(format!("gtcrn async hook returned error {rc}"));
+    }
+    Ok(Some((max_zero, active != 0)))
 }

@@ -1,8 +1,11 @@
 // Workspace 5 — Test & Audition Lab (Waveform Scrubber, Take History Bank, Re-Audition Dry Take & Offline File Processor)
 import { Theme } from "theme.slint";
-import { Card, ChipButton, StudioButton, StudioSpinBox } from "components.slint";
+import { Card, ChipButton, ScrollBarThumb, StudioButton, StudioSpinBox } from "components.slint";
 
 export component TestLabWorkspace inherits Rectangle {
+    out property <length> wave-w: wave-box.width;
+    out property <length> wave-h: wave-box.height;
+
     in property <image> waveform-img;
     in property <string> rec-btn-text: "Record 8 s";
     in property <bool> is-recording: false;
@@ -13,6 +16,7 @@ export component TestLabWorkspace inherits Rectangle {
     in property <bool> playing-dry: false;
     in property <bool> can-audition: false;
     in property <bool> busy-processing: false;
+    in property <bool> drop-hover: false;
     in property <string> status-text: "";
     in property <string> preset-name: "Medium";
 
@@ -31,12 +35,19 @@ export component TestLabWorkspace inherits Rectangle {
     callback delete-take-clicked();
     callback take-selected(int);
     callback choose-file-clicked();
-    callback waveform-drag(float);   // 0..1 visual scrub during drag
-    callback waveform-commit(float); // 0..1 seek audio on pointer release
+    callback waveform-drag(float);       // 0..1 visual scrub during drag
+    callback waveform-commit(float);     // 0..1 seek / start playback on release
+    callback waveform-cancel();          // cancel drag without starting playback
+    callback waveform-hover(float, float); // x, w for hover timestamp pill
+    callback waveform-exit();
     callback focus-released();
 
     public function commit-inputs() {
         rec-spin.commit();
+    }
+
+    public function cancel-edits() {
+        rec-spin.cancel-edit();
     }
 
     background: transparent;
@@ -61,7 +72,7 @@ export component TestLabWorkspace inherits Rectangle {
                 VerticalLayout {
                     spacing: 1px;
                     Text { text: "Test Recording & Audition Lab"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                    Text { text: "simultaneous sample-aligned Original + Changed capture"; font-size: 10.5px; color: Theme.muted; }
+                    Text { text: "simultaneous sample-aligned Original + Changed capture (monitor-routed playback)"; font-size: 10.5px; color: Theme.muted; }
                 }
                 StudioButton {
                     text: "Open Folder";
@@ -83,21 +94,32 @@ export component TestLabWorkspace inherits Rectangle {
                     width: 100%;
                     height: 100%;
                     source: root.waveform-img;
-                    image-fit: fill;
+                    image-fit: contain;
                 }
 
                 TouchArea {
                     enabled: !root.is-recording && !root.busy-processing;
                     mouse-cursor: (!root.is-recording && !root.busy-processing) ? pointer : default;
+                    changed has-hover => {
+                        if !self.has-hover {
+                            root.waveform-exit();
+                        }
+                    }
                     pointer-event(ev) => {
                         if root.is-recording || root.busy-processing { return; }
                         let frac = clamp((self.mouse-x - 10px) / max(1px, self.width - 20px), 0.0, 1.0);
-                        if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down)
-                            || (self.pressed && ev.kind == PointerEventKind.move) {
+                        if ev.kind == PointerEventKind.move && !self.pressed {
+                            root.waveform-hover(self.mouse-x / 1px, max(1.0, self.width / 1px));
+                        } else if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                            root.commit-inputs();
+                            root.focus-released();
                             root.waveform-drag(frac);
-                        } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up)
-                            || ev.kind == PointerEventKind.cancel {
+                        } else if self.pressed && ev.kind == PointerEventKind.move {
+                            root.waveform-drag(frac);
+                        } else if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up {
                             root.waveform-commit(frac);
+                        } else if ev.kind == PointerEventKind.cancel {
+                            root.waveform-cancel();
                         }
                     }
                 }
@@ -225,7 +247,7 @@ export component TestLabWorkspace inherits Rectangle {
                         alignment: center;
                         padding: 16px;
                         Text {
-                            text: "No saved takes yet — record a sample above or process an audio file on the right.";
+                            text: "No saved takes yet — record a sample above or drop an audio file on the right.";
                             font-size: 11.5px;
                             color: Theme.muted;
                             horizontal-alignment: center;
@@ -233,42 +255,70 @@ export component TestLabWorkspace inherits Rectangle {
                         }
                     }
 
-                    if root.take-labels.length > 0: Flickable {
+                    if root.take-labels.length > 0: Rectangle {
                         width: 100%;
                         height: 100%;
-                        content-height: tlist.preferred-height;
-                        tlist := VerticalLayout {
-                            padding: 6px;
-                            spacing: 4px;
-                            for label[tidx] in root.take-labels: Rectangle {
-                                height: 30px;
-                                border-radius: 7px;
-                                border-width: 1px;
-                                border-color: tidx == root.selected-take-idx ? Theme.pink : transparent;
-                                background: tidx == root.selected-take-idx
-                                    ? Theme.accent-lo
-                                    : (t-ta.has-hover ? Theme.card-2 : transparent);
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    Text {
-                                        text: label;
-                                        font-size: 11.5px;
-                                        font-weight: tidx == root.selected-take-idx ? 650 : 450;
-                                        color: tidx == root.selected-take-idx ? Theme.accent-hi : Theme.text;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
+                        background: transparent;
+
+                        tlist-flick := Flickable {
+                            width: 100%;
+                            height: 100%;
+                            content-height: tlist.preferred-height + 6px;
+
+                            TouchArea {
+                                width: 100%;
+                                height: max(parent.height, tlist.preferred-height + 6px);
+                                clicked => {
+                                    root.commit-inputs();
+                                    root.focus-released();
                                 }
-                                t-ta := TouchArea {
-                                    enabled: !root.is-recording && !root.busy-processing;
-                                    mouse-cursor: (!root.is-recording && !root.busy-processing) ? pointer : default;
-                                    clicked => {
-                                        root.selected-take-idx = tidx;
-                                        root.take-selected(tidx);
+                            }
+
+                            tlist := VerticalLayout {
+                                padding: 6px;
+                                padding-right: 12px;
+                                spacing: 4px;
+                                for label[tidx] in root.take-labels: Rectangle {
+                                    height: 30px;
+                                    border-radius: 7px;
+                                    border-width: 1px;
+                                    border-color: tidx == root.selected-take-idx ? Theme.pink : transparent;
+                                    background: tidx == root.selected-take-idx
+                                        ? Theme.accent-lo
+                                        : (t-ta.has-hover ? Theme.card-2 : transparent);
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Text {
+                                            text: label;
+                                            font-size: 11.5px;
+                                            font-weight: tidx == root.selected-take-idx ? 650 : 450;
+                                            color: tidx == root.selected-take-idx ? Theme.accent-hi : Theme.text;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    t-ta := TouchArea {
+                                        enabled: !root.is-recording && !root.busy-processing;
+                                        mouse-cursor: (!root.is-recording && !root.busy-processing) ? pointer : default;
+                                        clicked => {
+                                            root.commit-inputs();
+                                            root.focus-released();
+                                            root.selected-take-idx = tidx;
+                                            root.take-selected(tidx);
+                                        }
                                     }
                                 }
                             }
+                        }
+
+                        ScrollBarThumb {
+                            x: parent.width - 6px;
+                            y: 4px;
+                            height: max(1px, parent.height - 8px);
+                            viewport-h: tlist-flick.height;
+                            content-h: tlist-flick.content-height;
+                            viewport-y: tlist-flick.content-y;
                         }
                     }
                 }
@@ -282,15 +332,15 @@ export component TestLabWorkspace inherits Rectangle {
                 VerticalLayout {
                     spacing: 1px;
                     Text { text: "Offline Audio File Processor"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                    Text { text: "test any .wav, .mp3, .flac, .ogg, or .m4a clip"; font-size: 10.5px; color: Theme.muted; }
+                    Text { text: "native decoder for .wav, .mp3, .flac, .ogg, .m4a (no ffmpeg needed)"; font-size: 10.5px; color: Theme.muted; }
                 }
 
                 Rectangle {
                     vertical-stretch: 1;
                     border-radius: 12px;
-                    background: Theme.bg;
+                    background: root.drop-hover ? Theme.accent-lo : Theme.bg;
                     border-width: 1.5px;
-                    border-color: Theme.border-hi;
+                    border-color: root.drop-hover ? Theme.pink-hi : Theme.border-hi;
 
                     VerticalLayout {
                         alignment: center;
@@ -298,14 +348,16 @@ export component TestLabWorkspace inherits Rectangle {
                         spacing: 10px;
 
                         Text {
-                            text: "Audition any recorded clip offline";
+                            text: root.drop-hover
+                                ? "Release audio file to process offline"
+                                : "Drop an audio clip here or choose below";
                             font-size: 13.5px;
                             font-weight: 700;
-                            color: Theme.text;
+                            color: root.drop-hover ? Theme.accent-hi : Theme.text;
                             horizontal-alignment: center;
                         }
                         Text {
-                            text: "Runs your exact current Pure-DSP, Hybrid FlashSR, or Persona RVC settings offline — then A/B compare the Original and Changed waveforms above.";
+                            text: "Runs your exact current Pure-DSP, Hybrid FlashSR, or Persona RVC settings offline — then A/B compare Original and Changed waveforms above.";
                             font-size: 11px;
                             color: Theme.muted;
                             horizontal-alignment: center;

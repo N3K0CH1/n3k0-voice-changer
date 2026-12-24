@@ -34,11 +34,13 @@ As an additional permission under Section 7 of the GNU General Public License ve
 |---|---|---|
 | **Slint** (`slint`, `slint-build`, v1.19) | GPL-3.0-only (used under GPL-3.0 compatibility) | <https://slint.dev/> — <https://github.com/slint-ui/slint> |
 | **winit** / **glutin** / **femtovg** / **accesskit** (via Slint) | Apache-2.0 / MIT | <https://github.com/rust-windowing/winit> |
-| **tiny-skia** (`0.11`) | BSD-3-Clause | <https://github.com/RazrFalcon/tiny-skia> |
+| **tiny-skia** (`0.12`) | BSD-3-Clause | <https://github.com/RazrFalcon/tiny-skia> |
 | **ab_glyph** (`0.2`) | Apache-2.0 | <https://github.com/alexheretic/ab-glyph> |
-| **png** (`0.17`), **flate2** (`1`), **serde** / **serde_json** (`1`), **sha2** (`0.10`), **base64** (`0.22`), **rosc** (`0.11`), **chrono** (`0.4`), **libc** (`0.2`), **cc** (`1`) | MIT OR Apache-2.0 | <https://crates.io/> |
+| **fontdb** (`0.24`) | MIT | <https://github.com/RazrFalcon/fontdb> |
+| **symphonia** (`0.5`) (native MP3/FLAC/OGG/AAC/M4A/WAV decoding) | MPL-2.0 (GPL-3.0 compatible) | <https://github.com/pdeljanov/Symphonia> |
+| **png** (`0.18`), **flate2** (`1`), **serde** / **serde_json** (`1`), **sha2** (`0.10`), **base64** (`0.23`), **rosc** (`0.11`), **chrono** (`0.4`), **libc** (`0.2`), **cc** (`1`) | MIT OR Apache-2.0 | <https://crates.io/> |
 | **ureq** (`3`) & **rustls** (`0.23`) / **ring** / **webpki-roots** | MIT OR Apache-2.0 / Apache-2.0 AND ISC (ring) / CDLA-Permissive-2.0 (webpki-roots) | <https://github.com/algesten/ureq> · <https://github.com/rustls/rustls> |
-| **rfd** (`0.15`), **arboard** (`3`), **webbrowser** (`1`), **tray-icon** (`0.21`), **windows-sys** (`0.59`) | MIT (rfd) / MIT OR Apache-2.0 | <https://crates.io/> |
+| **rfd** (`0.15`), **arboard** (`3`), **webbrowser** (`1`), **windows-sys** (`0.59`, including native Win32 tray) | MIT (rfd) / MIT OR Apache-2.0 | <https://crates.io/> |
 | **ksni** (`0.3`) (Linux StatusNotifierItem tray) | Unlicense | <https://github.com/iovxw/ksni> |
 
 ### 4. Runtime & Packaged Libraries (Release Archives)
@@ -82,6 +84,10 @@ Not bundled in the repository or release archives; optionally downloaded by the 
 > Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met: (1) Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer; (2) Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution; (3) Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
 >
 > THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+
+### Mozilla Public License 2.0 (Symphonia)
+
+> Symphonia (<https://github.com/pdeljanov/Symphonia>) is licensed under the Mozilla Public License, Version 2.0 (<https://www.mozilla.org/en-US/MPL/2.0/>) and linked unmodified under its GPL-3.0 compatibility provisions.
 
 ### Slint GPL-3.0 Notice
 

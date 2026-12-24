@@ -458,25 +458,72 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
 
-        // 4. Charts never panic on tiny (1x1) or huge (99999x99999) dimensions
+        // 4. Charts never panic on tiny (0x0, 1x1, 32x32) or HiDPI dimensions; huge clamp verified on make_pixmap + render_logo
         let pal = resolve_palette("midnight", MODE_FEM, "#8b5cf6", "#2563eb");
         let pg = crate::charts::PitchGraphState::default();
         let eq = crate::charts::EqCanvasState::default();
         let vs = crate::charts::VowelSpaceState::default();
         let sc = crate::charts::SignalChainState::default();
         let wf = crate::charts::WaveformState::default();
-        for &(w, h) in &[(0u32, 0u32), (1, 1), (32, 32), (99999, 99999)] {
-            let _ = pg.render(w, h, &pal);
-            let _ = eq.render(w, h, &pal);
-            let _ = vs.render(w, h, &pal);
-            let _ = sc.render(w, h, &pal);
-            let _ = wf.render(w, h, &pal);
-            let _ = crate::charts::render_vocal_weight(w, h, 8.0, 1.5, true, true, &pal);
-            let _ = crate::charts::render_resonance_bar(w, h, 1340.0, 520.0, 1850.0, &pal);
-            let _ = crate::charts::render_level_meter(w, h, -20.0, -10.0, true, Some(-50.0), true, pal.accent, pal.accent2, &pal);
-            let _ = crate::charts::render_logo(w, &pal);
-            let _ = crate::charts::render_power_button(w, "live", 0.5, 0.8, true, false, &pal);
+        for &(w, h) in &[(0u32, 0u32), (1, 1), (32, 32)] {
+            let _ = pg.render_hidpi(w, h, 2.0, &pal);
+            let _ = eq.render_hidpi(w, h, 2.0, &pal);
+            let _ = vs.render_hidpi(w, h, 2.0, &pal);
+            let _ = sc.render_hidpi(w, h, 2.0, &pal);
+            let _ = wf.render_hidpi(w, h, 2.0, &pal);
+            let _ = crate::charts::render_vocal_weight_hidpi(w, h, 2.0, 8.0, 1.5, true, true, &pal);
+            let _ = crate::charts::render_resonance_bar_hidpi(w, h, 2.0, 1340.0, 520.0, 1850.0, &pal);
+            let _ = crate::charts::render_level_meter_hidpi(w, h, 2.0, -20.0, -10.0, true, Some(-50.0), true, pal.accent, pal.accent2, &pal);
+            let _ = crate::charts::render_logo_hidpi(w, 2.0, &pal);
+            let _ = crate::charts::render_power_button_hidpi(w, 2.0, "live", 0.5, 0.8, true, false, &pal);
         }
+        let clamped_pm = crate::charts::make_pixmap(99999, 99999, 16, 16).expect("clamped pixmap");
+        assert_eq!(clamped_pm.width(), 4096);
+        assert_eq!(clamped_pm.height(), 4096);
+        let _ = crate::charts::render_logo(99999, &pal);
+
+        // 4b. Hotkey parser, HSV picker, and MeterSmoother unit checks
+        assert_eq!(crate::integrations::parse_hotkey_binding("Ctrl+Alt+Space"), Some((0x0003, 0x20)));
+        assert_eq!(crate::integrations::parse_hotkey_binding("Ctrl+Shift+F5"), Some((0x0006, 0x74)));
+        assert_eq!(crate::integrations::parse_hotkey_binding("Space"), None); // modifier required
+        let (h, s, v) = crate::charts::hex_to_hsv("#8b5cf6");
+        assert_eq!(crate::charts::hsv_to_hex(h, s, v), "#8b5cf6");
+        let mut ms = crate::charts::MeterSmoother::default();
+        ms.update(-12.0, -0.1);
+        assert!(ms.clipped);
+        ms.clear_clip();
+        assert!(!ms.clipped);
+        assert!((crate::charts::meter_x_to_gate_db(50.0, 100.0) - (-40.0)).abs() <= 1.0);
+        assert_eq!(crate::config::parse_param_text("formant", "1.22×"), Some(1.22));
+        assert_eq!(crate::config::parse_param_text("light", "35%"), Some(0.35));
+        assert_eq!(crate::config::parse_param_text("target_hz", "195 Hz"), Some(195.0));
+        assert_eq!(crate::config::parse_param_text("body", "-3.5 dB"), Some(-3.5));
+        assert!(crate::config::parse_param_text("formant", "not-a-num").is_none());
+        let win_cfg = sanitize(Some(&json!({ "window_w": 99999, "window_h": 50, "window_maximized": true })));
+        assert_eq!(win_cfg.window_w, 4096);
+        assert_eq!(win_cfg.window_h, 640);
+        assert!(win_cfg.window_maximized);
+        // Share code preserves pitch_mode & auto_formant
+        let payload_sc = json!({
+            "name": "FixedCustom",
+            "mode": MODE_FEM,
+            "pitch_mode": PITCH_FIXED,
+            "auto_formant": false,
+            "formant": 1.19
+        });
+        let code = encode_share_code(&payload_sc).unwrap();
+        let dec = decode_share_code(&code).unwrap();
+        assert_eq!(dec["pitch_mode"].as_i64(), Some(PITCH_FIXED as i64));
+        assert_eq!(dec["auto_formant"].as_bool(), Some(false));
+        // Symphonia audio decoder roundtrip on a 48 kHz WAV
+        let sym_dir = std::env::temp_dir().join(format!("n3k0-symphonia-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&sym_dir);
+        let sym_wav = sym_dir.join("tone.wav");
+        let tone: Vec<f32> = (0..4800).map(|i| 0.25 * (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 48000.0).sin()).collect();
+        write_wav_16bit_48k_mono(&sym_wav, &tone).unwrap();
+        let decoded = crate::audio_sys::decode_audio_to_48k_mono(&sym_wav).expect("symphonia decode WAV");
+        assert_eq!(decoded.len(), tone.len());
+        let _ = std::fs::remove_dir_all(&sym_dir);
 
         // 5. Verify ureq WebPki TLS agent initializes cleanly without panicking (rustls-webpki-roots)
         let _agent = crate::integrations::build_http_agent(20, 1800)

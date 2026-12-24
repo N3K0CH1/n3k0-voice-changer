@@ -6,7 +6,7 @@ Contributions, bug reports, DSP research, UI polish, and packaging improvements 
 
 ### Linux (PipeWire)
 
-Requirements: Rust stable (`rustup` / `cargo` + `clippy`), `gcc`, `pkg-config`, `libfontconfig1-dev`, PipeWire (`pipewire`, `pw-loopback`, `pw-link`, `pactl`, `pw-play`), and optionally `cmake` for the `libn3k0dsp` / CLAP build. Python 3 + `numpy`/`scipy` (`requirements-dev.txt`) is only needed to run the offline DSP/adaptation/integration test oracles.
+Requirements: Rust stable (`rustup` / `cargo` + `clippy`), `gcc`, `pkg-config`, `libfontconfig1-dev`, `libfreetype-dev`, PipeWire (`pipewire`, `pw-loopback`, `pw-link`, `pactl`), and optionally `cmake` for the `libn3k0dsp` / CLAP build. **No Python environment is required** to build or run the full test suite.
 
 ```bash
 git clone https://github.com/N3K0CH1/n3k0-voice-changer.git
@@ -37,27 +37,22 @@ gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werr
 gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party -I . src/n3k0_engine_api.c
 gcc -O3 -fPIC -shared -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o /tmp/N3K0VoiceChanger.clap
 
-# Rust lints & unit/security tests
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-
-# DSP oracles, speaker adaptation, CLAP 1.2 C host harness & headless UI tests
-python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-N3K0_REQUIRE_ORT=1 .venv/bin/python tests/offline_test.py
-.venv/bin/python tests/adaptation_test.py
-N3K0_REQUIRE_ORT=1 .venv/bin/python tests/integration_test.py
+# Rust lints & full pure-Rust parallel test suite (unit, DSP, adaptation, CLAP 1.2, ONNX, headless UI)
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo build --locked --workspace --bins
+N3K0_REQUIRE_ORT=1 cargo test --locked --workspace
 
 # Optional isolated live PipeWire GUI + IPC smoke test (Linux desktop session)
-.venv/bin/python tests/gui_smoke_test.py
+cargo test --test suite live_pipewire -- --ignored
 ```
 
 ## Guidelines
 
 - **Real-time safety:** Never allocate heap memory, acquire blocking mutexes, or perform file/network I/O on the C audio callback or CLAP `process()` thread.
-- **Slint UI `RefCell` safety:** Never invoke `Window::new()`, `.show()`, `.hide()`, `invoke_commit_and_refocus()`, `rfd::FileDialog`, or `quit_event_loop()` while holding a `RefCell<StudioController>` borrow; route window lifecycle actions through `PendingWindowOps`.
-- **Cross-platform:** Keep Linux (`PipeWire` / `PulseAudio` / `ksni`) and Windows (`WASAPI` / `WebRTC AEC3` / `tray-icon` / Named Pipes) paths in sync.
+- **Slint UI `RefCell` & async safety:** Never invoke `Window::new()`, `.show()`, `.hide()`, `invoke_commit_and_refocus()`, blocking I/O, or `quit_event_loop()` while holding a `RefCell<StudioController>` borrow; route window/lifecycle events through the typed `UiEvent` queue and `EngineLifecycleWorker`, and use `rfd::AsyncFileDialog` via `slint::spawn_local`.
+- **Cross-platform:** Keep Linux (`PipeWire` / `PulseAudio` / `ksni`) and Windows (`WASAPI` / `WebRTC AEC3` / native Win32 `Shell_NotifyIconW` / Named Pipes) paths in sync, with zero `glib` dependencies.
 - **UI themes & accessibility:** Use semantic tokens from `rust/src/theme.rs` & `ui/theme.slint` instead of hardcoded colors; all 6 built-in themes must keep WCAG AA contrast (`>= 4.5:1`, enforced by `test_theme_wcag_contrast_all_themes`).
-- **Keep PRs focused:** Include regression tests in `rust/src/lib.rs`, `tests/integration_test.py`, or `tests/offline_test.py` for bug fixes and new DSP features.
+- **Keep PRs focused:** Include regression tests in `rust/src/lib.rs` or `tests/suite/` for bug fixes and new DSP features.
 
 ## License
 

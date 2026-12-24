@@ -1,0 +1,376 @@
+//! Localhost HTTP API + transparent OBS Browser Source `/overlay`.
+//! Hardened against DNS rebinding (`Host` validation), cross-site CSRF (`Origin` / `Sec-Fetch-Site`),
+//! Slowloris shutdown hangs (strict per-connection deadlines), and connection flooding (16-conn cap).
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use n3k0_ipc::{CommandDispatcher, StatusProvider};
+use serde_json::{json, Value};
+
+pub const OBS_OVERLAY_HTML: &str = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>N3K0 Live Overlay</title>
+<style>
+body{margin:0;background:transparent;font-family:Inter,system-ui,sans-serif;color:#f1f3fa;overflow:hidden}
+.pill{display:inline-flex;align-items:center;gap:12px;padding:10px 18px;border-radius:16px;
+background:rgba(15,17,28,0.86);border:1px solid rgba(255,255,255,0.14);backdrop-filter:blur(10px)}
+.dot{width:11px;height:11px;border-radius:50%;background:#22c55e;box-shadow:0 0 10px #22c55e;flex-shrink:0}
+.dot.off{background:#64748b;box-shadow:none}.dot.byp{background:#f59e0b;box-shadow:0 0 10px #f59e0b}
+.dot.mute,.dot.err{background:#f87171;box-shadow:0 0 10px #f87171}
+.title{font-weight:700;font-size:15px;letter-spacing:-0.01em}
+.sub{font-family:ui-monospace,monospace;font-size:12.5px;color:#c4b5fd}
+</style></head><body>
+<div class="pill"><div id="d" class="dot off"></div><div><div id="t" class="title">N3K0 Voice Changer</div>
+<div id="s" class="sub">Connecting…</div></div></div>
+<script>
+async function poll(){try{const r=await fetch('/status');if(!r.ok)throw new Error();const j=await r.json();
+const d=document.getElementById('d');const st=j.state||'stopped';
+d.className='dot '+(j.muted?'mute':(st==='error'?'err':(j.bypass||st==='reconnecting'||st==='starting'?'byp':(j.live?'':'off'))));
+const tag=j.persona?' · Persona':(j.flashsr?' · Hybrid':'');
+document.getElementById('t').textContent=(j.mode||'Feminine')+' · '+(j.preset||'Medium')+tag;
+let sub='Stopped';
+if(j.muted)sub='Muted';
+else if(st==='reconnecting')sub='Reconnecting…';
+else if(st==='starting')sub='Starting…';
+else if(st==='error')sub='Engine error';
+else if(j.live&&j.bypass)sub='Bypassed (original voice)';
+else if(j.live)sub=(j.f0_out>0?Math.round(j.f0_out)+' Hz':'silent')+' · '+Math.round(j.lat_ms||0)+' ms';
+document.getElementById('s').textContent=sub;
+}catch(e){document.getElementById('d').className='dot off';document.getElementById('s').textContent='Disconnected';}}setInterval(poll,250);poll();
+</script></body></html>"#;
+
+struct ActiveHttpServer {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ActiveHttpServer {
+    fn shutdown(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(th) = self.thread.take() {
+            let _ = th.join();
+        }
+    }
+}
+
+pub struct LocalApiServer {
+    status_provider: StatusProvider,
+    cmd_dispatcher: CommandDispatcher,
+    active: Option<ActiveHttpServer>,
+}
+
+impl LocalApiServer {
+    pub fn new(status_provider: StatusProvider, cmd_dispatcher: CommandDispatcher) -> Self {
+        Self {
+            status_provider,
+            cmd_dispatcher,
+            active: None,
+        }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.active.as_ref().map(|a| a.port).unwrap_or(0)
+    }
+
+    /// Binds the new port FIRST so a busy port leaves any existing server untouched.
+    pub fn start(&mut self, port: u16) -> bool {
+        if let Some(ref a) = self.active {
+            if port > 0 && a.port == port {
+                return true;
+            }
+        }
+        let listener = match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(l) => l,
+            Err(_) => return false,
+        };
+        if listener.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let bound_port = match listener.local_addr() {
+            Ok(a) => a.port(),
+            Err(_) => port,
+        };
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let status_fn = self.status_provider.clone();
+        let cmd_fn = self.cmd_dispatcher.clone();
+
+        let th = match thread::Builder::new()
+            .name("n3k0-http".into())
+            .spawn(move || {
+                http_accept_loop(listener, stop_bg, bound_port, status_fn, cmd_fn);
+            }) {
+            Ok(t) => t,
+            Err(_) => return false,
+        };
+
+        let old = self.active.replace(ActiveHttpServer {
+            port: bound_port,
+            stop,
+            thread: Some(th),
+        });
+        if let Some(prev) = old {
+            thread::Builder::new()
+                .name("n3k0-http-stop".into())
+                .spawn(move || prev.shutdown())
+                .ok();
+        }
+        true
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(prev) = self.active.take() {
+            prev.shutdown();
+        }
+    }
+}
+
+impl Drop for LocalApiServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct HttpConnGuard(Arc<AtomicUsize>);
+impl Drop for HttpConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn http_accept_loop(
+    listener: TcpListener,
+    stop: Arc<AtomicBool>,
+    bound_port: u16,
+    status_provider: StatusProvider,
+    cmd_dispatcher: CommandDispatcher,
+) {
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    while !stop.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((stream, _addr)) => {
+                if active_conns.load(Ordering::Acquire) >= 16 {
+                    drop(stream);
+                    continue;
+                }
+                active_conns.fetch_add(1, Ordering::AcqRel);
+                let guard = HttpConnGuard(active_conns.clone());
+                let st_fn = status_provider.clone();
+                let cm_fn = cmd_dispatcher.clone();
+                let stop_c = stop.clone();
+                let _ = thread::Builder::new()
+                    .name("n3k0-http-conn".into())
+                    .spawn(move || {
+                        let _guard = guard;
+                        handle_http_conn(stream, bound_port, &st_fn, &cm_fn, &stop_c);
+                    });
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        }
+    }
+}
+
+fn send_http_response(stream: &mut TcpStream, code: u16, reason: &str, ctype: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn is_allowed_host(host: &str, port: u16) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    h == "127.0.0.1"
+        || h == "localhost"
+        || h == format!("127.0.0.1:{port}")
+        || h == format!("localhost:{port}")
+}
+
+fn handle_http_conn(
+    mut stream: TcpStream,
+    bound_port: u16,
+    status_provider: &StatusProvider,
+    cmd_dispatcher: &CommandDispatcher,
+    stop: &AtomicBool,
+) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
+
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    let mut raw = Vec::with_capacity(1024);
+    let mut tmp = [0u8; 1024];
+    let mut header_end: Option<usize> = None;
+
+    while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = Some(pos + 4);
+            break;
+        }
+        if raw.len() > 8192 {
+            send_http_response(&mut stream, 431, "Headers Too Large", "application/json", br#"{"ok":false}"#);
+            return;
+        }
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&tmp[..n]),
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(_) => return,
+        }
+    }
+    let Some(hdr_end) = header_end else { return; };
+
+    let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]);
+    let mut lines = hdr_str.split("\r\n");
+    let req_line = lines.next().unwrap_or("");
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("/");
+    let path = target.split('?').next().unwrap_or("/");
+
+    let mut host = String::new();
+    let mut origin = String::new();
+    let mut sec_site = String::new();
+    let mut content_len: Option<usize> = None;
+
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            let vt = v.trim();
+            match kl.as_str() {
+                "host" => host = vt.to_string(),
+                "origin" => origin = vt.trim_end_matches('/').to_string(),
+                "sec-fetch-site" => sec_site = vt.to_ascii_lowercase(),
+                "content-length" => {
+                    if let Ok(n) = vt.parse::<usize>() {
+                        content_len = Some(n);
+                    } else {
+                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false}"#);
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if !host.is_empty() && !is_allowed_host(&host, bound_port) {
+        send_http_response(
+            &mut stream,
+            403,
+            "Forbidden",
+            "application/json",
+            br#"{"ok":false,"error":"forbidden_host"}"#,
+        );
+        return;
+    }
+
+    let allow_1 = format!("http://127.0.0.1:{bound_port}");
+    let allow_2 = format!("http://localhost:{bound_port}");
+
+    match (method, path) {
+        ("GET", "/overlay") => {
+            send_http_response(&mut stream, 200, "OK", "text/html; charset=utf-8", OBS_OVERLAY_HTML.as_bytes());
+        }
+        ("GET", "/status") => {
+            let body = status_provider().to_string();
+            send_http_response(&mut stream, 200, "OK", "application/json", body.as_bytes());
+        }
+        ("POST", "/cmd") => {
+            let bad_origin = !origin.is_empty() && origin != allow_1 && origin != allow_2;
+            let bad_sec = !sec_site.is_empty() && sec_site != "same-origin" && sec_site != "none";
+            if bad_origin || bad_sec {
+                send_http_response(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    "application/json",
+                    br#"{"ok":false,"error":"forbidden_origin"}"#,
+                );
+                return;
+            }
+            let clen = content_len.unwrap_or(0);
+            if clen > 4096 {
+                send_http_response(
+                    &mut stream,
+                    413,
+                    "Payload Too Large",
+                    "application/json",
+                    br#"{"ok":false,"error":"payload_too_large"}"#,
+                );
+                return;
+            }
+            let mut body = raw[hdr_end..].to_vec();
+            while body.len() < clen && Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
+                let want = (clen - body.len()).min(tmp.len());
+                match stream.read(&mut tmp[..want]) {
+                    Ok(0) => break,
+                    Ok(n) => body.extend_from_slice(&tmp[..n]),
+                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(ref e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut => continue,
+                    Err(_) => return,
+                }
+            }
+            if body.len() < clen {
+                send_http_response(&mut stream, 408, "Request Timeout", "application/json", br#"{"ok":false}"#);
+                return;
+            }
+            body.truncate(clen);
+            let raw_body = String::from_utf8_lossy(&body).trim().to_string();
+            let cmd = if raw_body.starts_with('{') {
+                serde_json::from_str::<Value>(&raw_body)
+                    .ok()
+                    .and_then(|v| v.get("cmd").and_then(|c| c.as_str()).map(|s| s.trim().to_string()))
+                    .unwrap_or_default()
+            } else {
+                raw_body
+            };
+            if cmd.is_empty() {
+                send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false}"#);
+                return;
+            }
+            let (ok, msg) = cmd_dispatcher(cmd);
+            let mut payload = json!({ "ok": ok });
+            if !msg.is_empty() {
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert(
+                        if ok { "msg" } else { "error" }.to_string(),
+                        Value::String(msg),
+                    );
+                }
+            }
+            let (code, reason) = if ok { (200, "OK") } else { (400, "Bad Request") };
+            send_http_response(&mut stream, code, reason, "application/json", payload.to_string().as_bytes());
+        }
+        ("GET", _) => {
+            send_http_response(&mut stream, 404, "Not Found", "application/json", br#"{"error":"not_found"}"#);
+        }
+        _ => {
+            send_http_response(&mut stream, 404, "Not Found", "application/json", br#"{"ok":false}"#);
+        }
+    }
+}

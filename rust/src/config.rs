@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const APP_NAME: &str = "N3K0 Voice Changer";
-pub const VERSION: &str = "4.0.0";
+pub const VERSION: &str = "4.1.0";
 pub const IS_WIN: bool = cfg!(target_os = "windows");
 
 pub const PITCH_OFF: i32 = 0;
@@ -387,6 +387,45 @@ pub fn format_param(key: &str, value: f64) -> String {
     }
 }
 
+/// Parses user-typed inline slider values (stripping units like `%`, `×`, `x`, `dB`, `Hz`, `st`).
+/// Percent-formatted parameters accept `0..=150` (as percent) and convert to `0.0..=1.5`.
+pub fn parse_param_text(key: &str, raw: &str) -> Option<f64> {
+    let mut s = raw.trim().replace('×', "").replace('−', "-").replace(',', ".");
+    for suffix in ["dB", "db", "DB", "Hz", "hz", "HZ", "st", "ST", "ms", "MS", "%", "x", "X"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim().to_string();
+        }
+    }
+    let val: f64 = s.parse().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    let is_pct = matches!(
+        key,
+        "comp"
+            | "wet"
+            | "warp"
+            | "light"
+            | "breath"
+            | "denoise"
+            | "hnm"
+            | "rvc_index_rate"
+            | "rvc_rms_mix"
+            | "rvc_morph"
+            | "hud_opacity"
+    );
+    if is_pct {
+        // Accept either percentage (e.g. "50" or "50%") or raw fraction if <= 1.5 with a decimal
+        if raw.contains('%') || val > 1.5 || !s.contains('.') {
+            Some(val / 100.0)
+        } else {
+            Some(val)
+        }
+    } else {
+        Some(val)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PresetDef {
     pub name: &'static str,
@@ -547,6 +586,16 @@ pub struct AppConfig {
     pub hud_visible: bool,
     pub hud_pos: Vec<i32>,
     pub full_width: i32,
+    #[serde(default)]
+    pub window_w: i32,
+    #[serde(default)]
+    pub window_h: i32,
+    #[serde(default)]
+    pub window_x: Option<i32>,
+    #[serde(default)]
+    pub window_y: Option<i32>,
+    #[serde(default)]
+    pub window_maximized: bool,
     pub global_hotkeys: bool,
     pub hotkeys: BTreeMap<String, String>,
     pub osc_enable: bool,
@@ -650,7 +699,12 @@ impl Default for AppConfig {
             hud_clickthrough: false,
             hud_visible: false,
             hud_pos: Vec::new(),
-            full_width: 1360,
+            full_width: 1180,
+            window_w: 0,
+            window_h: 0,
+            window_x: None,
+            window_y: None,
+            window_maximized: false,
             global_hotkeys: false,
             hotkeys,
             osc_enable: false,
@@ -978,6 +1032,25 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
     }
     if let Some(v) = obj.get("full_width").and_then(int_val) {
         cfg.full_width = v.clamp(960, 4096) as i32;
+    }
+    if let Some(v) = obj.get("window_w").and_then(int_val) {
+        if v > 0 {
+            cfg.window_w = v.clamp(960, 4096) as i32;
+        }
+    }
+    if let Some(v) = obj.get("window_h").and_then(int_val) {
+        if v > 0 {
+            cfg.window_h = v.clamp(640, 2160) as i32;
+        }
+    }
+    if let Some(v) = obj.get("window_x").and_then(int_val) {
+        cfg.window_x = Some(v.clamp(-8192, 16384) as i32);
+    }
+    if let Some(v) = obj.get("window_y").and_then(int_val) {
+        cfg.window_y = Some(v.clamp(-8192, 16384) as i32);
+    }
+    if let Some(b) = obj.get("window_maximized").and_then(|v| v.as_bool()) {
+        cfg.window_maximized = b;
     }
     if let Some(v) = obj.get("last_workspace").and_then(int_val) {
         cfg.last_workspace = v.clamp(0, 5) as i32;

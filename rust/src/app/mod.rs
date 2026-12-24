@@ -1,0 +1,521 @@
+//! N3K0 Voice Changer v4.1 — Modular Native Rust + Slint Studio Controller.
+//! Zero global `UI_CTRL`: all async background threads deliver typed `UiEvent`s over an `mpsc` channel.
+
+slint::include_modules!();
+
+mod callbacks;
+mod commands;
+mod demo;
+mod engine_worker;
+mod headless;
+pub mod state;
+mod ui_sync;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
+
+use serde_json::Value;
+use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
+use slint::{ComponentHandle, LogicalSize, PhysicalPosition};
+
+use crate::audio_sys::{
+    default_device_fresh, is_own_virtual_mic, list_devices, set_default_source, EchoCancel,
+    VirtualMic,
+};
+use crate::config::{load_config, AppConfig, AppPaths, APP_NAME, IS_WIN};
+use crate::integrations::{send_ipc_command, InstanceLock};
+
+pub use headless::render_headless_screenshot;
+pub use state::{parse_cli_args, CliArgs};
+
+#[cfg(unix)]
+use commands::SIG_STOP_REQUESTED;
+use engine_worker::EngineLifecycleWorker;
+use state::{DirtyFlags, StudioController, UiEvent, WindowOps};
+
+#[cfg(unix)]
+extern "C" fn handle_unix_signal(_sig: libc::c_int) {
+    SIG_STOP_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn install_unix_signal_handlers() {
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = handle_unix_signal as *const () as usize;
+        libc::sigemptyset(&mut sa.sa_mask);
+        sa.sa_flags = libc::SA_RESTART;
+        let _ = libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+        let _ = libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+    }
+}
+
+#[cfg(not(unix))]
+fn install_unix_signal_handlers() {}
+
+/// Clamps a saved window/HUD position against available monitors so it can never open off-screen!
+/// `win_w_log` and `win_h_log` are logical dimensions and are converted to physical pixels.
+pub(crate) fn clamp_pos_to_monitors(
+    win: &MainWindow,
+    pos: (i32, i32),
+    win_w_log: i32,
+    win_h_log: i32,
+) -> (i32, i32) {
+    let sf = win.window().scale_factor().max(1.0);
+    let win_w = ((win_w_log as f32) * sf).round() as i32;
+    let win_h = ((win_h_log as f32) * sf).round() as i32;
+    let mut bounds: Vec<(i32, i32, i32, i32)> = Vec::new();
+    win.window().with_winit_window(|w| {
+        for m in w.available_monitors() {
+            let p = m.position();
+            let s = m.size();
+            bounds.push((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32));
+        }
+        if bounds.is_empty() {
+            if let Some(m) = w.current_monitor() {
+                let p = m.position();
+                let s = m.size();
+                bounds.push((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32));
+            }
+        }
+    });
+    if bounds.is_empty() {
+        return (pos.0.clamp(0, 3200), pos.1.clamp(0, 1800));
+    }
+    // Keep position only if both window center AND top titlebar lie within a visible monitor
+    let cx = pos.0 + win_w / 2;
+    let cy = pos.1 + win_h / 2;
+    let title_pad = (40.0 * sf).round() as i32;
+    if bounds.iter().any(|&(x0, y0, x1, y1)| {
+        cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1 && pos.1 >= y0 && pos.1 <= y1 - title_pad
+    }) {
+        return pos;
+    }
+    let (x0, y0, x1, y1) = bounds[0];
+    let margin = (16.0 * sf).round() as i32;
+    (
+        pos.0.clamp(x0 + margin, (x1 - win_w.min(x1 - x0)).max(x0 + margin)),
+        pos.1.clamp(y0 + margin, (y1 - win_h.min(y1 - y0)).max(y0 + margin)),
+    )
+}
+
+/// Executes OS-level window ops OUTSIDE `RefCell<StudioController>` borrows.
+pub(crate) fn flush_window_ops(
+    ops: WindowOps,
+    win: &MainWindow,
+    ctrl: &Rc<RefCell<StudioController>>,
+) {
+    for hud in ops.hide_huds {
+        let _ = hud.hide();
+    }
+    if ops.hide_main {
+        let _ = win.hide();
+    }
+    if ops.show_main {
+        let _ = win.show();
+        win.window().with_winit_window(|w| {
+            w.focus_window();
+        });
+    }
+    if ops.create_hud {
+        let should_create = {
+            let s = ctrl.borrow();
+            !s.quitting && s.cfg.hud_visible && s.hud_win.is_none()
+        };
+        if should_create {
+            if let Ok(hud) = MiniHudWindow::new() {
+                let (saved_pos, pal_snap, rm_snap) = {
+                    let s = ctrl.borrow();
+                    (s.hud_pos, s.pal.clone(), s.cfg.reduced_motion)
+                };
+                ui_sync::apply_theme_to_global(hud.global::<Theme>(), &pal_snap, rm_snap);
+                let clamped = clamp_pos_to_monitors(win, saved_pos, 462, 76);
+                ctrl.borrow_mut().hud_pos = clamped;
+                hud.window()
+                    .set_position(PhysicalPosition::new(clamped.0, clamped.1));
+
+                // Sync HUD button/config/tray if user closes Mini-HUD via OS window close (Alt+F4 / taskbar)
+                {
+                    let c_cl = ctrl.clone();
+                    let mw_cl = win.as_weak();
+                    hud.window().on_close_requested(move || {
+                        if let Ok(mut s) = c_cl.try_borrow_mut() {
+                            s.hud_win = None;
+                            s.cfg.hud_visible = false;
+                            if let Some(w) = mw_cl.upgrade() {
+                                w.set_hud_visible(false);
+                            }
+                            s.sync_tray();
+                            s.mark_dirty();
+                        }
+                        slint::CloseRequestResponse::HideWindow
+                    });
+                }
+
+                // Save HUD position whenever compositor moves it
+                let c_mv = ctrl.clone();
+                hud.window().on_winit_window_event(move |_w, ev| {
+                    if let winit::event::WindowEvent::Moved(p) = ev {
+                        if let Ok(mut s) = c_mv.try_borrow_mut() {
+                            s.hud_pos = (p.x, p.y);
+                            s.cfg.hud_pos = vec![p.x, p.y];
+                            s.mark_dirty();
+                        }
+                    }
+                    EventResult::Propagate
+                });
+
+                {
+                    let c = ctrl.clone();
+                    let mw = win.as_weak();
+                    hud.on_toggle_mute(move || {
+                        if let Some(w) = mw.upgrade() {
+                            let next = !c.borrow().muted;
+                            c.borrow_mut().set_mute(&w, next);
+                        }
+                    });
+                }
+                {
+                    let c = ctrl.clone();
+                    let mw = win.as_weak();
+                    hud.on_toggle_bypass(move || {
+                        if let Some(w) = mw.upgrade() {
+                            let next = !c.borrow().bypass;
+                            c.borrow_mut().set_bypass(&w, next, true);
+                        }
+                    });
+                }
+                {
+                    let c = ctrl.clone();
+                    let mw = win.as_weak();
+                    hud.on_toggle_monitor(move || {
+                        if let Some(w) = mw.upgrade() {
+                            let next = !c.borrow().cfg.mon_enable;
+                            c.borrow_mut().set_monitor(&w, next);
+                        }
+                    });
+                }
+                {
+                    let c = ctrl.clone();
+                    let mw = win.as_weak();
+                    hud.on_preset_clicked(move |p| {
+                        if let Some(w) = mw.upgrade() {
+                            w.invoke_cancel_edits_and_refocus();
+                            c.borrow_mut().apply_preset(&w, p.as_str());
+                        }
+                    });
+                }
+                {
+                    let c = ctrl.clone();
+                    let mw = win.as_weak();
+                    hud.on_show_main(move || {
+                        if let Some(w) = mw.upgrade() {
+                            let ops = {
+                                let mut s = c.borrow_mut();
+                                s.window_visible = true;
+                                s.dirty.set(DirtyFlags::ALL_CHARTS);
+                                s.pending_win.queue_show_main();
+                                s.take_window_ops()
+                            };
+                            flush_window_ops(ops, &w, &c);
+                        }
+                    });
+                }
+                {
+                    let c = ctrl.clone();
+                    let mw = win.as_weak();
+                    hud.on_close_hud(move || {
+                        if let Some(w) = mw.upgrade() {
+                            let ops = {
+                                let mut s = c.borrow_mut();
+                                s.toggle_hud(&w);
+                                s.take_window_ops()
+                            };
+                            flush_window_ops(ops, &w, &c);
+                        }
+                    });
+                }
+                {
+                    // Native Wayland / X11 / Windows drag via winit::Window::drag_window()!
+                    let hw = hud.as_weak();
+                    hud.on_start_drag(move || {
+                        if let Some(h) = hw.upgrade() {
+                            h.window().with_winit_window(|w| {
+                                let _ = w.drag_window();
+                            });
+                        }
+                    });
+                }
+
+                let _ = hud.show();
+                let mut s = ctrl.borrow_mut();
+                if s.quitting || !s.cfg.hud_visible {
+                    drop(s);
+                    let _ = hud.hide();
+                } else {
+                    s.hud_win = Some(hud);
+                    s.apply_hud_clickthrough();
+                    s.sync_hud();
+                    s.sync_tray();
+                }
+            }
+        }
+    }
+    if ops.quit_loop {
+        let _ = slint::quit_event_loop();
+    }
+}
+
+pub fn run_app(cli: CliArgs) -> Result<(), String> {
+    // Direct CLI forwarding (`--ctl status`, etc.)
+    if let Some(ref cmd) = cli.ctl_cmd {
+        match send_ipc_command(cmd, 1200) {
+            Some(resp) if !resp.trim().is_empty() => {
+                println!("{resp}");
+                if let Ok(v) = serde_json::from_str::<Value>(&resp) {
+                    if v.get("ok") == Some(&Value::Bool(false)) {
+                        let msg = v
+                            .get("error")
+                            .and_then(|e| e.as_str())
+                            .unwrap_or("command failed");
+                        return Err(msg.to_string());
+                    }
+                }
+                return Ok(());
+            }
+            Some(_) => return Err(format!("{APP_NAME} returned an empty IPC response.")),
+            None => return Err(format!("{APP_NAME} is not running.")),
+        }
+    }
+
+    // Headless zero-display offscreen screenshot mode
+    if cli.screenshot.is_some() {
+        return render_headless_screenshot(&cli);
+    }
+
+    install_unix_signal_handlers();
+
+    let paths = AppPaths::resolve();
+
+    let instance_lock = if cli.demo {
+        None
+    } else {
+        match InstanceLock::try_acquire(&paths) {
+            Ok(Some(lock)) => Some(lock),
+            Ok(None) => {
+                let _ = send_ipc_command("focus", 800);
+                return Ok(());
+            }
+            Err(_) => None,
+        }
+    };
+
+    let cfg = if cli.demo {
+        AppConfig::default()
+    } else {
+        let loaded = load_config(&paths);
+        if !IS_WIN && is_own_virtual_mic(&default_device_fresh("sources")) {
+            let saved = (!loaded.prev_default_source.is_empty()
+                && !is_own_virtual_mic(&loaded.prev_default_source))
+            .then_some(loaded.prev_default_source.as_str());
+            let ok = saved.is_some_and(|s| set_default_source(s).is_ok());
+            if !ok {
+                if let Some(fb) = list_devices("sources", true)
+                    .into_iter()
+                    .find(|d| {
+                        saved != Some(d.name.as_str())
+                            && !is_own_virtual_mic(&d.name)
+                            && !d.name.ends_with(".monitor")
+                    })
+                    .map(|d| d.name)
+                {
+                    let _ = set_default_source(&fb);
+                }
+            }
+        }
+        loaded
+    };
+
+    let (ui_tx, ui_rx) = mpsc::channel::<UiEvent>();
+    let vmic = Arc::new(VirtualMic::new());
+    let aec = Arc::new(EchoCancel::new());
+    let worker = if cli.demo {
+        None
+    } else {
+        let wake = Arc::new(|| {
+            let _ = slint::invoke_from_event_loop(|| {});
+        });
+        Some(EngineLifecycleWorker::spawn(
+            vmic.clone(),
+            aec.clone(),
+            ui_tx.clone(),
+            wake,
+        ))
+    };
+
+    let ctrl = Rc::new(RefCell::new(StudioController::new(
+        paths,
+        cfg,
+        &cli,
+        instance_lock,
+        ui_tx.clone(),
+        worker,
+        vmic,
+        aec,
+    )));
+
+    let win = MainWindow::new().map_err(|e| format!("create MainWindow: {e}"))?;
+
+    // Set Wayland / X11 XDG App ID right after context creation and BEFORE `win.show()`
+    // so KDE/GNOME/Hyprland match `n3k0-voice-changer.desktop` (or Flatpak ID) and show the crisp app icon!
+    #[cfg(not(target_os = "windows"))]
+    {
+        let app_id = std::env::var("FLATPAK_ID")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "n3k0-voice-changer".to_string());
+        let _ = slint::set_xdg_app_id(app_id);
+    }
+
+    // Restore saved window size (or CLI override / Compact Mode)
+    let (init_w, init_h, want_pos, want_max) = {
+        let s = ctrl.borrow();
+        if let Some((w, h)) = cli.size {
+            (w as f32, h as f32, None, false)
+        } else if s.cfg.compact_mode {
+            let h = if s.cfg.window_h >= 680 { s.cfg.window_h as f32 } else { 720.0 };
+            (450.0, h, s.cfg.window_x.zip(s.cfg.window_y), false)
+        } else {
+            let w = if s.cfg.window_w >= 960 {
+                s.cfg.window_w as f32
+            } else {
+                s.cfg.full_width.clamp(1140, 2560) as f32
+            };
+            let h = if s.cfg.window_h >= 680 { s.cfg.window_h as f32 } else { 744.0 };
+            (w, h, s.cfg.window_x.zip(s.cfg.window_y), s.cfg.window_maximized)
+        }
+    };
+    win.window().set_size(LogicalSize::new(init_w, init_h));
+
+    // Hook winit window events: native OS Drag-and-Drop, Occlusion (idle GPU stop), Resize/Move & Focus Recovery!
+    {
+        let tx_ev = ui_tx.clone();
+        let w_ev = win.as_weak();
+        win.window().on_winit_window_event(move |_w, ev| {
+            match ev {
+                winit::event::WindowEvent::DroppedFile(path) => {
+                    let _ = tx_ev.send(UiEvent::FileDropped(path.clone()));
+                }
+                winit::event::WindowEvent::HoveredFile(_) => {
+                    let _ = tx_ev.send(UiEvent::FileHover(true));
+                }
+                winit::event::WindowEvent::HoveredFileCancelled => {
+                    let _ = tx_ev.send(UiEvent::FileHover(false));
+                }
+                winit::event::WindowEvent::Occluded(occ) => {
+                    let _ = tx_ev.send(UiEvent::WindowOccluded(*occ));
+                }
+                winit::event::WindowEvent::Resized(_) | winit::event::WindowEvent::Moved(_) => {
+                    let _ = tx_ev.send(UiEvent::WindowGeometryChanged);
+                }
+                winit::event::WindowEvent::Focused(false) => {
+                    if let Some(win) = w_ev.upgrade() {
+                        win.global::<Theme>().set_param_blurred(false);
+                    }
+                }
+                winit::event::WindowEvent::Focused(true) => {
+                    let mw = w_ev.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = mw.upgrade() {
+                            let th = win.global::<Theme>();
+                            if th.get_param_blurred() && th.get_text_input_count() == 0 {
+                                win.invoke_focus_shortcuts();
+                            }
+                        }
+                    });
+                }
+                _ => {}
+            }
+            EventResult::Propagate
+        });
+    }
+
+    callbacks::wire_callbacks(&win, &ctrl);
+
+    let startup_ops = {
+        let mut s = ctrl.borrow_mut();
+        s.apply_theme(&win);
+        s.refresh_devices_async(&win, false);
+        s.refresh_rvc_models(&win);
+        s.refresh_takes(&win);
+        if s.demo_mode {
+            s.seed_demo_data(&win);
+        } else {
+            s.sync_ui(&win);
+            s.start_integrations(&win);
+            if s.cfg.hud_visible {
+                s.toggle_hud(&win);
+            }
+            if !s.cfg.first_run_done {
+                s.open_setup_wizard(&win);
+            } else if s.cfg.autostart {
+                s.start_engine(&win);
+            }
+        }
+        s.take_window_ops()
+    };
+
+    // 30 Hz UI event drain, telemetry, and idle-gated chart renderer
+    let timer = slint::Timer::default();
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(33),
+            move || {
+                if let Some(win) = w.upgrade() {
+                    // Drain up to 64 queued UiEvents per tick safely
+                    let mut drained = Vec::new();
+                    for _ in 0..64 {
+                        match ui_rx.try_recv() {
+                            Ok(ev) => drained.push(ev),
+                            Err(_) => break,
+                        }
+                    }
+                    let ops = {
+                        let mut s = c.borrow_mut();
+                        for ev in drained {
+                            s.process_ui_event(&win, ev);
+                        }
+                        s.tick(&win);
+                        s.take_window_ops()
+                    };
+                    flush_window_ops(ops, &win, &c);
+                }
+            },
+        );
+    }
+
+    win.show().map_err(|e| format!("slint show: {e}"))?;
+    if let Some((px, py)) = want_pos {
+        let clamped = clamp_pos_to_monitors(&win, (px, py), init_w as i32, init_h as i32);
+        win.window().set_position(PhysicalPosition::new(clamped.0, clamped.1));
+    }
+    if want_max {
+        win.window().with_winit_window(|w| w.set_maximized(true));
+    }
+    flush_window_ops(startup_ops, &win, &ctrl);
+
+    let run_res = slint::run_event_loop_until_quit().map_err(|e| format!("slint run: {e}"));
+
+    let shutdown_ops = {
+        let mut s = ctrl.borrow_mut();
+        s.shutdown(&win);
+        s.take_window_ops()
+    };
+    flush_window_ops(shutdown_ops, &win, &ctrl);
+    run_res
+}

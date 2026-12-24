@@ -1,6 +1,6 @@
 // Workspace 6 — System: Audio Devices, Appearance & Theme Studio, App Behaviour, OSC/HTTP/OBS & Diagnostics
 import { Theme } from "theme.slint";
-import { Card, ParamRow, StudioButton, StudioCombo, StudioSpinBox, ToggleRow } from "components.slint";
+import { Card, ParamRow, ScrollBarThumb, StudioButton, StudioCombo, StudioSpinBox, ToggleRow } from "components.slint";
 
 export component SystemWorkspace inherits Rectangle {
     in property <bool> is-windows: false;
@@ -39,7 +39,7 @@ export component SystemWorkspace inherits Rectangle {
     in-out property <int> osc-port: 9001;
     in-out property <bool> api-enable: false;
     in-out property <int> api-port: 18730;
-    in property <string> update-text: "Running N3K0 Voice Changer v4.0.0";
+    in property <string> update-text: "Running N3K0 Voice Changer v4.1.0";
     in property <string> update-url: "";
 
     // Callbacks
@@ -49,11 +49,13 @@ export component SystemWorkspace inherits Rectangle {
     callback mon-toggled(bool);
     callback mon-gain-changed(float);
     callback mon-gain-reset();
+    callback mon-gain-text-submitted(string);
     callback flag-toggled(string, bool);
     callback theme-selected(int);
     callback pick-accent-clicked(int); // 0=fem, 1=masc
     callback hud-opacity-changed(float);
     callback hud-opacity-reset();
+    callback hud-opacity-text-submitted(string);
     callback osc-changed(bool, int);
     callback api-changed(bool, int);
     callback copy-obs-url-clicked();
@@ -66,391 +68,421 @@ export component SystemWorkspace inherits Rectangle {
     callback focus-released();
 
     public function commit-inputs() {
+        p-mon-gain.commit();
+        p-hud-opacity.commit();
         osc-spin.commit();
         api-spin.commit();
     }
 
+    public function cancel-edits() {
+        p-mon-gain.cancel-edit();
+        p-hud-opacity.cancel-edit();
+        osc-spin.cancel-edit();
+        api-spin.cancel-edit();
+    }
+
     background: transparent;
 
-    Flickable {
+    Rectangle {
         width: 100%;
         height: 100%;
-        content-height: sys-grid.preferred-height + 8px;
+        background: transparent;
+        clip: true;
 
-        // Background click inside Flickable commits & blurs focused SpinBoxes so global shortcuts resume
-        TouchArea {
+        sys-flick := Flickable {
             width: 100%;
-            height: max(parent.height, sys-grid.preferred-height + 8px);
-            clicked => {
-                root.commit-inputs();
-                root.focus-released();
+            height: 100%;
+            content-height: sys-grid.preferred-height + 12px;
+
+            TouchArea {
+                width: 100%;
+                height: max(parent.height, sys-grid.preferred-height + 12px);
+                clicked => {
+                    root.commit-inputs();
+                    root.focus-released();
+                }
+            }
+
+            sys-grid := VerticalLayout {
+                spacing: 10px;
+                padding-right: 10px;
+                padding-bottom: 6px;
+
+                // ---- Row 1: Audio Devices + Appearance & Theme Studio
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    // Card 1: Audio Devices & Routing
+                    Card {
+                        horizontal-stretch: 1;
+                        pad: 12px;
+                        body-spacing: 6px;
+
+                        VerticalLayout {
+                            spacing: 1px;
+                            Text { text: "Audio Devices & Routing"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                            Text { text: "hotplug-safe device selection with auto-reconnect"; font-size: 10.5px; color: Theme.muted; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { width: 92px; text: "Microphone"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                            StudioCombo {
+                                horizontal-stretch: 1;
+                                model: root.mic-names;
+                                current-index <=> root.mic-idx;
+                                placeholder: "System default microphone";
+                                opened => { root.commit-inputs(); root.focus-released(); root.refresh-devices-clicked(); }
+                                selected(i) => { root.mic-selected(i); }
+                            }
+                            StudioButton { text: "↻"; h-pad: 9px; clicked => { root.refresh-devices-clicked(); } }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { width: 92px; text: "Hear myself on"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                            StudioCombo {
+                                horizontal-stretch: 1;
+                                model: root.mon-names;
+                                current-index <=> root.mon-idx;
+                                placeholder: "System default headphones";
+                                opened => { root.commit-inputs(); root.focus-released(); root.refresh-devices-clicked(); }
+                                selected(i) => { root.mon-selected(i); }
+                            }
+                        }
+
+                        ToggleRow {
+                            title: "Hear myself (M)";
+                            subtitle: "Use headphones to avoid acoustic feedback.";
+                            checked <=> root.mon-enable;
+                            toggled(v) => { root.mon-toggled(v); }
+                        }
+
+                        p-mon-gain := ParamRow {
+                            label: "Monitor volume";
+                            display-value: root.mon-gain-txt;
+                            value <=> root.mon-gain-val;
+                            minimum: -30.0;
+                            maximum: 6.0;
+                            step: 0.5;
+                            has-origin: true;
+                            origin: 0.0;
+                            wheel-require-mod: true;
+                            label-width: 118px;
+                            changed(v) => { root.mon-gain-changed(v); }
+                            reset => { root.mon-gain-reset(); }
+                            text-submitted(t) => { root.mon-gain-text-submitted(t); }
+                            focus-released => { root.focus-released(); }
+                        }
+
+                        ToggleRow {
+                            title: "Low latency mode";
+                            subtitle: "Tighter 70 ms speech / 16 ms singing pipeline (128-sample PipeWire quantum).";
+                            checked <=> root.low-latency;
+                            toggled(v) => { root.flag-toggled("low_latency", v); }
+                        }
+
+                        ToggleRow {
+                            title: "Echo cancellation (ignore PC audio)";
+                            subtitle: "WebRTC AEC3 removes speaker audio from your mic (+10 ms). Leave off with closed headphones.";
+                            checked <=> root.echo-cancel;
+                            toggled(v) => { root.flag-toggled("echo_cancel", v); }
+                        }
+
+                        if !root.is-windows: ToggleRow {
+                            title: "Make it the system default mic while live";
+                            subtitle: "Automatically routes apps using the system default mic through N3K0 (Linux PipeWire).";
+                            checked <=> root.set-default-mic;
+                            toggled(v) => { root.flag-toggled("set_default_mic", v); }
+                        }
+
+                        Text {
+                            text: root.connected-apps-text;
+                            font-size: 10.8px;
+                            color: Theme.faint;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    // Card 2: Appearance & Theme Studio
+                    Card {
+                        horizontal-stretch: 1;
+                        pad: 12px;
+                        body-spacing: 7px;
+
+                        VerticalLayout {
+                            spacing: 1px;
+                            Text { text: "Appearance & Theme Studio"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                            Text { text: "6 built-in themes + WCAG AAA + Full HSV Custom Accent"; font-size: 10.5px; color: Theme.muted; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { width: 60px; text: "Theme"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                            StudioCombo {
+                                horizontal-stretch: 1;
+                                model: root.theme-labels;
+                                current-index <=> root.theme-idx;
+                                opened => { root.commit-inputs(); root.focus-released(); }
+                                selected(i) => { root.theme-selected(i); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                border-radius: 8px;
+                                background: fem-ta.has-hover ? Theme.card-2 : Theme.input;
+                                border-width: 1px;
+                                border-color: fem-ta.has-hover ? Theme.border-hi : Theme.border;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 7px;
+                                    Rectangle {
+                                        width: 13px; height: 13px; y: 9px;
+                                        border-radius: 4px;
+                                        background: root.fem-accent-swatch;
+                                        border-width: 1px; border-color: #ffffff88;
+                                    }
+                                    Text { text: "Feminine Accent…"; font-size: 11.8px; color: Theme.text; vertical-alignment: center; }
+                                }
+                                fem-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.pick-accent-clicked(0); }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                border-radius: 8px;
+                                background: masc-ta.has-hover ? Theme.card-2 : Theme.input;
+                                border-width: 1px;
+                                border-color: masc-ta.has-hover ? Theme.border-hi : Theme.border;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 7px;
+                                    Rectangle {
+                                        width: 13px; height: 13px; y: 9px;
+                                        border-radius: 4px;
+                                        background: root.masc-accent-swatch;
+                                        border-width: 1px; border-color: #ffffff88;
+                                    }
+                                    Text { text: "Masculine Accent…"; font-size: 11.8px; color: Theme.text; vertical-alignment: center; }
+                                }
+                                masc-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.pick-accent-clicked(1); }
+                                }
+                            }
+                        }
+
+                        ToggleRow {
+                            title: "Reduced motion";
+                            subtitle: "Disables pulse rings and animated transitions.";
+                            checked <=> root.reduced-motion;
+                            toggled(v) => { root.flag-toggled("reduced_motion", v); }
+                        }
+
+                        p-hud-opacity := ParamRow {
+                            label: "Mini-HUD opacity";
+                            display-value: root.hud-opacity-txt;
+                            value <=> root.hud-opacity-val;
+                            minimum: 0.45;
+                            maximum: 1.0;
+                            step: 0.05;
+                            wheel-require-mod: true;
+                            label-width: 118px;
+                            changed(v) => { root.hud-opacity-changed(v); }
+                            reset => { root.hud-opacity-reset(); }
+                            text-submitted(t) => { root.hud-opacity-text-submitted(t); }
+                            focus-released => { root.focus-released(); }
+                        }
+
+                        ToggleRow {
+                            title: "Mini-HUD click-through lock";
+                            subtitle: "Mouse clicks pass through the floating Mini-HUD overlay directly into your game.";
+                            checked <=> root.hud-clickthrough;
+                            toggled(v) => { root.flag-toggled("hud_clickthrough", v); }
+                        }
+
+                        Rectangle { vertical-stretch: 1; background: transparent; }
+                    }
+                }
+
+                // ---- Row 2: App Behaviour + Ecosystem Integrations & Diagnostics
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    // Card 3: App Behaviour & Global Hotkeys
+                    Card {
+                        horizontal-stretch: 1;
+                        pad: 12px;
+                        body-spacing: 6px;
+
+                        VerticalLayout {
+                            spacing: 1px;
+                            Text { text: "App Behaviour & Global Hotkeys"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                            Text { text: "startup, tray, and system-wide shortcuts"; font-size: 10.5px; color: Theme.muted; }
+                        }
+
+                        ToggleRow {
+                            title: "Start live on launch";
+                            subtitle: "Begin processing automatically when opening N3K0.";
+                            checked <=> root.autostart;
+                            toggled(v) => { root.flag-toggled("autostart", v); }
+                        }
+                        ToggleRow {
+                            title: "Show icon in system tray";
+                            subtitle: "Status-badged tray icon with quick preset menu.";
+                            checked <=> root.tray-enable;
+                            toggled(v) => { root.flag-toggled("tray", v); }
+                        }
+                        ToggleRow {
+                            title: "Minimize to tray on close";
+                            subtitle: "Keep the voice changer live in the background.";
+                            checked <=> root.close-to-tray;
+                            toggled(v) => { root.flag-toggled("close_to_tray", v); }
+                        }
+                        ToggleRow {
+                            title: "Global hotkeys";
+                            subtitle: "Ctrl+Alt+Space (Start/Stop) · B (Bypass) · M (Monitor) · U (Mute) · P (Persona) · 1/2/3 · G (Fem/Masc).";
+                            checked <=> root.global-hotkeys;
+                            toggled(v) => { root.flag-toggled("global_hotkeys", v); }
+                        }
+
+                        Text {
+                            text: "Wayland tip: bind compositor shortcuts directly to `n3k0vc-ctl bypass toggle`, `n3k0vc-ctl preset Strong`, or `n3k0vc-ctl mode toggle`!";
+                            font-size: 10.4px;
+                            color: Theme.faint;
+                            wrap: word-wrap;
+                        }
+                        Rectangle { vertical-stretch: 1; background: transparent; }
+                    }
+
+                    // Card 4: Ecosystem Integrations, Backup & Diagnostics
+                    Card {
+                        horizontal-stretch: 1;
+                        pad: 12px;
+                        body-spacing: 6px;
+
+                        VerticalLayout {
+                            spacing: 1px;
+                            Text { text: "Integrations, Backup & Diagnostics"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                            Text { text: "VRChat OSC · OBS Overlay · Stream Deck · Bug Report"; font-size: 10.5px; color: Theme.muted; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ToggleRow {
+                                horizontal-stretch: 1;
+                                title: "VRChat OSC listener";
+                                subtitle: "Auto-switch presets on /avatar/change or /n3k0/*";
+                                checked <=> root.osc-enable;
+                                toggled(v) => {
+                                    let prev = root.osc-port;
+                                    osc-spin.commit();
+                                    root.focus-released();
+                                    if root.osc-port == prev {
+                                        root.osc-changed(v, root.osc-port);
+                                    }
+                                }
+                            }
+                            Text { text: "UDP"; font-size: 10.5px; color: Theme.faint; vertical-alignment: center; }
+                            osc-spin := StudioSpinBox {
+                                width: 102px;
+                                value <=> root.osc-port;
+                                minimum: 1024;
+                                maximum: 65535;
+                                step: 1;
+                                changed(p) => { root.osc-changed(root.osc-enable, p); }
+                                focus-released => { root.focus-released(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ToggleRow {
+                                horizontal-stretch: 1;
+                                title: "Local HTTP API & OBS Overlay";
+                                subtitle: "127.0.0.1 REST API + transparent /overlay";
+                                checked <=> root.api-enable;
+                                toggled(v) => {
+                                    let prev = root.api-port;
+                                    api-spin.commit();
+                                    root.focus-released();
+                                    if root.api-port == prev {
+                                        root.api-changed(v, root.api-port);
+                                    }
+                                }
+                            }
+                            Text { text: "HTTP"; font-size: 10.5px; color: Theme.faint; vertical-alignment: center; }
+                            api-spin := StudioSpinBox {
+                                width: 102px;
+                                value <=> root.api-port;
+                                minimum: 1024;
+                                maximum: 65535;
+                                step: 1;
+                                changed(p) => { root.api-changed(root.api-enable, p); }
+                                focus-released => { root.focus-released(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 7px;
+                            StudioButton {
+                                horizontal-stretch: 1;
+                                text: "Copy OBS URL";
+                                clicked => {
+                                    api-spin.commit();
+                                    root.focus-released();
+                                    root.copy-obs-url-clicked();
+                                }
+                            }
+                            StudioButton { horizontal-stretch: 1; text: "Setup Wizard"; clicked => { root.wizard-clicked(); } }
+                            StudioButton { horizontal-stretch: 1; text: "Diagnostics"; clicked => { root.diagnostics-clicked(); } }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 7px;
+                            StudioButton { horizontal-stretch: 1; text: "Backup…"; clicked => { root.backup-export-clicked(); } }
+                            StudioButton { horizontal-stretch: 1; text: "Restore…"; clicked => { root.backup-import-clicked(); } }
+                            StudioButton { horizontal-stretch: 1; text: "Check Updates"; clicked => { root.check-updates-clicked(); } }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Text {
+                                text: root.update-text;
+                                font-size: 10.8px;
+                                color: root.update-url != "" ? Theme.green : Theme.faint;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            if root.update-url != "": StudioButton {
+                                text: "Open Release";
+                                primary: true;
+                                min-h: 24px;
+                                h-pad: 9px;
+                                clicked => { root.open-update-url-clicked(); }
+                            }
+                        }
+
+                        Rectangle { vertical-stretch: 1; background: transparent; }
+                    }
+                }
             }
         }
 
-        sys-grid := VerticalLayout {
-            spacing: 10px;
-            padding-right: 4px;
-
-            // ---- Row 1: Audio Devices + Appearance & Theme Studio
-            HorizontalLayout {
-                spacing: 10px;
-
-                // Card 1: Audio Devices & Routing
-                Card {
-                    horizontal-stretch: 1;
-                    pad: 12px;
-                    body-spacing: 6px;
-
-                    VerticalLayout {
-                        spacing: 1px;
-                        Text { text: "Audio Devices & Routing"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                        Text { text: "hotplug-safe device selection"; font-size: 10.5px; color: Theme.muted; }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { width: 92px; text: "Microphone"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                        StudioCombo {
-                            horizontal-stretch: 1;
-                            model: root.mic-names;
-                            current-index <=> root.mic-idx;
-                            placeholder: "System default microphone";
-                            opened => { root.refresh-devices-clicked(); }
-                            selected(i) => { root.mic-selected(i); }
-                        }
-                        StudioButton { text: "↻"; h-pad: 9px; clicked => { root.refresh-devices-clicked(); } }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { width: 92px; text: "Hear myself on"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                        StudioCombo {
-                            horizontal-stretch: 1;
-                            model: root.mon-names;
-                            current-index <=> root.mon-idx;
-                            placeholder: "System default headphones";
-                            opened => { root.refresh-devices-clicked(); }
-                            selected(i) => { root.mon-selected(i); }
-                        }
-                    }
-
-                    ToggleRow {
-                        title: "Hear myself (M)";
-                        subtitle: "Use headphones to avoid acoustic feedback.";
-                        checked <=> root.mon-enable;
-                        toggled(v) => { root.mon-toggled(v); }
-                    }
-
-                    ParamRow {
-                        label: "Monitor volume";
-                        display-value: root.mon-gain-txt;
-                        value <=> root.mon-gain-val;
-                        minimum: -30.0;
-                        maximum: 6.0;
-                        step: 0.5;
-                        has-origin: true;
-                        origin: 0.0;
-                        label-width: 118px;
-                        changed(v) => { root.mon-gain-changed(v); }
-                        reset => { root.mon-gain-reset(); }
-                    }
-
-                    ToggleRow {
-                        title: "Low latency mode";
-                        subtitle: "Tighter 70 ms speech / 16 ms singing pipeline (128-sample PipeWire quantum).";
-                        checked <=> root.low-latency;
-                        toggled(v) => { root.flag-toggled("low_latency", v); }
-                    }
-
-                    ToggleRow {
-                        title: "Echo cancellation (ignore PC audio)";
-                        subtitle: "WebRTC AEC3 removes speaker audio from your mic (+10 ms). Leave off with closed headphones.";
-                        checked <=> root.echo-cancel;
-                        toggled(v) => { root.flag-toggled("echo_cancel", v); }
-                    }
-
-                    if !root.is-windows: ToggleRow {
-                        title: "Make it the system default mic while live";
-                        subtitle: "Automatically routes apps using the system default mic through N3K0 (Linux PipeWire).";
-                        checked <=> root.set-default-mic;
-                        toggled(v) => { root.flag-toggled("set_default_mic", v); }
-                    }
-
-                    Text {
-                        text: root.connected-apps-text;
-                        font-size: 10.8px;
-                        color: Theme.faint;
-                        wrap: word-wrap;
-                    }
-                }
-
-                // Card 2: Appearance & Theme Studio
-                Card {
-                    horizontal-stretch: 1;
-                    pad: 12px;
-                    body-spacing: 7px;
-
-                    VerticalLayout {
-                        spacing: 1px;
-                        Text { text: "Appearance & Theme Studio"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                        Text { text: "6 built-in themes + WCAG AAA + Custom Accent"; font-size: 10.5px; color: Theme.muted; }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { width: 60px; text: "Theme"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                        StudioCombo {
-                            horizontal-stretch: 1;
-                            model: root.theme-labels;
-                            current-index <=> root.theme-idx;
-                            selected(i) => { root.theme-selected(i); }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        // Feminine accent picker button with swatch
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            height: 32px;
-                            border-radius: 8px;
-                            background: fem-ta.has-hover ? Theme.card-2 : Theme.input;
-                            border-width: 1px;
-                            border-color: fem-ta.has-hover ? Theme.border-hi : Theme.border;
-                            HorizontalLayout {
-                                alignment: center;
-                                spacing: 7px;
-                                Rectangle {
-                                    width: 13px; height: 13px; y: 9px;
-                                    border-radius: 4px;
-                                    background: root.fem-accent-swatch;
-                                    border-width: 1px; border-color: #ffffff88;
-                                }
-                                Text { text: "Feminine Accent…"; font-size: 11.8px; color: Theme.text; vertical-alignment: center; }
-                            }
-                            fem-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.pick-accent-clicked(0); }
-                            }
-                        }
-                        // Masculine accent picker button with swatch
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            height: 32px;
-                            border-radius: 8px;
-                            background: masc-ta.has-hover ? Theme.card-2 : Theme.input;
-                            border-width: 1px;
-                            border-color: masc-ta.has-hover ? Theme.border-hi : Theme.border;
-                            HorizontalLayout {
-                                alignment: center;
-                                spacing: 7px;
-                                Rectangle {
-                                    width: 13px; height: 13px; y: 9px;
-                                    border-radius: 4px;
-                                    background: root.masc-accent-swatch;
-                                    border-width: 1px; border-color: #ffffff88;
-                                }
-                                Text { text: "Masculine Accent…"; font-size: 11.8px; color: Theme.text; vertical-alignment: center; }
-                            }
-                            masc-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.pick-accent-clicked(1); }
-                            }
-                        }
-                    }
-
-                    ToggleRow {
-                        title: "Reduced motion";
-                        subtitle: "Disables pulse rings and animated transitions.";
-                        checked <=> root.reduced-motion;
-                        toggled(v) => { root.flag-toggled("reduced_motion", v); }
-                    }
-
-                    ParamRow {
-                        label: "Mini-HUD opacity";
-                        display-value: root.hud-opacity-txt;
-                        value <=> root.hud-opacity-val;
-                        minimum: 0.45;
-                        maximum: 1.0;
-                        step: 0.05;
-                        label-width: 118px;
-                        changed(v) => { root.hud-opacity-changed(v); }
-                        reset => { root.hud-opacity-reset(); }
-                    }
-
-                    ToggleRow {
-                        title: "Mini-HUD click-through lock";
-                        subtitle: "Mouse clicks pass through the floating Mini-HUD overlay directly into your game.";
-                        checked <=> root.hud-clickthrough;
-                        toggled(v) => { root.flag-toggled("hud_clickthrough", v); }
-                    }
-
-                    Rectangle { vertical-stretch: 1; background: transparent; }
-                }
-            }
-
-            // ---- Row 2: App Behaviour + Ecosystem Integrations & Diagnostics
-            HorizontalLayout {
-                spacing: 10px;
-
-                // Card 3: App Behaviour & Global Hotkeys
-                Card {
-                    horizontal-stretch: 1;
-                    pad: 12px;
-                    body-spacing: 6px;
-
-                    VerticalLayout {
-                        spacing: 1px;
-                        Text { text: "App Behaviour & Global Hotkeys"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                        Text { text: "startup, tray, and system-wide shortcuts"; font-size: 10.5px; color: Theme.muted; }
-                    }
-
-                    ToggleRow {
-                        title: "Start live on launch";
-                        subtitle: "Begin processing automatically when opening N3K0.";
-                        checked <=> root.autostart;
-                        toggled(v) => { root.flag-toggled("autostart", v); }
-                    }
-                    ToggleRow {
-                        title: "Show icon in system tray";
-                        subtitle: "Status-badged tray icon with quick preset menu.";
-                        checked <=> root.tray-enable;
-                        toggled(v) => { root.flag-toggled("tray", v); }
-                    }
-                    ToggleRow {
-                        title: "Minimize to tray on close";
-                        subtitle: "Keep the voice changer live in the background.";
-                        checked <=> root.close-to-tray;
-                        toggled(v) => { root.flag-toggled("close_to_tray", v); }
-                    }
-                    ToggleRow {
-                        title: "Global hotkeys";
-                        subtitle: "Ctrl+Alt+Space (Start/Stop) · B (Bypass) · M (Monitor) · U (Mute) · P (Persona) · 1/2/3 · G (Fem/Masc).";
-                        checked <=> root.global-hotkeys;
-                        toggled(v) => { root.flag-toggled("global_hotkeys", v); }
-                    }
-
-                    Text {
-                        text: "Wayland tip: bind compositor shortcuts directly to `n3k0vc-ctl bypass toggle`, `n3k0vc-ctl preset Strong`, or `n3k0vc-ctl mode toggle`!";
-                        font-size: 10.4px;
-                        color: Theme.faint;
-                        wrap: word-wrap;
-                    }
-                    Rectangle { vertical-stretch: 1; background: transparent; }
-                }
-
-                // Card 4: Ecosystem Integrations, Backup & Diagnostics
-                Card {
-                    horizontal-stretch: 1;
-                    pad: 12px;
-                    body-spacing: 6px;
-
-                    VerticalLayout {
-                        spacing: 1px;
-                        Text { text: "Integrations, Backup & Diagnostics"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                        Text { text: "VRChat OSC · OBS Overlay · Stream Deck · Bug Report"; font-size: 10.5px; color: Theme.muted; }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        ToggleRow {
-                            horizontal-stretch: 1;
-                            title: "VRChat OSC listener";
-                            subtitle: "Auto-switch presets on /avatar/change or /n3k0/*";
-                            checked <=> root.osc-enable;
-                            toggled(v) => {
-                                let prev = root.osc-port;
-                                osc-spin.commit();
-                                root.focus-released();
-                                if root.osc-port == prev {
-                                    root.osc-changed(v, root.osc-port);
-                                }
-                            }
-                        }
-                        Text { text: "UDP"; font-size: 10.5px; color: Theme.faint; vertical-alignment: center; }
-                        osc-spin := StudioSpinBox {
-                            width: 102px;
-                            value <=> root.osc-port;
-                            minimum: 1024;
-                            maximum: 65535;
-                            step: 1;
-                            changed(p) => { root.osc-changed(root.osc-enable, p); }
-                            focus-released => { root.focus-released(); }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        ToggleRow {
-                            horizontal-stretch: 1;
-                            title: "Local HTTP API & OBS Overlay";
-                            subtitle: "127.0.0.1 REST API + transparent /overlay";
-                            checked <=> root.api-enable;
-                            toggled(v) => {
-                                let prev = root.api-port;
-                                api-spin.commit();
-                                root.focus-released();
-                                if root.api-port == prev {
-                                    root.api-changed(v, root.api-port);
-                                }
-                            }
-                        }
-                        Text { text: "HTTP"; font-size: 10.5px; color: Theme.faint; vertical-alignment: center; }
-                        api-spin := StudioSpinBox {
-                            width: 102px;
-                            value <=> root.api-port;
-                            minimum: 1024;
-                            maximum: 65535;
-                            step: 1;
-                            changed(p) => { root.api-changed(root.api-enable, p); }
-                            focus-released => { root.focus-released(); }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 7px;
-                        StudioButton {
-                            horizontal-stretch: 1;
-                            text: "Copy OBS URL";
-                            clicked => {
-                                api-spin.commit();
-                                root.focus-released();
-                                root.copy-obs-url-clicked();
-                            }
-                        }
-                        StudioButton { horizontal-stretch: 1; text: "Setup Wizard"; clicked => { root.wizard-clicked(); } }
-                        StudioButton { horizontal-stretch: 1; text: "Diagnostics"; clicked => { root.diagnostics-clicked(); } }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 7px;
-                        StudioButton { horizontal-stretch: 1; text: "Backup…"; clicked => { root.backup-export-clicked(); } }
-                        StudioButton { horizontal-stretch: 1; text: "Restore…"; clicked => { root.backup-import-clicked(); } }
-                        StudioButton { horizontal-stretch: 1; text: "Check Updates"; clicked => { root.check-updates-clicked(); } }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Text {
-                            text: root.update-text;
-                            font-size: 10.8px;
-                            color: root.update-url != "" ? Theme.green : Theme.faint;
-                            vertical-alignment: center;
-                            wrap: word-wrap;
-                        }
-                        if root.update-url != "": StudioButton {
-                            text: "Open Release";
-                            primary: true;
-                            min-h: 24px;
-                            h-pad: 9px;
-                            clicked => { root.open-update-url-clicked(); }
-                        }
-                    }
-
-                    Rectangle { vertical-stretch: 1; background: transparent; }
-                }
-            }
+        ScrollBarThumb {
+            x: parent.width - 5px;
+            y: 4px;
+            height: max(1px, parent.height - 8px);
+            viewport-h: sys-flick.height;
+            content-h: sys-flick.content-height;
+            viewport-y: sys-flick.content-y;
         }
     }
 }

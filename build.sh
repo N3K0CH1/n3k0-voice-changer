@@ -57,7 +57,7 @@ if [[ "${N3K0_ENGINE_ONLY:-0}" != "1" ]]; then
     echo "cargo not found on PATH; skipping native Rust+Slint studio build (install rustup or set N3K0_ENGINE_ONLY=1)." >&2
     exit 1
   fi
-  cargo build --release --locked
+  cargo build --release --locked --workspace
   cp -f target/release/n3k0-voice-changer n3k0-voice-changer
   cp -f target/release/n3k0vc-ctl n3k0vc-ctl
   echo "Built $(pwd)/n3k0-voice-changer and $(pwd)/n3k0vc-ctl"

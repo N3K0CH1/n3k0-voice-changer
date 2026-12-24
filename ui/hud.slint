@@ -1,10 +1,11 @@
-// Floating Always-on-Top Mini-HUD Window (430x76 compact overlay pill)
+// Floating Always-on-Top Mini-HUD Window (462x76 compact overlay pill)
+// Supports native Wayland / X11 / Windows dragging via `winit::window::Window::drag_window()`
 import { Theme } from "theme.slint";
 import { ChipButton } from "components.slint";
 
 export component MiniHudWindow inherits Window {
     title: "N3K0 Mini-HUD";
-    width: 430px;
+    width: 462px;
     height: 76px;
     no-frame: true;
     always-on-top: true;
@@ -24,8 +25,9 @@ export component MiniHudWindow inherits Window {
     callback toggle-bypass();
     callback toggle-monitor();
     callback preset-clicked(string);
+    callback show-main();
     callback close-hud();
-    callback drag-delta(length, length);
+    callback start-drag();
 
     Rectangle {
         width: 100%;
@@ -37,11 +39,12 @@ export component MiniHudWindow inherits Window {
         opacity: root.hud-opacity;
         clip: true;
 
-        // Drag window from background
+        // Native compositor drag on left-mouse-down anywhere on background
         drag-ta := TouchArea {
-            moved => {
-                if self.pressed {
-                    root.drag-delta(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+            mouse-cursor: grab;
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                    root.start-drag();
                 }
             }
         }
@@ -54,7 +57,7 @@ export component MiniHudWindow inherits Window {
             spacing: 5px;
 
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 6px;
 
                 // Status dot
                 Rectangle {
@@ -127,6 +130,12 @@ export component MiniHudWindow inherits Window {
                     min-h: 25px;
                     h-pad: 7px;
                     clicked => { root.preset-clicked("Strong"); }
+                }
+                ChipButton {
+                    text: "⤢";
+                    min-h: 25px;
+                    h-pad: 7px;
+                    clicked => { root.show-main(); }
                 }
                 ChipButton {
                     text: "×";

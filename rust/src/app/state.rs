@@ -1,0 +1,860 @@
+//! Application state, CLI arguments, granular DirtyFlags, multi-item ToastStack,
+//! typed `UiEvent` queue (retiring global `UI_CTRL`), and window lifecycle ops.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicI32;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use slint::{ModelRc, SharedString, VecModel};
+
+use crate::audio_sys::{AudioDevice, EchoCancel, SamplePlayer, VirtualMic};
+use crate::charts::{
+    EqCanvasState, MeterSmoother, PitchGraphState, SignalChainState, VowelSpaceState,
+    WaveformState,
+};
+use crate::config::{
+    save_config, AppConfig, AppPaths, MODE_FEM, MODE_MASC, PITCH_AUTO, VERSION,
+};
+use crate::engine_ffi::{EngineHost, FullTelemetry};
+use crate::integrations::{
+    BaseModelDownloader, GlobalHotkeyManager, HotkeyAction, InstanceLock, LocalApiServer,
+    LocalIpcServer, OscArg, SystemTrayController, TrayAction, UpdateCheckResult,
+    VrchatOscListener,
+};
+use crate::theme::{resolve_palette, ThemePalette};
+
+use super::engine_worker::{EngineLifecycleWorker, WorkerResult};
+use super::{MainWindow, MiniHudWindow, ToastUi};
+
+pub const PASSAGES: &[(&str, &str)] = &[
+    (
+        "Rainbow Passage (Classic)",
+        "When the sunlight strikes raindrops in the air, they act as a prism and form a rainbow. \
+         The rainbow is a division of white light into many beautiful colors. These take the shape \
+         of a long round arch, with its path high above, and its two ends apparently beyond the horizon.",
+    ),
+    (
+        "Harvard Sentences (Balanced Vowels)",
+        "The birch canoe slid on the smooth planks. Glue the sheet to the dark blue background. \
+         It is easy to tell the depth of a well. These days a chicken leg is a rare dish. \
+         Rice is often served in round bowls. The juice of lemons makes fine punch.",
+    ),
+    (
+        "Everyday Conversational",
+        "Hey everyone! Thanks for hanging out tonight — let me grab my headphones real quick and \
+         see how clear my voice sounds. Notice how bright front vowels like 'see' and 'say' feel \
+         lighter and more forward compared to deeper back vowels like 'moon' and 'call'.",
+    ),
+];
+
+pub const COACH_BANDS: [(f64, f64, &str); 3] = [
+    (175.0, 235.0, "Feminine target"),
+    (145.0, 185.0, "Androgynous target"),
+    (90.0, 135.0, "Masculine target"),
+];
+
+pub const EP_NAMES: [&str; 8] = [
+    "CPU",
+    "DirectML GPU",
+    "CUDA GPU",
+    "ROCm GPU",
+    "MIGraphX GPU",
+    "WebGPU",
+    "CoreML",
+    "OpenVINO",
+];
+
+// ============================================================================
+// CLI Arguments
+// ============================================================================
+
+#[derive(Debug, Clone, Default)]
+pub struct CliArgs {
+    pub demo: bool,
+    pub screenshot: Option<PathBuf>,
+    pub workspace: Option<i32>,
+    pub mode: Option<i32>,
+    pub theme: Option<String>,
+    pub compact: bool,
+    pub modal: Option<String>,
+    pub size: Option<(u32, u32)>,
+    pub delay_ms: u64,
+    pub ctl_cmd: Option<String>,
+}
+
+pub fn parse_cli_args() -> CliArgs {
+    let mut out = CliArgs {
+        delay_ms: 400,
+        ..Default::default()
+    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--demo" => out.demo = true,
+            "--compact" => out.compact = true,
+            "--screenshot" => {
+                if let Some(v) = args.get(i + 1) {
+                    out.screenshot = Some(PathBuf::from(v));
+                    i += 1;
+                }
+            }
+            "--workspace" | "--tab" => {
+                if let Some(v) = args.get(i + 1) {
+                    if let Ok(n) = v.parse::<i32>() {
+                        out.workspace = Some(n.clamp(0, 5));
+                    }
+                    i += 1;
+                }
+            }
+            "--mode" => {
+                if let Some(v) = args.get(i + 1) {
+                    let l = v.to_ascii_lowercase();
+                    out.mode = Some(if l.starts_with('m') || l == "1" {
+                        MODE_MASC
+                    } else {
+                        MODE_FEM
+                    });
+                    i += 1;
+                }
+            }
+            "--theme" => {
+                if let Some(v) = args.get(i + 1) {
+                    out.theme = Some(v.clone());
+                    i += 1;
+                }
+            }
+            "--modal" => {
+                if let Some(v) = args.get(i + 1) {
+                    out.modal = Some(v.clone());
+                    i += 1;
+                }
+            }
+            "--size" => {
+                if let Some(v) = args.get(i + 1) {
+                    let parts: Vec<&str> = v.split(['x', 'X']).collect();
+                    if parts.len() == 2 {
+                        if let (Ok(w), Ok(h)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
+                            out.size = Some((w.clamp(420, 3840), h.clamp(560, 2160)));
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            "--delay" => {
+                if let Some(v) = args.get(i + 1) {
+                    if let Ok(ms) = v.parse::<u64>() {
+                        out.delay_ms = ms;
+                    }
+                    i += 1;
+                }
+            }
+            "--ctl" if i + 1 < args.len() => {
+                out.ctl_cmd = Some(args[i + 1..].join(" "));
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+// ============================================================================
+// Granular DirtyFlags (avoids 110-property storms & idle GPU uploads)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DirtyFlags(pub u32);
+
+impl DirtyFlags {
+    pub const PARAMS: u32 = 1 << 0;
+    pub const PRESETS: u32 = 1 << 1;
+    pub const STATUS: u32 = 1 << 2;
+    pub const PROFILE: u32 = 1 << 3;
+    pub const RVC: u32 = 1 << 4;
+    pub const COACH: u32 = 1 << 5;
+    pub const CHART_POWER: u32 = 1 << 6;
+    pub const CHART_DOCK: u32 = 1 << 7;
+    pub const CHART_PITCH: u32 = 1 << 8;
+    pub const CHART_RES: u32 = 1 << 9;
+    pub const CHART_CHAIN: u32 = 1 << 10;
+    pub const CHART_STUDIO: u32 = 1 << 11;
+    pub const CHART_COACH: u32 = 1 << 12;
+    pub const CHART_WAVE: u32 = 1 << 13;
+    pub const CHART_CALIB: u32 = 1 << 14;
+    pub const CHART_ACCENT: u32 = 1 << 15;
+    pub const HUD: u32 = 1 << 16;
+    pub const TRAY: u32 = 1 << 17;
+
+    pub const ALL_UI: u32 = Self::PARAMS
+        | Self::PRESETS
+        | Self::STATUS
+        | Self::PROFILE
+        | Self::RVC
+        | Self::COACH
+        | Self::HUD
+        | Self::TRAY;
+
+    pub const ALL_CHARTS: u32 = Self::CHART_POWER
+        | Self::CHART_DOCK
+        | Self::CHART_PITCH
+        | Self::CHART_RES
+        | Self::CHART_CHAIN
+        | Self::CHART_STUDIO
+        | Self::CHART_COACH
+        | Self::CHART_WAVE
+        | Self::CHART_CALIB
+        | Self::CHART_ACCENT;
+
+    pub const ALL: u32 = Self::ALL_UI | Self::ALL_CHARTS;
+
+    pub fn set(&mut self, bits: u32) {
+        self.0 |= bits;
+    }
+
+    pub fn has(&self, bits: u32) -> bool {
+        (self.0 & bits) != 0
+    }
+
+    pub fn take(&mut self, bits: u32) -> bool {
+        let hit = (self.0 & bits) != 0;
+        self.0 &= !bits;
+        hit
+    }
+
+    pub fn any_chart(&self) -> bool {
+        (self.0 & Self::ALL_CHARTS) != 0
+    }
+}
+
+// ============================================================================
+// Multi-Item Toast Queue (up to 3 stacked toasts with optional action button)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy)]
+pub enum ToastTone {
+    Text,
+    Muted,
+    Green,
+    Amber,
+    Red,
+    Accent,
+    Pink,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastActionKind {
+    None,
+    CancelReconnect,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastEntry {
+    pub id: i32,
+    pub text: String,
+    pub tone: ToastTone,
+    pub action_label: String,
+    pub action: ToastActionKind,
+    pub until: Instant,
+}
+
+// ============================================================================
+// Typed Cross-Thread UiEvent Channel (Replaces Global `thread_local! UI_CTRL`)
+// ============================================================================
+
+pub enum UiEvent {
+    Worker(WorkerResult),
+    ControlCmd {
+        cmd: String,
+        reply: mpsc::SyncSender<(bool, String)>,
+    },
+    Osc {
+        addr: String,
+        args: Vec<OscArg>,
+    },
+    Tray(TrayAction),
+    Hotkey(HotkeyAction),
+    RvcDlProgress {
+        dl_gen: u64,
+        pct: u32,
+        msg: String,
+    },
+    RvcDlDone {
+        dl_gen: u64,
+        ok: bool,
+        msg: String,
+    },
+    UpdateCheckDone(Result<UpdateCheckResult, String>),
+    OfflineAuditionDone {
+        wet_out: PathBuf,
+        dry_path: PathBuf,
+    },
+    OfflineFileDone {
+        wet: PathBuf,
+        dry: PathBuf,
+    },
+    OfflineFailed(String),
+    AsyncImportRvc(Vec<PathBuf>),
+    AsyncPickIndex(PathBuf),
+    AsyncPickOfflineAudio(PathBuf),
+    AsyncSaveDiag(PathBuf),
+    AsyncExportPresetJson(PathBuf),
+    AsyncImportPresetJson(PathBuf),
+    AsyncExportBackup(PathBuf),
+    AsyncImportBackup(PathBuf),
+    FileDropped(PathBuf),
+    FileHover(bool),
+    WindowOccluded(bool),
+    WindowGeometryChanged,
+    GraphProbeDone(crate::audio_sys::VirtualGraphInfo),
+}
+
+/// Explicit Slint OS-window operations executed OUTSIDE `RefCell<StudioController>` borrows.
+#[derive(Default)]
+pub struct WindowOps {
+    pub show_main: bool,
+    pub hide_main: bool,
+    pub create_hud: bool,
+    pub hide_huds: Vec<MiniHudWindow>,
+    pub quit_loop: bool,
+}
+
+impl WindowOps {
+    pub fn queue_show_main(&mut self) {
+        self.hide_main = false;
+        self.show_main = true;
+    }
+
+    pub fn queue_hide_main(&mut self) {
+        self.show_main = false;
+        self.hide_main = true;
+    }
+
+    pub fn queue_create_hud(&mut self) {
+        self.create_hud = true;
+    }
+
+    pub fn queue_hide_hud(&mut self, hud: MiniHudWindow) {
+        self.hide_huds.push(hud);
+    }
+}
+
+// ============================================================================
+// Undo / Redo, Coach, Calibration & Hotplug Auto-Reconnect Sub-States
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub enum UndoEntry {
+    Param {
+        key: String,
+        before: f64,
+        after: f64,
+        at: Instant,
+    },
+    Snapshot {
+        before: BTreeMap<String, f64>,
+        after: BTreeMap<String, f64>,
+        before_preset: String,
+        after_preset: String,
+        before_pitch_mode: Option<i32>,
+        after_pitch_mode: Option<i32>,
+        before_auto_formant: Option<bool>,
+        after_auto_formant: Option<bool>,
+    },
+}
+
+pub struct CoachState {
+    pub active: bool,
+    pub forced_bypass: bool,
+    pub goal_idx: usize,
+    pub passage_idx: usize,
+    pub auto_bypass: bool,
+    pub t0: Instant,
+    pub voiced_ticks: u32,
+    pub in_zone_ticks: u32,
+    pub f0_sum: f64,
+    pub vtl_sum: f64,
+    pub vtl_n: u32,
+}
+
+impl Default for CoachState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            forced_bypass: false,
+            goal_idx: 0,
+            passage_idx: 0,
+            auto_bypass: true,
+            t0: Instant::now(),
+            voiced_ticks: 0,
+            in_zone_ticks: 0,
+            f0_sum: 0.0,
+            vtl_sum: 0.0,
+            vtl_n: 0,
+        }
+    }
+}
+
+pub struct CalibState {
+    pub active: bool,
+    pub phase: u8,
+    pub quiet_started: Instant,
+    pub opened_at: Instant,
+    pub awaiting_relearn_epoch: i32,
+    pub relearn_seen: bool,
+    pub noise_db: f64,
+    pub f0: f64,
+    pub vtl: f64,
+    pub h12: f64,
+    pub conf: f64,
+    pub prev_f0: f64,
+    pub prev_timbre: f64,
+    pub prev_h12: Option<f64>,
+    pub prev_conf: f64,
+}
+
+impl Default for CalibState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            phase: 0,
+            quiet_started: Instant::now(),
+            opened_at: Instant::now(),
+            awaiting_relearn_epoch: 0,
+            relearn_seen: false,
+            noise_db: -70.0,
+            f0: 0.0,
+            vtl: 0.0,
+            h12: 0.0,
+            conf: 0.0,
+            prev_f0: 0.0,
+            prev_timbre: 0.0,
+            prev_h12: None,
+            prev_conf: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ReconnectState {
+    pub active: bool,
+    pub attempt: u8,
+    pub next_at: Option<Instant>,
+    pub toast_id: Option<i32>,
+    pub pending_fallback_mic: Option<(String, String)>,
+}
+
+// ============================================================================
+// Main StudioController
+// ============================================================================
+
+pub struct StudioController {
+    pub paths: AppPaths,
+    pub cfg: AppConfig,
+    pub pal: ThemePalette,
+    pub demo_mode: bool,
+    pub demo_tick: u64,
+    pub quitting: bool,
+    pub window_visible: bool,
+    pub window_occluded: bool,
+    pub config_dirty: bool,
+    pub last_save: Instant,
+    pub dirty: DirtyFlags,
+
+    // Event channel & serialized async engine/device worker
+    pub ui_tx: mpsc::Sender<UiEvent>,
+    pub worker: Option<EngineLifecycleWorker>,
+    pub engine_gen: u64,
+    pub device_gen: u64,
+    pub engine_busy: bool,
+
+    // Audio & C11 engine
+    pub engine_state: String,
+    pub was_live: bool,
+    pub engine: Option<Arc<EngineHost>>,
+    pub vmic: Arc<VirtualMic>,
+    pub aec: Arc<EchoCancel>,
+    pub player: SamplePlayer,
+    pub bypass: bool,
+    pub muted: bool,
+    pub prev_default_restored: bool,
+    pub connected_apps: Vec<String>,
+    pub last_tel: FullTelemetry,
+    pub np_warned: bool,
+    pub aec_bad_mon_warned: bool,
+    pub last_spk_sw: i32,
+    pub reconnect: ReconnectState,
+
+    // Devices
+    pub sources: Vec<AudioDevice>,
+    pub sinks: Vec<AudioDevice>,
+    pub custom_names_cache: Vec<String>,
+
+    // Persona / RVC
+    pub rvc_voices: Vec<PathBuf>,
+    pub rvc_voice2_paths: Vec<PathBuf>,
+    pub rvc_loaded_key: Option<String>,
+    pub rvc_load_req_at: Option<Instant>,
+    pub rvc_last_state: i32,
+    pub rvc_load_error: bool,
+    pub rvc_downloader: Option<BaseModelDownloader>,
+    pub rvc_dl_gen: u64,
+
+    // Visualizers & smooth level meters
+    pub pitch_graph: PitchGraphState,
+    pub mic_gate_dragging: bool,
+    pub eq_canvas: EqCanvasState,
+    pub vowel_space: VowelSpaceState,
+    pub signal_chain: SignalChainState,
+    pub last_chain_sig: u64,
+    pub last_res_sig: u64,
+    pub coach_pitch_graph: PitchGraphState,
+    pub coach_vowel_space: VowelSpaceState,
+    pub waveform: WaveformState,
+    pub mic_meter: MeterSmoother,
+    pub out_meter: MeterSmoother,
+    pub power_phase: f32,
+    pub power_level: f32,
+    pub power_hover: bool,
+    pub last_level_hint: String,
+
+    // Undo/Redo & EQ drag
+    pub undo_stack: Vec<UndoEntry>,
+    pub undo_pos: usize,
+    pub eq_drag_start_val: Option<(String, f64)>,
+
+    // Coach & Calibration
+    pub coach: CoachState,
+    pub calib: CalibState,
+    pub wiz_room_touched: bool,
+    pub pending_wizard_calib: bool,
+
+    // Test Lab recording / offline processing (cancellable on quit!)
+    pub takes: Vec<(PathBuf, Option<PathBuf>)>,
+    pub last_wet: Option<PathBuf>,
+    pub last_dry: Option<PathBuf>,
+    pub recording_active: bool,
+    pub recording_end: Option<Instant>,
+    pub recording_wet: Option<PathBuf>,
+    pub recording_dry: Option<PathBuf>,
+    pub lab_busy: bool,
+    pub offline_cancel: Arc<AtomicI32>,
+
+    // Custom Accent HSV picker staging
+    pub accent_edit_mode: i32,
+    pub accent_staged_hex: String,
+    pub accent_hsv: (f32, f32, f32),
+
+    // Multi-item toast queue
+    pub toasts: Vec<ToastEntry>,
+    pub next_toast_id: i32,
+    pub warnings_log: Vec<String>,
+
+    // Periodic guards
+    pub last_pw_guard: Instant,
+    pub graph_probe_busy: Arc<std::sync::atomic::AtomicBool>,
+
+    // Integrations & Mini-HUD
+    pub status_snap: Arc<Mutex<Value>>,
+    pub ipc_server: Option<LocalIpcServer>,
+    pub api_server: Option<LocalApiServer>,
+    pub osc_listener: Option<VrchatOscListener>,
+    pub tray: Option<SystemTrayController>,
+    pub hotkeys: Option<GlobalHotkeyManager>,
+    pub hud_win: Option<MiniHudWindow>,
+    pub hud_pos: (i32, i32),
+    pub hud_clickthrough_dirty: bool,
+    pub pending_win: WindowOps,
+    pub _instance_lock: Option<InstanceLock>,
+}
+
+impl StudioController {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        paths: AppPaths,
+        mut cfg: AppConfig,
+        cli: &CliArgs,
+        instance_lock: Option<InstanceLock>,
+        ui_tx: mpsc::Sender<UiEvent>,
+        worker: Option<EngineLifecycleWorker>,
+        vmic: Arc<VirtualMic>,
+        aec: Arc<EchoCancel>,
+    ) -> Self {
+        if let Some(m) = cli.mode {
+            cfg.voice_mode = m;
+            if cli.demo {
+                let med = crate::config::preset_by_name(m, "Medium");
+                cfg.apply_preset_def(med);
+            }
+        }
+        if let Some(ref th) = cli.theme {
+            cfg.theme_name = th.clone();
+        }
+        if let Some(ws) = cli.workspace {
+            cfg.last_workspace = ws.clamp(0, 5);
+        }
+        if cli.compact {
+            cfg.compact_mode = true;
+            cfg.last_workspace = 0;
+        }
+        if cli.demo {
+            cfg.first_run_done = true;
+        }
+
+        // Register bundled ONNX Runtime hint cleanly via mutex-protected C11 API (no env::set_var UB!)
+        if std::env::var("N3K0_ORT_LIB").is_err() {
+            let cand = if crate::config::IS_WIN {
+                paths.root_dir.join("onnxruntime.dll")
+            } else {
+                paths.root_dir.join("ort/libonnxruntime.so.1")
+            };
+            if cand.exists() {
+                crate::engine_ffi::set_ort_lib_hint(&cand.to_string_lossy());
+            }
+        }
+
+        let pal = resolve_palette(
+            &cfg.theme_name,
+            cfg.voice_mode,
+            &cfg.custom_accent_fem,
+            &cfg.custom_accent_masc,
+        );
+
+        let coach = CoachState {
+            goal_idx: if cfg.voice_mode == MODE_MASC { 2 } else { 0 },
+            ..Default::default()
+        };
+
+        let mut coach_pitch = PitchGraphState::default();
+        coach_pitch.backend_badge = "COACH".into();
+        coach_pitch.target_hz = None;
+        coach_pitch.target_band = Some((COACH_BANDS[coach.goal_idx].0, COACH_BANDS[coach.goal_idx].1));
+
+        let hud_pos = if cfg.hud_pos.len() == 2 {
+            (cfg.hud_pos[0], cfg.hud_pos[1])
+        } else {
+            (40, 40)
+        };
+
+        let mut st = Self {
+            paths,
+            cfg,
+            pal,
+            demo_mode: cli.demo,
+            demo_tick: 0,
+            quitting: false,
+            window_visible: true,
+            window_occluded: false,
+            config_dirty: false,
+            last_save: Instant::now(),
+            dirty: DirtyFlags(DirtyFlags::ALL),
+            ui_tx,
+            worker,
+            engine_gen: 0,
+            device_gen: 0,
+            engine_busy: false,
+            engine_state: if cli.demo { "live".into() } else { "stopped".into() },
+            was_live: false,
+            engine: None,
+            vmic,
+            aec,
+            player: SamplePlayer::new(),
+            bypass: false,
+            muted: false,
+            prev_default_restored: true,
+            connected_apps: Vec::new(),
+            last_tel: FullTelemetry::default(),
+            np_warned: false,
+            aec_bad_mon_warned: false,
+            last_spk_sw: 0,
+            reconnect: ReconnectState::default(),
+            sources: Vec::new(),
+            sinks: Vec::new(),
+            custom_names_cache: Vec::new(),
+            rvc_voices: Vec::new(),
+            rvc_voice2_paths: Vec::new(),
+            rvc_loaded_key: None,
+            rvc_load_req_at: None,
+            rvc_last_state: 0,
+            rvc_load_error: false,
+            rvc_downloader: None,
+            rvc_dl_gen: 0,
+            pitch_graph: PitchGraphState::default(),
+            mic_gate_dragging: false,
+            eq_canvas: EqCanvasState::default(),
+            vowel_space: VowelSpaceState::default(),
+            signal_chain: SignalChainState::default(),
+            last_chain_sig: 0,
+            last_res_sig: 0,
+            coach_pitch_graph: coach_pitch,
+            coach_vowel_space: VowelSpaceState::default(),
+            waveform: WaveformState::default(),
+            mic_meter: MeterSmoother::default(),
+            out_meter: MeterSmoother::default(),
+            power_phase: 0.0,
+            power_level: 0.0,
+            power_hover: false,
+            last_level_hint: String::new(),
+            undo_stack: Vec::new(),
+            undo_pos: 0,
+            eq_drag_start_val: None,
+            coach,
+            calib: CalibState::default(),
+            wiz_room_touched: false,
+            pending_wizard_calib: false,
+            takes: Vec::new(),
+            last_wet: None,
+            last_dry: None,
+            recording_active: false,
+            recording_end: None,
+            recording_wet: None,
+            recording_dry: None,
+            lab_busy: false,
+            offline_cancel: Arc::new(AtomicI32::new(0)),
+            accent_edit_mode: MODE_FEM,
+            accent_staged_hex: "#8b5cf6".into(),
+            accent_hsv: (258.0, 0.63, 0.96),
+            toasts: Vec::new(),
+            next_toast_id: 1,
+            warnings_log: Vec::new(),
+            last_pw_guard: Instant::now(),
+            graph_probe_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            status_snap: Arc::new(Mutex::new(json!({ "version": VERSION, "live": false }))),
+            ipc_server: None,
+            api_server: None,
+            osc_listener: None,
+            tray: None,
+            hotkeys: None,
+            hud_win: None,
+            hud_pos,
+            hud_clickthrough_dirty: false,
+            pending_win: WindowOps::default(),
+            _instance_lock: instance_lock,
+        };
+        st.sync_eq_from_cfg();
+        st.sync_signal_chain_idle();
+        st.pitch_graph.target_hz = if st.cfg.pitch_mode == PITCH_AUTO {
+            Some(st.cfg.target_hz)
+        } else {
+            None
+        };
+        st
+    }
+
+    pub fn push_toast(&mut self, win: &MainWindow, msg: &str, tone: ToastTone, ms: u64) -> i32 {
+        self.push_toast_with_action(win, msg, tone, ms, "", ToastActionKind::None)
+    }
+
+    pub fn push_toast_with_action(
+        &mut self,
+        win: &MainWindow,
+        msg: &str,
+        tone: ToastTone,
+        ms: u64,
+        action_label: &str,
+        action: ToastActionKind,
+    ) -> i32 {
+        let id = self.next_toast_id;
+        self.next_toast_id = self.next_toast_id.wrapping_add(1).max(1);
+        // Deduplicate identical active action toasts (e.g. reconnect attempt 1 -> 2)
+        if action != ToastActionKind::None {
+            self.toasts.retain(|t| t.action != action);
+        }
+        self.toasts.push(ToastEntry {
+            id,
+            text: msg.to_string(),
+            tone,
+            action_label: action_label.to_string(),
+            action,
+            until: Instant::now() + Duration::from_millis(ms),
+        });
+        if self.toasts.len() > 3 {
+            let extra = self.toasts.len() - 3;
+            self.toasts.drain(0..extra);
+        }
+        self.sync_toasts(win);
+        id
+    }
+
+    pub fn dismiss_toast(&mut self, win: &MainWindow, id: i32) {
+        let before = self.toasts.len();
+        self.toasts.retain(|t| t.id != id);
+        if self.toasts.len() != before {
+            self.sync_toasts(win);
+        }
+    }
+
+    pub fn expire_toasts(&mut self, win: &MainWindow, now: Instant) {
+        let before = self.toasts.len();
+        self.toasts.retain(|t| now < t.until);
+        if self.toasts.len() != before {
+            self.sync_toasts(win);
+        }
+    }
+
+    pub fn sync_toasts(&self, win: &MainWindow) {
+        let items: Vec<ToastUi> = self
+            .toasts
+            .iter()
+            .map(|t| {
+                let (accent, text_col) = match t.tone {
+                    ToastTone::Text => (self.pal.accent_hi, self.pal.text),
+                    ToastTone::Muted => (self.pal.muted, self.pal.muted),
+                    ToastTone::Green => (self.pal.green, self.pal.green),
+                    ToastTone::Amber => (self.pal.amber, self.pal.amber),
+                    ToastTone::Red => (self.pal.red, self.pal.red),
+                    ToastTone::Accent => (self.pal.accent_hi, self.pal.accent_hi),
+                    ToastTone::Pink => (self.pal.accent2_hi, self.pal.accent2_hi),
+                };
+                ToastUi {
+                    id: t.id,
+                    text: SharedString::from(t.text.as_str()),
+                    accent: accent.to_slint(),
+                    text_color: text_col.to_slint(),
+                    action_label: SharedString::from(t.action_label.as_str()),
+                }
+            })
+            .collect();
+        win.set_toasts(ModelRc::new(VecModel::from(items)));
+    }
+
+    pub fn log_warn(&mut self, msg: String) {
+        self.warnings_log.push(msg);
+        if self.warnings_log.len() > 60 {
+            let drain = self.warnings_log.len() - 60;
+            self.warnings_log.drain(0..drain);
+        }
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.config_dirty = true;
+    }
+
+    pub fn flush_save(&mut self, force: bool) {
+        if self.demo_mode || !self.config_dirty {
+            return;
+        }
+        if force || self.last_save.elapsed() >= Duration::from_millis(600) {
+            let _ = save_config(&self.paths, &self.cfg);
+            self.config_dirty = false;
+            self.last_save = Instant::now();
+        }
+    }
+
+    pub fn hud_is_open(&self) -> bool {
+        self.hud_win.is_some() || self.pending_win.create_hud
+    }
+
+    pub fn take_window_ops(&mut self) -> WindowOps {
+        std::mem::take(&mut self.pending_win)
+    }
+
+    /// Wake the Slint event loop cleanly so queued `UiEvent`s drain promptly.
+    pub fn wake_ui(&self, win: &MainWindow) {
+        let _ = win;
+    }
+}

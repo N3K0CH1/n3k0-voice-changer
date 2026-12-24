@@ -1,38 +1,67 @@
-// N3K0 Voice Changer v4.0 — Native Rust + Slint Studio Main Window
+// N3K0 Voice Changer v4.1 — Native Rust + Slint Studio Main Window
 import { Theme } from "theme.slint";
 import { BadgePill, ChipButton, Segmented2, Segmented3, StudioButton } from "components.slint";
 import { StageWorkspace } from "stage.slint";
 import { StudioWorkspace } from "studio.slint";
-import { PersonaWorkspace } from "persona.slint";
+import { PersonaCardRow, PersonaWorkspace } from "persona.slint";
 import { CoachWorkspace } from "coach.slint";
 import { TestLabWorkspace } from "test_lab.slint";
 import { SystemWorkspace } from "system.slint";
 import { AccentPickerModal, CalibrationModal, DiagnosticsModal, MonitorPopoverModal, SavePresetModal, SetupWizardModal, SharePresetModal } from "dialogs.slint";
 import { MiniHudWindow } from "hud.slint";
 
-export { Theme, MiniHudWindow }
+export { Theme, MiniHudWindow, PersonaCardRow }
+
+export struct ToastUi {
+    id: int,
+    text: string,
+    accent: color,
+    text-color: color,
+    action-label: string,
+}
+
+component TopDivider inherits Rectangle {
+    width: 1px;
+    height: 20px;
+    y: 17px;
+    background: Theme.border;
+}
 
 component RailItem inherits Rectangle {
     in property <string> label;
     in property <string> icon-kind; // stage, studio, persona, coach, lab, system
     in property <bool> selected: false;
+    in property <string> focus-tag: "";
     callback clicked();
 
     height: 54px;
     border-radius: 12px;
-    border-width: root.selected ? 1.5px : 1px;
-    border-color: root.selected ? Theme.accent-hi : (ta.has-hover ? Theme.border : transparent);
+    border-width: (root.selected || fs.has-focus) ? 1.5px : 1px;
+    border-color: fs.has-focus ? Theme.pink-hi
+        : root.selected ? Theme.accent-hi
+        : (ta.has-hover ? Theme.border : transparent);
     background: root.selected
         ? @linear-gradient(155deg, Theme.accent-lo 0%, Theme.card-2 100%)
         : (ta.has-hover ? Theme.card-2 : transparent);
 
     property <color> fg: root.selected ? Theme.text : (ta.has-hover ? Theme.text : Theme.muted);
 
+    fs := FocusScope {
+        focus-on-tab-navigation: !Theme.modal-open;
+        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
     VerticalLayout {
         alignment: center;
         spacing: 4px;
 
-        // Crisp vector SVG icons
         HorizontalLayout {
             alignment: center;
             Rectangle {
@@ -107,20 +136,70 @@ export component MainWindow inherits Window {
     forward-focus: key-scope;
     background: @linear-gradient(155deg, Theme.bg 0%, Theme.bg-alt 100%);
 
-    // Pure focus move (never invokes Rust callbacks synchronously — safe while RefCell is borrowed)
+    // ---- Exported Exact Logical Chart Container Sizes for 1:1 HiDPI Rendering
+    out property <length> stage-pitch-w: stage-ws.pitch-w;
+    out property <length> stage-pitch-h: stage-ws.pitch-h;
+    out property <length> stage-res-w: stage-ws.res-w;
+    out property <length> stage-res-h: stage-ws.res-h;
+    out property <length> stage-chain-w: stage-ws.chain-w;
+    out property <length> stage-chain-h: stage-ws.chain-h;
+    out property <length> studio-eq-w: studio-ws.eq-w;
+    out property <length> studio-eq-h: studio-ws.eq-h;
+    out property <length> studio-vowel-w: studio-ws.vowel-w;
+    out property <length> studio-vowel-h: studio-ws.vowel-h;
+    out property <length> studio-weight-w: studio-ws.weight-w;
+    out property <length> studio-weight-h: studio-ws.weight-h;
+    out property <length> coach-pitch-w: coach-ws.cpitch-w;
+    out property <length> coach-pitch-h: coach-ws.cpitch-h;
+    out property <length> coach-vowel-w: coach-ws.cvowel-w;
+    out property <length> coach-vowel-h: coach-ws.cvowel-h;
+    out property <length> coach-weight-w: coach-ws.cweight-w;
+    out property <length> coach-weight-h: coach-ws.cweight-h;
+    out property <length> lab-wave-w: lab-ws.wave-w;
+    out property <length> lab-wave-h: lab-ws.wave-h;
+    out property <length> dock-mic-w: dock-mic-box.width;
+    out property <length> dock-out-w: dock-out-box.width;
+
     public function focus-shortcuts() {
+        Theme.text-input-count = 0;
+        Theme.param-blurred = false;
+        Theme.focus-owner = "";
         key-scope.focus();
     }
 
-    // Commits active workspace SpinBoxes then focuses key-scope (ONLY invoke before borrowing RefCell)
     public function commit-and-refocus() {
-        if root.active-workspace == 2 {
+        if root.active-workspace == 0 || root.compact-mode {
+            stage-ws.commit-inputs();
+        } else if root.active-workspace == 1 {
+            studio-ws.commit-inputs();
+        } else if root.active-workspace == 2 {
             persona-ws.commit-inputs();
         } else if root.active-workspace == 4 {
             lab-ws.commit-inputs();
         } else if root.active-workspace == 5 {
             sys-ws.commit-inputs();
         }
+        Theme.text-input-count = 0;
+        Theme.param-blurred = false;
+        Theme.focus-owner = "";
+        key-scope.focus();
+    }
+
+    public function cancel-edits-and-refocus() {
+        if root.active-workspace == 0 || root.compact-mode {
+            stage-ws.cancel-edits();
+        } else if root.active-workspace == 1 {
+            studio-ws.cancel-edits();
+        } else if root.active-workspace == 2 {
+            persona-ws.cancel-edits();
+        } else if root.active-workspace == 4 {
+            lab-ws.cancel-edits();
+        } else if root.active-workspace == 5 {
+            sys-ws.cancel-edits();
+        }
+        Theme.text-input-count = 0;
+        Theme.param-blurred = false;
+        Theme.focus-owner = "";
         key-scope.focus();
     }
 
@@ -135,7 +214,7 @@ export component MainWindow inherits Window {
     in-out property <bool> hud-visible: false;
     in-out property <bool> compact-mode: false;
     in-out property <bool> simple-mode: false;
-    in property <string> version-label: "v4.0.0";
+    in property <string> version-label: "v4.1.0";
     in-out property <int> active-workspace: 0; // 0=Stage, 1=Studio, 2=Persona, 3=Coach, 4=TestLab, 5=System
 
     // ---- Bottom Dock Telemetry
@@ -147,15 +226,17 @@ export component MainWindow inherits Window {
     in property <bool> dock-badge-live: false;
     in property <bool> dock-badge-amber: false;
     in property <bool> dock-badge-danger: false;
+    in property <string> dock-level-hint: "";
     in property <string> dock-stats-text: "ready";
     in property <string> dock-lat-text: "≈ 85 ms";
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
 
-    // ---- Toast Notification
-    in property <bool> toast-visible: false;
-    in property <string> toast-text: "";
-    in property <color> toast-color: Theme.text;
+    // ---- Multi-Item Toast Stack (up to 3 stacked toasts)
+    in property <[ToastUi]> toasts: [];
+
+    // ---- Drag-and-Drop Hover State
+    in property <bool> drop-hover: false;
 
     // ---- Active Modal Flag ("", "wizard", "calib", "diag", "save_preset", "share", "accent", "mon_pop")
     in-out property <string> active-modal: "";
@@ -178,10 +259,13 @@ export component MainWindow inherits Window {
     in-out property <int> pitch-mode: 2;
     in-out property <float> formant-val: 1.19;
     in property <string> formant-txt: "1.19×";
+    in property <float> def-formant: 1.19;
     in-out property <float> target-hz-val: 185.0;
     in property <string> target-hz-txt: "185 Hz";
+    in property <float> def-target-hz: 185.0;
     in-out property <float> pitch-st-val: 0.0;
     in property <string> pitch-st-txt: "+0.0 st";
+    in property <float> def-pitch-st: 6.0;
     in property <string> pitch-hint: "";
     in property <int> stage-denoise-choice: 0;
     in-out property <bool> adapt-enabled: true;
@@ -189,6 +273,8 @@ export component MainWindow inherits Window {
     in property <int> pitch-window-sec: 10;
     in property <color> pitch-in-color: Theme.cyan;
     in property <color> pitch-out-color: Theme.pink-hi;
+    in property <bool> pitch-target-hover: false;
+    in property <bool> pitch-target-visible: true;
     in property <string> prof-pitch-val: "—";
     in property <string> prof-pitch-sub: "learning… 0%";
     in property <float> prof-pitch-prog: 0.0;
@@ -206,28 +292,40 @@ export component MainWindow inherits Window {
     in property <image> eq-canvas-img;
     in property <image> vowel-space-img;
     in property <image> vocal-weight-img;
+    in property <int> eq-hover-idx: -1;
+    in property <bool> eq-dragging: false;
     in-out property <float> body-val: -3.0;
     in property <string> body-txt: "-3.0 dB";
+    in property <float> def-body: -3.0;
     in-out property <float> eq-pres-val: 1.5;
     in property <string> eq-pres-txt: "+1.5 dB";
+    in property <float> def-eq-pres: 1.5;
     in-out property <float> eq-sib-val: -0.5;
     in property <string> eq-sib-txt: "-0.5 dB";
+    in property <float> def-eq-sib: -0.5;
     in-out property <float> eq-air-val: 1.5;
     in property <string> eq-air-txt: "+1.5 dB";
+    in property <float> def-eq-air: 1.5;
     in-out property <float> intonation-val: 1.25;
     in property <string> intonation-txt: "1.25×";
+    in property <float> def-intonation: 1.25;
     in-out property <float> warp-val: 0.50;
     in property <string> warp-txt: "50%";
+    in property <float> def-warp: 0.50;
     in property <string> warp-label: "Female resonance shape";
     in-out property <float> light-val: 0.50;
     in property <string> light-txt: "50%";
+    in property <float> def-light: 0.30;
     in property <string> light-label: "Lighter voice weight";
     in-out property <float> breath-val: 0.20;
     in property <string> breath-txt: "20%";
+    in property <float> def-breath: 0.30;
     in-out property <float> fric-val: 1.08;
     in property <string> fric-txt: "1.08×";
+    in property <float> def-fric: 1.00;
     in-out property <float> max-st-val: 8.0;
     in property <string> max-st-txt: "8.0 st";
+    in property <float> def-max-st: 8.0;
     in-out property <bool> auto-cep: true;
     in-out property <float> hnm-val: 1.0;
     in property <string> hnm-txt: "100%";
@@ -242,6 +340,7 @@ export component MainWindow inherits Window {
     in-out property <bool> auto-level: true;
     in-out property <float> comp-val: 0.35;
     in property <string> comp-txt: "35%";
+    in property <float> def-comp: 0.28;
     in-out property <float> input-gain-val: 0.0;
     in property <string> input-gain-txt: "+0.0 dB";
     in-out property <float> makeup-val: 0.0;
@@ -260,6 +359,7 @@ export component MainWindow inherits Window {
     in property <bool> rvc-dl-running: false;
     in property <float> rvc-dl-progress: 0.0;
     in property <[string]> rvc-voice-names: [];
+    in property <[PersonaCardRow]> rvc-voice-card-rows: [];
     in-out property <int> rvc-voice-idx: -1;
     in property <string> rvc-index-label: "None (optional)";
     in property <[string]> rvc-voice2-names: [];
@@ -343,13 +443,13 @@ export component MainWindow inherits Window {
     in-out property <int> osc-port: 9001;
     in-out property <bool> api-enable: false;
     in-out property <int> api-port: 18730;
-    in property <string> update-text: "Running N3K0 Voice Changer v4.0.0";
+    in property <string> update-text: "Running N3K0 Voice Changer v4.1.0";
     in property <string> update-url: "";
 
     // ---- Modal Properties
     in-out property <int> wiz-step: 0;
     in-out property <int> wiz-mic-idx: 0;
-    in-out property <bool> wiz-noisy-room: false;
+    in-out property <int> wiz-room-choice: 0;
     in property <string> wiz-vmic-title: "";
     in property <color> wiz-vmic-color: Theme.green;
     in property <string> wiz-vmic-desc: "";
@@ -372,9 +472,12 @@ export component MainWindow inherits Window {
     in property <string> accent-modal-title: "Pick Custom Accent Color";
     in-out property <string> accent-hex-input: "#8b5cf6";
     in property <color> accent-preview-color: #8b5cf6;
+    in property <image> accent-sv-img;
+    in property <image> accent-hue-img;
 
     // ================================================================ Callbacks
     callback toggle-power();
+    callback power-hover-changed(bool);
     callback engine-mode-selected(int);
     callback voice-mode-selected(int);
     callback toggle-monitor();
@@ -387,7 +490,12 @@ export component MainWindow inherits Window {
     callback switch-workspace(int);
     callback undo-clicked();
     callback redo-clicked();
-    callback shortcut-key(string, bool); // (key, ctrl_pressed)
+    callback shortcut-key(string, bool, bool); // (key, ctrl_pressed, shift_pressed)
+    callback dock-mic-gate-drag(float, float, bool); // (x, w, is_press)
+    callback dock-mic-clear-clip();
+    callback dock-out-clear-clip();
+    callback toast-dismiss(int);
+    callback toast-action(int);
 
     // Stage & Studio
     callback preset-clicked(string);
@@ -396,19 +504,28 @@ export component MainWindow inherits Window {
     callback pitch-mode-changed(int);
     callback param-changed(string, float);
     callback param-reset(string);
+    callback param-text-submitted(string, string);
     callback stage-denoise-clicked(int);
     callback flag-toggled(string, bool);
     callback pitch-window-changed(int);
-    callback pitch-graph-drag(float, float, float, float);
+    callback pitch-graph-down(float, float, float, float);
+    callback pitch-graph-move(float, float, float, float, bool);
+    callback pitch-graph-up();
+    callback pitch-graph-exit();
     callback calibrate-clicked();
     callback relearn-clicked();
     callback signal-chain-click(float, float, float, float);
+    callback signal-chain-hover(float, float, float, float);
+    callback signal-chain-exit();
     callback eq-pointer-down(float, float, float, float);
     callback eq-pointer-move(float, float, float, float);
+    callback eq-pointer-hover(float, float, float, float);
+    callback eq-pointer-exit();
     callback eq-pointer-up();
     callback eq-double-click(float, float, float, float);
     callback reset-to-preset();
     callback denoise-mode-changed(int);
+    callback switch-pure-dsp-clicked();
 
     // Persona
     callback rvc-enable-toggled(bool);
@@ -425,6 +542,7 @@ export component MainWindow inherits Window {
     callback rvc-auto-pitch-toggled(bool);
     callback rvc-param-changed(string, float);
     callback rvc-param-reset(string);
+    callback rvc-param-text-submitted(string, string);
     callback rvc-compute-ep-changed(int);
     callback rvc-chunk-changed(int);
     callback rvc-speaker-id-changed(int);
@@ -449,6 +567,9 @@ export component MainWindow inherits Window {
     callback lab-choose-file-clicked();
     callback lab-waveform-drag(float);
     callback lab-waveform-commit(float);
+    callback lab-waveform-cancel();
+    callback lab-waveform-hover(float, float);
+    callback lab-waveform-exit();
 
     // System
     callback refresh-devices-clicked();
@@ -458,6 +579,7 @@ export component MainWindow inherits Window {
     callback pick-accent-clicked(int);
     callback hud-opacity-changed(float);
     callback hud-opacity-reset();
+    callback hud-opacity-text-submitted(string);
     callback osc-changed(bool, int);
     callback api-changed(bool, int);
     callback copy-obs-url-clicked();
@@ -469,7 +591,7 @@ export component MainWindow inherits Window {
     callback open-update-url-clicked();
 
     // Modals
-    callback wiz-room-choice-changed(bool);
+    callback wiz-room-choice-changed(int);
     callback wiz-recheck-vmic();
     callback wiz-download-vbcable();
     callback wiz-finish(bool); // launch_calib
@@ -485,13 +607,93 @@ export component MainWindow inherits Window {
     callback share-apply-code(string);
     callback share-export-json();
     callback share-import-json();
+    callback accent-sv-drag(float, float);
+    callback accent-hue-drag(float);
     callback accent-hex-edited(string);
     callback accent-apply();
 
+    // ================================================================ Ambient 2-Corner Studio Depth Glows
+    if !Theme.reduced-motion: Rectangle {
+        x: -180px;
+        y: -140px;
+        width: 560px;
+        height: 560px;
+        border-radius: 280px;
+        background: @radial-gradient(circle, Theme.accent 0%, transparent 70%);
+        opacity: Theme.is-light ? 0.05 : 0.11;
+    }
+    if !Theme.reduced-motion: Rectangle {
+        x: parent.width - 360px;
+        y: parent.height - 340px;
+        width: 520px;
+        height: 520px;
+        border-radius: 260px;
+        background: @radial-gradient(circle, Theme.pink 0%, transparent 70%);
+        opacity: Theme.is-light ? 0.04 : 0.09;
+    }
+
     // ================================================================ Global Keyboard Shortcuts
+    changed active-modal => {
+        Theme.modal-open = root.active-modal != "";
+        Theme.text-input-count = 0;
+        if root.active-modal != "" {
+            key-scope.focus();
+        }
+    }
+
+    changed pitch-mode => {
+        if root.active-modal == "" && Theme.focus-owner == "pitch-param" {
+            Theme.text-input-count = 0;
+            key-scope.focus();
+        }
+    }
+
+    changed rvc-auto-pitch => {
+        if root.active-modal == "" && Theme.focus-owner == "rvc-pitch-param" {
+            Theme.text-input-count = 0;
+            key-scope.focus();
+        }
+    }
+
+    changed wiz-step => {
+        if root.active-modal == "wizard" {
+            key-scope.focus();
+        }
+    }
+
+    changed rvc-enable => {
+        if !root.rvc-enable && root.active-modal == "" && Theme.text-input-count == 0 && Theme.focus-owner == "rvc-banner" {
+            key-scope.focus();
+        }
+    }
+
+    changed rvc-show-unload => {
+        if !root.rvc-show-unload && root.active-modal == "" && Theme.text-input-count == 0 && Theme.focus-owner == "rvc-unload" {
+            key-scope.focus();
+        }
+    }
+
+    changed coach-show-start => {
+        if !root.coach-show-start && root.active-modal == "" && Theme.text-input-count == 0 && Theme.focus-owner == "coach-start" {
+            key-scope.focus();
+        }
+    }
+
+    changed simple-mode => {
+        if root.simple-mode && root.active-modal == "" && Theme.text-input-count == 0 && Theme.focus-owner == "simple-rail" {
+            key-scope.focus();
+        }
+    }
+
     key-scope := FocusScope {
         width: 100%;
         height: 100%;
+        focus-on-tab-navigation: false;
+        focus-gained => {
+            Theme.text-input-count = 0;
+            Theme.param-blurred = false;
+            Theme.focus-owner = "";
+        }
         key-pressed(ev) => {
             if ev.text == Key.Escape && root.active-modal != "" {
                 if root.active-modal == "calib" {
@@ -504,14 +706,18 @@ export component MainWindow inherits Window {
                 key-scope.focus();
                 return accept;
             }
-            if !self.has-focus || root.active-modal != "" || ev.modifiers.alt || ev.modifiers.meta {
+            if root.active-modal != "" {
+                return reject;
+            }
+            if Theme.text-input-count > 0 || ev.modifiers.alt || ev.modifiers.meta {
                 return reject;
             }
             if ev.modifiers.control {
-                if ev.text == "z" || ev.text == "Z" || ev.text == "y" || ev.text == "Y"
+                if ev.text == "q" || ev.text == "Q"
+                    || ev.text == "z" || ev.text == "Z" || ev.text == "y" || ev.text == "Y"
                     || ev.text == "1" || ev.text == "2" || ev.text == "3"
                     || ev.text == "4" || ev.text == "5" || ev.text == "6" {
-                    root.shortcut-key(ev.text, true);
+                    root.shortcut-key(ev.text, true, ev.modifiers.shift);
                     return accept;
                 }
                 return reject;
@@ -520,13 +726,27 @@ export component MainWindow inherits Window {
                 || ev.text == "b" || ev.text == "B" || ev.text == "m" || ev.text == "M"
                 || ev.text == "u" || ev.text == "U" || ev.text == "g" || ev.text == "G"
                 || ev.text == "p" || ev.text == "P" {
-                root.shortcut-key(ev.text, false);
+                root.shortcut-key(ev.text, false, ev.modifiers.shift);
                 return accept;
             }
             return reject;
         }
 
+        bg-guard := FocusScope {
+            width: 100%;
+            height: 100%;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            capture-key-pressed(ev) => {
+                if root.active-modal != "" && ev.text != Key.Escape {
+                    return accept;
+                }
+                return reject;
+            }
+
         VerticalLayout {
+            width: 100%;
+            height: 100%;
             spacing: 0px;
 
             // ======================================================== TOP HEADER BAR
@@ -537,9 +757,9 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
-                    spacing: 9px;
+                    spacing: 8px;
 
-                    // Brand Logo + Title
+                    // Brand Logo (+ Title in full mode; hidden in Compact Mode so ♀/♂ switch fits!)
                     Image {
                         width: 34px;
                         height: 34px;
@@ -547,7 +767,7 @@ export component MainWindow inherits Window {
                         source: root.logo-img;
                         image-fit: contain;
                     }
-                    VerticalLayout {
+                    if !root.compact-mode: VerticalLayout {
                         alignment: center;
                         spacing: 0px;
                         Text {
@@ -563,12 +783,15 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // Engine Mode Pill (Pure DSP | Hybrid | Persona)
+                    if !root.compact-mode: TopDivider {}
+
+                    // Engine Mode Pill (Pure DSP | Hybrid | Persona) with violet-tinted accent border
                     if !root.compact-mode: Segmented3 {
                         y: 12px;
                         width: 196px;
                         seg-height: 29px;
                         font-size: 11px;
+                        pill-border: Theme.accent-hi.with-alpha(0.45);
                         opt0: "Pure DSP";
                         opt1: "Hybrid";
                         opt2: "Persona";
@@ -576,9 +799,21 @@ export component MainWindow inherits Window {
                         changed(m) => { root.engine-mode-selected(m); }
                     }
 
+                    // Compact Mode ♀ | ♂ quick toggle
+                    if root.compact-mode: Segmented2 {
+                        y: 12px;
+                        width: 72px;
+                        seg-height: 29px;
+                        font-size: 12px;
+                        opt0: "♀";
+                        opt1: "♂";
+                        selected: root.voice-mode;
+                        changed(m) => { root.voice-mode-selected(m); }
+                    }
+
                     Rectangle { horizontal-stretch: 1; background: transparent; }
 
-                    // Feminine / Masculine Mode Switch
+                    // Feminine / Masculine Mode Switch (Full mode)
                     if !root.compact-mode: Segmented2 {
                         y: 12px;
                         width: 168px;
@@ -590,7 +825,9 @@ export component MainWindow inherits Window {
                         changed(m) => { root.voice-mode-selected(m); }
                     }
 
-                    // Quick Monitor + Volume Popover trigger
+                    if !root.compact-mode: TopDivider {}
+
+                    // Quick Monitor + Volume/Device Popover trigger
                     if !root.compact-mode: HorizontalLayout {
                         height: 29px;
                         y: 12px;
@@ -636,6 +873,8 @@ export component MainWindow inherits Window {
                         h-pad: 9px;
                         clicked => { root.toggle-mute(); }
                     }
+
+                    if !root.compact-mode: TopDivider {}
 
                     // Mini-HUD toggle
                     if !root.compact-mode: ChipButton {
@@ -717,6 +956,7 @@ export component MainWindow inherits Window {
                         if !root.simple-mode: RailItem {
                             label: "Studio"; icon-kind: "studio";
                             selected: root.active-workspace == 1;
+                            focus-tag: "simple-rail";
                             clicked => { root.switch-workspace(1); }
                         }
                         RailItem {
@@ -727,6 +967,7 @@ export component MainWindow inherits Window {
                         if !root.simple-mode: RailItem {
                             label: "Coach"; icon-kind: "coach";
                             selected: root.active-workspace == 3;
+                            focus-tag: "simple-rail";
                             clicked => { root.switch-workspace(3); }
                         }
                         RailItem {
@@ -752,7 +993,6 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // Right hairline border
                     Rectangle {
                         x: parent.width - 1px;
                         width: 1px;
@@ -761,7 +1001,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // ---- Main Workspace Container (visible-switched so spinbox commit-inputs() runs synchronously!)
+                // ---- Main Workspace Container
                 Rectangle {
                     horizontal-stretch: 1;
                     background: transparent;
@@ -796,10 +1036,13 @@ export component MainWindow inherits Window {
                             pitch-mode <=> root.pitch-mode;
                             formant-val <=> root.formant-val;
                             formant-txt: root.formant-txt;
+                            def-formant: root.def-formant;
                             target-hz-val <=> root.target-hz-val;
                             target-hz-txt: root.target-hz-txt;
+                            def-target-hz: root.def-target-hz;
                             pitch-st-val <=> root.pitch-st-val;
                             pitch-st-txt: root.pitch-st-txt;
+                            def-pitch-st: root.def-pitch-st;
                             pitch-hint: root.pitch-hint;
                             stage-denoise-choice: root.stage-denoise-choice;
                             adapt-enabled <=> root.adapt-enabled;
@@ -807,6 +1050,8 @@ export component MainWindow inherits Window {
                             pitch-window-sec: root.pitch-window-sec;
                             pitch-in-color: root.pitch-in-color;
                             pitch-out-color: root.pitch-out-color;
+                            pitch-target-hover: root.pitch-target-hover;
+                            pitch-target-visible: root.pitch-target-visible;
                             prof-pitch-val: root.prof-pitch-val;
                             prof-pitch-sub: root.prof-pitch-sub;
                             prof-pitch-prog: root.prof-pitch-prog;
@@ -821,15 +1066,18 @@ export component MainWindow inherits Window {
                             signal-chain-img: root.signal-chain-img;
 
                             toggle-power => { root.toggle-power(); }
+                            power-hover-changed(h) => { root.power-hover-changed(h); }
                             preset-clicked(n) => { root.preset-clicked(n); }
                             custom-preset-selected(i) => { root.custom-preset-selected(i); }
                             save-custom-clicked => {
+                                root.commit-and-refocus();
                                 root.save-preset-input = "";
                                 root.active-modal = "save_preset";
                                 key-scope.focus();
                             }
                             delete-custom-clicked => { root.delete-custom-clicked(); }
                             share-menu-clicked => {
+                                root.commit-and-refocus();
                                 root.share-paste-input = "";
                                 root.active-modal = "share";
                                 key-scope.focus();
@@ -837,15 +1085,22 @@ export component MainWindow inherits Window {
                             pitch-mode-changed(m) => { root.pitch-mode-changed(m); }
                             param-changed(k, v) => { root.param-changed(k, v); }
                             param-reset(k) => { root.param-reset(k); }
+                            param-text-submitted(k, t) => { root.param-text-submitted(k, t); }
                             stage-denoise-clicked(c) => { root.stage-denoise-clicked(c); }
                             tune-clicked => { root.switch-workspace(1); }
                             open-persona-clicked => { root.switch-workspace(2); }
                             adapt-toggled(v) => { root.flag-toggled("auto_formant", v); }
                             pitch-window-changed(s) => { root.pitch-window-changed(s); }
-                            pitch-graph-drag(x, y, w, h) => { root.pitch-graph-drag(x, y, w, h); }
+                            pitch-graph-down(x, y, w, h) => { root.pitch-graph-down(x, y, w, h); }
+                            pitch-graph-move(x, y, w, h, p) => { root.pitch-graph-move(x, y, w, h, p); }
+                            pitch-graph-up => { root.pitch-graph-up(); }
+                            pitch-graph-exit => { root.pitch-graph-exit(); }
                             calibrate-clicked => { root.calibrate-clicked(); }
                             relearn-clicked => { root.relearn-clicked(); }
                             signal-chain-click(x, y, w, h) => { root.signal-chain-click(x, y, w, h); }
+                            signal-chain-hover(x, y, w, h) => { root.signal-chain-hover(x, y, w, h); }
+                            signal-chain-exit => { root.signal-chain-exit(); }
+                            focus-released => { key-scope.focus(); }
                         }
 
                         studio-ws := StudioWorkspace {
@@ -857,16 +1112,18 @@ export component MainWindow inherits Window {
                             eq-canvas-img: root.eq-canvas-img;
                             vowel-space-img: root.vowel-space-img;
                             vocal-weight-img: root.vocal-weight-img;
-                            body-val <=> root.body-val; body-txt: root.body-txt;
-                            eq-pres-val <=> root.eq-pres-val; eq-pres-txt: root.eq-pres-txt;
-                            eq-sib-val <=> root.eq-sib-val; eq-sib-txt: root.eq-sib-txt;
-                            eq-air-val <=> root.eq-air-val; eq-air-txt: root.eq-air-txt;
-                            intonation-val <=> root.intonation-val; intonation-txt: root.intonation-txt;
-                            warp-val <=> root.warp-val; warp-txt: root.warp-txt; warp-label: root.warp-label;
-                            light-val <=> root.light-val; light-txt: root.light-txt; light-label: root.light-label;
-                            breath-val <=> root.breath-val; breath-txt: root.breath-txt;
-                            fric-val <=> root.fric-val; fric-txt: root.fric-txt;
-                            max-st-val <=> root.max-st-val; max-st-txt: root.max-st-txt;
+                            eq-hover-idx: root.eq-hover-idx;
+                            eq-dragging: root.eq-dragging;
+                            body-val <=> root.body-val; body-txt: root.body-txt; def-body: root.def-body;
+                            eq-pres-val <=> root.eq-pres-val; eq-pres-txt: root.eq-pres-txt; def-eq-pres: root.def-eq-pres;
+                            eq-sib-val <=> root.eq-sib-val; eq-sib-txt: root.eq-sib-txt; def-eq-sib: root.def-eq-sib;
+                            eq-air-val <=> root.eq-air-val; eq-air-txt: root.eq-air-txt; def-eq-air: root.def-eq-air;
+                            intonation-val <=> root.intonation-val; intonation-txt: root.intonation-txt; def-intonation: root.def-intonation;
+                            warp-val <=> root.warp-val; warp-txt: root.warp-txt; def-warp: root.def-warp; warp-label: root.warp-label;
+                            light-val <=> root.light-val; light-txt: root.light-txt; def-light: root.def-light; light-label: root.light-label;
+                            breath-val <=> root.breath-val; breath-txt: root.breath-txt; def-breath: root.def-breath;
+                            fric-val <=> root.fric-val; fric-txt: root.fric-txt; def-fric: root.def-fric;
+                            max-st-val <=> root.max-st-val; max-st-txt: root.max-st-txt; def-max-st: root.def-max-st;
                             auto-cep <=> root.auto-cep;
                             hnm-val <=> root.hnm-val; hnm-txt: root.hnm-txt;
                             denoise-mode <=> root.denoise-mode;
@@ -875,21 +1132,26 @@ export component MainWindow inherits Window {
                             auto-gate <=> root.auto-gate;
                             gate-val <=> root.gate-val; gate-txt: root.gate-txt;
                             auto-level <=> root.auto-level;
-                            comp-val <=> root.comp-val; comp-txt: root.comp-txt;
+                            comp-val <=> root.comp-val; comp-txt: root.comp-txt; def-comp: root.def-comp;
                             input-gain-val <=> root.input-gain-val; input-gain-txt: root.input-gain-txt;
                             makeup-val <=> root.makeup-val; makeup-txt: root.makeup-txt;
                             wet-val <=> root.wet-val; wet-txt: root.wet-txt;
 
                             eq-pointer-down(x, y, w, h) => { root.eq-pointer-down(x, y, w, h); }
                             eq-pointer-move(x, y, w, h) => { root.eq-pointer-move(x, y, w, h); }
+                            eq-pointer-hover(x, y, w, h) => { root.eq-pointer-hover(x, y, w, h); }
+                            eq-pointer-exit => { root.eq-pointer-exit(); }
                             eq-pointer-up => { root.eq-pointer-up(); }
                             eq-double-click(x, y, w, h) => { root.eq-double-click(x, y, w, h); }
                             reset-to-preset => { root.reset-to-preset(); }
                             param-changed(k, v) => { root.param-changed(k, v); }
                             param-reset(k) => { root.param-reset(k); }
+                            param-text-submitted(k, t) => { root.param-text-submitted(k, t); }
                             flag-toggled(k, v) => { root.flag-toggled(k, v); }
                             denoise-mode-changed(m) => { root.denoise-mode-changed(m); }
                             open-persona-clicked => { root.switch-workspace(2); }
+                            switch-pure-dsp-clicked => { root.switch-pure-dsp-clicked(); }
+                            focus-released => { key-scope.focus(); }
                         }
 
                         persona-ws := PersonaWorkspace {
@@ -900,12 +1162,14 @@ export component MainWindow inherits Window {
                             status-text: root.rvc-status-text;
                             status-color: root.rvc-status-color;
                             show-unload: root.rvc-show-unload;
+                            drop-hover: root.drop-hover && root.active-workspace == 2;
                             base-text: root.rvc-base-text;
                             base-color: root.rvc-base-color;
                             dl-btn-text: root.rvc-dl-btn-text;
                             dl-running: root.rvc-dl-running;
                             dl-progress: root.rvc-dl-progress;
                             voice-names: root.rvc-voice-names;
+                            voice-card-rows: root.rvc-voice-card-rows;
                             voice-idx <=> root.rvc-voice-idx;
                             index-label: root.rvc-index-label;
                             voice2-names: root.rvc-voice2-names;
@@ -936,6 +1200,7 @@ export component MainWindow inherits Window {
                             auto-pitch-toggled(v) => { root.rvc-auto-pitch-toggled(v); }
                             param-changed(k, v) => { root.rvc-param-changed(k, v); }
                             param-reset(k) => { root.rvc-param-reset(k); }
+                            param-text-submitted(k, t) => { root.rvc-param-text-submitted(k, t); }
                             compute-ep-changed(e) => { root.rvc-compute-ep-changed(e); }
                             chunk-changed(c) => { root.rvc-chunk-changed(c); }
                             speaker-id-changed(s) => { root.rvc-speaker-id-changed(s); }
@@ -968,6 +1233,7 @@ export component MainWindow inherits Window {
                             toggle-practice => { root.coach-toggle-practice(); }
                             passage-changed(i) => { root.coach-passage-changed(i); }
                             clear-history => { root.coach-clear-history(); }
+                            focus-released => { key-scope.focus(); }
                         }
 
                         lab-ws := TestLabWorkspace {
@@ -984,6 +1250,7 @@ export component MainWindow inherits Window {
                             playing-dry: root.lab-playing-dry;
                             can-audition: root.lab-can-audition;
                             busy-processing: root.lab-busy-processing;
+                            drop-hover: root.drop-hover && root.active-workspace == 4;
                             status-text: root.lab-status-text;
                             preset-name: root.preset-name;
                             take-labels: root.lab-take-labels;
@@ -1003,6 +1270,9 @@ export component MainWindow inherits Window {
                             choose-file-clicked => { root.lab-choose-file-clicked(); }
                             waveform-drag(f) => { root.lab-waveform-drag(f); }
                             waveform-commit(f) => { root.lab-waveform-commit(f); }
+                            waveform-cancel => { root.lab-waveform-cancel(); }
+                            waveform-hover(x, w) => { root.lab-waveform-hover(x, w); }
+                            waveform-exit => { root.lab-waveform-exit(); }
                             focus-released => { key-scope.focus(); }
                         }
 
@@ -1047,11 +1317,13 @@ export component MainWindow inherits Window {
                             mon-toggled(_v) => { root.toggle-monitor(); }
                             mon-gain-changed(v) => { root.param-changed("mon_gain", v); }
                             mon-gain-reset => { root.param-reset("mon_gain"); }
+                            mon-gain-text-submitted(t) => { root.param-text-submitted("mon_gain", t); }
                             flag-toggled(k, v) => { root.flag-toggled(k, v); }
                             theme-selected(i) => { root.theme-selected(i); }
                             pick-accent-clicked(m) => { root.pick-accent-clicked(m); }
                             hud-opacity-changed(v) => { root.hud-opacity-changed(v); }
                             hud-opacity-reset => { root.hud-opacity-reset(); }
+                            hud-opacity-text-submitted(t) => { root.hud-opacity-text-submitted(t); }
                             osc-changed(on, p) => { root.osc-changed(on, p); }
                             api-changed(on, p) => { root.api-changed(on, p); }
                             copy-obs-url-clicked => { root.copy-obs-url-clicked(); }
@@ -1082,25 +1354,58 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
-                    spacing: 9px;
+                    spacing: 8px;
 
+                    // Mic Meter (draggable yellow gate threshold + click to clear latched clip!)
                     Text { text: "Mic"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
-                    Image {
-                        width: root.compact-mode ? 100px : 170px;
-                        height: 14px;
-                        y: 13px;
-                        source: root.dock-mic-meter-img;
-                        image-fit: fill;
-                    }
-                    Text { width: 42px; text: root.dock-mic-db; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                    dock-mic-box := Rectangle {
+                        width: root.compact-mode ? 76px : 170px;
+                        height: 18px;
+                        y: 11px;
+                        background: transparent;
 
-                    if !root.compact-mode: Text { text: "Out"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
-                    if !root.compact-mode: Image {
-                        width: 170px;
-                        height: 14px;
-                        y: 13px;
-                        source: root.dock-out-meter-img;
-                        image-fit: fill;
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.dock-mic-meter-img;
+                            image-fit: contain;
+                        }
+
+                        TouchArea {
+                            mouse-cursor: col-resize;
+                            pointer-event(ev) => {
+                                let w = max(1.0, self.width / 1px);
+                                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                                    root.dock-mic-gate-drag(self.mouse-x / 1px, w, true);
+                                } else if self.pressed && ev.kind == PointerEventKind.move {
+                                    root.dock-mic-gate-drag(self.mouse-x / 1px, w, false);
+                                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                    root.dock-mic-clear-clip();
+                                }
+                            }
+                        }
+                    }
+                    if !root.compact-mode: Text { width: 42px; text: root.dock-mic-db; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+
+                    // Output Meter (visible in BOTH full & compact mode! Click clears clip LED)
+                    Text { text: "Out"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                    dock-out-box := Rectangle {
+                        width: root.compact-mode ? 76px : 170px;
+                        height: 18px;
+                        y: 11px;
+                        background: transparent;
+
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.dock-out-meter-img;
+                            image-fit: contain;
+                        }
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.dock-out-clear-clip(); }
+                        }
                     }
                     if !root.compact-mode: Text { width: 42px; text: root.dock-out-db; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
 
@@ -1110,6 +1415,13 @@ export component MainWindow inherits Window {
                         live: root.dock-badge-live;
                         amber: root.dock-badge-amber;
                         danger: root.dock-badge-danger;
+                    }
+
+                    // Live Gain Advisor warning pill (when active)
+                    if !root.compact-mode && root.dock-level-hint != "": BadgePill {
+                        y: 9px;
+                        text: root.dock-level-hint;
+                        amber: true;
                     }
 
                     if !root.compact-mode: Text {
@@ -1154,40 +1466,24 @@ export component MainWindow inherits Window {
                 }
             }
         }
-
-        // ================================================================ FLOATING TOAST BANNER
-        if root.toast-visible: Rectangle {
-            width: min(520px, parent.width - 80px);
-            height: 36px;
-            x: (parent.width - self.width) / 2;
-            y: parent.height - 86px;
-            border-radius: 10px;
-            background: Theme.card-2;
-            border-width: 1px;
-            border-color: Theme.accent-hi;
-
-            HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
-                alignment: center;
-                Text {
-                    text: root.toast-text;
-                    font-size: 12px;
-                    font-weight: 600;
-                    color: root.toast-color;
-                    vertical-alignment: center;
-                    horizontal-alignment: center;
-                    overflow: elide;
-                }
-            }
-        }
+        } // end bg-guard
 
         // ================================================================ OVERLAY MODALS
         if root.active-modal == "mon_pop": MonitorPopoverModal {
             mon-gain-val <=> root.mon-gain-val;
             mon-gain-txt: root.mon-gain-txt;
+            mon-names: root.sys-mon-names;
+            mon-idx <=> root.sys-mon-idx;
             changed(v) => { root.param-changed("mon_gain", v); }
             reset => { root.param-reset("mon_gain"); }
+            text-submitted(t) => { root.param-text-submitted("mon_gain", t); }
+            mon-selected(i) => { root.mon-selected(i); }
+            refresh-devices => { root.refresh-devices-clicked(); }
+            open-audio-settings => {
+                root.active-modal = "";
+                root.switch-workspace(5);
+            }
+            focus-released => { key-scope.focus(); }
             close => { root.active-modal = ""; key-scope.focus(); }
         }
 
@@ -1196,14 +1492,14 @@ export component MainWindow inherits Window {
             step <=> root.wiz-step;
             mic-names: root.sys-mic-names;
             mic-idx <=> root.wiz-mic-idx;
-            noisy-room <=> root.wiz-noisy-room;
+            room-choice <=> root.wiz-room-choice;
             vmic-status-title: root.wiz-vmic-title;
             vmic-status-color: root.wiz-vmic-color;
             vmic-status-desc: root.wiz-vmic-desc;
             vmic-name: root.vmic-name;
             ws-port: root.api-port;
             refresh-mics => { root.refresh-devices-clicked(); }
-            room-choice-changed(n) => { root.wiz-room-choice-changed(n); }
+            room-choice-changed(c) => { root.wiz-room-choice-changed(c); }
             recheck-vmic => { root.wiz-recheck-vmic(); }
             download-vbcable => { root.wiz-download-vbcable(); }
             finish => { root.wiz-finish(false); }
@@ -1254,10 +1550,85 @@ export component MainWindow inherits Window {
             title: root.accent-modal-title;
             hex-value <=> root.accent-hex-input;
             preview-color: root.accent-preview-color;
+            sv-box-img: root.accent-sv-img;
+            hue-bar-img: root.accent-hue-img;
+            sv-drag(s, v) => { root.accent-sv-drag(s, v); }
+            hue-drag(h) => { root.accent-hue-drag(h); }
             hex-edited(h) => { root.accent-hex-edited(h); }
             swatch-clicked(h) => { root.accent-hex-edited(h); }
             apply => { root.accent-apply(); }
             cancel => { root.active-modal = ""; key-scope.focus(); }
+        }
+
+        // ================================================================ MULTI-ITEM FLOATING TOAST STACK (always above modals!)
+        if root.toasts.length > 0: VerticalLayout {
+            width: min(560px, parent.width - 72px);
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.preferred-height - 52px;
+            spacing: 7px;
+
+            for t in root.toasts: Rectangle {
+                border-radius: 10px;
+                background: Theme.card-2;
+                border-width: 1px;
+                border-color: Theme.border-hi;
+                clip: true;
+
+                // Left accent stripe
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: 4px;
+                    height: 100%;
+                    background: t.accent;
+                }
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 10px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 10px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: t.text;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: t.text-color;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+
+                    if t.action-label != "": ChipButton {
+                        text: t.action-label;
+                        tab-focusable: false;
+                        min-h: 24px;
+                        h-pad: 9px;
+                        font-size: 11px;
+                        clicked => { root.toast-action(t.id); }
+                    }
+
+                    Rectangle {
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 6px;
+                        background: dis-ta.has-hover ? Theme.input : transparent;
+                        Text {
+                            text: "×";
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: Theme.muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        dis-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toast-dismiss(t.id); }
+                        }
+                    }
+                }
+            }
         }
     }
 }

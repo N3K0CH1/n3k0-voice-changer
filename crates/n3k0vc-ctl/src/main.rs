@@ -1,4 +1,4 @@
-//! Native CLI helper for controlling a running N3K0 Voice Changer v4.0 instance.
+//! Native CLI helper for controlling a running N3K0 Voice Changer instance.
 //!
 //! Examples (Wayland compositor shortcuts, Stream Deck, shell scripts):
 //!   n3k0vc-ctl status
@@ -16,7 +16,7 @@
 
 use std::process::ExitCode;
 
-use n3k0_studio::integrations::send_ipc_command;
+use n3k0_ipc::send_ipc_command;
 
 const HELP: &str = "\
 n3k0vc-ctl — control a running N3K0 Voice Changer instance

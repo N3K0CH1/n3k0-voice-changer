@@ -97,7 +97,6 @@
 #define SF_VTHR 0.07         /* source-filter stage: cepstral peak (nepers) for "voiced" */
 #define GATE_LOOKAHEAD 480   /* 10 ms */
 
-#ifdef N3K0_ENGINE_AS_LIB
 /* C11-valid relaxed atomic word-copy helpers for wait-free seqlocks (zero strict-aliasing or data-race UB). */
 static inline void n3k0_seqlock_write_words(uint32_t *dst_words, const void *src, size_t nbytes) {
     size_t nw = (nbytes + 3u) / 4u;
@@ -120,7 +119,17 @@ static inline void n3k0_seqlock_read_words(void *dst, const uint32_t *src_words,
         memcpy(d + off, &w, rem < 4u ? rem : 4u);
     }
 }
-#endif
+static inline float n3k0_load_f32_bits(const uint32_t *slot) {
+    uint32_t b = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    float v;
+    memcpy(&v, &b, sizeof(v));
+    return v;
+}
+static inline void n3k0_store_f32_bits(uint32_t *slot, float v) {
+    uint32_t b;
+    memcpy(&b, &v, sizeof(v));
+    __atomic_store_n(slot, b, __ATOMIC_RELEASE);
+}
 
 /* ------------------------------------------------------------------ */
 /* Biquads (RBJ cookbook, double precision, TDF-II)                    */
@@ -336,6 +345,24 @@ static Params g_p = {
 static int g_dirty = 1;
 static int g_relearn = 0;
 static int g_np_force_pipe = 0;
+/* Wait-free atomic mirrors for the RT DSP thread (zero g_lock/pow() on the live audio loop) */
+static int g_rt_mon_enable = 0;
+static uint32_t g_rt_mon_gain_bits = 0x3ecc0000u; /* ~10^(-8/20) */
+static int g_rt_np_en = 0;
+static uint32_t g_rt_dn_bits = 0u;
+static int g_rt_dn_mode = 0;
+static int g_rt_spec_en = 0;
+static int g_rt_rvc_en = 0;
+
+static void n3k0_sync_rt_param_mirrors(const Params *p) {
+    __atomic_store_n(&g_rt_mon_enable, p->mon_enable ? 1 : 0, __ATOMIC_RELEASE);
+    n3k0_store_f32_bits(&g_rt_mon_gain_bits, (float)pow(10.0, p->mon_gain_db / 20.0));
+    __atomic_store_n(&g_rt_np_en, p->neural_polish ? 1 : 0, __ATOMIC_RELEASE);
+    n3k0_store_f32_bits(&g_rt_dn_bits, (float)p->denoise);
+    __atomic_store_n(&g_rt_dn_mode, p->denoise_mode, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_rt_spec_en, p->spec_enable ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_rt_rvc_en, p->rvc_enable ? 1 : 0, __ATOMIC_RELEASE);
+}
 #endif
 #ifndef N3K0_ENGINE_NO_MAIN
 static int g_offline = 0;
@@ -403,7 +430,10 @@ static int apply_param_locked(Params *p, int *relearn_flag, const char *key, dou
 static int apply_param(const char *key, double v) {
     pthread_mutex_lock(&g_lock);
     int matched = apply_param_locked(&g_p, &g_relearn, key, v);
-    if (matched) g_dirty = 1;
+    if (matched) {
+        n3k0_sync_rt_param_mirrors(&g_p);
+        g_dirty = 1;
+    }
     pthread_mutex_unlock(&g_lock);
     return matched;
 }
@@ -419,7 +449,10 @@ static int apply_kv_locked(const char *kv) {
     double val = strtod(eq + 1, &end);
     if (end == eq + 1 || *end != '\0' || !isfinite(val)) return -1;
     int ok = apply_param_locked(&g_p, &g_relearn, key, val);
-    if (ok) g_dirty = 1;
+    if (ok) {
+        n3k0_sync_rt_param_mirrors(&g_p);
+        g_dirty = 1;
+    }
     return ok ? 0 : -1;
 }
 
@@ -1337,6 +1370,7 @@ typedef struct {
     int use_iso_p;
     Params iso_p;
     int iso_dirty;
+    int iso_relearn;
 #endif
 } Engine;
 
@@ -1758,7 +1792,8 @@ static void engine_process(Engine *e, const float *in, float *out) {
         p = e->iso_p;
         dirty = e->iso_dirty;
         e->iso_dirty = 0;
-        relearn = 0;
+        relearn = e->iso_relearn;
+        e->iso_relearn = 0;
         rvc_cmd = 0;
         rv_v[0] = rv_v2[0] = rv_c[0] = rv_f[0] = rv_i[0] = '\0';
     } else
@@ -2616,13 +2651,11 @@ static void engine_meter(Engine *e, FILE *fp) {
     double np_lat_ms = (e->np.mix > 0.01 && __atomic_load_n(&e->np.available, __ATOMIC_ACQUIRE))
                            ? (1000.0 * __atomic_load_n(&e->np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
                            : 0.0;
-    pthread_mutex_lock(&g_lock);
-    int np_en = g_p.neural_polish;
-    double dn_s = g_p.denoise;
-    int dn_mode = g_p.denoise_mode;
-    int spec_en = g_p.spec_enable;
-    int rvc_en = g_p.rvc_enable;
-    pthread_mutex_unlock(&g_lock);
+    int np_en = __atomic_load_n(&g_rt_np_en, __ATOMIC_ACQUIRE);
+    double dn_s = (double)n3k0_load_f32_bits(&g_rt_dn_bits);
+    int dn_mode = __atomic_load_n(&g_rt_dn_mode, __ATOMIC_ACQUIRE);
+    int spec_en = __atomic_load_n(&g_rt_spec_en, __ATOMIC_ACQUIRE);
+    int rvc_en = __atomic_load_n(&g_rt_rvc_en, __ATOMIC_ACQUIRE);
     double dn_lat_ms = 0.0;
     double dn_att_db = 0.0;
     if (dn_s > 0.001) {
@@ -2782,8 +2815,27 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
 }
 
 /* ------------------------------------------------------------------ */
-/* Live mode                                                           */
+/* Live mode (delegates to shared src/n3k0_session.h)                  */
 /* ------------------------------------------------------------------ */
+#include "src/n3k0_session.h"
+
+static void cli_session_event(int kind, const char *msg, void *user) {
+    (void)user;
+    if (kind == N3K0_SESS_READY) {
+        fprintf(stderr, "READY %s\n", msg);
+    } else if (kind == N3K0_SESS_WARN) {
+        fprintf(stderr, "WARN %s\n", msg);
+    } else if (kind == N3K0_SESS_ERROR) {
+        fprintf(stderr, "ERROR %s\n", msg);
+    }
+    fflush(stderr);
+}
+
+static void cli_session_meter(Engine *e, void *user) {
+    (void)user;
+    engine_meter(e, stdout);
+}
+
 int main(int argc, char **argv) {
 #ifdef _WIN32
     win_utf8_argv(&argc, &argv);
@@ -2863,285 +2915,14 @@ int main(int argc, char **argv) {
                 argv[0]);
         return 1;
     }
-    if (mon_dev && mon_dev[0] && !strcmp(mon_dev, out_dev)) {
-        fprintf(stderr, "WARN ignoring --mon '%s' because it matches --out (would double audio)\n", mon_dev);
-        fflush(stderr);
-        mon_dev = NULL;
-    }
+
+    pthread_mutex_lock(&g_lock);
+    n3k0_sync_rt_param_mirrors(&g_p);
+    pthread_mutex_unlock(&g_lock);
 
 #ifdef _WIN32
     signal(SIGINT, handle_sig);
     signal(SIGTERM, handle_sig);
-    WinMmcss mmcss;
-    win_mmcss_begin(&mmcss);
-
-    ma_context ctx;
-    ma_backend backends[] = {ma_backend_wasapi};
-    if (ma_context_init(backends, 1, NULL, &ctx) != MA_SUCCESS) {
-        fprintf(stderr, "ERROR cannot initialize WASAPI context\n");
-        win_mmcss_end(&mmcss);
-        return 1;
-    }
-    ma_device_info *play = NULL, *cap = NULL;
-    ma_uint32 nplay = 0, ncap = 0;
-    if (ma_context_get_devices(&ctx, &play, &nplay, &cap, &ncap) != MA_SUCCESS) {
-        fprintf(stderr, "ERROR cannot enumerate WASAPI devices\n");
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        return 1;
-    }
-    const ma_device_id *in_id = win_find_device(cap, ncap, in_dev);
-    if (!in_id) {
-        fprintf(stderr, "ERROR microphone not found: %s\n", in_dev);
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        return 2;
-    }
-    const ma_device_id *out_id = win_find_device(play, nplay, out_dev);
-    if (!out_id) {
-        fprintf(stderr, "ERROR virtual output not found: %s (install VB-Cable)\n", out_dev);
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        return 3;
-    }
-    const ma_device_id *mon_id = (mon_dev && mon_dev[0]) ? win_find_device(play, nplay, mon_dev) : NULL;
-    if (mon_dev && mon_dev[0] && !mon_id) {
-        fprintf(stderr, "WARN monitor device not found: %s\n", mon_dev);
-        fflush(stderr);
-    }
-
-    static Engine e;
-    if (engine_init(&e, low_latency, f0_init, timbre_init, h12_init, conf_init) != 0) {
-        fprintf(stderr, "ERROR cannot initialise DSP engine\n");
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        return 4;
-    }
-
-    ma_device dev_in, dev_out, dev_mon, dev_loop;
-    int has_mon = 0, has_loop = 0;
-#ifdef N3K0_HAVE_AEC
-    AecState *aec = NULL;
-#endif
-
-    ma_device_config c_in = ma_device_config_init(ma_device_type_capture);
-    c_in.capture.pDeviceID = in_id;
-    c_in.capture.format = ma_format_f32;
-    c_in.capture.channels = 1;
-    c_in.sampleRate = SAMPLE_RATE;
-    c_in.periodSizeInFrames = BLOCK_SIZE;
-    c_in.dataCallback = win_cap_cb;
-    if (ma_device_init(&ctx, &c_in, &dev_in) != MA_SUCCESS) {
-        fprintf(stderr, "ERROR cannot open microphone '%s'\n", in_dev);
-        engine_free(&e);
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        return 2;
-    }
-
-    ma_device_config c_out = ma_device_config_init(ma_device_type_playback);
-    c_out.playback.pDeviceID = out_id;
-    c_out.playback.format = ma_format_f32;
-    c_out.playback.channels = 2;
-    c_out.sampleRate = SAMPLE_RATE;
-    c_out.periodSizeInFrames = BLOCK_SIZE;
-    c_out.dataCallback = win_out_cb;
-    if (ma_device_init(&ctx, &c_out, &dev_out) != MA_SUCCESS) {
-        fprintf(stderr, "ERROR cannot open virtual output '%s'\n", out_dev);
-        ma_device_uninit(&dev_in);
-        engine_free(&e);
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        return 3;
-    }
-
-    if (mon_id) {
-        ma_device_config c_mon = ma_device_config_init(ma_device_type_playback);
-        c_mon.playback.pDeviceID = mon_id;
-        c_mon.playback.format = ma_format_f32;
-        c_mon.playback.channels = 2;
-        c_mon.sampleRate = SAMPLE_RATE;
-        c_mon.periodSizeInFrames = BLOCK_SIZE;
-        c_mon.dataCallback = win_mon_cb;
-        if (ma_device_init(&ctx, &c_mon, &dev_mon) == MA_SUCCESS) has_mon = 1;
-        else fprintf(stderr, "WARN monitor device unavailable: %s\n", mon_dev);
-    }
-
-    if (echo_cancel) {
-#ifdef N3K0_HAVE_AEC
-        aec = aec_new(SAMPLE_RATE);
-        if (aec) {
-            ma_device_config c_loop = ma_device_config_init(ma_device_type_loopback);
-            c_loop.capture.pDeviceID = NULL; /* always capture default Windows playback device */
-            c_loop.capture.format = ma_format_f32;
-            c_loop.capture.channels = 1;
-            c_loop.sampleRate = SAMPLE_RATE;
-            c_loop.periodSizeInFrames = BLOCK_SIZE;
-            c_loop.dataCallback = win_loop_cb;
-            if (ma_device_init(&ctx, &c_loop, &dev_loop) == MA_SUCCESS) {
-                has_loop = 1;
-            } else {
-                fprintf(stderr, "WARN echo cancellation loopback unavailable\n");
-                aec_free(aec);
-                aec = NULL;
-            }
-        } else {
-            fprintf(stderr, "WARN echo cancellation init failed\n");
-        }
-#else
-        fprintf(stderr, "WARN echo cancellation was not compiled into this build\n");
-#endif
-    }
-
-    g_in_wake_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
-    rt_ring_init(&g_in_ring, 512.0);
-    rt_ring_init(&g_out_ring, (double)(BLOCK_SIZE * 3));
-    rt_ring_init(&g_mon_ring, (double)(BLOCK_SIZE * 3));
-#ifdef N3K0_HAVE_AEC
-    rt_ring_init(&g_aec_ref, 512.0);
-#endif
-    /* Prefill 3 blocks (768 samples) so WASAPI 480-frame shared-mode callbacks vs 256-sample
-     * blocks never hit a startup underrun or 0-margin 80 ms beat edge. */
-    rt_ring_push_zeros(&g_out_ring, BLOCK_SIZE * 3, 6144u);
-    rt_ring_push_zeros(&g_mon_ring, BLOCK_SIZE * 3, 6144u);
-    if (ma_device_start(&dev_in) != MA_SUCCESS || ma_device_start(&dev_out) != MA_SUCCESS) {
-        fprintf(stderr, "ERROR failed to start audio streams\n");
-        if (has_loop) ma_device_uninit(&dev_loop);
-#ifdef N3K0_HAVE_AEC
-        if (aec) aec_free(aec);
-#endif
-        if (has_mon) ma_device_uninit(&dev_mon);
-        ma_device_uninit(&dev_out);
-        ma_device_uninit(&dev_in);
-        if (g_in_wake_ev) { CloseHandle(g_in_wake_ev); g_in_wake_ev = NULL; }
-        engine_free(&e);
-        ma_context_uninit(&ctx);
-        win_mmcss_end(&mmcss);
-        return 5;
-    }
-    if (has_mon && ma_device_start(&dev_mon) != MA_SUCCESS) {
-        fprintf(stderr, "WARN monitor device failed to start: %s\n", mon_dev);
-        ma_device_uninit(&dev_mon);
-        has_mon = 0;
-    }
-    if (has_loop && ma_device_start(&dev_loop) != MA_SUCCESS) {
-        fprintf(stderr, "WARN echo cancellation loopback failed to start\n");
-        ma_device_uninit(&dev_loop);
-        has_loop = 0;
-#ifdef N3K0_HAVE_AEC
-        if (aec) {
-            aec_free(aec);
-            aec = NULL;
-        }
-#endif
-    }
-
-    e.extra_lat_ms = has_loop ? 10.0 : 0.0;
-    pthread_mutex_lock(&g_lock);
-    int np_init_en = g_p.neural_polish;
-    double dn_init = g_p.denoise;
-    int dnm_init = g_p.denoise_mode;
-    pthread_mutex_unlock(&g_lock);
-    double np_ready_ms = (__atomic_load_n(&e.np.available, __ATOMIC_ACQUIRE) && np_init_en)
-                             ? (1000.0 * __atomic_load_n(&e.np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
-                             : 0.0;
-    double dn_ready_ms =
-        (dn_init > 0.001)
-            ? (1000.0 *
-               ((dnm_init == 1 && __atomic_load_n(&e.gtcrn.available, __ATOMIC_ACQUIRE)) ? GT_LAT : DN_HOP) /
-               SAMPLE_RATE)
-            : 0.0;
-    double lat_ms = 1000.0 * (e.latency + 3 * BLOCK_SIZE) / SAMPLE_RATE + e.extra_lat_ms + np_ready_ms + dn_ready_ms;
-    fprintf(stderr, "READY latency_ms=%.0f mode=%s aec=%d\n", lat_ms, low_latency ? "short" : "standard", has_loop);
-    fflush(stderr);
-
-    pthread_t th_in;
-    int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
-
-    float in[BLOCK_SIZE], out[BLOCK_SIZE], ref[BLOCK_SIZE];
-    double win_io_ema = (double)(BLOCK_SIZE * 3);
-    int prev_mon_on = 0;
-#ifdef N3K0_HAVE_AEC
-    int aec_idle_blocks = 0;
-#endif
-    while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
-        if (rt_ring_count(&g_in_ring) < BLOCK_SIZE) {
-            HANDLE ev_w = __atomic_load_n(&g_in_wake_ev, __ATOMIC_ACQUIRE);
-            if (ev_w) WaitForSingleObject(ev_w, 50);
-            else Sleep(2);
-        }
-        if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE) || rt_ring_count(&g_in_ring) < BLOCK_SIZE) continue;
-        if (rt_ring_pop_cap(&g_in_ring, in, BLOCK_SIZE, 512u, 1280u, (!e.det_open && e.byp < 0.01)) < BLOCK_SIZE) continue;
-
-#ifdef N3K0_HAVE_AEC
-        if (aec && has_loop) {
-            int est_ms = (int)((rt_ring_count(&g_in_ring) + rt_ring_count(&g_aec_ref)) * 1000 / SAMPLE_RATE) + 16;
-            aec_set_delay_ms(aec, est_ms);
-            if (rt_ring_count(&g_aec_ref) >= BLOCK_SIZE) {
-                unsigned rn = rt_ring_pop_raw(&g_aec_ref, ref, BLOCK_SIZE, 2048u, 512u);
-                if (rn > 0u) aec_render(aec, ref, (int)rn);
-                aec_idle_blocks = 0;
-            } else if (++aec_idle_blocks >= 6) {
-                /* WASAPI loopback emits no packets while system audio is silent: flush tail then tick render clock */
-                unsigned rn = rt_ring_pop_raw(&g_aec_ref, ref, BLOCK_SIZE, 2048u, 512u);
-                if (rn < BLOCK_SIZE) memset(ref + rn, 0, sizeof(float) * (BLOCK_SIZE - rn));
-                aec_render(aec, ref, BLOCK_SIZE);
-            }
-            aec_process(aec, in, BLOCK_SIZE);
-        }
-#else
-        (void)ref;
-#endif
-        engine_process(&e, in, out);
-        rt_ring_push(&g_out_ring, out, BLOCK_SIZE, 6144u);
-        int mon_on;
-        float mon_gain;
-        pthread_mutex_lock(&g_lock);
-        mon_on = g_p.mon_enable;
-        mon_gain = (float)pow(10.0, g_p.mon_gain_db / 20.0);
-        pthread_mutex_unlock(&g_lock);
-        win_store_f32(&g_win_mon_gain_bits, mon_gain);
-        if (mon_on && has_mon) {
-            if (!prev_mon_on) {
-                unsigned cur_mon = rt_ring_count(&g_mon_ring);
-                if (cur_mon < (unsigned)(BLOCK_SIZE * 3))
-                    rt_ring_push_zeros(&g_mon_ring, (unsigned)(BLOCK_SIZE * 3) - cur_mon, 6144u);
-            }
-            __atomic_store_n(&g_win_mon_enabled, 1, __ATOMIC_RELEASE);
-            rt_ring_push(&g_mon_ring, out, BLOCK_SIZE, 6144u);
-        } else {
-            __atomic_store_n(&g_win_mon_enabled, 0, __ATOMIC_RELEASE);
-        }
-        prev_mon_on = (mon_on && has_mon);
-        double cur_fill = (double)(rt_ring_count(&g_in_ring) + rt_ring_count(&g_out_ring));
-        win_io_ema += 0.04 * (cur_fill - win_io_ema);
-        e.io_lat_samples = win_io_ema;
-        e.io_xruns = __atomic_load_n(&g_in_ring.recoveries, __ATOMIC_RELAXED) +
-                     __atomic_load_n(&g_in_ring.producer_drops, __ATOMIC_RELAXED) +
-                     __atomic_load_n(&g_out_ring.recoveries, __ATOMIC_RELAXED) +
-                     __atomic_load_n(&g_out_ring.producer_drops, __ATOMIC_RELAXED) +
-                     __atomic_load_n(&g_out_ring.underruns, __ATOMIC_RELAXED);
-        wav_write_pair(out, e.dry_aligned, BLOCK_SIZE);
-        engine_meter(&e, stdout);
-    }
-
-    __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
-    wake_all();
-    if (th_in_ok) pthread_join(th_in, NULL);
-    wav_shutdown_threads();
-    if (has_loop) ma_device_uninit(&dev_loop);
-#ifdef N3K0_HAVE_AEC
-    if (aec) aec_free(aec);
-#endif
-    if (has_mon) ma_device_uninit(&dev_mon);
-    ma_device_uninit(&dev_out);
-    ma_device_uninit(&dev_in);
-    if (g_in_wake_ev) { CloseHandle(g_in_wake_ev); g_in_wake_ev = NULL; }
-    engine_free(&e);
-    if (g_f0dump) { fclose(g_f0dump); g_f0dump = NULL; }
-    ma_context_uninit(&ctx);
-    win_mmcss_end(&mmcss);
-    return 0;
 #else
 #ifdef __linux__
     prctl(PR_SET_PDEATHSIG, SIGTERM); /* never outlive the GUI */
@@ -3153,41 +2934,7 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
-    if (!strcmp(in_dev, "N3K0_VoiceChanger_Mic") || !strcmp(in_dev, "N3K0_VoiceChanger_Sink") ||
-        !strcmp(in_dev, "N3K0_VoiceChanger_Sink.monitor") || !strcmp(in_dev, out_dev)) {
-        fprintf(stderr, "ERROR refusing to capture own virtual device '%s' (would cause feedback loop)\n", in_dev);
-        return 2;
-    }
-    {
-        char out_mon[300];
-        snprintf(out_mon, sizeof(out_mon), "%.255s.monitor", out_dev);
-        if (!strcmp(in_dev, out_mon)) {
-            fprintf(stderr, "ERROR refusing to capture own virtual device '%s' (would cause feedback loop)\n", in_dev);
-            return 2;
-        }
-        char vp[64];
-        la_sanitize_virtual_prefix(vp, sizeof(vp));
-        if (vp[0]) {
-            char v_mic[128], v_sink[128], v_mon[140];
-            snprintf(v_mic, sizeof(v_mic), "%s_Mic", vp);
-            snprintf(v_sink, sizeof(v_sink), "%s_Sink", vp);
-            snprintf(v_mon, sizeof(v_mon), "%s_Sink.monitor", vp);
-            if (!strcmp(in_dev, v_mic) || !strcmp(in_dev, v_sink) || !strcmp(in_dev, v_mon)) {
-                fprintf(stderr, "ERROR refusing to capture own virtual device '%s' (would cause feedback loop)\n", in_dev);
-                return 2;
-            }
-            if (mon_dev && (!strcmp(mon_dev, v_sink) || !strcmp(mon_dev, "N3K0_VoiceChanger_Sink"))) {
-                fprintf(stderr, "WARN ignoring --mon '%s' because it targets a virtual sink (would double audio)\n", mon_dev);
-                fflush(stderr);
-                mon_dev = NULL;
-            }
-        } else if (mon_dev && !strcmp(mon_dev, "N3K0_VoiceChanger_Sink")) {
-            fprintf(stderr, "WARN ignoring --mon '%s' because it targets a virtual sink (would double audio)\n", mon_dev);
-            fflush(stderr);
-            mon_dev = NULL;
-        }
-    }
-    /* Pin PipeWire-Pulse fallback streams so WirePlumber never reroutes or falls back Mic Capture onto the virtual mic */
+    /* Pin PipeWire-Pulse fallback streams so WirePlumber never reroutes Mic Capture onto the virtual mic */
     const char *prev_pp = getenv("PULSE_PROP");
     if (prev_pp && prev_pp[0]) {
         int need_rec = !strstr(prev_pp, "node.dont-reconnect");
@@ -3207,86 +2954,29 @@ int main(int argc, char **argv) {
         setenv("PULSE_PROP", "node.dont-reconnect=true node.dont-fallback=true", 1);
     }
     if (!getenv("PIPEWIRE_LATENCY")) setenv("PIPEWIRE_LATENCY", low_latency ? "128/48000" : "256/48000", 0);
-
-    /* Initialise DSP engine (and any startup neural models/worker threads) BEFORE opening live RT audio streams,
-     * matching Windows startup order so startup model loads never cause audio ring underruns or inherit nice -15. */
-    static Engine e;
-    if (engine_init(&e, low_latency, f0_init, timbre_init, h12_init, conf_init) != 0) {
-        fprintf(stderr, "ERROR cannot initialise DSP engine\n");
-        return 4;
-    }
-
-    static LinuxAudio la;
-    int la_rc = linux_audio_open(&la, in_dev, out_dev, mon_dev, low_latency, echo_cancel);
-    if (la_rc != 0) {
-        engine_free(&e);
-        return la_rc;
-    }
-    __atomic_store_n(&g_la_active, &la, __ATOMIC_RELEASE);
-    if (echo_cancel) e.extra_lat_ms = 10.0;
-    e.io_lat_samples = linux_audio_io_lat_samples(&la);
-
-    pthread_mutex_lock(&g_lock);
-    int np_init_en = g_p.neural_polish;
-    double dn_init = g_p.denoise;
-    int dn_mode_init = g_p.denoise_mode;
-    pthread_mutex_unlock(&g_lock);
-    double np_ready_ms = (__atomic_load_n(&e.np.available, __ATOMIC_ACQUIRE) && np_init_en)
-                             ? (1000.0 * __atomic_load_n(&e.np.active_lat, __ATOMIC_ACQUIRE) / SAMPLE_RATE)
-                             : 0.0;
-    double dn_ready_ms = 0.0;
-    if (dn_init > 0.001) {
-        dn_ready_ms = (dn_mode_init == 1 && __atomic_load_n(&e.gtcrn.available, __ATOMIC_ACQUIRE))
-                          ? (1000.0 * GT_LAT / SAMPLE_RATE)
-                          : (1000.0 * DN_HOP / SAMPLE_RATE);
-    }
-    double lat_ms = 1000.0 * ((double)e.latency + e.io_lat_samples) / SAMPLE_RATE + e.extra_lat_ms + np_ready_ms + dn_ready_ms;
-    fprintf(stderr, "READY latency_ms=%.0f mode=%s backend=%s\n", lat_ms, low_latency ? "short" : "standard",
-            la.backend == LA_PIPEWIRE ? "pipewire" : "pulse-async");
-    fflush(stderr);
-
-    pthread_t th_in;
-    int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, NULL) == 0);
-
-    /* Elevate ONLY the DSP thread via RTKit (nice -15) after spawning background helper threads */
-    n3k0_linux_boost_dsp_thread();
-
-    float in[BLOCK_SIZE], out[BLOCK_SIZE];
-    int rc = 0;
-    while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
-        int wrc = linux_audio_wait_block(&la, in, (!e.det_open && e.byp < 0.01), &g_running);
-        if (wrc != 0) {
-            if (wrc < 0 && __atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
-                fprintf(stderr, "ERROR %s\n",
-                        wrc == -5 ? "microphone disconnected or read failed"
-                                  : "virtual output disconnected or write failed");
-                rc = -wrc;
-            }
-            break;
-        }
-        engine_process(&e, in, out);
-        int mon_on;
-        float mon_gain;
-        pthread_mutex_lock(&g_lock);
-        mon_on = g_p.mon_enable;
-        mon_gain = (float)pow(10.0, g_p.mon_gain_db / 20.0);
-        pthread_mutex_unlock(&g_lock);
-        linux_audio_push_out(&la, out, mon_on, mon_gain);
-        e.io_lat_samples = linux_audio_io_lat_samples(&la);
-        e.io_xruns = linux_audio_xruns(&la);
-        wav_write_pair(out, e.dry_aligned, BLOCK_SIZE);
-        engine_meter(&e, stdout);
-    }
-
-    __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
-    wake_all();
-    if (th_in_ok) pthread_join(th_in, NULL);
-    wav_shutdown_threads();
-    engine_free(&e);
-    if (g_f0dump) { fclose(g_f0dump); g_f0dump = NULL; }
-    __atomic_store_n(&g_la_active, NULL, __ATOMIC_RELEASE);
-    linux_audio_close(&la);
-    return rc;
 #endif
+
+    N3k0LiveSessionConfig scfg;
+    memset(&scfg, 0, sizeof(scfg));
+    scfg.in_dev = in_dev;
+    scfg.out_dev = out_dev;
+    scfg.mon_dev = mon_dev;
+    scfg.low_latency = low_latency;
+    scfg.echo_cancel = echo_cancel;
+    scfg.f0_init = f0_init;
+    scfg.timbre_init = timbre_init;
+    scfg.h12_init = h12_init;
+    scfg.conf_init = conf_init;
+    scfg.spawn_stdin_thread = 1;
+    scfg.on_event = cli_session_event;
+    scfg.on_meter = cli_session_meter;
+    scfg.user = NULL;
+
+    int rc = n3k0_run_live_session(&scfg);
+    if (g_f0dump) {
+        fclose(g_f0dump);
+        g_f0dump = NULL;
+    }
+    return rc;
 }
 #endif /* !N3K0_ENGINE_AS_LIB && !N3K0_ENGINE_NO_MAIN */

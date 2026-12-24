@@ -1,10 +1,10 @@
-// Interactive In-Window Modals:
-// 1. 4-Step Setup Wizard
+// Interactive In-Window Modals (v4.1):
+// 1. 4-Step Setup Wizard (with 3-state room noise selector)
 // 2. Guided 2-Phase Voice Calibration Sheet
-// 3. Sanitized Diagnostics & Bug Report Viewer
-// 4. Save Custom Preset / Share Menu / Custom Accent Builder
+// 3. Sanitized Diagnostics & Bug Report Viewer (selectable read-only TextInput)
+// 4. Save Custom Preset / Share Menu / Full HSV Custom Accent Builder / Monitor Device Popover
 import { Theme } from "theme.slint";
-import { BadgePill, ChipButton, ParamRow, StudioButton, StudioCombo, SubCard, ThinBar } from "components.slint";
+import { BadgePill, ChipButton, LinkButton, ParamRow, ScrollBarThumb, StudioButton, StudioCombo, SubCard, ThinBar } from "components.slint";
 
 export component ModalBackdrop inherits Rectangle {
     callback dismiss();
@@ -19,7 +19,8 @@ export component SetupWizardModal inherits Rectangle {
     in-out property <int> step: 0; // 0..3
     in property <[string]> mic-names: [];
     in-out property <int> mic-idx: 0;
-    in-out property <bool> noisy-room: false;
+    // -1 = untouched/Bark DSP, 0 = quiet room (off), 1 = noisy/keyboard (GTCRN)
+    in-out property <int> room-choice: 0;
     in property <string> vmic-status-title: "";
     in property <color> vmic-status-color: Theme.green;
     in property <string> vmic-status-desc: "";
@@ -27,7 +28,7 @@ export component SetupWizardModal inherits Rectangle {
     in property <int> ws-port: 18730;
 
     callback refresh-mics();
-    callback room-choice-changed(bool);
+    callback room-choice-changed(int);
     callback recheck-vmic();
     callback download-vbcable();
     callback finish();
@@ -55,7 +56,6 @@ export component SetupWizardModal inherits Rectangle {
         border-color: Theme.border-hi;
         clip: true;
 
-        // Absorb clicks inside modal card
         TouchArea {}
 
         VerticalLayout {
@@ -99,12 +99,13 @@ export component SetupWizardModal inherits Rectangle {
                     spacing: 8px;
                     Text { text: "Microphone"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
                     StudioCombo {
+                        in-modal: true;
                         horizontal-stretch: 1;
                         model: root.mic-names;
                         current-index <=> root.mic-idx;
                         placeholder: "System default microphone";
                     }
-                    StudioButton { text: "↻"; h-pad: 10px; clicked => { root.refresh-mics(); } }
+                    StudioButton { in-modal: true; text: "↻"; h-pad: 10px; clicked => { root.refresh-mics(); } }
                 }
                 SubCard {
                     pad: 12px;
@@ -118,25 +119,33 @@ export component SetupWizardModal inherits Rectangle {
                     HorizontalLayout {
                         spacing: 8px;
                         ChipButton {
+                            in-modal: true;
                             horizontal-stretch: 1;
                             text: "Quiet room (Denoiser off)";
-                            checked: !root.noisy-room;
+                            checked: root.room-choice == 0;
                             min-h: 32px;
                             clicked => {
-                                root.noisy-room = false;
-                                root.room-choice-changed(false);
+                                root.room-choice = 0;
+                                root.room-choice-changed(0);
                             }
                         }
                         ChipButton {
+                            in-modal: true;
                             horizontal-stretch: 1;
                             text: "Noisy / Keyboard (GTCRN Neural Studio)";
-                            checked: root.noisy-room;
+                            checked: root.room-choice == 1;
                             min-h: 32px;
                             clicked => {
-                                root.noisy-room = true;
-                                root.room-choice-changed(true);
+                                root.room-choice = 1;
+                                root.room-choice-changed(1);
                             }
                         }
+                    }
+                    if root.room-choice == -1: Text {
+                        text: "Currently using Bark Pure-DSP denoiser (keep as-is or pick one above to change).";
+                        font-size: 10.6px;
+                        color: Theme.accent-hi;
+                        wrap: word-wrap;
                     }
                 }
                 Rectangle { vertical-stretch: 1; background: transparent; }
@@ -162,8 +171,9 @@ export component SetupWizardModal inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
-                    StudioButton { text: "Re-check virtual mic"; clicked => { root.recheck-vmic(); } }
+                    StudioButton { in-modal: true; text: "Re-check virtual mic"; clicked => { root.recheck-vmic(); } }
                     if root.is-windows: StudioButton {
+                        in-modal: true;
                         text: "Download VB-Cable (Free)";
                         primary: true;
                         clicked => { root.download-vbcable(); }
@@ -238,6 +248,7 @@ export component SetupWizardModal inherits Rectangle {
                 HorizontalLayout {
                     alignment: start;
                     StudioButton {
+                        in-modal: true;
                         text: "Finish & Launch Guided Voice Calibration";
                         primary: true;
                         min-h: 34px;
@@ -251,14 +262,16 @@ export component SetupWizardModal inherits Rectangle {
             // ---- Footer
             HorizontalLayout {
                 spacing: 8px;
-                StudioButton { text: "Skip Setup"; clicked => { root.skip(); } }
+                StudioButton { in-modal: true; text: "Skip Setup"; clicked => { root.skip(); } }
                 Rectangle { horizontal-stretch: 1; background: transparent; }
                 StudioButton {
+                    in-modal: true;
                     text: "Back";
                     enabled: root.step > 0;
                     clicked => { root.step = max(0, root.step - 1); }
                 }
                 StudioButton {
+                    in-modal: true;
                     text: root.step == 3 ? "Finish" : "Next";
                     primary: root.step < 3;
                     clicked => {
@@ -365,7 +378,7 @@ export component CalibrationModal inherits Rectangle {
                 height: 18px;
                 width: 100%;
                 source: root.in-meter-img;
-                image-fit: fill;
+                image-fit: contain;
             }
 
             Text {
@@ -379,10 +392,10 @@ export component CalibrationModal inherits Rectangle {
 
             HorizontalLayout {
                 spacing: 8px;
-                StudioButton { text: "Restart"; clicked => { root.restart(); } }
+                StudioButton { in-modal: true; text: "Restart"; clicked => { root.restart(); } }
                 Rectangle { horizontal-stretch: 1; background: transparent; }
-                StudioButton { text: "Cancel"; clicked => { root.cancel(); } }
-                StudioButton { text: "Apply & Close"; primary: true; clicked => { root.apply-close(); } }
+                StudioButton { in-modal: true; text: "Cancel"; clicked => { root.cancel(); } }
+                StudioButton { in-modal: true; text: "Apply & Close"; primary: true; clicked => { root.apply-close(); } }
             }
         }
     }
@@ -438,32 +451,46 @@ export component DiagnosticsModal inherits Rectangle {
                 border-color: Theme.border;
                 clip: true;
 
-                Flickable {
+                diag-flick := Flickable {
                     width: 100%;
                     height: 100%;
-                    content-height: rep-txt.preferred-height + 20px;
-                    rep-txt := Text {
+                    content-height: max(self.height, rep-ti.preferred-height + 20px);
+                    rep-ti := TextInput {
                         x: 12px;
                         y: 10px;
-                        width: parent.width - 24px;
+                        width: max(1px, parent.width - 28px);
                         text: root.report-text;
+                        read-only: true;
+                        single-line: false;
+                        wrap: word-wrap;
                         font-size: 11.2px;
                         color: Theme.text;
-                        wrap: word-wrap;
+                        selection-background-color: Theme.accent;
+                        selection-foreground-color: Theme.on-accent;
                     }
+                }
+
+                ScrollBarThumb {
+                    x: parent.width - 7px;
+                    y: 4px;
+                    height: max(1px, parent.height - 8px);
+                    viewport-h: diag-flick.height;
+                    content-h: diag-flick.content-height;
+                    viewport-y: diag-flick.content-y;
                 }
             }
 
             HorizontalLayout {
                 spacing: 8px;
                 StudioButton {
+                    in-modal: true;
                     text: root.copied ? "Copied ✓" : "Copy Sanitized Report";
                     primary: true;
                     clicked => { root.copy-clicked(); }
                 }
-                StudioButton { text: "Save Report…"; clicked => { root.save-clicked(); } }
+                StudioButton { in-modal: true; text: "Save Report…"; clicked => { root.save-clicked(); } }
                 Rectangle { horizontal-stretch: 1; background: transparent; }
-                StudioButton { text: "Close"; clicked => { root.close-clicked(); } }
+                StudioButton { in-modal: true; text: "Close"; clicked => { root.close-clicked(); } }
             }
         }
     }
@@ -523,8 +550,8 @@ export component SavePresetModal inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
-                StudioButton { text: "Cancel"; clicked => { root.cancel(); } }
-                StudioButton { text: "Save Preset"; primary: true; clicked => { root.save(root.preset-name); } }
+                StudioButton { in-modal: true; text: "Cancel"; clicked => { root.cancel(); } }
+                StudioButton { in-modal: true; text: "Save Preset"; primary: true; clicked => { root.save(root.preset-name); } }
             }
         }
     }
@@ -575,9 +602,9 @@ export component SharePresetModal inherits Rectangle {
 
             HorizontalLayout {
                 spacing: 8px;
-                StudioButton { horizontal-stretch: 1; text: "Copy Share Code"; primary: true; clicked => { root.copy-share-code(); } }
-                StudioButton { horizontal-stretch: 1; text: "Export JSON…"; clicked => { root.export-json(); } }
-                StudioButton { horizontal-stretch: 1; text: "Import JSON…"; clicked => { root.import-json(); } }
+                StudioButton { in-modal: true; horizontal-stretch: 1; text: "Copy Share Code"; primary: true; clicked => { root.copy-share-code(); } }
+                StudioButton { in-modal: true; horizontal-stretch: 1; text: "Export JSON…"; clicked => { root.export-json(); } }
+                StudioButton { in-modal: true; horizontal-stretch: 1; text: "Import JSON…"; clicked => { root.import-json(); } }
             }
 
             HorizontalLayout {
@@ -600,15 +627,15 @@ export component SharePresetModal inherits Rectangle {
                         accepted => { root.apply-share-code(root.paste-code); }
                     }
                 }
-                StudioButton { text: "Paste"; clicked => { root.paste-from-clipboard(); } }
-                StudioButton { text: "Apply"; primary: true; clicked => { root.apply-share-code(root.paste-code); } }
+                StudioButton { in-modal: true; text: "Paste"; clicked => { root.paste-from-clipboard(); } }
+                StudioButton { in-modal: true; text: "Apply"; primary: true; clicked => { root.apply-share-code(root.paste-code); } }
             }
 
             Rectangle { vertical-stretch: 1; background: transparent; }
 
             HorizontalLayout {
                 alignment: end;
-                StudioButton { text: "Close"; clicked => { root.close(); } }
+                StudioButton { in-modal: true; text: "Close"; clicked => { root.close(); } }
             }
         }
     }
@@ -618,7 +645,11 @@ export component AccentPickerModal inherits Rectangle {
     in property <string> title: "Pick Custom Accent Color";
     in-out property <string> hex-value: "#8b5cf6";
     in property <color> preview-color: #8b5cf6;
+    in property <image> sv-box-img;
+    in property <image> hue-bar-img;
 
+    callback sv-drag(float, float); // sat 0..1, val 0..1
+    callback hue-drag(float);       // hue_deg 0..360
     callback hex-edited(string);
     callback swatch-clicked(string);
     callback apply();
@@ -635,8 +666,8 @@ export component AccentPickerModal inherits Rectangle {
     }
 
     Rectangle {
-        width: min(420px, parent.width - 32px);
-        height: 245px;
+        width: min(440px, parent.width - 32px);
+        height: 410px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: 14px;
@@ -648,9 +679,64 @@ export component AccentPickerModal inherits Rectangle {
 
         VerticalLayout {
             padding: 18px;
-            spacing: 11px;
+            spacing: 10px;
 
             Text { text: root.title; font-size: 14px; font-weight: 700; color: Theme.text; }
+
+            // Interactive HSV Saturation / Value square
+            Rectangle {
+                height: 136px;
+                border-radius: 9px;
+                border-width: 1px;
+                border-color: Theme.border-hi;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.sv-box-img;
+                    image-fit: fill;
+                }
+
+                TouchArea {
+                    mouse-cursor: crosshair;
+                    pointer-event(ev) => {
+                        if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down)
+                            || (self.pressed && ev.kind == PointerEventKind.move) {
+                            let s = clamp(self.mouse-x / max(1px, self.width), 0.0, 1.0);
+                            let v = clamp(1.0 - self.mouse-y / max(1px, self.height), 0.0, 1.0);
+                            root.sv-drag(s, v);
+                        }
+                    }
+                }
+            }
+
+            // Interactive Hue rainbow slider
+            Rectangle {
+                height: 20px;
+                border-radius: 7px;
+                border-width: 1px;
+                border-color: Theme.border-hi;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.hue-bar-img;
+                    image-fit: fill;
+                }
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(ev) => {
+                        if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down)
+                            || (self.pressed && ev.kind == PointerEventKind.move) {
+                            let h = clamp(self.mouse-x / max(1px, self.width), 0.0, 1.0) * 360.0;
+                            root.hue-drag(h);
+                        }
+                    }
+                }
+            }
 
             // Curated studio swatches
             HorizontalLayout {
@@ -666,8 +752,8 @@ export component AccentPickerModal inherits Rectangle {
                     { hex: "#6366f1", col: #6366f1 }
                 ]: Rectangle {
                     horizontal-stretch: 1;
-                    height: 30px;
-                    border-radius: 8px;
+                    height: 26px;
+                    border-radius: 7px;
                     background: sw.col;
                     border-width: root.hex-value == sw.hex ? 2.5px : 1px;
                     border-color: root.hex-value == sw.hex ? Theme.text : Theme.border-hi;
@@ -722,8 +808,8 @@ export component AccentPickerModal inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
-                StudioButton { text: "Cancel"; clicked => { root.cancel(); } }
-                StudioButton { text: "Apply Accent"; primary: true; clicked => { root.apply(); } }
+                StudioButton { in-modal: true; text: "Cancel"; clicked => { root.cancel(); } }
+                StudioButton { in-modal: true; text: "Apply Accent"; primary: true; clicked => { root.apply(); } }
             }
         }
     }
@@ -732,8 +818,16 @@ export component AccentPickerModal inherits Rectangle {
 export component MonitorPopoverModal inherits Rectangle {
     in-out property <float> mon-gain-val: -6.0;
     in property <string> mon-gain-txt: "-6.0 dB";
+    in property <[string]> mon-names: [];
+    in-out property <int> mon-idx: 0;
+
     callback changed(float);
     callback reset();
+    callback text-submitted(string);
+    callback mon-selected(int);
+    callback refresh-devices();
+    callback open-audio-settings();
+    callback focus-released();
     callback close();
 
     width: 100%;
@@ -741,27 +835,38 @@ export component MonitorPopoverModal inherits Rectangle {
     background: transparent;
 
     TouchArea {
-        clicked => { root.close(); }
+        clicked => {
+            mon-param.commit();
+            root.close();
+        }
     }
 
     Rectangle {
-        width: 280px;
-        height: 84px;
-        x: min(parent.width - 300px, max(16px, parent.width - 430px));
+        width: 318px;
+        height: 158px;
+        x: min(parent.width - 332px, max(16px, parent.width - 455px));
         y: 56px;
         border-radius: 12px;
         background: Theme.modal-bg;
         border-width: 1px;
         border-color: Theme.border-hi;
 
-        TouchArea {}
+        TouchArea {
+            clicked => {
+                mon-param.commit();
+                root.focus-released();
+            }
+        }
 
         VerticalLayout {
-            padding: 12px;
-            spacing: 6px;
-            Text { text: "Headphone Monitor Volume"; font-size: 11.5px; font-weight: 700; color: Theme.text; }
-            ParamRow {
-                label: "Gain";
+            padding: 13px;
+            spacing: 8px;
+
+            Text { text: "Headphone Monitor"; font-size: 12px; font-weight: 700; color: Theme.text; }
+
+            mon-param := ParamRow {
+                in-modal: true;
+                label: "Volume";
                 display-value: root.mon-gain-txt;
                 value <=> root.mon-gain-val;
                 minimum: -30.0;
@@ -769,10 +874,39 @@ export component MonitorPopoverModal inherits Rectangle {
                 step: 0.5;
                 has-origin: true;
                 origin: 0.0;
-                label-width: 44px;
+                label-width: 50px;
                 value-width: 60px;
                 changed(v) => { root.changed(v); }
                 reset => { root.reset(); }
+                text-submitted(t) => { root.text-submitted(t); }
+                focus-released => { root.focus-released(); }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: "Output"; font-size: 11.2px; color: Theme.muted; vertical-alignment: center; width: 50px; }
+                StudioCombo {
+                    in-modal: true;
+                    horizontal-stretch: 1;
+                    model: root.mon-names;
+                    current-index <=> root.mon-idx;
+                    placeholder: "System default headphones";
+                    opened => { mon-param.commit(); root.focus-released(); root.refresh-devices(); }
+                    selected(i) => { root.mon-selected(i); }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                LinkButton {
+                    in-modal: true;
+                    text: "Audio Device Settings…";
+                    font-size: 11.2px;
+                    clicked => {
+                        mon-param.commit();
+                        root.open-audio-settings();
+                    }
+                }
             }
         }
     }

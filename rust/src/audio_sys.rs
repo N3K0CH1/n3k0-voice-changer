@@ -1,5 +1,6 @@
 //! System audio routing, PipeWire/WASAPI device management, VirtualMic, EchoCancel,
-//! feedback/double-voice guards, pure-Rust WAV decode/encode, waveform peaks & playback.
+//! feedback/double-voice guards, pure-Rust WAV & Symphonia MP3/FLAC/OGG/M4A decoding
+//! with 4-point Catmull-Rom cubic resampling, waveform peaks, and in-memory monitor-targeted playback.
 
 #[cfg(not(target_os = "windows"))]
 use std::collections::HashSet;
@@ -118,11 +119,10 @@ static WIN_DEV_CACHE: OnceLock<Mutex<WinDevCache>> = OnceLock::new();
 fn win_raw_devices(force: bool) -> (Vec<AudioDevice>, Vec<AudioDevice>) {
     let cache = WIN_DEV_CACHE.get_or_init(|| Mutex::new((None, Vec::new(), Vec::new())));
     if !force {
-        if let Ok(g) = cache.lock() {
-            if let Some(ts) = g.0 {
-                if ts.elapsed() < Duration::from_millis(1500) && (!g.1.is_empty() || !g.2.is_empty()) {
-                    return (g.1.clone(), g.2.clone());
-                }
+        let g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ts) = g.0 {
+            if ts.elapsed() < Duration::from_millis(1500) && (!g.1.is_empty() || !g.2.is_empty()) {
+                return (g.1.clone(), g.2.clone());
             }
         }
     }
@@ -149,10 +149,62 @@ fn win_raw_devices(force: bool) -> (Vec<AudioDevice>, Vec<AudioDevice>) {
     };
     let sources = parse_arr("sources");
     let sinks = parse_arr("sinks");
-    if let Ok(mut g) = cache.lock() {
-        *g = (Some(Instant::now()), sources.clone(), sinks.clone());
-    }
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+    *g = (Some(Instant::now()), sources.clone(), sinks.clone());
     (sources, sinks)
+}
+
+#[cfg(not(target_os = "windows"))]
+#[derive(Clone, Default)]
+struct LinuxDevSnap {
+    ts: Option<Instant>,
+    sources: Vec<AudioDevice>,
+    sinks: Vec<AudioDevice>,
+    default_source: String,
+    default_sink: String,
+}
+
+#[cfg(not(target_os = "windows"))]
+static LINUX_DEV_CACHE: OnceLock<Mutex<LinuxDevSnap>> = OnceLock::new();
+
+#[cfg(not(target_os = "windows"))]
+fn linux_native_devices(force: bool) -> Option<LinuxDevSnap> {
+    let cache = LINUX_DEV_CACHE.get_or_init(|| Mutex::new(LinuxDevSnap::default()));
+    if !force {
+        let g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ts) = g.ts {
+            if ts.elapsed() < Duration::from_millis(800) {
+                return Some(g.clone());
+            }
+        }
+    }
+    let json_str = engine_ffi::list_linux_devices_json()?;
+    let val: Value = serde_json::from_str(&json_str).ok()?;
+    let parse_arr = |k: &str| -> Vec<AudioDevice> {
+        val.get(k)
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let pair = item.as_array()?;
+                        let name = pair.first()?.as_str()?.to_string();
+                        let desc = pair.get(1).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(&name).to_string();
+                        if name.is_empty() { None } else { Some(AudioDevice { name, desc }) }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let snap = LinuxDevSnap {
+        ts: Some(Instant::now()),
+        sources: parse_arr("sources"),
+        sinks: parse_arr("sinks"),
+        default_source: val.get("default_source").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        default_sink: val.get("default_sink").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+    };
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+    *g = snap.clone();
+    Some(snap)
 }
 
 pub fn find_vbcable_sink(force: bool) -> String {
@@ -212,6 +264,15 @@ pub fn list_devices(kind: &str, force: bool) -> Vec<AudioDevice> {
     #[cfg(not(target_os = "windows"))]
     {
         let vnames = all_virtual_names();
+        // Fast path: native zero-fork libpulse.so.0 enumeration
+        if let Some(snap) = linux_native_devices(force) {
+            let raw = if kind == "sources" { snap.sources } else { snap.sinks };
+            return raw
+                .into_iter()
+                .filter(|d| !d.name.is_empty() && !d.name.ends_with(".monitor") && !vnames.contains(&d.name))
+                .collect();
+        }
+        // Fallback: pactl
         let mut items: Vec<AudioDevice> = Vec::new();
         let arr = pactl_list_json(kind);
         if !arr.is_empty() {
@@ -229,7 +290,6 @@ pub fn list_devices(kind: &str, force: bool) -> Vec<AudioDevice> {
             }
             return items;
         }
-        // Fallback plain-text parsing
         if let Ok(txt) = pactl(&["list", kind]) {
             for raw_ln in txt.lines() {
                 let ln = raw_ln.trim();
@@ -252,24 +312,59 @@ pub fn list_devices(kind: &str, force: bool) -> Vec<AudioDevice> {
     unreachable!()
 }
 
-pub fn default_device(kind: &str) -> String {
+fn default_device_inner(kind: &str, force: bool) -> String {
     if IS_WIN {
+        let _ = (kind, force);
         return String::new();
     }
-    let arg = if kind == "sources" { "get-default-source" } else { "get-default-sink" };
-    pactl(&[arg]).map(|s| s.trim().to_string()).unwrap_or_default()
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(snap) = linux_native_devices(force) {
+            let d = if kind == "sources" { snap.default_source } else { snap.default_sink };
+            if !d.is_empty() {
+                return d;
+            }
+        }
+        let arg = if kind == "sources" { "get-default-source" } else { "get-default-sink" };
+        pactl(&[arg]).map(|s| s.trim().to_string()).unwrap_or_default()
+    }
+    #[cfg(target_os = "windows")]
+    unreachable!()
+}
+
+pub fn default_device(kind: &str) -> String {
+    default_device_inner(kind, false)
+}
+
+pub fn default_device_fresh(kind: &str) -> String {
+    default_device_inner(kind, true)
+}
+
+fn invalidate_linux_dev_cache() {
+    #[cfg(not(target_os = "windows"))]
+    if let Some(cache) = LINUX_DEV_CACHE.get() {
+        cache.lock().unwrap_or_else(|e| e.into_inner()).ts = None;
+    }
 }
 
 pub fn set_default_source(name: &str) -> Result<(), String> {
     if IS_WIN || name.is_empty() {
         return Ok(());
     }
-    pactl(&["set-default-source", name]).map(|_| ())
+    let res = pactl(&["set-default-source", name]).map(|_| ());
+    invalidate_linux_dev_cache();
+    res
 }
 
 pub fn sink_exists(name: &str) -> bool {
     if IS_WIN {
         return false;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(snap) = linux_native_devices(true) {
+            return snap.sinks.iter().any(|d| d.name == name);
+        }
     }
     pactl(&["list", "short", "sinks"])
         .map(|txt| txt.lines().any(|l| l.split('\t').nth(1) == Some(name)))
@@ -279,6 +374,12 @@ pub fn sink_exists(name: &str) -> bool {
 pub fn source_exists(name: &str) -> bool {
     if IS_WIN {
         return false;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(snap) = linux_native_devices(true) {
+            return snap.sources.iter().any(|d| d.name == name);
+        }
     }
     pactl(&["list", "short", "sources"])
         .map(|txt| txt.lines().any(|l| l.split('\t').nth(1) == Some(name)))
@@ -606,7 +707,6 @@ pub fn ensure_no_feedback(real_mic: &str, echo_active: bool) -> usize {
             let props = so.get("properties").and_then(|v| v.as_object());
             let app = props.and_then(|p| p.get("application.name")).and_then(|v| v.as_str()).unwrap_or("");
             let node = props.and_then(|p| p.get("node.name")).and_then(|v| v.as_str()).unwrap_or("");
-            // Skip legitimate AEC capture when echo_active is true and this isn't {em}_Cap itself
             if use_aec && em_idxs.contains(&src) && node != aec_cap_node {
                 continue;
             }
@@ -666,11 +766,11 @@ pub fn detach_virtual_clients(fallback_source: &str) -> usize {
             .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
             .collect();
         if !vm_idxs.is_empty() {
-            let target = if !fallback_source.is_empty() && !vnames.contains(fallback_source) && source_exists(fallback_source) {
+            let target = if !fallback_source.is_empty() && !vnames.contains(fallback_source) && !fallback_source.ends_with(".monitor") && source_exists(fallback_source) {
                 fallback_source.to_string()
             } else {
                 let cur = default_device("sources");
-                if !cur.is_empty() && !vnames.contains(&cur) {
+                if !cur.is_empty() && !vnames.contains(&cur) && !cur.ends_with(".monitor") {
                     cur
                 } else {
                     list_devices("sources", true).into_iter().next().map(|d| d.name).unwrap_or_default()
@@ -703,7 +803,6 @@ pub fn detach_virtual_clients(fallback_source: &str) -> usize {
                 }
             }
         }
-        // Evacuate stray playback streams targeting our internal sink
         let sinks = pactl_list_json("sinks");
         let vs_idxs: HashSet<i64> = sinks
             .iter()
@@ -764,10 +863,9 @@ impl VirtualMic {
         if IS_WIN {
             return false;
         }
-        if let Ok(mut g) = self.proc.lock() {
-            if let Some(ref mut ch) = *g {
-                return matches!(ch.try_wait(), Ok(None));
-            }
+        let mut g = self.proc.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut ch) = *g {
+            return matches!(ch.try_wait(), Ok(None));
         }
         false
     }
@@ -780,12 +878,17 @@ impl VirtualMic {
         {
             let vs = virtual_sink();
             let vm = virtual_mic();
-            let mut g = self.proc.lock().unwrap();
+            let mut g = self.proc.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref mut ch) = *g {
                 if matches!(ch.try_wait(), Ok(None)) && sink_exists(&vs) && source_exists(&vm) {
                     return true;
                 }
                 Self::kill_child(g.take());
+                let end = Instant::now() + Duration::from_millis(500);
+                while Instant::now() < end && (sink_exists(&vs) || source_exists(&vm)) {
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                invalidate_linux_dev_cache();
             }
             if sink_exists(&vs) && source_exists(&vm) {
                 return true;
@@ -829,6 +932,7 @@ impl VirtualMic {
                 true
             } else {
                 Self::kill_child(Some(child));
+                invalidate_linux_dev_cache();
                 false
             }
         }
@@ -837,14 +941,25 @@ impl VirtualMic {
     }
 
     pub fn close(&self) {
-        if let Ok(mut g) = self.proc.lock() {
-            Self::kill_child(g.take());
+        let mut g = self.proc.lock().unwrap_or_else(|e| e.into_inner());
+        let had_child = g.is_some();
+        Self::kill_child(g.take());
+        #[cfg(not(target_os = "windows"))]
+        if !IS_WIN && had_child {
+            let vs = virtual_sink();
+            let vm = virtual_mic();
+            let end = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < end && (sink_exists(&vs) || source_exists(&vm)) {
+                std::thread::sleep(Duration::from_millis(30));
+            }
         }
+        #[cfg(target_os = "windows")]
+        let _ = had_child;
+        invalidate_linux_dev_cache();
     }
 
     fn kill_child(child: Option<Child>) {
         if let Some(mut ch) = child {
-            // Never signal an already-reaped PID (avoids PID-reuse hazard)
             if !matches!(ch.try_wait(), Ok(None)) {
                 return;
             }
@@ -903,21 +1018,19 @@ impl EchoCancel {
     }
 
     pub fn active(&self) -> bool {
-        if let Ok(mut g) = self.inner.lock() {
-            if IS_WIN {
-                return g.win_active;
-            }
-            if let Some(ref mut ch) = g.proc {
-                return matches!(ch.try_wait(), Ok(None));
-            }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if IS_WIN {
+            return g.win_active;
+        }
+        if let Some(ref mut ch) = g.proc {
+            return matches!(ch.try_wait(), Ok(None));
         }
         false
     }
 
     pub fn set_win_active(&self, on: bool) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.win_active = on;
-        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.win_active = on;
     }
 
     pub fn ensure(&self, paths: &AppPaths, mic_name: &str, mon_sink: &str) -> bool {
@@ -936,7 +1049,7 @@ impl EchoCancel {
             }
             let em = echo_mic();
             let bad = all_virtual_sinks();
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let target_mon = if !mon_sink.is_empty() && !bad.contains(mon_sink) && sink_exists(mon_sink) {
                 mon_sink.to_string()
             } else {
@@ -965,6 +1078,7 @@ impl EchoCancel {
                 while Instant::now() < end && source_exists(&em) {
                     std::thread::sleep(Duration::from_millis(30));
                 }
+                invalidate_linux_dev_cache();
             }
             let _ = fs::create_dir_all(&paths.config_dir);
             let mic_j = serde_json::to_string(mic_name).unwrap_or_else(|_| "\"\"".into());
@@ -1053,18 +1167,30 @@ context.modules = [
                 true
             } else {
                 VirtualMic::kill_child(Some(child));
+                invalidate_linux_dev_cache();
                 false
             }
         }
     }
 
     pub fn close(&self) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.win_active = false;
-            g.mic.clear();
-            g.mon_sink.clear();
-            VirtualMic::kill_child(g.proc.take());
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.win_active = false;
+        g.mic.clear();
+        g.mon_sink.clear();
+        let had_child = g.proc.is_some();
+        VirtualMic::kill_child(g.proc.take());
+        #[cfg(not(target_os = "windows"))]
+        if !IS_WIN && had_child {
+            let em = echo_mic();
+            let end = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < end && source_exists(&em) {
+                std::thread::sleep(Duration::from_millis(30));
+            }
         }
+        #[cfg(target_os = "windows")]
+        let _ = had_child;
+        invalidate_linux_dev_cache();
     }
 }
 
@@ -1074,13 +1200,255 @@ impl Drop for EchoCancel {
     }
 }
 
-// --------------------------------------------------------------------------- Pure-Rust WAV & Waveform Peaks
+// --------------------------------------------------------------------------- Pure-Rust Audio Decoding (WAV + Symphonia MP3/FLAC/OGG/M4A) & Cubic Resampling
 
 const MAX_DECODE_FILE_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB
-const MAX_DECODE_SAMPLES: usize = 48_000 * 60 * 15;   // 15 min @ 48 kHz (43.2M samples / ~173 MB f32)
+const MAX_DECODE_SAMPLES: usize = 48_000 * 60 * 15;   // 15 min @ 48 kHz
 
-/// Decode 16-bit, 24-bit, or 32-bit float WAV (mono or stereo) into mono 48 kHz float32.
-/// Falls back to `ffmpeg` (with `-protocol_whitelist file` and duration/byte caps) for MP3/FLAC/OGG/M4A.
+/// 4-point Catmull-Rom / Hermite cubic resampler to 48 kHz mono (smooth, minimal aliasing).
+fn resample_to_48k_cubic(mono: &[f32], src_sr: u32) -> Result<Vec<f32>, String> {
+    if mono.is_empty() {
+        return Err("Empty audio stream".into());
+    }
+    if src_sr == 48000 {
+        return Ok(mono.to_vec());
+    }
+    if !(8000..=384000).contains(&src_sr) {
+        return Err(format!("Unsupported sample rate {src_sr} Hz"));
+    }
+    let out_len_f = ((mono.len() as f64) * 48000.0 / (src_sr as f64)).round();
+    if !out_len_f.is_finite() || out_len_f < 1.0 || out_len_f > MAX_DECODE_SAMPLES as f64 {
+        return Err("Resampled audio exceeds maximum allowed length".into());
+    }
+    let out_len = out_len_f as usize;
+    let mut resampled = Vec::with_capacity(out_len);
+    let step = src_sr as f64 / 48000.0;
+    let last = mono.len() - 1;
+
+    for i in 0..out_len {
+        let p = i as f64 * step;
+        let idx = (p as usize).min(last);
+        let t = (p - idx as f64) as f32;
+        let y0 = mono[idx.saturating_sub(1)];
+        let y1 = mono[idx];
+        let y2 = mono[(idx + 1).min(last)];
+        let y3 = mono[(idx + 2).min(last)];
+        // Catmull-Rom spline coefficients
+        let c0 = y1;
+        let c1 = 0.5 * (y2 - y0);
+        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+        let val = ((c3 * t + c2) * t + c1) * t + c0;
+        resampled.push(if val.is_finite() { val.clamp(-1.5, 1.5) } else { 0.0 });
+    }
+    Ok(resampled)
+}
+
+/// Pure-Rust `symphonia` decoder for MP3, FLAC, OGG/Vorbis, AAC/M4A, and WAV/PCM.
+/// Streams decoded packets directly into a bounded 48 kHz mono output buffer via incremental
+/// 4-point Catmull-Rom resampling (preventing high-sample-rate memory amplification DoS).
+pub fn decode_audio_symphonia(path: &Path) -> Result<Vec<f32>, String> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+    use symphonia::core::errors::Error as SymError;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    let meta = fs::metadata(path).map_err(|e| format!("open audio: {e}"))?;
+    if !meta.is_file() {
+        return Err("Selected path is not a regular file".into());
+    }
+    if meta.len() > MAX_DECODE_FILE_BYTES {
+        return Err("Audio file exceeds 128 MiB limit".into());
+    }
+
+    let file = File::open(path).map_err(|e| format!("open audio: {e}"))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|e| format!("symphonia probe: {e}"))?;
+    let mut format = probed.format;
+
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or_else(|| "no supported audio track found".to_string())?;
+    let track_id = track.id;
+    let fallback_sr = track.codec_params.sample_rate.unwrap_or(48000);
+
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| format!("symphonia decoder: {e}"))?;
+
+    let mut out_48k: Vec<f32> = Vec::new();
+    let mut src_sr_opt: Option<u32> = None;
+    let mut ring: Vec<f32> = Vec::new();
+    let mut ring_origin: usize = 0; // global source sample index of ring[0]
+    let mut out_idx: usize = 0;
+    let mut total_src_frames: usize = 0;
+    let mut sbuf: Option<SampleBuffer<f32>> = None;
+
+    let emit_cubic = |out: &mut Vec<f32>,
+                      out_idx: &mut usize,
+                      ring: &mut Vec<f32>,
+                      ring_origin: &mut usize,
+                      step: f64,
+                      flush: bool| {
+        if ring.is_empty() {
+            return;
+        }
+        let total_avail = *ring_origin + ring.len();
+        let last_global = total_avail - 1;
+        while out.len() < MAX_DECODE_SAMPLES {
+            let p = *out_idx as f64 * step;
+            let g_idx = p.floor() as usize;
+            if !flush {
+                if g_idx + 2 >= total_avail {
+                    break;
+                }
+            } else if g_idx > last_global {
+                break;
+            }
+            let t = (p - g_idx as f64) as f32;
+            let sample_at = |gi: usize| -> f32 {
+                let c = gi.min(last_global).max(*ring_origin);
+                ring[c - *ring_origin]
+            };
+            let y0 = sample_at(g_idx.saturating_sub(1));
+            let y1 = sample_at(g_idx);
+            let y2 = sample_at(g_idx + 1);
+            let y3 = sample_at(g_idx + 2);
+            let c0 = y1;
+            let c1 = 0.5 * (y2 - y0);
+            let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+            let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+            let val = ((c3 * t + c2) * t + c1) * t + c0;
+            out.push(if val.is_finite() { val.clamp(-1.5, 1.5) } else { 0.0 });
+            *out_idx += 1;
+        }
+        if !flush && ring.len() > 8192 {
+            let next_g = (*out_idx as f64 * step).floor() as usize;
+            let keep_from = next_g.saturating_sub(2);
+            if keep_from > *ring_origin {
+                let drop_n = (keep_from - *ring_origin).min(ring.len());
+                ring.drain(..drop_n);
+                *ring_origin += drop_n;
+            }
+        }
+    };
+
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(SymError::IoError(ref e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(SymError::ResetRequired) => break,
+            Err(_) => break,
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(SymError::DecodeError(_)) => continue,
+            Err(_) => break,
+        };
+        let spec = *decoded.spec();
+        let ch = spec.channels.count();
+        let frames = decoded.frames();
+        if ch == 0 || frames == 0 {
+            continue;
+        }
+        let pkt_sr = if spec.rate > 0 { spec.rate } else { fallback_sr };
+        if !(8000..=384000).contains(&pkt_sr) {
+            return Err(format!("unsupported sample rate: {pkt_sr} Hz"));
+        }
+        let src_sr = match src_sr_opt {
+            Some(sr) if sr != pkt_sr => break, // mid-stream rate change -> stop cleanly
+            Some(sr) => sr,
+            None => {
+                src_sr_opt = Some(pkt_sr);
+                pkt_sr
+            }
+        };
+
+        let need_cap = decoded.capacity() as u64;
+        if sbuf.as_ref().is_none_or(|b| b.capacity() < need_cap as usize * ch) {
+            sbuf = Some(SampleBuffer::<f32>::new(need_cap, spec));
+        }
+        let sb = sbuf.as_mut().unwrap();
+        sb.copy_interleaved_ref(decoded);
+        let interleaved = sb.samples();
+        let avail_frames = interleaved.len() / ch;
+        if avail_frames == 0 {
+            continue;
+        }
+
+        if src_sr == 48000 {
+            let rem = MAX_DECODE_SAMPLES.saturating_sub(out_48k.len());
+            let take = avail_frames.min(rem);
+            out_48k.reserve(take);
+            for f in 0..take {
+                let mut acc = 0.0f32;
+                for c in 0..ch {
+                    let v = interleaved[f * ch + c];
+                    acc += if v.is_finite() { v } else { 0.0 };
+                }
+                out_48k.push((acc / ch as f32).clamp(-1.5, 1.5));
+            }
+            if out_48k.len() >= MAX_DECODE_SAMPLES {
+                break;
+            }
+        } else {
+            let max_src = ((MAX_DECODE_SAMPLES as f64) * (src_sr as f64 / 48000.0)).floor() as usize;
+            let rem_src = max_src.saturating_sub(total_src_frames);
+            let take = avail_frames.min(rem_src);
+            ring.reserve(take);
+            for f in 0..take {
+                let mut acc = 0.0f32;
+                for c in 0..ch {
+                    let v = interleaved[f * ch + c];
+                    acc += if v.is_finite() { v } else { 0.0 };
+                }
+                ring.push(acc / ch as f32);
+            }
+            total_src_frames += take;
+            let step = src_sr as f64 / 48000.0;
+            emit_cubic(&mut out_48k, &mut out_idx, &mut ring, &mut ring_origin, step, false);
+            if out_48k.len() >= MAX_DECODE_SAMPLES || total_src_frames >= max_src {
+                break;
+            }
+        }
+    }
+
+    if let Some(src_sr) = src_sr_opt {
+        if src_sr != 48000 {
+            let step = src_sr as f64 / 48000.0;
+            let target_len = ((total_src_frames as f64) * 48000.0 / (src_sr as f64))
+                .round()
+                .clamp(0.0, MAX_DECODE_SAMPLES as f64) as usize;
+            if !ring.is_empty() {
+                emit_cubic(&mut out_48k, &mut out_idx, &mut ring, &mut ring_origin, step, true);
+            }
+            out_48k.truncate(target_len);
+        }
+    }
+
+    if out_48k.is_empty() {
+        return Err("Decoded audio stream is empty".into());
+    }
+    Ok(out_48k)
+}
+
+/// Decode WAV, MP3, FLAC, OGG/Vorbis, or AAC/M4A into mono 48 kHz float32 with zero external dependencies.
+/// Falls back to `ffmpeg` only if an exotic codec (e.g. Opus/WMA) is encountered.
 pub fn decode_audio_to_48k_mono(path: &Path) -> Result<Vec<f32>, String> {
     let meta = fs::metadata(path).map_err(|e| format!("Cannot read audio file: {e}"))?;
     if !meta.is_file() {
@@ -1094,6 +1462,11 @@ pub fn decode_audio_to_48k_mono(path: &Path) -> Result<Vec<f32>, String> {
             return Ok(samples);
         }
     }
+    if let Ok(samples) = decode_audio_symphonia(path) {
+        return Ok(samples);
+    }
+
+    // Optional last-resort ffmpeg fallback for exotic formats (Opus/WMA/etc.)
     #[allow(unused_mut)]
     let mut canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     #[cfg(windows)]
@@ -1117,13 +1490,12 @@ pub fn decode_audio_to_48k_mono(path: &Path) -> Result<Vec<f32>, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Could not decode file (install ffmpeg for MP3/FLAC/OGG): {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        format!("Unsupported audio format (native WAV/MP3/FLAC/OGG/M4A failed; ffmpeg unavailable: {e})")
+    })?;
 
-    // Drain stderr concurrently on a helper thread to prevent classic stdout/stderr pipe deadlock
     let err_thread = child.stderr.take().map(|mut stderr| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -1152,9 +1524,7 @@ pub fn decode_audio_to_48k_mono(path: &Path) -> Result<Vec<f32>, String> {
         let _ = child.kill();
     }
     let status = child.wait().map_err(|e| format!("ffmpeg wait failed: {e}"))?;
-    let err_buf = err_thread
-        .and_then(|t| t.join().ok())
-        .unwrap_or_default();
+    let err_buf = err_thread.and_then(|t| t.join().ok()).unwrap_or_default();
     if !status.success() && !capped {
         return Err(format!("ffmpeg decode failed: {}", err_buf.trim()));
     }
@@ -1200,7 +1570,6 @@ pub fn decode_wav_native(path: &Path) -> Result<Vec<f32>, String> {
             sample_rate = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]);
             bits_per_sample = u16::from_le_bytes([data[pos + 14], data[pos + 15]]);
             if fmt_tag == 0xFFFE && csz >= 40 {
-                // WAVE_FORMAT_EXTENSIBLE subformat GUID first 2 bytes
                 fmt_tag = u16::from_le_bytes([data[pos + 24], data[pos + 25]]);
             }
         } else if cid == b"data" {
@@ -1215,10 +1584,11 @@ pub fn decode_wav_native(path: &Path) -> Result<Vec<f32>, String> {
         return Err("Invalid WAV fmt header (unsupported channels or sample rate)".into());
     }
     let ch = channels as usize;
+    let max_src_frames = ((MAX_DECODE_SAMPLES as u64) * (sample_rate as u64) / 48_000) as usize;
     let mut mono = Vec::new();
     match (fmt_tag, bits_per_sample) {
         (1, 16) => {
-            let frames = (raw.len() / (2 * ch)).min(MAX_DECODE_SAMPLES);
+            let frames = (raw.len() / (2 * ch)).min(max_src_frames);
             mono.reserve(frames);
             for f in 0..frames {
                 let mut acc = 0.0f32;
@@ -1230,7 +1600,7 @@ pub fn decode_wav_native(path: &Path) -> Result<Vec<f32>, String> {
             }
         }
         (1, 24) => {
-            let frames = (raw.len() / (3 * ch)).min(MAX_DECODE_SAMPLES);
+            let frames = (raw.len() / (3 * ch)).min(max_src_frames);
             mono.reserve(frames);
             for f in 0..frames {
                 let mut acc = 0.0f32;
@@ -1246,7 +1616,7 @@ pub fn decode_wav_native(path: &Path) -> Result<Vec<f32>, String> {
             }
         }
         (3, 32) => {
-            let frames = (raw.len() / (4 * ch)).min(MAX_DECODE_SAMPLES);
+            let frames = (raw.len() / (4 * ch)).min(max_src_frames);
             mono.reserve(frames);
             for f in 0..frames {
                 let mut acc = 0.0f32;
@@ -1264,26 +1634,7 @@ pub fn decode_wav_native(path: &Path) -> Result<Vec<f32>, String> {
     if mono.is_empty() {
         return Err("WAV data chunk contains zero audio frames".into());
     }
-    if sample_rate == 48000 {
-        return Ok(mono);
-    }
-    // Linear resample to 48 kHz (capped to prevent OOM amplification)
-    let out_len_f = ((mono.len() as f64) * 48000.0 / (sample_rate as f64)).round();
-    if !out_len_f.is_finite() || out_len_f < 1.0 || out_len_f > MAX_DECODE_SAMPLES as f64 {
-        return Err("Resampled WAV exceeds maximum allowed length".into());
-    }
-    let out_len = out_len_f as usize;
-    let mut resampled = Vec::with_capacity(out_len);
-    let step = sample_rate as f64 / 48000.0;
-    let last_idx = mono.len() - 1;
-    for i in 0..out_len {
-        let p = i as f64 * step;
-        let idx = (p as usize).min(last_idx);
-        let next = (idx + 1).min(last_idx);
-        let frac = (p - idx as f64) as f32;
-        resampled.push(mono[idx] * (1.0 - frac) + mono[next] * frac);
-    }
-    Ok(resampled)
+    resample_to_48k_cubic(&mono, sample_rate)
 }
 
 pub fn write_wav_16bit_48k_mono(path: &Path, samples: &[f32]) -> std::io::Result<()> {
@@ -1296,8 +1647,8 @@ pub fn write_wav_16bit_48k_mono(path: &Path, samples: &[f32]) -> std::io::Result
     f.write_all(&(36u32.saturating_add(data_bytes)).to_le_bytes())?;
     f.write_all(b"WAVEfmt ")?;
     f.write_all(&16u32.to_le_bytes())?;
-    f.write_all(&1u16.to_le_bytes())?; // PCM
-    f.write_all(&1u16.to_le_bytes())?; // mono
+    f.write_all(&1u16.to_le_bytes())?;
+    f.write_all(&1u16.to_le_bytes())?;
     f.write_all(&48000u32.to_le_bytes())?;
     f.write_all(&(48000u32 * 2).to_le_bytes())?;
     f.write_all(&2u16.to_le_bytes())?;
@@ -1426,111 +1777,18 @@ pub fn find_paired_dry(wet_path: &Path) -> Option<PathBuf> {
     None
 }
 
-fn private_tmp_dir() -> PathBuf {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-        let uid = unsafe { libc::geteuid() };
-        let ensure_owned_0700 = |dir: &Path| -> bool {
-            let _ = fs::DirBuilder::new().mode(0o700).create(dir);
-            if let Ok(m) = fs::symlink_metadata(dir) {
-                if !m.file_type().is_symlink() && m.is_dir() && m.uid() == uid {
-                    if (m.mode() & 0o077) != 0 {
-                        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-                    }
-                    return fs::symlink_metadata(dir)
-                        .map(|m2| !m2.file_type().is_symlink() && m2.is_dir() && m2.uid() == uid && (m2.mode() & 0o077) == 0)
-                        .unwrap_or(false);
-                }
-            }
-            false
-        };
-        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
-            let trimmed = xdg.trim();
-            if !trimmed.is_empty() {
-                let p = PathBuf::from(trimmed);
-                if let Ok(m) = fs::symlink_metadata(&p) {
-                    if !m.file_type().is_symlink() && m.is_dir() && m.uid() == uid && (m.mode() & 0o077) == 0 {
-                        let sub = p.join("n3k0-seek");
-                        if ensure_owned_0700(&sub) {
-                            return sub;
-                        }
-                    }
-                }
-            }
-        }
-        let sub = std::env::temp_dir().join(format!("n3k0-seek-{uid}"));
-        if ensure_owned_0700(&sub) {
-            return sub;
-        }
-        // Fallback to PID-scoped private dir if /tmp/n3k0-seek-{uid} is pre-created/unowned
-        let pid_sub = std::env::temp_dir().join(format!("n3k0-seek-{uid}-{}", std::process::id()));
-        let _ = ensure_owned_0700(&pid_sub);
-        pid_sub
-    }
-    #[cfg(not(unix))]
-    {
-        std::env::temp_dir()
-    }
-}
-
-/// Slice a WAV file from `frac` (0..1) into a private temporary file (mode 0600, `create_new`) for seeked playback.
-pub fn slice_wav_from_fraction(src: &Path, frac: f64, tmp_dir: &Path) -> Result<(PathBuf, f64), String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let samples = decode_wav_native(src)?;
-    let total_s = samples.len() as f64 / 48000.0;
-    let start = ((frac.clamp(0.0, 0.99) * samples.len() as f64) as usize).min(samples.len().saturating_sub(1));
-    let tail = &samples[start..];
-    let _ = fs::create_dir_all(tmp_dir);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let out = tmp_dir.join(format!("n3k0_seek_{}_{}_{}.wav", std::process::id(), stamp, seq));
-
-    // Create exclusively with 0600 permissions on Unix (never follows symlinks or exposes recordings)
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(&out).map_err(|e| e.to_string())?;
-    let data_bytes = (tail.len() * 2) as u32;
-    f.write_all(b"RIFF").map_err(|e| e.to_string())?;
-    f.write_all(&(36u32.saturating_add(data_bytes)).to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(b"WAVEfmt ").map_err(|e| e.to_string())?;
-    f.write_all(&16u32.to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(&48000u32.to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(&(48000u32 * 2).to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(&2u16.to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(&16u16.to_le_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(b"data").map_err(|e| e.to_string())?;
-    f.write_all(&data_bytes.to_le_bytes()).map_err(|e| e.to_string())?;
-    let mut buf = Vec::with_capacity(tail.len() * 2);
-    for &s in tail {
-        let clamped = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
-        let q = (clamped * 32767.0).round() as i16;
-        buf.extend_from_slice(&q.to_le_bytes());
-    }
-    f.write_all(&buf).map_err(|e| e.to_string())?;
-    Ok((out, total_s * (1.0 - frac.clamp(0.0, 0.99))))
-}
-
-/// Cross-platform sample playback helper (pw-play / paplay on Linux, PlaySoundW on Windows).
+/// Cross-platform in-memory monitor-targeted sample player (PipeWire/Pulse on Linux,
+/// WASAPI via miniaudio on Windows — zero temp WAV files, sample-accurate playhead!).
 pub struct SamplePlayer {
+    native_active: bool,
     #[cfg(not(target_os = "windows"))]
-    proc: Option<Child>,
-    temp_file: Option<PathBuf>,
+    fallback_proc: Option<Child>,
     started_at: Option<Instant>,
     start_frac: f64,
     total_dur: f64,
     playing_dry: bool,
+    cached_path: Option<PathBuf>,
+    cached_pcm: Vec<f32>,
 }
 
 impl Default for SamplePlayer {
@@ -1542,40 +1800,40 @@ impl Default for SamplePlayer {
 impl SamplePlayer {
     pub fn new() -> Self {
         Self {
+            native_active: false,
             #[cfg(not(target_os = "windows"))]
-            proc: None,
-            temp_file: None,
+            fallback_proc: None,
             started_at: None,
             start_frac: 0.0,
             total_dur: 0.0,
             playing_dry: false,
+            cached_path: None,
+            cached_pcm: Vec::new(),
         }
     }
 
     pub fn is_playing(&mut self) -> bool {
+        if self.native_active {
+            if engine_ffi::sample_is_playing() {
+                return true;
+            }
+            // Teardown audio device/threadloop & free cloned C PCM buffer on natural completion.
+            engine_ffi::sample_stop();
+            self.native_active = false;
+            self.started_at = None;
+            return false;
+        }
         #[cfg(not(target_os = "windows"))]
         {
-            if let Some(ref mut ch) = self.proc {
+            if let Some(ref mut ch) = self.fallback_proc {
                 if matches!(ch.try_wait(), Ok(None)) {
                     return true;
                 }
-                self.proc = None;
-                self.cleanup_tmp();
+                self.fallback_proc = None;
                 self.started_at = None;
             }
-            false
         }
-        #[cfg(target_os = "windows")]
-        {
-            if let Some(t0) = self.started_at {
-                let rem = self.total_dur * (1.0 - self.start_frac);
-                if t0.elapsed().as_secs_f64() < rem + 0.05 {
-                    return true;
-                }
-                self.stop();
-            }
-            false
-        }
+        false
     }
 
     pub fn playing_dry(&self) -> bool {
@@ -1586,6 +1844,9 @@ impl SamplePlayer {
         if !self.is_playing() {
             return None;
         }
+        if self.native_active {
+            return Some(engine_ffi::sample_progress_frac().clamp(0.0, 1.0));
+        }
         let t0 = self.started_at?;
         if self.total_dur <= 0.01 {
             return Some(0.0);
@@ -1594,91 +1855,101 @@ impl SamplePlayer {
     }
 
     pub fn play(&mut self, path: &Path, total_dur: f64, start_frac: f64, dry: bool) -> Result<(), String> {
+        self.play_on_device(path, total_dur, start_frac, dry, "", 1.0)
+    }
+
+    pub fn play_on_device(
+        &mut self,
+        path: &Path,
+        total_dur: f64,
+        start_frac: f64,
+        dry: bool,
+        device_name: &str,
+        gain: f32,
+    ) -> Result<(), String> {
         self.stop();
-        let play_path = if start_frac > 0.01 {
-            let (tmp, _rem) = slice_wav_from_fraction(path, start_frac, &private_tmp_dir())?;
-            self.temp_file = Some(tmp.clone());
-            tmp
+
+        // Decode once and cache in memory for instant zero-disk seeking
+        if self.cached_path.as_deref() != Some(path) || self.cached_pcm.is_empty() {
+            self.cached_pcm = decode_audio_to_48k_mono(path)?;
+            self.cached_path = Some(path.to_path_buf());
+        }
+        let low_dev = device_name.to_ascii_lowercase();
+        let is_win_vsink = IS_WIN
+            && WIN_VIRTUAL_SINKS
+                .iter()
+                .any(|&(play, _, _)| low_dev.contains(play));
+        let target_dev = if is_own_virtual_mic(device_name) || is_win_vsink {
+            ""
         } else {
-            path.to_path_buf()
+            device_name
         };
 
-        #[cfg(not(target_os = "windows"))]
-        {
-            let child = Command::new("pw-play")
-                .arg("--")
-                .arg(&play_path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .or_else(|_| {
-                    Command::new("paplay")
-                        .arg("--")
-                        .arg(&play_path)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
-                });
-            let child = match child {
-                Ok(c) => c,
-                Err(e) => {
-                    self.cleanup_tmp();
-                    return Err(format!("Could not start audio playback (pw-play/paplay): {e}"));
-                }
-            };
-            self.proc = Some(child);
+        if engine_ffi::sample_play_f32(&self.cached_pcm, target_dev, gain, start_frac.clamp(0.0, 0.995)) {
+            self.native_active = true;
+            self.started_at = Some(Instant::now());
+            self.start_frac = start_frac.clamp(0.0, 0.995);
+            self.total_dur = (self.cached_pcm.len() as f64 / 48000.0).max(total_dur).max(0.1);
+            self.playing_dry = dry;
+            return Ok(());
         }
 
-        #[cfg(target_os = "windows")]
+        // Linux CLI fallback (pw-play --target <dev> / paplay -d <dev> with PR_SET_PDEATHSIG)
+        #[cfg(not(target_os = "windows"))]
         {
-            use std::os::windows::ffi::OsStrExt;
-            use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
-            let wide: Vec<u16> = play_path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-            let ok = unsafe { PlaySoundW(wide.as_ptr(), std::ptr::null_mut(), SND_FILENAME | SND_ASYNC | SND_NODEFAULT) };
-            if ok == 0 {
-                self.cleanup_tmp();
-                return Err("Windows PlaySoundW failed".into());
+            let mut pw_args = Vec::new();
+            if !target_dev.is_empty() && target_dev != "default" {
+                pw_args.push("--target".to_string());
+                pw_args.push(target_dev.to_string());
+            }
+            pw_args.push("--".to_string());
+            pw_args.push(path.to_string_lossy().into_owned());
+
+            let child = daemon_spawn::spawn_daemon("pw-play", &pw_args).or_else(|_| {
+                let mut pa_args = Vec::new();
+                if !target_dev.is_empty() && target_dev != "default" {
+                    pa_args.push("-d".to_string());
+                    pa_args.push(target_dev.to_string());
+                }
+                pa_args.push("--".to_string());
+                pa_args.push(path.to_string_lossy().into_owned());
+                daemon_spawn::spawn_daemon("paplay", &pa_args)
+            });
+            match child {
+                Ok(c) => {
+                    self.fallback_proc = Some(c);
+                    self.started_at = Some(Instant::now());
+                    self.start_frac = 0.0;
+                    self.total_dur = total_dur.max(0.1);
+                    self.playing_dry = dry;
+                    Ok(())
+                }
+                Err(e) => Err(format!("Could not start audio playback: {e}")),
             }
         }
 
-        self.started_at = Some(Instant::now());
-        self.start_frac = start_frac.clamp(0.0, 0.99);
-        self.total_dur = total_dur.max(0.1);
-        self.playing_dry = dry;
-        Ok(())
+        #[cfg(target_os = "windows")]
+        Err("Could not start WASAPI playback stream".into())
     }
 
     pub fn stop(&mut self) {
+        if self.native_active {
+            engine_ffi::sample_stop();
+            self.native_active = false;
+        }
         #[cfg(not(target_os = "windows"))]
         {
-            if let Some(mut ch) = self.proc.take() {
+            if let Some(mut ch) = self.fallback_proc.take() {
                 let _ = ch.kill();
                 let _ = ch.wait();
             }
         }
-        #[cfg(target_os = "windows")]
-        {
-            use windows_sys::Win32::Media::Audio::PlaySoundW;
-            unsafe {
-                PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0);
-            }
-        }
         self.started_at = None;
-        self.cleanup_tmp();
     }
 
-    fn cleanup_tmp(&mut self) {
-        if let Some(p) = self.temp_file.take() {
-            if fs::remove_file(&p).is_err() && p.exists() {
-                // On Windows winmm may release the async handle a few milliseconds after PlaySoundW(NULL)
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(120));
-                    let _ = fs::remove_file(&p);
-                });
-            }
-        }
+    pub fn invalidate_cache(&mut self) {
+        self.cached_path = None;
+        self.cached_pcm.clear();
     }
 }
 

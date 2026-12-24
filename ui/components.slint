@@ -1,5 +1,28 @@
-// Reusable Studio UI Components for N3K0 Voice Changer v4.0
+// Reusable Studio UI Components for N3K0 Voice Changer v4.1
 import { Theme } from "theme.slint";
+
+export component ScrollBarThumb inherits Rectangle {
+    in property <length> viewport-h;
+    in property <length> content-h;
+    in property <length> viewport-y;
+
+    width: 5px;
+    visible: root.content-h > root.viewport-h + 2px;
+    background: transparent;
+
+    property <float> ratio: clamp(root.viewport-h / max(1px, root.content-h), 0.14, 1.0);
+    property <float> scroll-frac: clamp((-root.viewport-y) / max(1px, root.content-h - root.viewport-h), 0.0, 1.0);
+
+    Rectangle {
+        x: 0px;
+        width: 5px;
+        height: max(24px, root.ratio * parent.height);
+        y: root.scroll-frac * max(0px, parent.height - self.height);
+        border-radius: 2.5px;
+        background: Theme.border-hi;
+        opacity: 0.72;
+    }
+}
 
 export component Card inherits Rectangle {
     in property <string> title: "";
@@ -12,6 +35,16 @@ export component Card inherits Rectangle {
     border-width: 1px;
     border-color: Theme.border;
     clip: true;
+
+    // Subtle top-edge studio specular hairline (v3.1 depth cue)
+    Rectangle {
+        x: 12px;
+        y: 0px;
+        width: max(0px, parent.width - 24px);
+        height: 1px;
+        background: @linear-gradient(90deg, transparent 0%, Theme.accent-hi 50%, transparent 100%);
+        opacity: Theme.is-light ? 0.18 : 0.28;
+    }
 
     VerticalLayout {
         padding: root.pad;
@@ -40,6 +73,9 @@ export component StudioButton inherits Rectangle {
     in property <bool> danger: false;
     in property <bool> checked: false;
     in property <bool> enabled: true;
+    in property <bool> in-modal: false;
+    in property <bool> tab-focusable: true;
+    in property <string> focus-tag: "";
     in property <length> font-size: 12px;
     in property <length> h-pad: 12px;
     in property <length> min-h: 30px;
@@ -47,9 +83,10 @@ export component StudioButton inherits Rectangle {
 
     min-height: root.min-h;
     border-radius: 8px;
-    border-width: 1px;
+    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
     opacity: root.enabled ? 1.0 : 0.45;
-    border-color: root.danger ? Theme.red
+    border-color: (fs.has-focus && root.enabled) ? Theme.pink-hi
+        : root.danger ? Theme.red
         : (root.primary || root.checked) ? Theme.accent-hi
         : ta.has-hover ? Theme.border-hi : Theme.border;
     background: root.danger ? (ta.pressed ? Theme.danger-bg.darker(0.12) : ta.has-hover ? Theme.danger-bg.brighter(0.08) : Theme.danger-bg)
@@ -57,6 +94,20 @@ export component StudioButton inherits Rectangle {
         : ta.pressed ? Theme.card-2.darker(0.08)
         : ta.has-hover ? Theme.card-2.brighter(0.08)
         : Theme.input;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.tab-focusable && (root.in-modal || !Theme.modal-open);
+        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     HorizontalLayout {
         padding-left: root.h-pad;
@@ -90,6 +141,9 @@ export component ChipButton inherits Rectangle {
     in property <bool> danger-when-checked: false;
     in property <bool> amber-when-checked: false;
     in property <bool> enabled: true;
+    in property <bool> in-modal: false;
+    in property <bool> tab-focusable: true;
+    in property <string> focus-tag: "";
     in property <length> font-size: 11.5px;
     in property <length> h-pad: 10px;
     in property <length> min-h: 27px;
@@ -97,9 +151,10 @@ export component ChipButton inherits Rectangle {
 
     min-height: root.min-h;
     border-radius: 8px;
-    border-width: 1px;
+    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
     opacity: root.enabled ? 1.0 : 0.45;
-    border-color: (root.checked && root.danger-when-checked) ? Theme.red
+    border-color: (fs.has-focus && root.enabled) ? Theme.pink-hi
+        : (root.checked && root.danger-when-checked) ? Theme.red
         : (root.checked && root.amber-when-checked) ? Theme.amber
         : root.checked ? Theme.accent-hi
         : ta.has-hover ? Theme.border-hi : Theme.border;
@@ -108,6 +163,20 @@ export component ChipButton inherits Rectangle {
         : root.checked ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
         : ta.has-hover ? Theme.card-2.brighter(0.08)
         : Theme.input;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.tab-focusable && (root.in-modal || !Theme.modal-open);
+        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     HorizontalLayout {
         padding-left: root.h-pad;
@@ -140,11 +209,30 @@ export component LinkButton inherits Rectangle {
     in property <string> text;
     in property <length> font-size: 12px;
     in property <bool> enabled: true;
+    in property <bool> in-modal: false;
+    in property <string> focus-tag: "";
     callback clicked();
 
     height: 24px;
+    border-radius: 5px;
+    border-width: (fs.has-focus && root.enabled) ? 1px : 0px;
+    border-color: Theme.accent-hi;
     background: transparent;
     opacity: root.enabled ? 1.0 : 0.45;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.in-modal || !Theme.modal-open;
+        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     Text {
         text: root.text;
@@ -167,17 +255,33 @@ export component LinkButton inherits Rectangle {
 export component ToggleSwitch inherits Rectangle {
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
+    in property <string> focus-tag: "";
     callback toggled(bool);
 
     width: 38px;
     height: 21px;
     border-radius: 10.5px;
     opacity: root.enabled ? 1.0 : 0.45;
-    border-width: 1px;
-    border-color: root.checked ? Theme.accent-hi : Theme.border-hi;
+    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
+    border-color: (fs.has-focus && root.enabled) ? Theme.pink-hi : (root.checked ? Theme.accent-hi : Theme.border-hi);
     background: root.checked
         ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
         : Theme.input;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: !Theme.modal-open;
+        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == " " || ev.text == Key.Return {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     thumb := Rectangle {
         width: 15px;
@@ -264,7 +368,13 @@ export component StudioSlider inherits Rectangle {
     in property <float> step: 0.01;
     in property <bool> has-origin: false;
     in property <float> origin: 0.0;
+    in property <bool> has-default-mark: false;
+    in property <float> default-val: 0.0;
+    in property <bool> wheel-require-mod: false;
     in property <bool> enabled: true;
+    in property <bool> in-modal: false;
+    in property <string> focus-tag: "";
+    callback pressed-down();
     callback changed(float);
     callback reset();
 
@@ -274,10 +384,68 @@ export component StudioSlider inherits Rectangle {
     property <float> orig-norm: root.maximum > root.minimum
         ? clamp((root.origin - root.minimum) / (root.maximum - root.minimum), 0.0, 1.0)
         : 0.0;
+    property <float> def-norm: root.maximum > root.minimum
+        ? clamp((root.default-val - root.minimum) / (root.maximum - root.minimum), 0.0, 1.0)
+        : 0.0;
+
+    // Shift-drag fine precision anchor
+    property <length> anchor-x: 0px;
+    property <float> anchor-val: 0.0;
+    property <bool> last-shift: false;
+
+    function apply-stepped(raw: float, fine: bool) {
+        let s = fine ? root.step * 0.25 : root.step;
+        let stepped = s > 0.0
+            ? clamp(round((raw - root.minimum) / s) * s + root.minimum, root.minimum, root.maximum)
+            : clamp(raw, root.minimum, root.maximum);
+        if abs(stepped - root.value) > 0.00001 {
+            root.value = stepped;
+            root.changed(stepped);
+        }
+    }
 
     height: 22px;
     background: transparent;
     opacity: root.enabled ? 1.0 : 0.45;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.in-modal || !Theme.modal-open;
+        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            let st = ev.modifiers.shift ? root.step * 0.25 : root.step;
+            if ev.text == Key.LeftArrow || ev.text == Key.DownArrow {
+                root.apply-stepped(root.value - st, ev.modifiers.shift);
+                return accept;
+            }
+            if ev.text == Key.RightArrow || ev.text == Key.UpArrow {
+                root.apply-stepped(root.value + st, ev.modifiers.shift);
+                return accept;
+            }
+            if ev.text == Key.PageUp {
+                root.apply-stepped(root.value + root.step * 5.0, false);
+                return accept;
+            }
+            if ev.text == Key.PageDown {
+                root.apply-stepped(root.value - root.step * 5.0, false);
+                return accept;
+            }
+            if ev.text == Key.Home {
+                root.apply-stepped(root.minimum, false);
+                return accept;
+            }
+            if ev.text == Key.End {
+                root.apply-stepped(root.maximum, false);
+                return accept;
+            }
+            if ev.text == Key.Delete || ev.text == Key.Backspace {
+                root.reset();
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     // Track
     track := Rectangle {
@@ -288,7 +456,7 @@ export component StudioSlider inherits Rectangle {
         border-radius: 2.5px;
         background: Theme.input;
         border-width: 1px;
-        border-color: Theme.border;
+        border-color: (fs.has-focus && root.enabled) ? Theme.accent-hi : Theme.border;
     }
 
     // Active fill (from origin if present, otherwise from left)
@@ -311,6 +479,17 @@ export component StudioSlider inherits Rectangle {
         background: Theme.border-hi;
     }
 
+    // Preset-default ghost tick mark (distinct from neutral origin)
+    if root.has-default-mark && abs(root.def-norm - root.norm) > 0.015: Rectangle {
+        x: 7px + root.def-norm * track.width - 1.5px;
+        y: (parent.height - 13px) / 2;
+        width: 3px;
+        height: 13px;
+        border-radius: 1.5px;
+        background: Theme.accent-hi;
+        opacity: 0.60;
+    }
+
     // Thumb
     Rectangle {
         width: 14px;
@@ -319,26 +498,57 @@ export component StudioSlider inherits Rectangle {
         x: root.norm * track.width;
         y: (parent.height - 14px) / 2;
         background: #ffffff;
-        border-width: 2px;
-        border-color: ta.pressed ? Theme.pink-hi : (ta.has-hover ? Theme.accent-hi : Theme.accent);
+        border-width: (fs.has-focus && root.enabled) ? 2.5px : 2px;
+        border-color: (ta.pressed || (fs.has-focus && root.enabled)) ? Theme.pink-hi : (ta.has-hover ? Theme.accent-hi : Theme.accent);
     }
 
     ta := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         double-clicked => { root.reset(); }
+        scroll-event(ev) => {
+            if !root.enabled { return reject; }
+            if root.wheel-require-mod && !ev.modifiers.shift && !ev.modifiers.control {
+                return reject;
+            }
+            if abs(ev.delta-y / 1px) < 0.01 && abs(ev.delta-x / 1px) < 0.01 {
+                return reject;
+            }
+            let dir = (ev.delta-y > 0px || ev.delta-x > 0px) ? 1.0 : -1.0;
+            let st = ev.modifiers.shift ? root.step * 0.25 : root.step;
+            root.apply-stepped(root.value + dir * st, ev.modifiers.shift);
+            return accept;
+        }
         pointer-event(ev) => {
             if !root.enabled { return; }
-            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down)
-                || (self.pressed && ev.kind == PointerEventKind.move) {
-                let frac = clamp((self.mouse-x - 7px) / max(1px, track.width), 0.0, 1.0);
-                let raw = root.minimum + frac * (root.maximum - root.minimum);
-                let stepped = root.step > 0.0
-                    ? clamp(round((raw - root.minimum) / root.step) * root.step + root.minimum, root.minimum, root.maximum)
-                    : clamp(raw, root.minimum, root.maximum);
-                if abs(stepped - root.value) > 0.00001 {
-                    root.value = stepped;
-                    root.changed(stepped);
+            if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                root.pressed-down();
+                root.anchor-x = self.mouse-x;
+                root.last-shift = ev.modifiers.shift;
+                if ev.modifiers.shift {
+                    root.anchor-val = root.value;
+                } else {
+                    let frac = clamp((self.mouse-x - 7px) / max(1px, track.width), 0.0, 1.0);
+                    let raw = root.minimum + frac * (root.maximum - root.minimum);
+                    root.apply-stepped(raw, false);
+                    root.anchor-val = root.value;
+                }
+            } else if self.pressed && ev.kind == PointerEventKind.move {
+                if ev.modifiers.shift != root.last-shift {
+                    root.anchor-x = self.mouse-x;
+                    root.anchor-val = root.value;
+                    root.last-shift = ev.modifiers.shift;
+                }
+                if ev.modifiers.shift {
+                    let delta-frac = ((self.mouse-x - root.anchor-x) / max(1px, track.width)) * 0.15;
+                    let raw = root.anchor-val + delta-frac * (root.maximum - root.minimum);
+                    root.apply-stepped(raw, true);
+                } else {
+                    let frac = clamp((self.mouse-x - 7px) / max(1px, track.width), 0.0, 1.0);
+                    let raw = root.minimum + frac * (root.maximum - root.minimum);
+                    root.apply-stepped(raw, false);
+                    root.anchor-x = self.mouse-x;
+                    root.anchor-val = root.value;
                 }
             }
         }
@@ -359,23 +569,71 @@ export component ParamRow inherits HorizontalLayout {
     in property <float> step: 0.01;
     in property <bool> has-origin: false;
     in property <float> origin: 0.0;
+    in property <bool> has-default-mark: false;
+    in property <float> default-val: 0.0;
+    in property <bool> wheel-require-mod: false;
     in property <bool> enabled: true;
+    in property <bool> in-modal: false;
+    in property <string> focus-tag: "";
     in property <length> label-width: 112px;
     in property <length> value-width: 64px;
     callback changed(float);
     callback reset();
+    callback text-submitted(string);
+    callback focus-released();
+
+    property <bool> editing: false;
+    property <string> draft: "";
+
+    public function commit() {
+        if root.editing {
+            root.editing = false;
+            root.text-submitted(val-ti.text);
+        }
+    }
+
+    public function cancel-edit() {
+        if root.editing {
+            root.editing = false;
+        }
+    }
+
+    changed enabled => {
+        if !self.enabled && root.editing {
+            root.editing = false;
+            root.focus-released();
+        }
+    }
 
     spacing: 8px;
     height: 26px;
 
-    Text {
+    // Label (double-click to reset to preset default)
+    Rectangle {
         width: root.label-width;
-        text: root.label;
-        font-size: 12px;
-        font-weight: 500;
-        color: root.enabled ? Theme.text : Theme.faint;
-        vertical-alignment: center;
-        overflow: elide;
+        background: transparent;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: root.label;
+            font-size: 12px;
+            font-weight: 500;
+            color: root.enabled ? Theme.text : Theme.faint;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        TouchArea {
+            enabled: root.enabled;
+            double-clicked => {
+                if root.editing {
+                    root.editing = false;
+                    root.focus-released();
+                } else if Theme.text-input-count > 0 {
+                    root.focus-released();
+                }
+                root.reset();
+            }
+        }
     }
 
     StudioSlider {
@@ -386,19 +644,117 @@ export component ParamRow inherits HorizontalLayout {
         step: root.step;
         has-origin: root.has-origin;
         origin: root.origin;
+        has-default-mark: root.has-default-mark;
+        default-val: root.default-val;
+        wheel-require-mod: root.wheel-require-mod;
         enabled: root.enabled;
-        changed(v) => { root.changed(v); }
-        reset => { root.reset(); }
+        in-modal: root.in-modal;
+        focus-tag: root.focus-tag;
+        pressed-down => {
+            if root.editing {
+                root.editing = false;
+                root.focus-released();
+            } else if Theme.text-input-count > 0 {
+                root.focus-released();
+            }
+        }
+        changed(v) => {
+            if root.editing {
+                root.editing = false;
+                root.focus-released();
+            } else if Theme.text-input-count > 0 {
+                root.focus-released();
+            }
+            root.changed(v);
+        }
+        reset => {
+            if root.editing {
+                root.editing = false;
+                root.focus-released();
+            } else if Theme.text-input-count > 0 {
+                root.focus-released();
+            }
+            root.reset();
+        }
     }
 
-    Text {
+    // Value readout (click to type exact number, Enter to commit, Esc to cancel)
+    Rectangle {
         width: root.value-width;
-        text: root.display-value;
-        font-size: 11.8px;
-        font-weight: 650;
-        color: root.enabled ? Theme.accent-hi : Theme.faint;
-        horizontal-alignment: right;
-        vertical-alignment: center;
+        height: 22px;
+        y: 2px;
+        border-radius: 5px;
+        background: root.editing ? Theme.input : (val-ta.has-hover && root.enabled ? Theme.card-2 : transparent);
+        border-width: root.editing ? 1px : 0px;
+        border-color: Theme.accent-hi;
+
+        if !root.editing: Text {
+            width: 100%;
+            height: 100%;
+            text: root.display-value;
+            font-size: 11.8px;
+            font-weight: 650;
+            color: root.enabled ? Theme.accent-hi : Theme.faint;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        val-ta := TouchArea {
+            visible: !root.editing;
+            enabled: root.enabled && !root.editing;
+            mouse-cursor: root.enabled ? text : default;
+            clicked => {
+                root.draft = root.display-value;
+                root.editing = true;
+                val-ti.focus();
+                val-ti.select-all();
+            }
+        }
+
+        val-ti := TextInput {
+            visible: root.editing;
+            enabled: root.editing && root.enabled && (root.in-modal || !Theme.modal-open);
+            read-only: !root.enabled;
+            x: 3px;
+            width: max(1px, parent.width - 6px);
+            height: parent.height;
+            single-line: true;
+            text <=> root.draft;
+            font-size: 11.4px;
+            font-weight: 650;
+            color: Theme.text;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accepted => {
+                if root.editing {
+                    root.editing = false;
+                    root.text-submitted(self.text);
+                    root.focus-released();
+                }
+            }
+            key-pressed(ev) => {
+                if ev.text == Key.Escape {
+                    root.editing = false;
+                    root.focus-released();
+                    return accept;
+                }
+                return reject;
+            }
+            changed has-focus => {
+                if self.has-focus {
+                    Theme.text-input-count += 1;
+                    Theme.param-blurred = false;
+                    Theme.focus-owner = root.focus-tag;
+                } else {
+                    Theme.text-input-count = max(0, Theme.text-input-count - 1);
+                    if root.editing {
+                        root.editing = false;
+                        Theme.param-blurred = true;
+                        root.text-submitted(self.text);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -409,14 +765,49 @@ export component Segmented2 inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> font-size: 11.5px;
     in property <length> seg-height: 29px;
+    in property <color> pill-border: Theme.border;
+    in property <string> focus-tag: "";
     callback changed(int);
 
     height: root.seg-height;
     border-radius: 9px;
     background: Theme.input;
-    border-width: 1px;
-    border-color: Theme.border;
+    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
+    border-color: (fs.has-focus && root.enabled) ? Theme.pink-hi : root.pill-border;
     opacity: root.enabled ? 1.0 : 0.45;
+    clip: true;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: !Theme.modal-open;
+        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == Key.LeftArrow && root.selected > 0 {
+                root.changed(root.selected - 1);
+                return accept;
+            }
+            if ev.text == Key.RightArrow && root.selected < 1 {
+                root.changed(root.selected + 1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // Animated sliding active pill
+    Rectangle {
+        y: 2px;
+        height: max(1px, parent.height - 4px);
+        width: max(1px, (parent.width - 6px) / 2);
+        x: 2px + clamp(root.selected, 0, 1) * ((parent.width - 6px) / 2 + 2px);
+        border-radius: 7px;
+        background: @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
+        animate x {
+            duration: Theme.reduced-motion ? 0ms : 140ms;
+            easing: ease-out;
+        }
+    }
 
     HorizontalLayout {
         padding: 2px;
@@ -425,9 +816,7 @@ export component Segmented2 inherits Rectangle {
         for item[idx] in [root.opt0, root.opt1]: Rectangle {
             horizontal-stretch: 1;
             border-radius: 7px;
-            background: root.selected == idx
-                ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
-                : (seg-ta.has-hover ? Theme.card-2 : transparent);
+            background: root.selected != idx && seg-ta.has-hover ? Theme.card-2 : transparent;
             Text {
                 text: item;
                 font-size: root.font-size;
@@ -457,14 +846,48 @@ export component Segmented3 inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> font-size: 11.5px;
     in property <length> seg-height: 29px;
+    in property <color> pill-border: Theme.border;
+    in property <string> focus-tag: "";
     callback changed(int);
 
     height: root.seg-height;
     border-radius: 9px;
     background: Theme.input;
-    border-width: 1px;
-    border-color: Theme.border;
+    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
+    border-color: (fs.has-focus && root.enabled) ? Theme.pink-hi : root.pill-border;
     opacity: root.enabled ? 1.0 : 0.45;
+    clip: true;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: !Theme.modal-open;
+        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == Key.LeftArrow && root.selected > 0 {
+                root.changed(root.selected - 1);
+                return accept;
+            }
+            if ev.text == Key.RightArrow && root.selected < 2 {
+                root.changed(root.selected + 1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Rectangle {
+        y: 2px;
+        height: max(1px, parent.height - 4px);
+        width: max(1px, (parent.width - 8px) / 3);
+        x: 2px + clamp(root.selected, 0, 2) * ((parent.width - 8px) / 3 + 2px);
+        border-radius: 7px;
+        background: @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
+        animate x {
+            duration: Theme.reduced-motion ? 0ms : 140ms;
+            easing: ease-out;
+        }
+    }
 
     HorizontalLayout {
         padding: 2px;
@@ -473,9 +896,7 @@ export component Segmented3 inherits Rectangle {
         for item[idx] in [root.opt0, root.opt1, root.opt2]: Rectangle {
             horizontal-stretch: 1;
             border-radius: 7px;
-            background: root.selected == idx
-                ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
-                : (seg-ta.has-hover ? Theme.card-2 : transparent);
+            background: root.selected != idx && seg-ta.has-hover ? Theme.card-2 : transparent;
             Text {
                 text: item;
                 font-size: root.font-size;
@@ -506,14 +927,48 @@ export component Segmented4 inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> font-size: 11.2px;
     in property <length> seg-height: 28px;
+    in property <color> pill-border: Theme.border;
+    in property <string> focus-tag: "";
     callback changed(int);
 
     height: root.seg-height;
     border-radius: 9px;
     background: Theme.input;
-    border-width: 1px;
-    border-color: Theme.border;
+    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
+    border-color: (fs.has-focus && root.enabled) ? Theme.pink-hi : root.pill-border;
     opacity: root.enabled ? 1.0 : 0.45;
+    clip: true;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: !Theme.modal-open;
+        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == Key.LeftArrow && root.selected > 0 {
+                root.changed(root.selected - 1);
+                return accept;
+            }
+            if ev.text == Key.RightArrow && root.selected < 3 {
+                root.changed(root.selected + 1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Rectangle {
+        y: 2px;
+        height: max(1px, parent.height - 4px);
+        width: max(1px, (parent.width - 10px) / 4);
+        x: 2px + clamp(root.selected, 0, 3) * ((parent.width - 10px) / 4 + 2px);
+        border-radius: 7px;
+        background: @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
+        animate x {
+            duration: Theme.reduced-motion ? 0ms : 140ms;
+            easing: ease-out;
+        }
+    }
 
     HorizontalLayout {
         padding: 2px;
@@ -522,9 +977,7 @@ export component Segmented4 inherits Rectangle {
         for item[idx] in [root.opt0, root.opt1, root.opt2, root.opt3]: Rectangle {
             horizontal-stretch: 1;
             border-radius: 7px;
-            background: root.selected == idx
-                ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
-                : (seg-ta.has-hover ? Theme.card-2 : transparent);
+            background: root.selected != idx && seg-ta.has-hover ? Theme.card-2 : transparent;
             Text {
                 text: item;
                 font-size: root.font-size;
@@ -546,25 +999,70 @@ export component Segmented4 inherits Rectangle {
     }
 }
 
-// Theme-native Dropdown ComboBox (matches Midnight, Abyss, Daylight, OLED, High-Contrast, Custom)
+// Theme-native Dropdown ComboBox with thin vector chevron, upward-flip support, scrollbar & keyboard nav
 export component StudioCombo inherits Rectangle {
     in property <[string]> model: [];
     in-out property <int> current-index: 0;
     in property <string> placeholder: "Select…";
+    in property <bool> open-upward: false;
     in property <bool> enabled: true;
+    in property <bool> in-modal: false;
+    in property <string> focus-tag: "";
     callback selected(int);
     callback opened();
+
+    property <length> popup-h: min(260px, max(36px, root.model.length * 30px + 10px));
+    property <int> popup-hi: 0;
 
     height: 30px;
     border-radius: 8px;
     background: ta.has-hover ? Theme.card-2 : Theme.input;
-    border-width: 1px;
-    border-color: ta.has-hover ? Theme.border-hi : Theme.border;
+    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
+    border-color: (fs.has-focus && root.enabled) ? Theme.pink-hi : (ta.has-hover ? Theme.border-hi : Theme.border);
     opacity: root.enabled ? 1.0 : 0.45;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.in-modal || !Theme.modal-open;
+        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == Key.DownArrow {
+                if root.model.length > 0 {
+                    let next = min(root.model.length - 1, max(0, root.current-index + 1));
+                    if next != root.current-index {
+                        root.current-index = next;
+                        root.selected(next);
+                    }
+                }
+                return accept;
+            }
+            if ev.text == Key.UpArrow {
+                if root.model.length > 0 {
+                    let prev = max(0, root.current-index - 1);
+                    if prev != root.current-index {
+                        root.current-index = prev;
+                        root.selected(prev);
+                    }
+                }
+                return accept;
+            }
+            if ev.text == " " || ev.text == Key.Return {
+                root.opened();
+                fs.focus();
+                if root.model.length > 0 {
+                    root.popup-hi = clamp(root.current-index, 0, root.model.length - 1);
+                    popup.show();
+                }
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     HorizontalLayout {
         padding-left: 10px;
-        padding-right: 8px;
+        padding-right: 9px;
         spacing: 6px;
         Text {
             horizontal-stretch: 1;
@@ -578,64 +1076,147 @@ export component StudioCombo inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        Text {
-            text: "▾";
-            font-size: 11px;
-            color: Theme.muted;
-            vertical-alignment: center;
+        // Thin vector chevron (v3.1 crisp look)
+        Rectangle {
+            width: 12px;
+            height: 12px;
+            y: 9px;
+            background: transparent;
+            Path {
+                width: 12px;
+                height: 12px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: Theme.muted;
+                stroke-width: 1.7px;
+                fill: transparent;
+                commands: "M4 6 L8 10 L12 6";
+            }
         }
     }
 
     popup := PopupWindow {
         x: 0px;
-        y: root.height + 3px;
+        y: root.open-upward ? -(root.popup-h + 3px) : (root.height + 3px);
         width: max(root.width, 200px);
-        height: min(260px, max(36px, root.model.length * 30px + 10px));
+        height: root.popup-h;
         close-policy: PopupClosePolicy.close-on-click-outside;
+        forward-focus: pop-fs;
 
-        Rectangle {
+        pop-fs := FocusScope {
             width: 100%;
             height: 100%;
-            border-radius: 10px;
-            background: Theme.modal-bg;
-            border-width: 1px;
-            border-color: Theme.border-hi;
-            clip: true;
+            function scroll-hi-into-view() {
+                if root.model.length == 0 { return; }
+                root.popup-hi = clamp(root.popup-hi, 0, root.model.length - 1);
+                let item-top = root.popup-hi * 30px;
+                let item-bot = item-top + 32px;
+                let max-scroll = max(0px, pop-flick.content-height - pop-flick.height);
+                if item-top < -pop-flick.content-y {
+                    pop-flick.content-y = min(0px, -item-top);
+                } else if item-bot > -pop-flick.content-y + pop-flick.height {
+                    pop-flick.content-y = max(-max-scroll, -(item-bot - pop-flick.height));
+                }
+            }
+            focus-gained => {
+                Theme.focus-owner = "popup";
+                self.scroll-hi-into-view();
+            }
+            key-pressed(ev) => {
+                if ev.text == Key.Escape {
+                    popup.close();
+                    return accept;
+                }
+                if root.model.length == 0 {
+                    return accept;
+                }
+                if ev.text == Key.DownArrow {
+                    root.popup-hi = min(root.model.length - 1, max(0, root.popup-hi + 1));
+                    self.scroll-hi-into-view();
+                    return accept;
+                }
+                if ev.text == Key.UpArrow {
+                    root.popup-hi = min(root.model.length - 1, max(0, root.popup-hi - 1));
+                    self.scroll-hi-into-view();
+                    return accept;
+                }
+                if ev.text == Key.Home {
+                    root.popup-hi = 0;
+                    pop-flick.content-y = 0px;
+                    return accept;
+                }
+                if ev.text == Key.End {
+                    root.popup-hi = root.model.length - 1;
+                    let max-scroll = max(0px, pop-flick.content-height - pop-flick.height);
+                    pop-flick.content-y = -max-scroll;
+                    return accept;
+                }
+                if ev.text == Key.Return || ev.text == " " {
+                    let chosen = clamp(root.popup-hi, 0, root.model.length - 1);
+                    root.current-index = chosen;
+                    popup.close();
+                    root.selected(chosen);
+                    return accept;
+                }
+                return reject;
+            }
 
-            Flickable {
+            Rectangle {
                 width: 100%;
                 height: 100%;
-                content-height: root.model.length * 30px + 8px;
-                VerticalLayout {
-                    padding: 4px;
-                    spacing: 2px;
-                    for item[idx] in root.model: Rectangle {
-                        height: 28px;
-                        border-radius: 6px;
-                        background: idx == root.current-index
-                            ? Theme.accent-lo
-                            : (item-ta.has-hover ? Theme.card-2 : transparent);
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            Text {
-                                text: item;
-                                font-size: 12px;
-                                font-weight: idx == root.current-index ? 650 : 450;
-                                color: idx == root.current-index ? Theme.accent-hi : Theme.text;
-                                vertical-alignment: center;
-                                overflow: elide;
+                border-radius: 10px;
+                background: Theme.modal-bg;
+                border-width: 1px;
+                border-color: Theme.border-hi;
+                clip: true;
+
+                pop-flick := Flickable {
+                    width: 100%;
+                    height: 100%;
+                    content-height: root.model.length * 30px + 8px;
+                    VerticalLayout {
+                        padding: 4px;
+                        padding-right: root.model.length > 8 ? 10px : 4px;
+                        spacing: 2px;
+                        for item[idx] in root.model: Rectangle {
+                            height: 28px;
+                            border-radius: 6px;
+                            border-width: idx == root.popup-hi ? 1px : 0px;
+                            border-color: Theme.accent-hi;
+                            background: idx == root.current-index
+                                ? Theme.accent-lo
+                                : (item-ta.has-hover || idx == root.popup-hi ? Theme.card-2 : transparent);
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: item;
+                                    font-size: 12px;
+                                    font-weight: idx == root.current-index ? 650 : 450;
+                                    color: idx == root.current-index ? Theme.accent-hi : Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
                             }
-                        }
-                        item-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.current-index = idx;
-                                root.selected(idx);
-                                popup.close();
+                            item-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.current-index = idx;
+                                    popup.close();
+                                    root.selected(idx);
+                                }
                             }
                         }
                     }
+                }
+
+                ScrollBarThumb {
+                    x: parent.width - 7px;
+                    y: 4px;
+                    height: max(1px, parent.height - 8px);
+                    viewport-h: pop-flick.height;
+                    content-h: pop-flick.content-height;
+                    viewport-y: pop-flick.content-y;
                 }
             }
         }
@@ -647,6 +1228,7 @@ export component StudioCombo inherits Rectangle {
         clicked => {
             root.opened();
             if root.model.length > 0 {
+                root.popup-hi = clamp(root.current-index, 0, root.model.length - 1);
                 popup.show();
             }
         }
@@ -663,14 +1245,16 @@ export component StudioSpinBox inherits Rectangle {
     callback changed(int);
     callback focus-released();
 
+    property <bool> editing: false;
     property <string> draft-text: root.value;
     changed value => {
-        if !ti.has-focus {
+        if !root.editing && !ti.has-focus {
             root.draft-text = root.value;
         }
     }
     changed enabled => {
-        if !self.enabled && ti.has-focus {
+        if !self.enabled && (root.editing || ti.has-focus) {
+            root.editing = false;
             root.commit-draft();
             root.focus-released();
         }
@@ -684,14 +1268,19 @@ export component StudioSpinBox inherits Rectangle {
                 root.changed(nv);
             }
         }
-        // Always resync AFTER changed(nv) returns so rejected values (e.g. busy ports) display the reverted root.value!
         root.draft-text = root.value;
     }
 
     public function commit() {
-        if ti.has-focus {
+        if root.editing || ti.has-focus {
+            root.editing = false;
             root.commit-draft();
         }
+    }
+
+    public function cancel-edit() {
+        root.editing = false;
+        root.draft-text = root.value;
     }
 
     height: 29px;
@@ -722,7 +1311,8 @@ export component StudioSpinBox inherits Rectangle {
                 enabled: root.enabled;
                 mouse-cursor: pointer;
                 clicked => {
-                    if ti.has-focus {
+                    if root.editing || ti.has-focus {
+                        root.editing = false;
                         root.commit-draft();
                     }
                     let nv = max(root.minimum, root.value - root.step);
@@ -741,7 +1331,10 @@ export component StudioSpinBox inherits Rectangle {
             TouchArea {
                 enabled: root.enabled;
                 mouse-cursor: root.enabled ? text : default;
-                clicked => { ti.focus(); }
+                clicked => {
+                    root.editing = true;
+                    ti.focus();
+                }
             }
             HorizontalLayout {
                 width: 100%;
@@ -751,7 +1344,7 @@ export component StudioSpinBox inherits Rectangle {
                 ti := TextInput {
                     horizontal-stretch: root.suffix == "" ? 1 : 0;
                     min-width: 18px;
-                    enabled: root.enabled;
+                    enabled: root.enabled && !Theme.modal-open;
                     read-only: !root.enabled;
                     input-type: InputType.number;
                     single-line: true;
@@ -762,11 +1355,13 @@ export component StudioSpinBox inherits Rectangle {
                     horizontal-alignment: root.suffix == "" ? center : right;
                     vertical-alignment: center;
                     accepted => {
+                        root.editing = false;
                         root.commit-draft();
                         root.focus-released();
                     }
                     key-pressed(ev) => {
                         if ev.text == Key.Escape {
+                            root.editing = false;
                             root.draft-text = root.value;
                             root.focus-released();
                             return accept;
@@ -774,8 +1369,16 @@ export component StudioSpinBox inherits Rectangle {
                         return reject;
                     }
                     changed has-focus => {
-                        if !self.has-focus {
-                            root.commit-draft();
+                        if self.has-focus {
+                            root.editing = true;
+                            Theme.text-input-count += 1;
+                            Theme.focus-owner = "";
+                        } else {
+                            Theme.text-input-count = max(0, Theme.text-input-count - 1);
+                            if root.editing {
+                                root.editing = false;
+                                root.commit-draft();
+                            }
                         }
                     }
                 }
@@ -804,7 +1407,8 @@ export component StudioSpinBox inherits Rectangle {
                 enabled: root.enabled;
                 mouse-cursor: pointer;
                 clicked => {
-                    if ti.has-focus {
+                    if root.editing || ti.has-focus {
+                        root.editing = false;
                         root.commit-draft();
                     }
                     let nv = min(root.maximum, root.value + root.step);
@@ -848,15 +1452,30 @@ export component PresetCard inherits Rectangle {
     in property <int> shortcut: 2;
     in property <bool> selected: false;
     in property <bool> modified: false;
+    in property <string> focus-tag: "";
     callback clicked();
 
     border-radius: 12px;
-    border-width: root.selected ? 1.5px : 1px;
-    border-color: root.selected ? Theme.pink : (ta.has-hover ? Theme.border-hi : Theme.border);
+    border-width: (root.selected || fs.has-focus) ? 1.5px : 1px;
+    border-color: fs.has-focus ? Theme.pink-hi
+        : root.selected ? Theme.pink
+        : (ta.has-hover ? Theme.border-hi : Theme.border);
     background: root.selected
         ? @linear-gradient(155deg, Theme.accent-lo 0%, Theme.card-2 100%)
         : (ta.has-hover ? Theme.card-2 : Theme.input);
     min-height: 92px;
+
+    fs := FocusScope {
+        focus-on-tab-navigation: !Theme.modal-open;
+        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     VerticalLayout {
         padding: 10px;

@@ -1,7 +1,8 @@
 /* ------------------------------------------------------------------ */
-/* N3K0 In-Process Engine Host API (v4.0)                              */
-/* Exposes the battle-tested C11 live/offline audio & DSP engine       */
-/* directly to the Rust + Slint frontend with zero subprocess IPC.     */
+/* N3K0 In-Process Engine Host API (v4.1)                              */
+/* Exposes the battle-tested C11 live/offline audio & DSP engine,      */
+/* wait-free seqlock telemetry, native device enumeration, in-memory   */
+/* monitor-targeted sample playback, and parallel offline test API.    */
 /* ------------------------------------------------------------------ */
 #ifndef N3K0_ENGINE_API_H
 #define N3K0_ENGINE_API_H
@@ -88,6 +89,42 @@ typedef struct {
     float spec_post[32];
 } N3k0FullTelemetry;
 
+typedef struct {
+    double at_sec;
+    const char *key;
+    double val;
+} N3k0ScheduledParam;
+
+typedef struct {
+    double f0_est;
+    double timbre;
+    double shift_st;
+    double formant;
+    double noise_db;
+    double gthr_db;
+    double lvl_gain_db;
+    double sf_voiced;
+    double sf_fric;
+    double h12_ema;
+    double h1_boost_db;
+    double ps_voiced;
+    double rvc_ms;
+    uint32_t underflows_dry;
+    uint32_t ps_underflows;
+    uint32_t initial_latency_samples;
+    uint32_t final_latency_samples;
+    uint32_t latencies_seen[8];
+    int latencies_count;
+    int backend;    /* 0 = cepstral, 1 = psola, 2 = rvc */
+    int ps_lat;
+    int vbins;
+    int spk_sw;
+    int np_ready;
+    int gtcrn_ready;
+    int rvc_ready;
+    int rvc_sr;
+} N3k0OfflineStats;
+
 N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user);
 void n3k0_host_stop(N3k0Host *h);
 int n3k0_host_is_alive(const N3k0Host *h);
@@ -101,10 +138,21 @@ void n3k0_host_rvc_load(N3k0Host *h, const char *voice, const char *voice2,
 void n3k0_host_rvc_unload(N3k0Host *h);
 int n3k0_host_poll_telemetry(N3k0Host *h, N3k0FullTelemetry *out);
 
-/* Windows WASAPI device list JSON (returns 0 on success, -1 on non-Windows or error) */
+/* Native zero-fork device enumeration (Windows WASAPI / Linux libpulse.so.0) */
 int n3k0_host_list_win_devices(char *json_buf, size_t buf_cap);
+int n3k0_host_list_linux_devices(char *json_buf, size_t buf_cap);
 
-/* Reentrant isolated offline float32 processor (safe to call while live session runs!) */
+/* Thread-safe ONNX Runtime library path hint (checked after N3K0_ORT_LIB) */
+void n3k0_host_set_ort_lib_hint(const char *path);
+
+/* Native in-memory 48 kHz mono f32 sample player (targets selected Monitor Output on Linux & Windows) */
+int n3k0_sample_play_f32(const float *pcm, size_t n_samples, const char *device_name,
+                         float gain, double start_frac);
+void n3k0_sample_stop(void);
+int n3k0_sample_is_playing(void);
+double n3k0_sample_progress_frac(void);
+
+/* Reentrant isolated offline float32 processor (safe to call concurrently in parallel!) */
 int n3k0_host_process_offline_f32(
     const float *in_f32, float *out_f32, size_t n_samples,
     int low_latency, double f0_init, double timbre_init, double h12_init, double conf_init,
@@ -112,6 +160,20 @@ int n3k0_host_process_offline_f32(
     const char *rvc_voice, const char *rvc_voice2, const char *rvc_vec,
     const char *rvc_fcpe, const char *rvc_index,
     unsigned *out_latency_samples);
+
+/* Extended offline processor with scheduled parameter changes, trim toggle, cancellation & full stats */
+int n3k0_host_process_offline_ex(
+    const float *in_f32, float *out_f32, size_t n_samples,
+    int low_latency, double f0_init, double timbre_init, double h12_init, double conf_init,
+    const char *const *param_keys, const double *param_vals, int param_count,
+    const N3k0ScheduledParam *sched, int sched_count,
+    const char *rvc_voice, const char *rvc_voice2, const char *rvc_vec,
+    const char *rvc_fcpe, const char *rvc_index,
+    int trim_latency, const volatile int *cancel_flag,
+    N3k0OfflineStats *out_stats);
+
+/* In-process GTCRN async-load mid-stream transition regression hook (Linux & Windows) */
+int n3k0_host_test_gtcrn_async_zero_gap(int *out_max_zero_run, int *out_active);
 
 #ifdef __cplusplus
 }

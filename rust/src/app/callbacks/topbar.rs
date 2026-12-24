@@ -1,0 +1,388 @@
+//! Top bar, global keyboard shortcuts (including Ctrl+Q & Ctrl+Shift+Z),
+//! bottom dock interactive Mic gate / clip clear, and multi-item Toast actions.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use slint::ComponentHandle;
+
+use crate::charts::meter_x_to_gate_db;
+use crate::config::{MODE_FEM, MODE_MASC};
+
+use super::super::flush_window_ops;
+use super::super::state::{DirtyFlags, StudioController, ToastActionKind, ToastTone};
+use super::super::{MainWindow, Theme};
+
+pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_power(move || {
+            if let Some(win) = w.upgrade() {
+                win.invoke_commit_and_refocus();
+                let mut s = c.borrow_mut();
+                if s.engine.is_some()
+                    || s.engine_state == "starting"
+                    || s.reconnect.active
+                    || (s.demo_mode && s.engine_state == "live")
+                {
+                    s.stop_engine(&win, false);
+                } else {
+                    s.start_engine(&win);
+                }
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_power_hover_changed(move |hov| {
+            if let Some(win) = w.upgrade() {
+                let mut s = c.borrow_mut();
+                if s.power_hover != hov {
+                    s.power_hover = hov;
+                    s.dirty.set(DirtyFlags::CHART_POWER);
+                    s.sync_dirty(&win);
+                }
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_engine_mode_selected(move |mode| {
+            if let Some(win) = w.upgrade() {
+                win.invoke_commit_and_refocus();
+                let mut s = c.borrow_mut();
+                match mode {
+                    0 => {
+                        let _ = s.set_rvc_enabled(&win, false);
+                        if s.cfg.neural_polish {
+                            s.cfg.neural_polish = false;
+                            s.send_param("neural_polish", 0.0);
+                        }
+                        s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
+                        s.sync_dirty(&win);
+                        s.refresh_status_snapshot();
+                        s.mark_dirty();
+                    }
+                    1 => {
+                        let _ = s.set_rvc_enabled(&win, false);
+                        s.cfg.neural_polish = true;
+                        s.np_warned = false;
+                        win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
+                        s.send_param("neural_polish", 1.0);
+                        s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
+                        s.sync_dirty(&win);
+                        s.refresh_status_snapshot();
+                        s.mark_dirty();
+                    }
+                    2 if !s.set_rvc_enabled(&win, true) => {
+                        s.switch_workspace(&win, 2);
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_voice_mode_selected(move |mode| {
+            if let Some(win) = w.upgrade() {
+                win.invoke_commit_and_refocus();
+                c.borrow_mut().switch_voice_mode(&win, mode);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_monitor(move || {
+            if let Some(win) = w.upgrade() {
+                if win.global::<Theme>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
+                let next = !c.borrow().cfg.mon_enable;
+                c.borrow_mut().set_monitor(&win, next);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_bypass(move || {
+            if let Some(win) = w.upgrade() {
+                if win.global::<Theme>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
+                let next = !c.borrow().bypass;
+                c.borrow_mut().set_bypass(&win, next, true);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_mute(move || {
+            if let Some(win) = w.upgrade() {
+                if win.global::<Theme>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
+                let next = !c.borrow().muted;
+                c.borrow_mut().set_mute(&win, next);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_hud(move || {
+            if let Some(win) = w.upgrade() {
+                if win.global::<Theme>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
+                let ops = {
+                    let mut s = c.borrow_mut();
+                    s.toggle_hud(&win);
+                    s.take_window_ops()
+                };
+                flush_window_ops(ops, &win, &c);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_compact(move || {
+            if let Some(win) = w.upgrade() {
+                win.invoke_commit_and_refocus();
+                c.borrow_mut().toggle_compact(&win);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_simple(move || {
+            if let Some(win) = w.upgrade() {
+                win.invoke_commit_and_refocus();
+                c.borrow_mut().toggle_simple(&win);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_version_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                win.invoke_commit_and_refocus();
+                c.borrow_mut().switch_workspace(&win, 5);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_switch_workspace(move |idx| {
+            if let Some(win) = w.upgrade() {
+                win.invoke_commit_and_refocus();
+                c.borrow_mut().switch_workspace(&win, idx);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_undo_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                win.invoke_cancel_edits_and_refocus();
+                c.borrow_mut().undo(&win);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_redo_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                win.invoke_cancel_edits_and_refocus();
+                c.borrow_mut().redo(&win);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_shortcut_key(move |key, ctrl_mod, shift_mod| {
+            if let Some(win) = w.upgrade() {
+                let k = key.to_ascii_lowercase();
+                if (ctrl_mod && matches!(k.as_str(), "z" | "y"))
+                    || (!ctrl_mod && matches!(k.as_str(), "1" | "2" | "3"))
+                {
+                    win.invoke_cancel_edits_and_refocus();
+                } else if (ctrl_mod && matches!(k.as_str(), "1" | "2" | "3" | "4" | "5" | "6"))
+                    || (!ctrl_mod && matches!(k.as_str(), " " | "g" | "p"))
+                {
+                    win.invoke_commit_and_refocus();
+                }
+                let ops = {
+                    let mut s = c.borrow_mut();
+                    if ctrl_mod {
+                        match k.as_str() {
+                            "q" => {
+                                s.shutdown(&win);
+                                s.pending_win.quit_loop = true;
+                            }
+                            "z" if shift_mod => s.redo(&win),
+                            "z" => s.undo(&win),
+                            "y" => s.redo(&win),
+                            "1" => s.switch_workspace(&win, 0),
+                            "2" if !s.cfg.simple_mode => s.switch_workspace(&win, 1),
+                            "3" => s.switch_workspace(&win, 2),
+                            "4" if !s.cfg.simple_mode => s.switch_workspace(&win, 3),
+                            "5" => s.switch_workspace(&win, 4),
+                            "6" => s.switch_workspace(&win, 5),
+                            _ => {}
+                        }
+                    } else {
+                        match k.as_str() {
+                            " " => { let _ = s.handle_control_cmd(&win, "toggle"); }
+                            "1" => s.apply_preset(&win, "Light"),
+                            "2" => s.apply_preset(&win, "Medium"),
+                            "3" => s.apply_preset(&win, "Strong"),
+                            "b" => { let n = !s.bypass; s.set_bypass(&win, n, true); }
+                            "m" => { let n = !s.cfg.mon_enable; s.set_monitor(&win, n); }
+                            "u" => { let n = !s.muted; s.set_mute(&win, n); }
+                            "g" => {
+                                let nm = if s.cfg.voice_mode == MODE_FEM { MODE_MASC } else { MODE_FEM };
+                                s.switch_voice_mode(&win, nm);
+                            }
+                            "p" => {
+                                let n = !s.cfg.rvc_enable;
+                                let _ = s.set_rvc_enabled(&win, n);
+                            }
+                            _ => {}
+                        }
+                    }
+                    s.take_window_ops()
+                };
+                flush_window_ops(ops, &win, &c);
+            }
+        });
+    }
+
+    // ---- Draggable Noise-Gate Threshold & Click-to-Clear Latched Clip on Dock Meters!
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_dock_mic_gate_drag(move |x, ww, is_press| {
+            if let Some(win) = w.upgrade() {
+                let starts_gate = if is_press {
+                    let s = c.borrow();
+                    let clip_hit = s.mic_meter.clipped && x >= ww - 18.0;
+                    let gate_zone_x = ww * (55.0 / 80.0) + 12.0;
+                    !clip_hit && x <= gate_zone_x
+                } else {
+                    false
+                };
+                if starts_gate {
+                    win.invoke_cancel_edits_and_refocus();
+                }
+                let mut s = c.borrow_mut();
+                if is_press {
+                    // Clicking the latched red clip LED clears clip WITHOUT touching the noise gate!
+                    if s.mic_meter.clipped && x >= ww - 18.0 {
+                        s.mic_meter.clear_clip();
+                        s.mic_gate_dragging = false;
+                        s.dirty.set(DirtyFlags::CHART_DOCK);
+                        s.sync_dirty(&win);
+                        return;
+                    }
+                    // Only begin a gate drag inside the valid gate track region (-80..-25 dB)
+                    let gate_zone_x = ww * (55.0 / 80.0) + 12.0;
+                    if x > gate_zone_x {
+                        s.mic_gate_dragging = false;
+                        return;
+                    }
+                    s.mic_gate_dragging = true;
+                } else if !s.mic_gate_dragging {
+                    return;
+                }
+                let db = meter_x_to_gate_db(x, ww);
+                if s.cfg.auto_gate {
+                    s.cfg.auto_gate = false;
+                    s.send_param("auto_gate", 0.0);
+                    s.push_toast(
+                        &win,
+                        &format!("Manual noise gate: {db:.0} dB (auto-gate turned off)"),
+                        ToastTone::Muted,
+                        2200,
+                    );
+                    s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_DOCK);
+                    s.mark_dirty();
+                    s.sync_dirty(&win);
+                }
+                s.on_param_changed(&win, "gate", db, true);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        win.on_dock_mic_clear_clip(move || {
+            c.borrow_mut().mic_gate_dragging = false;
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_dock_out_clear_clip(move || {
+            if let Some(win) = w.upgrade() {
+                let mut s = c.borrow_mut();
+                if s.out_meter.clipped {
+                    s.out_meter.clear_clip();
+                    s.dirty.set(DirtyFlags::CHART_DOCK);
+                    s.sync_dirty(&win);
+                }
+            }
+        });
+    }
+
+    // ---- Multi-Item Toast Dismiss & Action Buttons (e.g. Cancel Reconnect!)
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toast_dismiss(move |id| {
+            if let Some(win) = w.upgrade() {
+                c.borrow_mut().dismiss_toast(&win, id);
+                if win.get_active_modal().is_empty() {
+                    win.invoke_focus_shortcuts();
+                }
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toast_action(move |id| {
+            if let Some(win) = w.upgrade() {
+                {
+                    let mut s = c.borrow_mut();
+                    let act = s
+                        .toasts
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| t.action)
+                        .unwrap_or(ToastActionKind::None);
+                    s.dismiss_toast(&win, id);
+                    if act == ToastActionKind::CancelReconnect {
+                        s.cancel_reconnect(&win, true);
+                    }
+                }
+                if win.get_active_modal().is_empty() {
+                    win.invoke_focus_shortcuts();
+                }
+            }
+        });
+    }
+}
