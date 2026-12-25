@@ -28,21 +28,109 @@ fn replace_case_insensitive_ascii(haystack: &str, needle: &str, replacement: &st
     out
 }
 
-fn find_substr(haystack: &str, needle: &str, case_insensitive: bool) -> Option<usize> {
-    if !case_insensitive || !needle.is_ascii() {
-        return haystack.find(needle);
+fn replace_case_insensitive_unicode(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
     }
-    let hb = haystack.as_bytes();
-    let nb = needle.as_bytes();
-    if nb.is_empty() || nb.len() > hb.len() {
+    if needle.is_ascii() {
+        return replace_case_insensitive_ascii(haystack, needle, replacement);
+    }
+    let needle_low: Vec<char> = needle.to_lowercase().chars().collect();
+    if needle_low.is_empty() {
+        return haystack.to_string();
+    }
+    let chars: Vec<(usize, char)> = haystack.char_indices().collect();
+    let mut out = String::with_capacity(haystack.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let mut matched = true;
+        let mut j = i;
+        let mut k = 0usize;
+        while k < needle_low.len() {
+            if j >= chars.len() {
+                matched = false;
+                break;
+            }
+            let mut lc_it = chars[j].1.to_lowercase();
+            let mut ok_ch = true;
+            for lc in &mut lc_it {
+                if k >= needle_low.len() || lc != needle_low[k] {
+                    ok_ch = false;
+                    break;
+                }
+                k += 1;
+            }
+            if !ok_ch {
+                matched = false;
+                break;
+            }
+            j += 1;
+        }
+        if matched && k == needle_low.len() {
+            out.push_str(replacement);
+            i = j;
+        } else {
+            out.push(chars[i].1);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn find_substr(haystack: &str, needle: &str, case_insensitive: bool) -> Option<(usize, usize)> {
+    if needle.is_empty() {
         return None;
     }
-    let mut i = 0;
-    while i + nb.len() <= hb.len() {
-        if hb[i..i + nb.len()].eq_ignore_ascii_case(nb) {
-            return Some(i);
+    if !case_insensitive {
+        return haystack.find(needle).map(|i| (i, i + needle.len()));
+    }
+    if needle.is_ascii() {
+        let hb = haystack.as_bytes();
+        let nb = needle.as_bytes();
+        if nb.len() > hb.len() {
+            return None;
         }
-        i += haystack[i..].chars().next().map_or(1, char::len_utf8);
+        let mut i = 0;
+        while i + nb.len() <= hb.len() {
+            if hb[i..i + nb.len()].eq_ignore_ascii_case(nb) {
+                return Some((i, i + nb.len()));
+            }
+            i += haystack[i..].chars().next().map_or(1, char::len_utf8);
+        }
+        return None;
+    }
+    let needle_low: Vec<char> = needle.to_lowercase().chars().collect();
+    let chars: Vec<(usize, char)> = haystack.char_indices().collect();
+    for i in 0..chars.len() {
+        let mut j = i;
+        let mut k = 0usize;
+        let mut ok = true;
+        while k < needle_low.len() {
+            if j >= chars.len() {
+                ok = false;
+                break;
+            }
+            for lc in chars[j].1.to_lowercase() {
+                if k >= needle_low.len() || lc != needle_low[k] {
+                    ok = false;
+                    break;
+                }
+                k += 1;
+            }
+            if !ok {
+                break;
+            }
+            j += 1;
+        }
+        if ok && k == needle_low.len() {
+            let start = chars[i].0;
+            let end = if j < chars.len() {
+                chars[j].0
+            } else {
+                haystack.len()
+            };
+            return Some((start, end));
+        }
     }
     None
 }
@@ -55,14 +143,14 @@ pub fn redact_sensitive(text: &str) -> String {
             let trimmed = home.trim();
             if trimmed.len() > 1 {
                 out = if cfg!(windows) {
-                    replace_case_insensitive_ascii(&out, trimmed, "<HOME>")
+                    replace_case_insensitive_unicode(&out, trimmed, "<HOME>")
                 } else {
                     out.replace(trimmed, "<HOME>")
                 };
                 let slash = trimmed.replace('\\', "/");
                 if slash != trimmed {
                     out = if cfg!(windows) {
-                        replace_case_insensitive_ascii(&out, &slash, "<HOME>")
+                        replace_case_insensitive_unicode(&out, &slash, "<HOME>")
                     } else {
                         out.replace(&slash, "<HOME>")
                     };
@@ -78,8 +166,7 @@ pub fn redact_sensitive(text: &str) -> String {
                     let pat = format!("{sep}{trimmed}");
                     let mut rebuilt = String::with_capacity(out.len());
                     let mut rest = out.as_str();
-                    while let Some(idx) = find_substr(rest, &pat, cfg!(windows)) {
-                        let after = idx + pat.len();
+                    while let Some((idx, after)) = find_substr(rest, &pat, cfg!(windows)) {
                         let end_ok = rest[after..].chars().next().is_none_or(|c| {
                             matches!(
                                 c,
@@ -211,7 +298,7 @@ pub fn build_diagnostics_report(
             if connected_apps.is_empty() {
                 "none detected".to_string()
             } else {
-                connected_apps.join(", ")
+                redact_sensitive(&connected_apps.join(", "))
             }
         ),
         format!(

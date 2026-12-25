@@ -256,6 +256,9 @@ export component TestLabWorkspace inherits Rectangle {
                         content-pad-right: 6px;
                         content-pad-bottom: 0px;
                         content-spacing: 4px;
+                        accessible-role: list;
+                        accessible-label: "Recorded test takes";
+                        accessible-item-count: LabState.take-labels.length;
                         background-clicked => {
                             root.commit-inputs();
                             root.focus-released();
@@ -275,7 +278,7 @@ export component TestLabWorkspace inherits Rectangle {
                             t-fs := FocusScope {
                                 enabled: !LabState.is-recording && !LabState.busy-processing;
                                 focus-on-tab-navigation: !FocusBus.modal-open;
-                                focus-gained => { FocusBus.focus-owner = ""; }
+                                focus-gained => { FocusBus.focus-owner = "lab-take"; }
                                 key-pressed(ev) => {
                                     if LabState.is-recording || LabState.busy-processing { return reject; }
                                     if ev.text == " " || ev.text == Key.Return {
@@ -313,6 +316,15 @@ export component TestLabWorkspace inherits Rectangle {
 
                             accessible-role: list-item;
                             accessible-label: label;
+                            accessible-item-index: tidx;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: tidx == LabState.selected-take-idx;
+                            accessible-action-default => {
+                                if !LabState.is-recording && !LabState.busy-processing {
+                                    LabState.selected-take-idx = tidx;
+                                    root.take-selected(tidx);
+                                }
+                            }
                         }
                     }
                 }

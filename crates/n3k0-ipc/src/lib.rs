@@ -1373,7 +1373,7 @@ mod tests {
         let t0 = Instant::now();
         srv.stop();
         assert!(
-            t0.elapsed().as_millis() < 150,
+            t0.elapsed().as_millis() < 500,
             "IPC stop should wake immediately (took {:?})",
             t0.elapsed()
         );

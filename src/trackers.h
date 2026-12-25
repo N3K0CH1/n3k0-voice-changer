@@ -250,11 +250,6 @@ static inline void tt_feed(TimbreTracker *t, double x) {
 }
 
 /* Recompute balanced VTL estimate (median across populated scale-invariant vowel bins) */
-static int cmp_double_v(const void *a, const void *b) {
-    double x = *(const double *)a, y = *(const double *)b;
-    return (x > y) - (x < y);
-}
-
 static void tt_recompute(TimbreTracker *t) {
     double bvals[TT_VBINS];
     int nb = 0, nv = 0;
@@ -274,7 +269,12 @@ static void tt_recompute(TimbreTracker *t) {
     }
     t->n_vbins = nv;
     if (nb > 0) {
-        qsort(bvals, (size_t)nb, sizeof(double), cmp_double_v);
+        for (int i = 1; i < nb; i++) {
+            double key = bvals[i];
+            int j = i - 1;
+            while (j >= 0 && bvals[j] > key) { bvals[j + 1] = bvals[j]; j--; }
+            bvals[j + 1] = key;
+        }
         t->est_log2 = (nb & 1) ? bvals[nb / 2] : 0.5 * (bvals[nb / 2 - 1] + bvals[nb / 2]);
     } else if (raw_den > 1e-6) {
         t->est_log2 = raw_num / raw_den;
@@ -288,11 +288,6 @@ static void tt_recompute(TimbreTracker *t) {
 typedef struct {
     double f, bw;
 } Pole;
-
-static int cmp_pole(const void *a, const void *b) {
-    double x = ((const Pole *)a)->f, y = ((const Pole *)b)->f;
-    return (x > y) - (x < y);
-}
 
 /* Aberth-Ehrlich solver for monic polynomial z^P + a[1]*z^(P-1) + ... + a[P] = 0 */
 static void lpc_roots(const double a[TT_P + 1], double rr[TT_P], double ri[TT_P]) {
@@ -439,7 +434,12 @@ static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples, int fr
         np++;
     }
     if (np < 2) return 0;
-    qsort(poles, (size_t)np, sizeof(Pole), cmp_pole);
+    for (int i = 1; i < np; i++) {
+        Pole key = poles[i];
+        int j = i - 1;
+        while (j >= 0 && poles[j].f > key.f) { poles[j + 1] = poles[j]; j--; }
+        poles[j + 1] = key;
+    }
 
     Pole F1 = {0, 0}, F2 = {0, 0}, F3 = {0, 0}, F4 = {0, 0};
     for (int i = 0; i < np; i++) {

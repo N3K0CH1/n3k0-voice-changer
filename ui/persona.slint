@@ -180,6 +180,7 @@ export component PersonaWorkspace inherits Rectangle {
                     StudioCombo {
                         horizontal-stretch: 1;
                         a11y-label: "Morph Voice B";
+                        open-upward: true;
                         model: PersonaState.voice2-names;
                         current-index <=> PersonaState.voice2-idx;
                         placeholder: "None (single Persona)";
@@ -307,8 +308,10 @@ export component PersonaWorkspace inherits Rectangle {
                     subtitle: "Automatically shifts your learned voice pitch to the Target Pitch below.";
                     checked <=> PersonaState.auto-pitch;
                     toggled(v) => {
-                        root.commit-inputs();
-                        root.focus-released();
+                        if FocusBus.text-input-count > 0 {
+                            root.commit-inputs();
+                            root.focus-released();
+                        }
                         root.auto-pitch-toggled(v);
                     }
                 }

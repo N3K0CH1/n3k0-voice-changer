@@ -109,7 +109,6 @@ impl LocalApiServer {
             Ok(l) => l,
             Err(_) => return false,
         };
-        #[cfg(unix)]
         if listener.set_nonblocking(true).is_err() {
             return false;
         }
@@ -262,7 +261,11 @@ fn http_accept_loop(
                         handle_http_conn(stream, bound_port, &st_fn, &cm_fn, &stop_c);
                     });
             }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                #[cfg(not(unix))]
+                thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             Err(_) => {
                 if stop.load(Ordering::Relaxed) {
                     break;
@@ -314,17 +317,19 @@ fn handle_http_conn(
     let mut header_end: Option<usize> = None;
 
     while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = Some(pos + 4);
-            break;
-        }
         if raw.len() > 8192 {
             send_http_response(&mut stream, 431, "Headers Too Large", "application/json", br#"{"ok":false}"#);
             return;
         }
         match stream.read(&mut tmp) {
             Ok(0) => break,
-            Ok(n) => raw.extend_from_slice(&tmp[..n]),
+            Ok(n) => {
+                raw.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    break;
+                }
+            }
             Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(ref e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
@@ -338,8 +343,16 @@ fn handle_http_conn(
     let mut lines = hdr_str.split("\r\n");
     let req_line = lines.next().unwrap_or("");
     let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let target = parts.next().unwrap_or("/");
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"malformed_request_line"}"#);
+        return;
+    };
+    if !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"unsupported_http_version"}"#);
+        return;
+    }
     let path = target.split('?').next().unwrap_or("/");
 
     let mut host: Option<String> = None;
@@ -356,25 +369,29 @@ fn handle_http_conn(
             let vt = v.trim();
             match kl.as_str() {
                 "host" => {
-                    if host.is_some() {
-                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"duplicate_host"}"#);
+                    if host.is_some() || vt.is_empty() {
+                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"invalid_host"}"#);
                         return;
                     }
                     host = Some(vt.to_string());
                 }
                 "origin" => {
-                    if origin.is_some() {
-                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"duplicate_origin"}"#);
+                    if origin.is_some() || vt.is_empty() {
+                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"invalid_origin"}"#);
                         return;
                     }
                     origin = Some(vt.trim_end_matches('/').to_string());
                 }
                 "sec-fetch-site" => {
-                    if sec_site.is_some() {
-                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"duplicate_sec_fetch_site"}"#);
+                    if sec_site.is_some() || vt.is_empty() {
+                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"invalid_sec_fetch_site"}"#);
                         return;
                     }
                     sec_site = Some(vt.to_ascii_lowercase());
+                }
+                "transfer-encoding" => {
+                    send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"unsupported_transfer_encoding"}"#);
+                    return;
                 }
                 "content-length" => {
                     if content_len.is_some() {
@@ -393,14 +410,15 @@ fn handle_http_conn(
         }
     }
 
-    let is_http11 = req_line.contains("HTTP/1.1");
+    let is_http11 = version == "HTTP/1.1";
+    let require_host = is_http11 || method == "POST";
     let host_str = match host.as_deref() {
-        Some(h) if !h.is_empty() => h,
-        _ if is_http11 => {
+        Some(h) => h,
+        None if require_host => {
             send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"missing_host"}"#);
             return;
         }
-        _ => "",
+        None => "",
     };
 
     if !host_str.is_empty() && !is_allowed_host(host_str, bound_port) {

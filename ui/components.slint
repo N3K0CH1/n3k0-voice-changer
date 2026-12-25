@@ -153,10 +153,10 @@ export component StudioButton inherits Rectangle {
         : root.danger ? Theme.red
         : (root.primary || root.checked) ? Theme.accent-hi
         : ta.has-hover ? Theme.border-hi : Theme.border;
-    background: root.danger ? (ta.pressed ? Theme.danger-bg.darker(0.12) : ta.has-hover ? Theme.danger-bg.brighter(0.08) : Theme.danger-bg)
+    background: root.danger ? (ta.pressed ? Theme.danger-bg.darker(0.12) : ta.has-hover ? (Theme.is-light ? Theme.danger-bg.darker(0.06) : Theme.danger-bg.brighter(0.08)) : Theme.danger-bg)
         : (root.primary || root.checked) ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
         : ta.pressed ? Theme.card-2.darker(0.08)
-        : ta.has-hover ? Theme.card-2.brighter(0.08)
+        : ta.has-hover ? (Theme.is-light ? Theme.card-2.darker(0.06) : Theme.card-2.brighter(0.08))
         : Theme.input;
 
     fs := FocusScope {
@@ -197,8 +197,10 @@ export component StudioButton inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.a11y-label != "" ? root.a11y-label : root.text;
-    accessible-checked: root.checked;
     accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled { root.clicked(); }
+    }
 }
 
 export component ChipButton inherits Rectangle {
@@ -228,7 +230,7 @@ export component ChipButton inherits Rectangle {
     background: (root.checked && root.danger-when-checked) ? Theme.danger-bg
         : (root.checked && root.amber-when-checked) ? Theme.amber-bg
         : root.checked ? @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%)
-        : ta.has-hover ? Theme.card-2.brighter(0.08)
+        : ta.has-hover ? (Theme.is-light ? Theme.card-2.darker(0.06) : Theme.card-2.brighter(0.08))
         : Theme.input;
 
     fs := FocusScope {
@@ -272,6 +274,9 @@ export component ChipButton inherits Rectangle {
     accessible-label: root.a11y-label != "" ? root.a11y-label : root.text;
     accessible-checked: root.checked;
     accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled { root.clicked(); }
+    }
 }
 
 export component LinkButton inherits Rectangle {
@@ -320,12 +325,16 @@ export component LinkButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled { root.clicked(); }
+    }
 }
 
 export component ToggleSwitch inherits Rectangle {
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
     in property <string> a11y-label: "";
+    in property <string> a11y-desc: "";
     in property <string> focus-tag: "";
     callback toggled(bool);
 
@@ -360,7 +369,7 @@ export component ToggleSwitch inherits Rectangle {
         border-radius: 7.5px;
         y: 3px;
         x: root.checked ? 20px : 3px;
-        background: #ffffff;
+        background: root.checked ? Theme.on-accent : (Theme.is-light ? Theme.muted : #ffffff);
         animate x {
             duration: Theme.reduced-motion ? 0ms : 140ms;
             easing: ease-out;
@@ -378,8 +387,15 @@ export component ToggleSwitch inherits Rectangle {
 
     accessible-role: switch;
     accessible-label: root.a11y-label;
+    accessible-description: root.a11y-desc;
     accessible-checked: root.checked;
     accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
 }
 
 export component ToggleRow inherits Rectangle {
@@ -410,6 +426,7 @@ export component ToggleRow inherits Rectangle {
             ToggleSwitch {
                 y: (parent.height - self.height) / 2;
                 a11y-label: root.title;
+                a11y-desc: root.subtitle;
                 checked <=> root.checked;
                 enabled: root.enabled;
                 toggled(v) => { root.toggled(v); }
@@ -635,6 +652,12 @@ export component StudioSlider inherits Rectangle {
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step;
     accessible-enabled: root.enabled;
+    accessible-action-increment => {
+        if root.enabled { root.apply-stepped(root.value + root.step, false); }
+    }
+    accessible-action-decrement => {
+        if root.enabled { root.apply-stepped(root.value - root.step, false); }
+    }
 }
 
 export component ParamRow inherits HorizontalLayout {
@@ -1108,6 +1131,8 @@ export component StudioCombo inherits Rectangle {
                     width: 100%;
                     height: 100%;
                     content-height: root.model.length * 30px + 8px;
+                    accessible-role: list;
+                    accessible-item-count: root.model.length;
                     VerticalLayout {
                         padding: 4px;
                         padding-right: root.model.length > 8 ? 10px : 4px;
@@ -1120,6 +1145,16 @@ export component StudioCombo inherits Rectangle {
                             background: idx == root.current-index
                                 ? Theme.accent-lo
                                 : (item-ta.has-hover || idx == root.popup-hi ? Theme.card-2 : transparent);
+                            accessible-role: list-item;
+                            accessible-label: item;
+                            accessible-item-index: idx;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: idx == root.current-index;
+                            accessible-action-default => {
+                                root.current-index = idx;
+                                popup.close();
+                                root.selected(idx);
+                            }
                             HorizontalLayout {
                                 padding-left: 8px;
                                 padding-right: 8px;
@@ -1172,6 +1207,13 @@ export component StudioCombo inherits Rectangle {
     accessible-label: root.a11y-label != "" ? root.a11y-label : root.placeholder;
     accessible-value: root.current-text;
     accessible-enabled: root.enabled;
+    accessible-action-expand => {
+        if root.enabled && root.model.length > 0 {
+            root.opened();
+            root.popup-hi = clamp(root.current-index, 0, root.model.length - 1);
+            popup.show();
+        }
+    }
 }
 
 export component StudioSpinBox inherits Rectangle {
@@ -1375,6 +1417,12 @@ export component StudioSpinBox inherits Rectangle {
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step;
     accessible-enabled: root.enabled;
+    accessible-action-increment => {
+        if root.enabled { root.step-by(root.step); }
+    }
+    accessible-action-decrement => {
+        if root.enabled { root.step-by(-root.step); }
+    }
 }
 
 export component ThinBar inherits Rectangle {
@@ -1396,6 +1444,11 @@ export component ThinBar inherits Rectangle {
             ? Theme.green
             : @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
     }
+
+    accessible-role: progress-indicator;
+    accessible-value-minimum: 0.0;
+    accessible-value-maximum: 1.0;
+    accessible-value: round(clamp(root.progress, 0.0, 1.0) * 100.0) + "%";
 }
 
 export component PresetCard inherits Rectangle {
@@ -1485,6 +1538,7 @@ export component PresetCard inherits Rectangle {
     accessible-role: button;
     accessible-label: root.name + " preset";
     accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
 }
 
 export component BadgePill inherits Rectangle {
@@ -1714,7 +1768,7 @@ export component PersonaVoiceCard inherits Rectangle {
 
     fs := FocusScope {
         focus-on-tab-navigation: !FocusBus.modal-open;
-        focus-gained => { FocusBus.focus-owner = ""; }
+        focus-gained => { FocusBus.focus-owner = "persona-card"; }
         key-pressed(ev) => {
             if ev.text == " " || ev.text == Key.Return {
                 root.clicked();
@@ -1763,6 +1817,7 @@ export component PersonaVoiceCard inherits Rectangle {
     accessible-role: button;
     accessible-label: root.name + " persona voice";
     accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
 }
 
 export component ModalBackdrop inherits Rectangle {

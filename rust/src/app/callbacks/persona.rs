@@ -22,7 +22,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_rvc_enable_toggled(move |on| {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 let _ = c.borrow_mut().set_rvc_enabled(&win, on);
             }
         });
@@ -178,6 +180,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let mut s = c.borrow_mut();
                 if idx >= 0 && (idx as usize) < s.rvc_voices.len() {
                     s.save_current_persona_profile();
+                    s.undo.drop_rvc_entries();
+                    s.sync_undo_buttons(&win);
                     s.rvc_load_error = false;
                     let vp = s.rvc_voices[idx as usize].to_string_lossy().into_owned();
                     s.cfg.rvc_voice_path = vp.clone();
@@ -226,7 +230,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_rvc_clear_index_clicked(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 let mut s = c.borrow_mut();
                 s.cfg.rvc_index_path.clear();
                 s.save_current_persona_profile();
@@ -269,7 +275,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_rvc_clear_voice2_clicked(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 let mut s = c.borrow_mut();
                 s.cfg.rvc_voice2_path.clear();
                 s.cfg.rvc_morph = 0.0;

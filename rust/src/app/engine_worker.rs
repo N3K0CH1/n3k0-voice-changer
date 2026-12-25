@@ -357,6 +357,13 @@ fn worker_loop(
                 wake();
             }
             WorkerJob::Start(mut spec) => {
+                // Skip superseded Start jobs BEFORE touching active aec/vmic handles!
+                if latest_gen.load(Ordering::Acquire) != spec.gen {
+                    if let Some(old) = spec.existing_host.take() {
+                        old.stop_shared();
+                    }
+                    return true;
+                }
                 // Always stop any prior/in-flight host so C11 `g_host_active` is guaranteed 0!
                 if let Some(old) = spec.existing_host.take() {
                     old.stop_shared();
@@ -367,11 +374,6 @@ fn worker_loop(
                 aec.close();
                 if !spec.keep_vmic_on_restart && !spec.is_reconnect {
                     vmic.close();
-                }
-
-                // Skip superseded Start jobs immediately before touching PipeWire/WASAPI
-                if latest_gen.load(Ordering::Acquire) != spec.gen {
-                    return true;
                 }
 
                 let mut prev_default_saved = None;

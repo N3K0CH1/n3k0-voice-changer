@@ -101,8 +101,13 @@ static void *n3k0_load_dll_w(const wchar_t *path) {
 #endif
             if (!h) h = LoadLibraryExW(full, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
         }
+    } else {
+#ifdef LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+        h = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+#else
+        h = LoadLibraryW(path);
+#endif
     }
-    if (!h) h = LoadLibraryW(path);
     return (void *)h;
 }
 
@@ -155,11 +160,13 @@ static int n3k0_find_asset(const char *rel_path, char *out, size_t cap) {
 #ifdef _WIN32
     wchar_t wdir[1024];
     n3k0_exe_dir_w(wdir, 1024);
-    char dir[2048];
+    char dir[3072];
     dir[0] = '\0';
-    if (wdir[0]) WideCharToMultiByte(CP_UTF8, 0, wdir, -1, dir, (int)sizeof(dir), NULL, NULL);
+    if (wdir[0] && WideCharToMultiByte(CP_UTF8, 0, wdir, -1, dir, (int)sizeof(dir), NULL, NULL) <= 0) {
+        dir[0] = '\0';
+    }
     const char *prefixes[4] = {dir, "", NULL, NULL};
-    char internal_dir[2100];
+    char internal_dir[3120];
     if (dir[0]) {
         snprintf(internal_dir, sizeof(internal_dir), "%s/_internal", dir);
         prefixes[1] = internal_dir;

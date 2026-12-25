@@ -192,6 +192,13 @@ void n3k0_neural_rvc_unload_async(N3k0NeuralCtx *ctx) {
     rvc_unload_async(&ctx->rvc);
 }
 
+void n3k0_neural_rvc_reset_stream(N3k0NeuralCtx *ctx) {
+    if (!ctx) return;
+    ctx->rvc.mix = 0.0;
+    ctx->rvc.pending_chunk_ms = 0;
+    rvc_reset_stream(&ctx->rvc);
+}
+
 int n3k0_neural_rvc_is_ready(const N3k0NeuralCtx *ctx) {
     if (!ctx) return 0;
     return __atomic_load_n(&ctx->rvc.ready, __ATOMIC_ACQUIRE);

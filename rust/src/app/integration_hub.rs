@@ -90,6 +90,14 @@ impl StudioController {
         if self.cfg.last_workspace == 3 && w != 3 && self.coach.active {
             self.finish_coach_session(win);
         }
+        // Clear any stale chart hover indicators when leaving the active workspace
+        self.signal_chain.hover = -1;
+        self.pitch_graph.hover = None;
+        self.coach_pitch_graph.hover = None;
+        self.eq_canvas.hover_idx = -1;
+        self.waveform.hover_x = None;
+        win.global::<super::StageState>().set_pitch_target_hover(false);
+        win.global::<StudioState>().set_eq_hover_idx(-1);
         self.cfg.last_workspace = w;
         win.global::<ShellState>().set_active_workspace(w);
         self.send_param("spectrum", if w == 1 { 1.0 } else { 0.0 });
@@ -806,6 +814,9 @@ impl StudioController {
             }
             UiEvent::WindowResized => {
                 self.capture_window_geometry(win);
+                let sf = win.window().scale_factor().max(1.0);
+                win.global::<ShellState>()
+                    .set_logo_img(crate::charts::render_logo_hidpi(64, sf, &self.pal));
                 self.dirty.set(DirtyFlags::ALL_CHARTS);
                 self.sync_dirty(win);
             }

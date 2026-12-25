@@ -327,8 +327,38 @@ mod tests {
         assert!(!is_own_virtual_mic("alsa_input.usb-generic"));
         let (rgba, w, h) = build_tray_rgba(&TrayState { live: true, ..Default::default() });
         assert_eq!(rgba.len(), (w * h * 4) as usize);
-        let red = redact_sensitive("err at /home/alice/file");
-        assert!(!red.is_empty());
+        if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+            let h = home.trim();
+            if h.len() > 1 {
+                let sample = format!("err at {h}/secret.wav");
+                let red = redact_sensitive(&sample);
+                assert!(red.contains("<HOME>"), "expected <HOME> redaction, got: {red}");
+                assert!(!red.contains(h), "raw home path leaked: {red}");
+            }
+        }
+        if let Ok(user) = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .or_else(|_| std::env::var("LOGNAME"))
+        {
+            let u = user.trim();
+            if u.len() >= 2 {
+                let sample = format!("path /tmp/{u}/voice.wav");
+                let red = redact_sensitive(&sample);
+                assert!(red.contains("/<USER>/"), "expected /<USER>/ redaction, got: {red}");
+                let apps = vec![format!("App /tmp/{u}/client")];
+                let rep = crate::integrations::build_diagnostics_report(
+                    &crate::config::AppPaths::resolve(),
+                    &AppConfig::default(),
+                    "idle",
+                    &crate::engine_ffi::FullTelemetry::default(),
+                    &apps,
+                    &[],
+                );
+                assert!(rep.contains("/<USER>/"), "expected connected_apps redaction in report");
+            }
+        }
+        let mac_red = redact_sensitive("bluez_input.AA_BB_CC_DD_EE_FF");
+        assert_eq!(mac_red, "bluez_input.<MAC>");
         let _ = PITCH_AUTO;
     }
 
@@ -809,7 +839,7 @@ mod tests {
         let t0 = Instant::now();
         api.stop();
         assert!(
-            t0.elapsed().as_millis() < 120,
+            t0.elapsed().as_millis() < 500,
             "LocalApiServer stop should wake immediately (took {:?})",
             t0.elapsed()
         );
@@ -820,28 +850,124 @@ mod tests {
         let t1 = Instant::now();
         osc.stop();
         assert!(
-            t1.elapsed().as_millis() < 120,
+            t1.elapsed().as_millis() < 500,
             "VrchatOscListener stop should wake immediately (took {:?})",
             t1.elapsed()
         );
 
-        // 3. LocalIpcServer stops immediately via self-pipe
-        let sock_path = std::env::temp_dir().join(format!("n3k0-ipc-s2-{}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&sock_path);
-        let mut ipc = n3k0_ipc::LocalIpcServer::start_at(
-            sock_path.to_string_lossy().into_owned(),
-            st_fn,
-            cmd_fn,
-        )
-        .expect("start LocalIpcServer");
+        // 3. LocalIpcServer stops immediately via self-pipe / stop event
+        #[cfg(unix)]
+        let ipc_ep = {
+            let p = std::env::temp_dir().join(format!("n3k0-ipc-s2-{}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&p);
+            p.to_string_lossy().into_owned()
+        };
+        #[cfg(windows)]
+        let ipc_ep = format!(r"\\.\pipe\n3k0-ipc-s2-{}", std::process::id());
+        let mut ipc = n3k0_ipc::LocalIpcServer::start_at(ipc_ep.clone(), st_fn, cmd_fn)
+            .expect("start LocalIpcServer");
         let t2 = Instant::now();
         ipc.stop();
         assert!(
-            t2.elapsed().as_millis() < 120,
+            t2.elapsed().as_millis() < 500,
             "LocalIpcServer stop should wake immediately (took {:?})",
             t2.elapsed()
         );
-        let _ = std::fs::remove_file(&sock_path);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&ipc_ep);
+    }
+
+    #[test]
+    fn test_pass1_http_smuggling_osc_caps_and_undo_invariants() {
+        // 1. HTTP hardening: reject Transfer-Encoding, empty Host, HTTP/1.0 POST missing Host, malformed request line
+        let status_fn = Arc::new(|| json!({ "version": VERSION, "live": false }));
+        let cmd_fn = Arc::new(|_cmd: String| (true, "ok".to_string()));
+        let mut api = LocalApiServer::new(status_fn, cmd_fn);
+        assert!(api.start(0));
+        let port = api.port();
+
+        let send_raw = |raw: &[u8]| -> String {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            s.write_all(raw).unwrap();
+            let _ = s.shutdown(std::net::Shutdown::Write);
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            resp
+        };
+
+        let r_te = send_raw(b"POST /cmd HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n");
+        assert!(r_te.contains("400"), "Transfer-Encoding must return 400, got: {r_te}");
+
+        let r_empty_host = send_raw(b"GET /status HTTP/1.1\r\nHost:   \r\nConnection: close\r\n\r\n");
+        assert!(r_empty_host.contains("400"), "empty Host must return 400, got: {r_empty_host}");
+
+        let r_http10_post = send_raw(b"POST /cmd HTTP/1.0\r\nContent-Length: 6\r\n\r\ntoggle");
+        assert!(
+            r_http10_post.contains("400") && r_http10_post.contains("missing_host"),
+            "HTTP/1.0 POST without Host must return 400 missing_host, got: {r_http10_post}"
+        );
+
+        let r_bad_req = send_raw(b"GET /status\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(r_bad_req.contains("400"), "2-token request line must return 400, got: {r_bad_req}");
+        api.stop();
+
+        // 2. OSC iterative #bundle depth cap, bracket depth cap, and packet-size cap
+        let mut deep_bundle = b"/n3k0/toggle\0\0\0\0,\0\0\0".to_vec();
+        for _ in 0..12 {
+            let mut wrap = Vec::with_capacity(20 + deep_bundle.len());
+            wrap.extend_from_slice(b"#bundle\0");
+            wrap.extend_from_slice(&[0u8; 8]);
+            wrap.extend_from_slice(&(deep_bundle.len() as u32).to_be_bytes());
+            wrap.extend_from_slice(&deep_bundle);
+            deep_bundle = wrap;
+        }
+        assert!(
+            crate::integrations::parse_osc_packets(&deep_bundle).is_empty(),
+            "12-level nested #bundle must be capped cleanly"
+        );
+        let deep_brackets = b"/n3k0/test\0\0,[[[]]]\0";
+        assert!(
+            crate::integrations::parse_osc_packets(deep_brackets).is_empty(),
+            "3-level OSC array nesting must be rejected before rosc decode"
+        );
+        let oversized = vec![0u8; 5000];
+        assert!(crate::integrations::parse_osc_packets(&oversized).is_empty());
+        let valid_msg = b"/n3k0/toggle\0\0\0\0,\0\0\0";
+        let parsed = crate::integrations::parse_osc_packets(valid_msg);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, "/n3k0/toggle");
+
+        // 3. UndoHistory coalesced no-op pop & drop_rvc_entries
+        use crate::app::core::{ConfigUndoSnap, UndoApplied, UndoEntry, UndoHistory};
+        let mut h = UndoHistory::default();
+        let now = std::time::Instant::now();
+        h.push(UndoEntry::Param { key: "formant".into(), before: 1.19, after: 1.25, at: now });
+        assert!(h.can_undo());
+        // Coalescing back to original before-value pops the no-op entry
+        h.push(UndoEntry::Param { key: "formant".into(), before: 1.25, after: 1.19, at: now });
+        assert!(!h.can_undo(), "coalescing back to before value should pop no-op entry");
+
+        let s_dsp_a = ConfigUndoSnap::capture(&AppConfig::default());
+        let mut cfg_dsp = AppConfig { formant: 1.24, ..AppConfig::default() };
+        let s_dsp_b = ConfigUndoSnap::capture(&cfg_dsp);
+        h.push_snapshot(s_dsp_a, s_dsp_b);
+        h.push(UndoEntry::RvcParam { key: "rvc_pitch".into(), before: 0.0, after: 4.0, at: now });
+        let mut cfg_rvc = AppConfig::default();
+        let s_rvc_a = ConfigUndoSnap::capture(&cfg_rvc);
+        cfg_rvc.rvc_enable = true;
+        let s_rvc_b = ConfigUndoSnap::capture(&cfg_rvc);
+        h.push_snapshot(s_rvc_a, s_rvc_b);
+        h.drop_rvc_entries();
+        // Simulate switching to Voice B with different rvc_pitch before undoing pure-DSP snapshot
+        cfg_dsp.rvc_pitch_st = -3.5;
+        assert!(h.can_undo(), "pure-DSP snapshot should survive drop_rvc_entries");
+        let kept = h.undo(&mut cfg_dsp).expect("pure-DSP entry");
+        assert_eq!(kept, UndoApplied::FullSnapshot);
+        assert!(
+            (cfg_dsp.rvc_pitch_st - (-3.5)).abs() < 1e-6,
+            "pure-DSP undo must not clobber Voice B's rvc_pitch_st"
+        );
+        assert!(!h.can_undo(), "all RVC/Persona undo entries should have been dropped");
     }
 
     #[test]

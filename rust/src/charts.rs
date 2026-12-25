@@ -795,12 +795,19 @@ impl PitchGraphState {
             let mut segs: Vec<Vec<(f32, f32)>> = Vec::new();
             let mut cur: Vec<(f32, f32)> = Vec::new();
             let mut last_t: Option<Instant> = None;
+            let mut prev_out_of_win: Option<(f64, f64)> = None;
             for &(t, fi, fo) in &self.points {
                 let age = now.duration_since(t).as_secs_f64();
-                if age > self.span_s + 0.4 {
+                let v = if is_out { fo } else { fi };
+                if age > self.span_s {
+                    if v > 0.0 && age <= self.span_s + 0.4 {
+                        prev_out_of_win = Some((age, v));
+                    } else {
+                        prev_out_of_win = None;
+                    }
+                    last_t = Some(t);
                     continue;
                 }
-                let v = if is_out { fo } else { fi };
                 let gap = last_t
                     .map(|lt| t.saturating_duration_since(lt).as_secs_f64() > 0.28)
                     .unwrap_or(false);
@@ -808,8 +815,20 @@ impl PitchGraphState {
                     segs.push(std::mem::take(&mut cur));
                 }
                 if v <= 0.0 {
+                    prev_out_of_win = None;
                     last_t = Some(t);
                     continue;
+                }
+                // Interpolate a single clean boundary crossing at x = px instead of clamping expired points!
+                if cur.is_empty() {
+                    if let Some((prev_age, prev_v)) = prev_out_of_win.take() {
+                        let dt = prev_age - age;
+                        if dt > 1e-6 && dt <= 0.28 {
+                            let frac = ((self.span_s - age) / dt).clamp(0.0, 1.0);
+                            let v_edge = prev_v * frac + v * (1.0 - frac);
+                            cur.push((px, Self::y_of(v_edge, py, ph)));
+                        }
+                    }
                 }
                 let xx = x_of(t).clamp(px, pr);
                 cur.push((xx, Self::y_of(v, py, ph)));
@@ -1182,12 +1201,17 @@ impl EqCanvasState {
             (&self.pre_spec, pal.input_col, 0.18f32),
             (&self.post_spec, pal.accent2, 0.28f32),
         ] {
-            let max_v = spec.iter().copied().fold(-90.0f32, f32::max);
+            let max_v = spec
+                .iter()
+                .copied()
+                .map(|db| if db.is_finite() { db } else { -90.0 })
+                .fold(-90.0f32, f32::max);
             if max_v <= -78.0 {
                 continue;
             }
             let mut pts = Vec::with_capacity(32);
-            for (b, &db) in spec.iter().enumerate() {
+            for (b, &raw_db) in spec.iter().enumerate() {
+                let db = if raw_db.is_finite() { raw_db } else { -90.0 };
                 let freq = 80.0 * (18000.0_f64 / 80.0).powf(b as f64 / 31.0);
                 let norm = ((db + 76.0) / 68.0).clamp(0.0, 1.0);
                 pts.push((Self::x_f(freq, px, pw), pb - norm * ph * 0.92));
@@ -1629,16 +1653,19 @@ pub fn render_vocal_weight_hidpi(
     };
     draw_text_dpr(pm, &val_txt, bx + bw * 0.48, 2.0, bw * 0.52, 15.0, 10.8, eff_dpr, FontKind::Mono, Align::Right, pal.accent_hi);
 
-    let eff = (h12 + if show_shift { h1_boost } else { 0.0 }).clamp(-4.0, 18.0);
-    let mx = bx + ((eff + 4.0) / 22.0) as f32 * bw;
-    let cy = by + bh * 0.5;
-    if let Some(halo) = circle_path(mx, cy, 7.5) {
-        fill_solid(pm, &halo, pal.accent2.with_alpha_f(0.35), xf);
-    }
-    if let Some(dot) = circle_path(mx, cy, 4.2) {
-        fill_solid(pm, &dot, Rgba::rgb(255, 255, 255), xf);
-        if pal.is_light {
-            stroke_solid(pm, &dot, pal.accent2_hi, 1.5, None, xf);
+    if has_data && h12.is_finite() {
+        let boost = if show_shift && h1_boost.is_finite() { h1_boost } else { 0.0 };
+        let eff = (h12 + boost).clamp(-4.0, 18.0);
+        let mx = bx + ((eff + 4.0) / 22.0) as f32 * bw;
+        let cy = by + bh * 0.5;
+        if let Some(halo) = circle_path(mx, cy, 7.5) {
+            fill_solid(pm, &halo, pal.accent2.with_alpha_f(0.35), xf);
+        }
+        if let Some(dot) = circle_path(mx, cy, 4.2) {
+            fill_solid(pm, &dot, Rgba::rgb(255, 255, 255), xf);
+            if pal.is_light {
+                stroke_solid(pm, &dot, pal.accent2_hi, 1.5, None, xf);
+            }
         }
     }
 
@@ -1664,9 +1691,9 @@ pub fn render_resonance_bar_hidpi(
     render_hidpi_direct(w_log, h_log, 100, 28, dpr, |pm, w, _h, eff_dpr| {
     let xf = Transform::from_scale(eff_dpr, eff_dpr);
     let bx = 6.0;
-    let by = 5.0;
+    let by = 4.0;
     let bw = (w - 12.0).max(20.0);
-    let bh = 10.0;
+    let bh = 9.0;
     let x_of = |hz: f64| bx + ((hz - 1100.0) / 500.0).clamp(0.0, 1.0) as f32 * bw;
 
     if let Some(bg) = rounded_rect_path(bx, by, bw, bh, 5.0) {
@@ -2160,7 +2187,7 @@ pub fn render_level_meter_hidpi(
     if let Some(bd) = rounded_rect_path(rx, ry, rw, rh, rh * 0.5) {
         stroke_solid(pm, &bd, pal.card_border, 1.0, None, xf);
     }
-    if let Some(mdb) = marker_db {
+    if let Some(mdb) = marker_db.filter(|v| v.is_finite()) {
         let mx = rx + rw * norm(mdb);
         if let Some(ml) = line_path(mx, ry - 0.5, mx, ry + rh + 0.5) {
             stroke_solid(pm, &ml, pal.target_line, 2.2, None, xf);
@@ -2176,7 +2203,7 @@ pub fn render_level_meter_hidpi(
             }
         }
     }
-    if peak_db > -80.0 {
+    if peak_db.is_finite() && peak_db > -80.0 {
         let px = rx + rw * norm(peak_db);
         let pcol = if peak_db > -1.0 {
             pal.red

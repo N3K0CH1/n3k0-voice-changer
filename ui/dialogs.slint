@@ -737,15 +737,40 @@ export component AccentPickerModal inherits Rectangle {
 
         Text { text: ModalState.accent-modal-title; font-size: 14px; font-weight: 700; color: Theme.text; }
 
-        // Interactive HSV Saturation / Value square
+        // Interactive HSV Saturation / Value square (pointer + keyboard accessible)
         Rectangle {
             height: 136px;
             min-width: 0px;
             preferred-width: 0px;
             border-radius: 9px;
-            border-width: 1px;
-            border-color: Theme.border-hi;
+            border-width: sv-fs.has-focus ? 2px : 1px;
+            border-color: sv-fs.has-focus ? Theme.pink-hi : Theme.border-hi;
             clip: true;
+
+            sv-fs := FocusScope {
+                focus-on-tab-navigation: true;
+                focus-gained => { FocusBus.focus-owner = ""; }
+                key-pressed(ev) => {
+                    let st = ev.modifiers.shift ? 0.01 : 0.05;
+                    if ev.text == Key.LeftArrow {
+                        root.sv-drag(clamp(ModalState.accent-s - st, 0.0, 1.0), ModalState.accent-v);
+                        return accept;
+                    }
+                    if ev.text == Key.RightArrow {
+                        root.sv-drag(clamp(ModalState.accent-s + st, 0.0, 1.0), ModalState.accent-v);
+                        return accept;
+                    }
+                    if ev.text == Key.UpArrow {
+                        root.sv-drag(ModalState.accent-s, clamp(ModalState.accent-v + st, 0.0, 1.0));
+                        return accept;
+                    }
+                    if ev.text == Key.DownArrow {
+                        root.sv-drag(ModalState.accent-s, clamp(ModalState.accent-v - st, 0.0, 1.0));
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
 
             Image {
                 width: 100%;
@@ -765,17 +790,38 @@ export component AccentPickerModal inherits Rectangle {
                     }
                 }
             }
+
+            accessible-role: slider;
+            accessible-label: "Accent saturation and brightness";
+            accessible-value: round(ModalState.accent-s * 100.0) + "% saturation, " + round(ModalState.accent-v * 100.0) + "% brightness";
         }
 
-        // Interactive Hue rainbow slider
+        // Interactive Hue rainbow slider (pointer + keyboard accessible)
         Rectangle {
             height: 20px;
             min-width: 0px;
             preferred-width: 0px;
             border-radius: 7px;
-            border-width: 1px;
-            border-color: Theme.border-hi;
+            border-width: hue-fs.has-focus ? 2px : 1px;
+            border-color: hue-fs.has-focus ? Theme.pink-hi : Theme.border-hi;
             clip: true;
+
+            hue-fs := FocusScope {
+                focus-on-tab-navigation: true;
+                focus-gained => { FocusBus.focus-owner = ""; }
+                key-pressed(ev) => {
+                    let st = ev.modifiers.shift ? 2.0 : 10.0;
+                    if ev.text == Key.LeftArrow || ev.text == Key.DownArrow {
+                        root.hue-drag(mod(ModalState.accent-h - st + 360.0, 360.0));
+                        return accept;
+                    }
+                    if ev.text == Key.RightArrow || ev.text == Key.UpArrow {
+                        root.hue-drag(mod(ModalState.accent-h + st, 360.0));
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
 
             Image {
                 width: 100%;
@@ -794,6 +840,15 @@ export component AccentPickerModal inherits Rectangle {
                     }
                 }
             }
+
+            accessible-role: slider;
+            accessible-label: "Accent hue";
+            accessible-value: round(ModalState.accent-h) + " deg";
+            accessible-value-minimum: 0.0;
+            accessible-value-maximum: 360.0;
+            accessible-value-step: 10.0;
+            accessible-action-increment => { root.hue-drag(mod(ModalState.accent-h + 10.0, 360.0)); }
+            accessible-action-decrement => { root.hue-drag(mod(ModalState.accent-h - 10.0 + 360.0, 360.0)); }
         }
 
         // Curated studio swatches (keyboard + screen-reader accessible)
@@ -852,7 +907,7 @@ export component AccentPickerModal inherits Rectangle {
                 border-radius: 8px;
                 background: ModalState.accent-preview-color;
                 border-width: 1px;
-                border-color: #ffffff88;
+                border-color: Theme.border-hi;
             }
             Rectangle {
                 horizontal-stretch: 1;

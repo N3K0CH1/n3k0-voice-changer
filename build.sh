@@ -52,7 +52,7 @@ echo "Built $(pwd)/voicechanger_engine"
 
 # 2. Pure-DSP CLAP 1.2 audio plugin (hidden visibility -> exports clap_entry ONLY; universal SR)
 # shellcheck disable=SC2086
-"$CC" -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 \
+"$CC" -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -Wl,--exclude-libs,ALL -DN3K0_DSP_PURE_ONLY=1 \
   -DN3K0_VERSION="\"${N3K0_VER}\"" "${ARCH_FLAGS[@]}" -Wall -Wextra -I. -isystem third_party ${CFLAGS:-} \
   $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS \
   ${LDFLAGS:-} -lm -lpthread \

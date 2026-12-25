@@ -252,11 +252,11 @@ pub fn palette_daylight() -> ThemePalette {
         popup: Rgba::rgb(0xff, 0xff, 0xff), pressed: Rgba::rgb(0xd6, 0xdd, 0xeb),
         text: Rgba::rgb(0x11, 0x18, 0x27), muted: Rgba::rgb(0x4b, 0x55, 0x63), faint: Rgba::rgb(0x5c, 0x66, 0x78),
         accent: Rgba::rgb(0x7c, 0x3a, 0xed), accent_hi: Rgba::rgb(0x6d, 0x28, 0xd9),
-        accent2: Rgba::rgb(0xdb, 0x27, 0x77), accent2_hi: Rgba::rgb(0xbe, 0x18, 0x5d),
+        accent2: Rgba::rgb(0xdb, 0x27, 0x77), accent2_hi: Rgba::rgb(0x9d, 0x17, 0x4d),
         accent_hover: Rgba::rgb(0x6d, 0x28, 0xd9), accent2_hover: Rgba::rgb(0xbe, 0x18, 0x5d),
         accent_text: Rgba::rgb(0xff, 0xff, 0xff), on_accent: Rgba::rgb(0xff, 0xff, 0xff),
         input_col: Rgba::rgb(0x02, 0x84, 0xc7), input_hi: Rgba::rgb(0x03, 0x69, 0xa1),
-        green: Rgba::rgb(0x16, 0x65, 0x34), amber: Rgba::rgb(0x92, 0x40, 0x0e), red: Rgba::rgb(0xdc, 0x26, 0x26),
+        green: Rgba::rgb(0x16, 0x65, 0x34), amber: Rgba::rgb(0x92, 0x40, 0x0e), red: Rgba::rgb(0xb9, 0x1c, 0x1c),
         chart_grid: Rgba::rgba(15, 23, 42, 20),
         male_band: Rgba::rgb(0x02, 0x84, 0xc7), female_band: Rgba::rgb(0xdb, 0x27, 0x77),
         target_line: Rgba::rgb(0x92, 0x40, 0x0e),
@@ -320,9 +320,18 @@ pub fn build_custom_palette(voice_mode: i32, fem_hex: &str, masc_hex: &str) -> T
         white
     };
     let primary = ensure_contrast(primary_raw, on_acc, 4.6);
-    let accent_hi = ensure_contrast(shift_hsl(primary, 0.0, 0.0, 0.18), p.surface_hi, 4.6);
+    // Composite `accent_lo` (0.24 alpha primary over surface) so selected-card text also meets 4.6:1 AA!
+    let (cr, cg, cb) = composite_rgb(primary.with_alpha_f(0.24), p.surface);
+    let accent_lo_bg = Rgba::rgb(
+        (cr * 255.0).round() as u8,
+        (cg * 255.0).round() as u8,
+        (cb * 255.0).round() as u8,
+    );
+    let mut accent_hi = ensure_contrast(shift_hsl(primary, 0.0, 0.0, 0.18), p.surface_hi, 4.6);
+    accent_hi = ensure_contrast(accent_hi, accent_lo_bg, 4.6);
     let accent2 = ensure_contrast(shift_hsl(primary, 0.10, 0.05, 0.0), on_acc, 4.6);
-    let accent2_hi = ensure_contrast(shift_hsl(accent2, 0.0, 0.0, 0.16), p.surface_hi, 4.6);
+    let mut accent2_hi = ensure_contrast(shift_hsl(accent2, 0.0, 0.0, 0.16), p.surface_hi, 4.6);
+    accent2_hi = ensure_contrast(accent2_hi, accent_lo_bg, 4.6);
     let hover_dl = if on_acc == white { -0.07 } else { 0.08 };
     let accent_hover = ensure_contrast(shift_hsl(primary, 0.0, 0.0, hover_dl), on_acc, 4.6);
     let accent2_hover = ensure_contrast(shift_hsl(accent2, 0.0, 0.0, hover_dl), on_acc, 4.6);
@@ -379,7 +388,7 @@ pub fn resolve_palette(theme_name: &str, voice_mode: i32, custom_fem: &str, cust
                 p.accent = Rgba::rgb(0x1d, 0x4e, 0xd8);
                 p.accent_hi = Rgba::rgb(0x1e, 0x40, 0xaf);
                 p.accent2 = Rgba::rgb(0x03, 0x69, 0xa1);
-                p.accent2_hi = Rgba::rgb(0x0e, 0x74, 0x90);
+                p.accent2_hi = Rgba::rgb(0x0c, 0x5e, 0x75);
                 p.accent_hover = Rgba::rgb(0x1e, 0x40, 0xaf);
                 p.accent2_hover = Rgba::rgb(0x07, 0x59, 0x85);
                 p.input_col = Rgba::rgb(0xb4, 0x53, 0x09);

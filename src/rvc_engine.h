@@ -32,6 +32,11 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__linux__)
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <sys/resource.h>
+#include <unistd.h>
 #endif
 #include <pthread.h>
 
@@ -231,18 +236,21 @@ typedef struct {
     char req_index[1024];
     int req_ep;
 
-    /* Persistent inference worker thread */
+    /* Persistent lock-free SPSC inference worker thread (zero mutex on RT audio thread) */
     pthread_t work_th;
-    pthread_mutex_t work_lock;
-    pthread_cond_t work_cv;
-    int work_started;
-    int work_stop;
-    int job_pending;
-    int job_ready;
-    uint32_t reset_gen;
-    uint32_t worker_gen;
+    int work_started; /* atomic */
+    int work_stop;    /* atomic */
+#ifdef __linux__
+    int work_ev_fd;
+#elif defined(_WIN32)
+    HANDLE work_ev;
+#endif
+    uint32_t job_seq;          /* atomic: RT increments after filling job_* */
+    uint32_t job_consumed_seq; /* atomic: worker updates after copying job_* into local scratch */
+    uint32_t reset_gen;        /* atomic */
+    uint32_t worker_gen;       /* worker-owned */
 
-    /* Job buffers (audio -> worker -> audio) */
+    /* Job buffers (wait-free SPSC: RT -> worker -> RT) */
     float job_in16[RVC_MAX_IN16];
     float job_f0[RVC_MAX_FRAMES];
     int job_n16;
@@ -251,9 +259,8 @@ typedef struct {
     float done_out48[2][RVC_MAX_CHUNK48];
     int done_n48[2];
     uint32_t done_gen[2];
-    int done_r;
-    int done_w;
-    int done_cnt;
+    uint32_t done_r; /* atomic: RT consumer cursor */
+    uint32_t done_w; /* atomic: worker producer cursor */
 
     /* Worker-owned scratch & SOLA state */
     float *w_feats;      /* [RVC_MAX_FRAMES * RVC_MAX_DIM] */
@@ -810,7 +817,7 @@ static size_t rvc_validate_audio_tensor(const OrtApi *api, const OrtValue *t, in
                 for (size_t i = 0; i + 1 < nd; i++) {
                     if (dims[i] != 1) mono_ok = 0;
                 }
-                if (mono_ok && dims[nd - 1] > 0) {
+                if (mono_ok && dims[nd - 1] > 0 && dims[nd - 1] <= 480000) {
                     st = api->GetTensorShapeElementCount(oi, &out_n);
                     if (!st && out_n == (size_t)dims[nd - 1]) ok = 1;
                 }
@@ -1561,7 +1568,9 @@ static void rvc_ensure_buffers(RvcEngine *r);
 
 static int rvc_load_sync2(RvcEngine *r, const char *voice_path, const char *vec_path, const char *fcpe_path,
                           const char *index_path, const char *voice2_path, int ep_pref) {
+    pthread_mutex_lock(&r->ctrl_lock);
     rvc_ensure_buffers(r);
+    pthread_mutex_unlock(&r->ctrl_lock);
     return rvc_load_sync_impl(r, voice_path, vec_path, fcpe_path, index_path, voice2_path, ep_pref, 1, 0, 0u);
 }
 
@@ -2348,7 +2357,24 @@ cleanup_ok:
     pthread_mutex_unlock(&r->state_lock);
 }
 
+static inline void rvc_wake_worker(RvcEngine *r) {
+#ifdef __linux__
+    if (r->work_ev_fd >= 0) {
+        uint64_t one = 1;
+        ssize_t wr = write(r->work_ev_fd, &one, sizeof(one));
+        (void)wr;
+    }
+#elif defined(_WIN32)
+    if (r->work_ev) SetEvent(r->work_ev);
+#else
+    (void)r;
+#endif
+}
+
 static void *rvc_worker_loop(void *arg) {
+#ifdef __linux__
+    (void)setpriority(PRIO_PROCESS, 0, 0);
+#endif
     RvcEngine *r = (RvcEngine *)arg;
     float *local_in = (float *)malloc(sizeof(float) * RVC_MAX_IN16);
     float local_f0[RVC_MAX_FRAMES];
@@ -2358,49 +2384,57 @@ static void *rvc_worker_loop(void *arg) {
         free(local_out);
         return NULL;
     }
-    for (;;) {
-        pthread_mutex_lock(&r->work_lock);
-        while (!r->job_pending && !r->work_stop) {
-            pthread_cond_wait(&r->work_cv, &r->work_lock);
-        }
-        if (r->work_stop) {
-            pthread_mutex_unlock(&r->work_lock);
-            break;
-        }
-        int n16 = r->job_n16;
-        int chunk_ms = r->job_chunk_ms;
-        RvcCtl ctl = r->job_ctl;
-        uint32_t my_gen = __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE);
-        memcpy(local_in, r->job_in16, (size_t)n16 * sizeof(float));
-        memcpy(local_f0, r->job_f0, sizeof(local_f0));
-        r->job_pending = 0;
-        pthread_mutex_unlock(&r->work_lock);
+    uint32_t last_seq = 0u;
+    while (!__atomic_load_n(&r->work_stop, __ATOMIC_ACQUIRE)) {
+        uint32_t jseq = __atomic_load_n(&r->job_seq, __ATOMIC_ACQUIRE);
+        if (jseq != last_seq) {
+            last_seq = jseq;
+            int n16 = r->job_n16;
+            int chunk_ms = r->job_chunk_ms;
+            RvcCtl ctl = r->job_ctl;
+            uint32_t my_gen = __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE);
+            if (n16 > RVC_MAX_IN16) n16 = RVC_MAX_IN16;
+            if (n16 < 0) n16 = 0;
+            memcpy(local_in, r->job_in16, (size_t)n16 * sizeof(float));
+            memcpy(local_f0, r->job_f0, sizeof(local_f0));
+            __atomic_store_n(&r->job_consumed_seq, jseq, __ATOMIC_RELEASE);
 
-        if (my_gen != r->worker_gen) {
-            memset(r->sola_tail, 0, sizeof(r->sola_tail));
-            r->have_sola = 0;
-            r->w_rnd_valid = 0;
-            r->worker_gen = my_gen;
-        }
-
-        int chunk48 = (chunk_ms * RVC_SR_OUT) / 1000;
-        rvc_infer_chunk(r, local_in, local_f0, n16, chunk_ms, &ctl, local_out);
-
-        pthread_mutex_lock(&r->work_lock);
-        if (my_gen == __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE) && !r->work_stop) {
-            if (r->done_cnt >= 2) {
-                r->done_r = (r->done_r + 1) & 1;
-                r->done_cnt--;
+            if (my_gen != r->worker_gen) {
+                memset(r->sola_tail, 0, sizeof(r->sola_tail));
+                r->have_sola = 0;
+                r->w_rnd_valid = 0;
+                r->worker_gen = my_gen;
             }
-            int slot = r->done_w & 1;
-            memcpy(r->done_out48[slot], local_out, (size_t)chunk48 * sizeof(float));
-            r->done_n48[slot] = chunk48;
-            r->done_gen[slot] = my_gen;
-            r->done_w = (slot + 1) & 1;
-            r->done_cnt++;
-            __atomic_store_n(&r->job_ready, 1, __ATOMIC_RELEASE);
+
+            int chunk48 = (chunk_ms * RVC_SR_OUT) / 1000;
+            rvc_infer_chunk(r, local_in, local_f0, n16, chunk_ms, &ctl, local_out);
+
+            if (my_gen == __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE) &&
+                !__atomic_load_n(&r->work_stop, __ATOMIC_ACQUIRE)) {
+                uint32_t dw = __atomic_load_n(&r->done_w, __ATOMIC_RELAXED);
+                uint32_t dr = __atomic_load_n(&r->done_r, __ATOMIC_ACQUIRE);
+                if ((uint32_t)(dw - dr) < 2u) {
+                    int slot = (int)(dw & 1u);
+                    memcpy(r->done_out48[slot], local_out, (size_t)chunk48 * sizeof(float));
+                    r->done_n48[slot] = chunk48;
+                    r->done_gen[slot] = my_gen;
+                    __atomic_store_n(&r->done_w, dw + 1u, __ATOMIC_RELEASE);
+                }
+            }
+            continue;
         }
-        pthread_mutex_unlock(&r->work_lock);
+#ifdef __linux__
+        if (r->work_ev_fd >= 0) {
+            struct pollfd pfd = {.fd = r->work_ev_fd, .events = POLLIN};
+            if (poll(&pfd, 1, 200) > 0) {
+                uint64_t v = 0;
+                ssize_t rd = read(r->work_ev_fd, &v, sizeof(v));
+                (void)rd;
+            }
+        }
+#elif defined(_WIN32)
+        if (r->work_ev) WaitForSingleObject(r->work_ev, 200);
+#endif
     }
     free(local_in);
     free(local_out);
@@ -2460,23 +2494,32 @@ static void rvc_ensure_buffers(RvcEngine *r) {
 }
 
 static void rvc_ensure_workers(RvcEngine *r) {
-    rvc_ensure_buffers(r);
-    if (!r->use_async) return;
-    pthread_mutex_lock(&r->work_lock);
-    if (!r->work_started) {
-        r->work_stop = 0;
-        if (pthread_create(&r->work_th, NULL, rvc_worker_loop, r) == 0) {
-            r->work_started = 1;
-        } else {
-            r->use_async = 0;
-        }
-    }
-    pthread_mutex_unlock(&r->work_lock);
     pthread_mutex_lock(&r->ctrl_lock);
-    if (!r->ctrl_started) {
-        r->ctrl_stop = 0;
-        if (pthread_create(&r->ctrl_th, NULL, rvc_ctrl_loop, r) == 0) {
-            r->ctrl_started = 1;
+    rvc_ensure_buffers(r);
+    if (r->use_async) {
+        if (!__atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE)) {
+            int ev_ok = 1;
+#ifdef __linux__
+            if (r->work_ev_fd < 0) r->work_ev_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+            if (r->work_ev_fd < 0) ev_ok = 0;
+#elif defined(_WIN32)
+            if (!r->work_ev) r->work_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+            if (!r->work_ev) ev_ok = 0;
+#endif
+            if (ev_ok) {
+                __atomic_store_n(&r->work_stop, 0, __ATOMIC_RELEASE);
+                if (pthread_create(&r->work_th, NULL, rvc_worker_loop, r) == 0) {
+                    __atomic_store_n(&r->work_started, 1, __ATOMIC_RELEASE);
+                } else {
+                    n3k0_logf(N3K0_LOG_WARN, "RVC worker thread creation failed");
+                }
+            }
+        }
+        if (!__atomic_load_n(&r->ctrl_started, __ATOMIC_ACQUIRE)) {
+            r->ctrl_stop = 0;
+            if (pthread_create(&r->ctrl_th, NULL, rvc_ctrl_loop, r) == 0) {
+                __atomic_store_n(&r->ctrl_started, 1, __ATOMIC_RELEASE);
+            }
         }
     }
     pthread_mutex_unlock(&r->ctrl_lock);
@@ -2484,10 +2527,11 @@ static void rvc_ensure_workers(RvcEngine *r) {
 
 static void rvc_init(RvcEngine *r, int use_async) {
     memset(r, 0, sizeof(*r));
+#ifdef __linux__
+    r->work_ev_fd = -1;
+#endif
     rvc_init_resampler_tables();
     pthread_mutex_init(&r->state_lock, NULL);
-    pthread_mutex_init(&r->work_lock, NULL);
-    pthread_cond_init(&r->work_cv, NULL);
     pthread_mutex_init(&r->ctrl_lock, NULL);
     pthread_cond_init(&r->ctrl_cv, NULL);
     r->use_async = use_async;
@@ -2510,16 +2554,15 @@ static void rvc_request_load_async2(RvcEngine *r, const char *voice, const char 
                                     const char *index, const char *voice2, int ep_pref) {
     __atomic_store_n(&r->ready, 0, __ATOMIC_RELEASE);
     rvc_ensure_workers(r);
-    if (!r->ctrl_started) {
-        rvc_load_sync2(r, voice, vec, fcpe, index, voice2, ep_pref);
+    if (!__atomic_load_n(&r->ctrl_started, __ATOMIC_ACQUIRE)) {
+        if (!r->use_async) {
+            rvc_load_sync2(r, voice, vec, fcpe, index, voice2, ep_pref);
+        } else {
+            __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
+        }
         return;
     }
-    pthread_mutex_lock(&r->work_lock);
     __atomic_add_fetch(&r->reset_gen, 1u, __ATOMIC_ACQ_REL);
-    r->job_pending = 0;
-    r->done_r = r->done_w = r->done_cnt = 0;
-    __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&r->work_lock);
 
     pthread_mutex_lock(&r->ctrl_lock);
     snprintf(r->req_voice, sizeof(r->req_voice), "%s", voice ? voice : "");
@@ -2539,14 +2582,9 @@ static void rvc_request_load_async2(RvcEngine *r, const char *voice, const char 
 /* Non-blocking async unload request (safe to call on realtime audio thread) */
 static void rvc_unload_async(RvcEngine *r) {
     __atomic_store_n(&r->ready, 0, __ATOMIC_RELEASE);
-    pthread_mutex_lock(&r->work_lock);
-    r->job_pending = 0;
-    r->done_r = r->done_w = r->done_cnt = 0;
-    __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
     __atomic_add_fetch(&r->reset_gen, 1u, __ATOMIC_ACQ_REL);
-    pthread_mutex_unlock(&r->work_lock);
 
-    if (!r->ctrl_started) {
+    if (!__atomic_load_n(&r->ctrl_started, __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&r->state_lock);
         rvc_release_sessions(r);
         __atomic_store_n(&r->failed, 0, __ATOMIC_RELEASE);
@@ -2563,22 +2601,31 @@ static void rvc_unload_async(RvcEngine *r) {
 
 static void rvc_free(RvcEngine *r) {
     pthread_mutex_lock(&r->ctrl_lock);
-    int cprev = r->ctrl_started;
+    int cprev = __atomic_load_n(&r->ctrl_started, __ATOMIC_ACQUIRE);
     pthread_t cth = r->ctrl_th;
     r->ctrl_stop = 1;
-    r->ctrl_started = 0;
+    __atomic_store_n(&r->ctrl_started, 0, __ATOMIC_RELEASE);
     pthread_cond_signal(&r->ctrl_cv);
     pthread_mutex_unlock(&r->ctrl_lock);
     if (cprev) pthread_join(cth, NULL);
 
-    pthread_mutex_lock(&r->work_lock);
-    int wprev = r->work_started;
-    pthread_t wth = r->work_th;
-    r->work_stop = 1;
-    r->work_started = 0;
-    pthread_cond_signal(&r->work_cv);
-    pthread_mutex_unlock(&r->work_lock);
-    if (wprev) pthread_join(wth, NULL);
+    if (__atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&r->work_stop, 1, __ATOMIC_RELEASE);
+        rvc_wake_worker(r);
+        pthread_join(r->work_th, NULL);
+        __atomic_store_n(&r->work_started, 0, __ATOMIC_RELEASE);
+    }
+#ifdef __linux__
+    if (r->work_ev_fd >= 0) {
+        close(r->work_ev_fd);
+        r->work_ev_fd = -1;
+    }
+#elif defined(_WIN32)
+    if (r->work_ev) {
+        CloseHandle(r->work_ev);
+        r->work_ev = NULL;
+    }
+#endif
 
     pthread_mutex_lock(&r->state_lock);
     rvc_release_sessions(r);
@@ -2598,8 +2645,6 @@ static void rvc_free(RvcEngine *r) {
     free(r->w_slice48_b); r->w_slice48_b = NULL;
     pthread_cond_destroy(&r->ctrl_cv);
     pthread_mutex_destroy(&r->ctrl_lock);
-    pthread_cond_destroy(&r->work_cv);
-    pthread_mutex_destroy(&r->work_lock);
     pthread_mutex_destroy(&r->state_lock);
 }
 
@@ -2622,15 +2667,9 @@ static void rvc_reset_stream(RvcEngine *r) {
     r->excess_chunks = 0;
     r->splice_pos = 0;
     r->splice_len = 0;
-    if (r->use_async && __atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE)) {
-        /* Wait-free atomic generation bump (zero blocking work_lock on RT audio thread!) */
+    if (r->use_async) {
+        /* 100% wait-free atomic generation bump: stale done slots are discarded by done_gen mismatch */
         __atomic_add_fetch(&r->reset_gen, 1u, __ATOMIC_ACQ_REL);
-        __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
-        if (pthread_mutex_trylock(&r->work_lock) == 0) {
-            r->job_pending = 0;
-            r->done_r = r->done_w = r->done_cnt = 0;
-            pthread_mutex_unlock(&r->work_lock);
-        }
     } else {
         memset(r->sola_tail, 0, sizeof(r->sola_tail));
         r->have_sola = 0;
@@ -2673,13 +2712,13 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
         return 0;
     }
 
-    /* Harvest completed async worker chunks (non-blocking trylock on RT thread). */
-    if (r->use_async && __atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE) &&
-        __atomic_load_n(&r->job_ready, __ATOMIC_ACQUIRE) &&
-        pthread_mutex_trylock(&r->work_lock) == 0) {
+    /* Harvest completed async worker chunks (100% wait-free SPSC ring on RT thread). */
+    if (r->use_async && __atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE)) {
         uint32_t cur_gen = __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE);
-        while (r->done_cnt > 0) {
-            int slot = r->done_r & 1;
+        uint32_t dr = __atomic_load_n(&r->done_r, __ATOMIC_RELAXED);
+        uint32_t dw = __atomic_load_n(&r->done_w, __ATOMIC_ACQUIRE);
+        while (dr != dw) {
+            int slot = (int)(dr & 1u);
             int dn = r->done_n48[slot];
             if (r->done_gen[slot] == cur_gen) {
                 for (int s = 0; s < dn; s++) {
@@ -2690,11 +2729,9 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                 }
                 if (r->prime_wait48 <= 0) r->primed = 1;
             }
-            r->done_r = (slot + 1) & 1;
-            r->done_cnt--;
+            dr++;
+            __atomic_store_n(&r->done_r, dr, __ATOMIC_RELEASE);
         }
-        __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
-        pthread_mutex_unlock(&r->work_lock);
     }
 
     /* Smooth fade-out -> reset -> fade-in on live chunk_ms change (no hard click/cut) */
@@ -2748,11 +2785,13 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                     wf0[f] = r->f0_ring[ri];
                 }
 
-                if (r->use_async && __atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE)) {
-                    if (pthread_mutex_trylock(&r->work_lock) == 0) {
+                if (r->use_async) {
+                    if (__atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE)) {
                         uint32_t cur_gen = __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE);
-                        while (r->done_cnt > 0) {
-                            int slot = r->done_r & 1;
+                        uint32_t dr = __atomic_load_n(&r->done_r, __ATOMIC_RELAXED);
+                        uint32_t dw = __atomic_load_n(&r->done_w, __ATOMIC_ACQUIRE);
+                        while (dr != dw) {
+                            int slot = (int)(dr & 1u);
                             int dn = r->done_n48[slot];
                             if (r->done_gen[slot] == cur_gen) {
                                 for (int s = 0; s < dn; s++) {
@@ -2763,26 +2802,28 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                                 }
                                 if (r->prime_wait48 <= 0) r->primed = 1;
                             }
-                            r->done_r = (slot + 1) & 1;
-                            r->done_cnt--;
+                            dr++;
+                            __atomic_store_n(&r->done_r, dr, __ATOMIC_RELEASE);
                         }
-                        __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
-                        if (!r->job_pending) {
+                        uint32_t jseq = __atomic_load_n(&r->job_seq, __ATOMIC_RELAXED);
+                        uint32_t cseq = __atomic_load_n(&r->job_consumed_seq, __ATOMIC_ACQUIRE);
+                        if (jseq == cseq) {
                             memcpy(r->job_in16, r->hist16, (size_t)win16 * sizeof(float));
                             memcpy(r->job_f0, wf0, sizeof(wf0));
                             r->job_n16 = win16;
                             r->job_chunk_ms = use_ms;
                             r->job_ctl = *ctl;
-                            r->job_pending = 1;
+                            uint32_t nseq = jseq + 1u;
+                            if (nseq == 0u) nseq = 1u;
                             if (!r->prime_started) {
                                 /* Hold 1 full chunk margin before draining out_ring so latency is exact
                                  * 2 * chunk48 + right48 and silence->speech onset never underruns. */
                                 r->prime_started = 1;
                                 r->prime_wait48 = chunk48;
                             }
-                            pthread_cond_signal(&r->work_cv);
+                            __atomic_store_n(&r->job_seq, nseq, __ATOMIC_RELEASE);
+                            rvc_wake_worker(r);
                         }
-                        pthread_mutex_unlock(&r->work_lock);
                     }
                 } else {
                     float sync_out[RVC_MAX_CHUNK48];

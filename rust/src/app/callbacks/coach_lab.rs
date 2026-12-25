@@ -129,7 +129,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_lab_play_changed_clicked(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 let mut s = c.borrow_mut();
                 if s.demo_mode || s.recording_active || s.lab_busy {
                     return;
@@ -155,7 +157,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_lab_play_original_clicked(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 let mut s = c.borrow_mut();
                 if s.demo_mode || s.recording_active || s.lab_busy {
                     return;
@@ -181,7 +185,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_lab_audition_clicked(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 c.borrow_mut().start_audition_job(&win);
             }
         });

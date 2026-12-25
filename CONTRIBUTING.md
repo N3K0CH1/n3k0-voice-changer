@@ -33,9 +33,11 @@ Always run the full verification suite before opening a pull request:
 
 ```bash
 # Strict C11 warning checks (must pass with zero warnings)
-gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party voicechanger_engine.c
-gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party -I . src/n3k0_engine_api.c
-gcc -O3 -fPIC -shared -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o /tmp/N3K0VoiceChanger.clap
+source scripts/c_sources.env
+for tu in $N3K0_DSP_CORE_SRCS $N3K0_NEURAL_SRCS $N3K0_LINUX_SRCS $N3K0_SESSION_SRCS $N3K0_API_SRCS $N3K0_CLI_SRCS; do
+  gcc -fsyntax-only -std=gnu11 -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -I. -isystem third_party "$tu"
+done
+gcc -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -Wl,--exclude-libs,ALL -DN3K0_DSP_PURE_ONLY=1 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -I. -isystem third_party $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS -lm -lpthread -o /tmp/N3K0VoiceChanger.clap
 
 # Rust lints & full pure-Rust parallel test suite (unit, DSP, adaptation, CLAP 1.2, ONNX, headless UI)
 cargo clippy --locked --workspace --all-targets -- -D warnings

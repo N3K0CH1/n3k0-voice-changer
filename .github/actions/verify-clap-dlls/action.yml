@@ -16,8 +16,10 @@ runs:
     - name: Validate platform input
       if: inputs.platform != 'linux' && inputs.platform != 'windows'
       shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
       run: |
-        echo "ERROR: unsupported platform '${{ inputs.platform }}' (expected 'linux' or 'windows')" >&2
+        echo "ERROR: unsupported platform '${PLATFORM}' (expected 'linux' or 'windows')" >&2
         exit 1
 
     - name: Verify Linux CLAP symbol isolation (clap_entry ONLY)

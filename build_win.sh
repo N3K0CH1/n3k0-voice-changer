@@ -10,12 +10,16 @@ OBJ_DIR="$(mktemp -d)"
 trap 'rm -rf "$OBJ_DIR" voicechanger_engine.exe.tmp N3K0VoiceChanger.clap.tmp N3K0VoiceChanger.exe.tmp n3k0vc-ctl.exe.tmp' EXIT
 
 # shellcheck source=scripts/c_sources.env
-source scripts/c_sources.env
+source <(tr -d '\r' < scripts/c_sources.env)
 
 N3K0_VER="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
 if [[ -z "$N3K0_VER" ]]; then
   echo "ERROR: failed to extract version from Cargo.toml" >&2
   exit 1
+fi
+ARCH_FLAGS=()
+if [[ "${N3K0_MARCH_V2:-0}" == "1" ]]; then
+  ARCH_FLAGS=(-march=x86-64-v2)
 fi
 USE_AEC=0
 AEC_OBJS=()
@@ -29,7 +33,7 @@ if pkg-config --print-errors --exists webrtc-audio-processing-1; then
   # shellcheck disable=SC2086
   for aec_src in $N3K0_WIN_AEC_SRCS; do
     aec_obj="$OBJ_DIR/$(basename "$aec_src" .cpp).o"
-    g++ -O3 -ftree-vectorize -std=c++17 -Wall -Wextra -I. -c "$aec_src" "${AEC_CFLAGS_ARR[@]}" -o "$aec_obj"
+    g++ -O3 -ftree-vectorize -std=c++17 "${ARCH_FLAGS[@]}" -Wall -Wextra -I. ${CXXFLAGS:-} -c "$aec_src" "${AEC_CFLAGS_ARR[@]}" -o "$aec_obj"
     AEC_OBJS+=("$aec_obj")
   done
   USE_AEC=1
@@ -49,17 +53,19 @@ ENG_OBJS=()
 # shellcheck disable=SC2086
 for src in $N3K0_WIN_SRCS $N3K0_DSP_CORE_SRCS $N3K0_NEURAL_SRCS $N3K0_SESSION_SRCS $N3K0_CLI_SRCS; do
   obj="$OBJ_DIR/$(basename "$src" .c).o"
-  gcc -O3 -std=gnu11 -ftree-vectorize -Wall -Wextra "${WIN_FLAGS[@]}" -I. -isystem third_party -c "$src" -o "$obj"
+  gcc -O3 -std=gnu11 -ftree-vectorize "${ARCH_FLAGS[@]}" -Wall -Wextra "${WIN_FLAGS[@]}" -I. -isystem third_party ${CFLAGS:-} -c "$src" -o "$obj"
   ENG_OBJS+=("$obj")
 done
 
 if [[ "$USE_AEC" == "1" ]]; then
+  # shellcheck disable=SC2086
   g++ -O3 "${ENG_OBJS[@]}" "${AEC_OBJS[@]}" \
-    "${AEC_LIBS_ARR[@]}" \
+    "${AEC_LIBS_ARR[@]}" ${LDFLAGS:-} \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe.tmp
 else
-  gcc -O3 "${ENG_OBJS[@]}" \
+  # shellcheck disable=SC2086
+  gcc -O3 "${ENG_OBJS[@]}" ${LDFLAGS:-} \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe.tmp
 fi
@@ -67,11 +73,11 @@ mv -f voicechanger_engine.exe.tmp voicechanger_engine.exe
 echo "Built $(pwd)/voicechanger_engine.exe (AEC=$USE_AEC)"
 
 # shellcheck disable=SC2086
-gcc -O3 -std=gnu11 -shared -fvisibility=hidden -Wall -Wextra \
+gcc -O3 -std=gnu11 -ftree-vectorize "${ARCH_FLAGS[@]}" -shared -fvisibility=hidden -Wl,--exclude-libs,ALL -Wall -Wextra \
   -DWIN32_LEAN_AND_MEAN -DN3K0_DSP_PURE_ONLY=1 -DN3K0_VERSION="\"${N3K0_VER}\"" \
-  -I. -isystem third_party \
+  -I. -isystem third_party ${CFLAGS:-} \
   $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS \
-  -static-libgcc -Wl,-Bstatic -l:libwinpthread.a -Wl,-Bdynamic -lm \
+  ${LDFLAGS:-} -static-libgcc -Wl,-Bstatic -l:libwinpthread.a -Wl,-Bdynamic -lm \
   -o N3K0VoiceChanger.clap.tmp
 mv -f N3K0VoiceChanger.clap.tmp N3K0VoiceChanger.clap
 echo "Built $(pwd)/N3K0VoiceChanger.clap"

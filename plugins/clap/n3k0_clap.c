@@ -392,7 +392,9 @@ static const clap_plugin_descriptor_t kDesc = {
 };
 
 static void clap_apply_event_flush(N3k0ClapInst *inst, const clap_event_header_t *hdr) {
-    if (!hdr || hdr->space_id != CLAP_CORE_EVENT_SPACE_ID || hdr->type != CLAP_EVENT_PARAM_VALUE) return;
+    if (!hdr || hdr->space_id != CLAP_CORE_EVENT_SPACE_ID || hdr->type != CLAP_EVENT_PARAM_VALUE ||
+        hdr->size < sizeof(clap_event_param_value_t))
+        return;
     const clap_event_param_value_t *ev = (const clap_event_param_value_t *)hdr;
     if (ev->param_id >= P_COUNT || !isfinite(ev->value)) return;
     const ParamSpec *sp = &kParams[ev->param_id];
@@ -402,7 +404,9 @@ static void clap_apply_event_flush(N3k0ClapInst *inst, const clap_event_header_t
 }
 
 static void clap_apply_event_rt(N3k0ClapInst *inst, const clap_event_header_t *hdr) {
-    if (!hdr || hdr->space_id != CLAP_CORE_EVENT_SPACE_ID || hdr->type != CLAP_EVENT_PARAM_VALUE) return;
+    if (!hdr || hdr->space_id != CLAP_CORE_EVENT_SPACE_ID || hdr->type != CLAP_EVENT_PARAM_VALUE ||
+        hdr->size < sizeof(clap_event_param_value_t))
+        return;
     const clap_event_param_value_t *ev = (const clap_event_param_value_t *)hdr;
     if (ev->param_id >= P_COUNT || !isfinite(ev->value)) return;
     const ParamSpec *sp = &kParams[ev->param_id];
@@ -465,6 +469,8 @@ static bool par_t2v(const clap_plugin_t *p, clap_id id, const char *txt, double 
     char *end = NULL;
     double v = strtod(txt, &end);
     if (end == txt || !isfinite(v)) return false;
+    if (v < kParams[id].lo) v = kParams[id].lo;
+    if (v > kParams[id].hi) v = kParams[id].hi;
     *out_v = v;
     return true;
 }
@@ -634,7 +640,8 @@ static void plug_reset(const clap_plugin_t *p) {
 
 static void clap_zero_outputs(const clap_process_t *proc) {
     if (!proc || proc->audio_outputs_count == 0 || !proc->audio_outputs) return;
-    const clap_audio_buffer_t *ob = &proc->audio_outputs[0];
+    clap_audio_buffer_t *ob = &proc->audio_outputs[0];
+    ob->constant_mask = 0u;
     if (!ob->data32) return;
     for (uint32_t c = 0; c < ob->channel_count; c++) {
         if (ob->data32[c] && proc->frames_count > 0)
@@ -696,6 +703,7 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
         clap_zero_outputs(proc);
         return CLAP_PROCESS_CONTINUE;
     }
+    ob->constant_mask = 0u;
     const float *in0 = ib->data32[0];
     const float *in1 = (ib->channel_count > 1) ? ib->data32[1] : NULL;
     float *out0 = ob->data32[0];

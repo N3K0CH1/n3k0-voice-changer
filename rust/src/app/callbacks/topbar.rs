@@ -20,7 +20,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_toggle_power(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 run_ctrl(&win, &c, |s| {
                     if s.engine.is_some()
                         || s.engine_state == EngineState::Starting
@@ -54,7 +56,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_engine_mode_selected(move |mode| {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 run_ctrl(&win, &c, |s| {
                     match mode {
                         0 => {
@@ -99,7 +103,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_voice_mode_selected(move |mode| {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 run_ctrl(&win, &c, |s| s.switch_voice_mode(&win, mode));
             }
         });
@@ -182,7 +188,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_toggle_simple(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 run_ctrl(&win, &c, |s| s.toggle_simple(&win));
             }
         });
@@ -212,7 +220,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_undo_clicked(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_cancel_edits_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_cancel_edits_and_refocus();
+                }
                 c.borrow_mut().undo(&win);
             }
         });
@@ -222,7 +232,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_redo_clicked(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_cancel_edits_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_cancel_edits_and_refocus();
+                }
                 c.borrow_mut().redo(&win);
             }
         });
@@ -324,8 +336,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 }
                 let db = meter_x_to_gate_db(x, ww);
                 if s.cfg.auto_gate {
+                    let before = super::super::core::ConfigUndoSnap::capture(&s.cfg);
                     s.cfg.auto_gate = false;
                     s.send_param("auto_gate", 0.0);
+                    s.on_param_changed(&win, "gate", db, false);
+                    let after = super::super::core::ConfigUndoSnap::capture(&s.cfg);
+                    s.push_undo_snapshot(before, after, &win);
                     s.push_toast(
                         &win,
                         &format!("Manual noise gate: {db:.0} dB (auto-gate turned off)"),
@@ -335,8 +351,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_DOCK);
                     s.mark_dirty();
                     s.sync_dirty(&win);
+                } else {
+                    s.on_param_changed(&win, "gate", db, true);
                 }
-                s.on_param_changed(&win, "gate", db, true);
             }
         });
     }
@@ -369,9 +386,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 run_ctrl(&win, &c, |s| {
                     s.dismiss_toast(&win, id);
-                    if !s.active_modal.is_open() {
-                        s.pending_win.queue_focus(FocusOp::FocusShortcuts);
-                    }
+                    s.pending_win.queue_focus(FocusOp::FocusShortcuts);
                 });
             }
         });
@@ -397,9 +412,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         ToastActionKind::OpenVirtualMicSetup => s.open_setup_wizard_at_step(&win, 1),
                         ToastActionKind::None => {}
                     }
-                    if !s.active_modal.is_open() {
-                        s.pending_win.queue_focus(FocusOp::FocusShortcuts);
-                    }
+                    s.pending_win.queue_focus(FocusOp::FocusShortcuts);
                 });
             }
         });

@@ -36,23 +36,98 @@ impl OscArg {
     }
 }
 
-/// Parse an OSC 1.0 UDP packet (single message or recursive `#bundle`) into `(address, args)`.
-pub fn parse_osc_packets(data: &[u8]) -> Vec<(String, Vec<OscArg>)> {
-    let mut out = Vec::new();
-    if let Ok((_rem, pkt)) = rosc::decoder::decode_udp(data) {
-        collect_osc_packet(pkt, 0, &mut out);
+/// Iteratively validates a leaf OSC message header (address + bounded type-tag array depth)
+/// before handing it to `rosc::decoder::decode_udp` so untrusted nested `[` tags cannot
+/// exhaust the call stack.
+fn osc_leaf_is_safe(leaf: &[u8]) -> bool {
+    if leaf.is_empty() || leaf.len() > 4096 || leaf[0] != b'/' {
+        return false;
     }
-    out
+    let Some(nul1) = leaf.iter().position(|&b| b == 0) else {
+        return false;
+    };
+    let next = (nul1 + 4) & !3;
+    if next >= leaf.len() || leaf[next] != b',' {
+        return true; // address-only message (no type tag string)
+    }
+    let Some(rel_nul) = leaf[next..].iter().position(|&b| b == 0) else {
+        return false;
+    };
+    let tags = &leaf[next + 1..next + rel_nul];
+    if tags.len() > 32 {
+        return false;
+    }
+    let mut bracket_depth = 0usize;
+    for &t in tags {
+        match t {
+            b'[' => {
+                bracket_depth += 1;
+                if bracket_depth > 2 {
+                    return false;
+                }
+            }
+            b']' => {
+                if bracket_depth == 0 {
+                    return false;
+                }
+                bracket_depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    bracket_depth == 0
 }
 
-fn collect_osc_packet(pkt: rosc::OscPacket, depth: usize, out: &mut Vec<(String, Vec<OscArg>)>) {
-    if depth > 8 {
-        return;
+/// Parse an OSC 1.0 UDP packet (single message or iteratively unpacked `#bundle`) into
+/// `(address, args)` with strict packet-size, bundle-depth (<= 8), and message-count (<= 32) caps.
+pub fn parse_osc_packets(data: &[u8]) -> Vec<(String, Vec<OscArg>)> {
+    const MAX_PACKET: usize = 4096;
+    const MAX_DEPTH: usize = 8;
+    const MAX_MSGS: usize = 32;
+
+    let mut out = Vec::new();
+    if data.is_empty() || data.len() > MAX_PACKET {
+        return out;
     }
-    match pkt {
-        rosc::OscPacket::Message(msg) => {
+    let mut stack: Vec<(&[u8], usize)> = Vec::with_capacity(16);
+    stack.push((data, 0));
+
+    while let Some((slice, depth)) = stack.pop() {
+        if out.len() >= MAX_MSGS || depth > MAX_DEPTH || slice.is_empty() {
+            continue;
+        }
+        if slice.len() >= 16 && &slice[..8] == b"#bundle\0" {
+            // Iteratively unpack `#bundle\0` + 8-byte timetag + [u32_be len][elem]...
+            let mut elems: Vec<&[u8]> = Vec::new();
+            let mut pos = 16usize;
+            while pos + 4 <= slice.len() && elems.len() < MAX_MSGS {
+                let sz = u32::from_be_bytes([
+                    slice[pos],
+                    slice[pos + 1],
+                    slice[pos + 2],
+                    slice[pos + 3],
+                ]) as usize;
+                pos += 4;
+                if sz == 0 || sz > slice.len().saturating_sub(pos) {
+                    break;
+                }
+                elems.push(&slice[pos..pos + sz]);
+                pos += sz;
+            }
+            // Push in reverse so earlier bundle elements emit in wire order
+            for elem in elems.into_iter().rev() {
+                if depth < MAX_DEPTH && stack.len() < MAX_MSGS * 2 {
+                    stack.push((elem, depth + 1));
+                }
+            }
+            continue;
+        }
+        if !osc_leaf_is_safe(slice) {
+            continue;
+        }
+        if let Ok((_rem, rosc::OscPacket::Message(msg))) = rosc::decoder::decode_udp(slice) {
             if !msg.addr.starts_with('/') {
-                return;
+                continue;
             }
             let mut args = Vec::with_capacity(msg.args.len());
             for a in msg.args {
@@ -69,12 +144,8 @@ fn collect_osc_packet(pkt: rosc::OscPacket, depth: usize, out: &mut Vec<(String,
             }
             out.push((msg.addr, args));
         }
-        rosc::OscPacket::Bundle(bundle) => {
-            for item in bundle.content {
-                collect_osc_packet(item, depth + 1, out);
-            }
-        }
     }
+    out
 }
 
 pub type OscCallback = Arc<dyn Fn(String, Vec<OscArg>) + Send + Sync>;
@@ -117,6 +188,8 @@ impl VrchatOscListener {
         if sock.set_nonblocking(true).is_err() {
             return false;
         }
+        #[cfg(windows)]
+        let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(250)));
         let bound_port = sock.local_addr().map(|a| a.port()).unwrap_or(port);
 
         self.stop();

@@ -236,7 +236,7 @@ Enable **VRChat OSC listener** in **System** (default UDP `127.0.0.1:9001`, supp
 Prebuilt in both Linux (`install.sh` copies to `~/.clap/N3K0VoiceChanger.clap`) and Windows (`clap/N3K0VoiceChanger.clap`) releases, or build directly from source for Bitwig, REAPER, FL Studio, or OBS (via CLAP host):
 ```bash
 # Direct one-liner (Linux):
-mkdir -p ~/.clap && gcc -O3 -fPIC -shared -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o ~/.clap/N3K0VoiceChanger.clap
+mkdir -p ~/.clap && gcc -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -Wl,--exclude-libs,ALL -DN3K0_DSP_PURE_ONLY=1 -I. -isystem third_party src/n3k0_dsp_core.c src/n3k0_dsp.c plugins/clap/n3k0_clap.c -lm -lpthread -o ~/.clap/N3K0VoiceChanger.clap
 
 # Or CMake (Linux / Windows MSYS2; macOS builds libn3k0dsp + CLAP plugin):
 cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
@@ -333,40 +333,46 @@ crates/                    Standalone lightweight workspace crates:
   n3k0vc-ctl/                ~0.6 MB remote CLI controller for Wayland hotkeys & Stream Deck
 rust/src/                  Native Rust Studio frontend & backend:
   main.rs / lib.rs           binary entrypoint, crate root & unit/security/WCAG/FFI tests (`mod tests`)
-  app/                       modular reactive Slint controller (`state`, `engine_worker`, `ui_sync`, `commands`, `demo`, `headless`, `callbacks/*`)
+  app/                       modular reactive Slint controller (`core`, `state`, `engine_worker`, `engine_coord`, `ui_sync`, `commands`, `integration_hub`, `persona`, `test_lab`, `modals`, `demo`, `headless`, `callbacks/*`)
   engine_ffi.rs              safe Rust wrapper around in-process C11 N3k0EngineHost ABI & wait-free telemetry
-  audio_sys.rs               PipeWire/PulseAudio virtual mic, WebRTC AEC, WASAPI routing, pure-Rust symphonia decoding & in-memory audition
+  audio_sys/                 PipeWire/PulseAudio virtual mic & WebRTC AEC (`linux.rs`), WASAPI routing (`windows.rs`), pure-Rust symphonia decoding (`codecs.rs`) & audition (`player.rs`)
   charts.rs                  HiDPI tiny-skia + ab_glyph + fontdb vector charts with glyph/layer caching & HSV picker
   theme.rs                   6 WCAG-verified color palettes (Midnight, Abyss, Daylight, OLED, High-Contrast, Custom)
   config.rs                  v3/v4 schema-compatible config, presets, share codes, .n3k0profile backup/restore
   integrations/              modular `lock`, `http_api`, `osc`, `tray` (ksni / native Win32), `hotkeys`, `updater`, `diagnostics`
 ui/                        Declarative Slint 1.19 Studio UI:
   main.slint / theme.slint   Studio shell, top command bar, nav rail, persistent dock & live theme tokens
+  state.slint                Typed Slint state globals (`ShellState`, `StageState`, `StudioState`, `PersonaState`, `CoachState`, `LabState`, `SystemState`, `ModalState`, `FocusBus`)
   components.slint           Card, StudioButton, StudioSlider, StudioCombo, StudioSpinBox, ToggleRow, Segmented controls, ParamRow
   stage.slint / studio.slint Live Stage & Voice Studio workspaces
   persona.slint / coach.slint Persona / Neural (RVC v2) & Voice Coach workspaces
   test_lab.slint / system.slint Test & Audition Lab & System settings workspaces
   dialogs.slint / hud.slint  Setup Wizard, 2-phase Calibration, Diagnostics, Share/Save/HSV Accent modals & Mini-HUD
-voicechanger_engine.c      real-time C11 DSP engine driver (standalone CLI + in-process library host)
+voicechanger_engine.c      real-time C11 standalone CLI engine driver (`--offline`, `--list-devices`)
 CMakeLists.txt             unified cross-platform CMake build (engine, libn3k0dsp, CLAP 1.2 plugin)
-src/                       modular Pure-DSP, neural, FFI & library C headers:
-  n3k0_session.h             unified PipeWire/PulseAudio/WASAPI live audio processing session loop
+scripts/c_sources.env      canonical C11 translation unit manifest shared by build.rs, build.sh, build_win.sh, CMake & CI
+src/                       modular Pure-DSP, neural, audio & FFI C11 modules:
+  n3k0_dsp_core.c            core Pure-DSP engine (`n3k0_engine_process`, parameter routing, adaptation)
+  n3k0_dsp.h / .c            reentrant per-instance C DSP library (powers CLAP plugin & host integrations)
+  n3k0_neural.h / .c         neural runtime bridge (GTCRN denoiser, FlashSR polish, RVC v2 Persona)
+  n3k0_session.h / .c        unified PipeWire/PulseAudio/WASAPI live audio processing session loop
   n3k0_engine_api.h / .c     in-process C11 FFI host bridge linked directly into the Rust binary
+  n3k0_params.h              X-macro SSOT parameter table shared between C11 and Rust FFI
+  n3k0_linux_audio.c         native libpipewire-0.3 + async libpulse Linux backend, device listing & RTKit boost
+  n3k0_win_audio.c           WASAPI capture/playback/monitor backend & WebRTC AEC3 integration (Windows)
   rt_ring.h                  lock-free self-healing SPSC audio ring buffer (capture, playback, monitor)
-  linux_audio.h              native libpipewire-0.3 + async libpulse Linux backend, device listing & RTKit boost
   dsp_math.h                 SIMD-friendly split-radix radix-2/4 real/complex FFT
   denoise.h                  22-band Bark Gerkmann-Hendriks SPP + Ephraim-Malah MMSE-LSA denoiser
   gtcrn_denoise.h            bundled 524 KB GTCRN neural studio denoiser (48 kHz HF-preserving, async load)
+  neural_polish.h            optional streaming FlashSR neural HF polish (lock-free pipelined worker + dry/wet delay align)
   psola.h                    HNM-PSOLA v2 (16-tap Blackman-sinc, GCI pitch marking, harmonic/noise split)
   source_filter.h            minimum-phase STFT source-filter (Fant warp, H1*–H2*, breath, fricatives)
   cepstral.h                 single-pass True-Envelope minimum-phase cepstral shifter (singing / auto-bypass)
   trackers.h                 Viterbi pitch histogram + Aberth-Ehrlich LPC F3/F4 VTL timbre tracker
   ort_shared.h               ref-counted ONNX Runtime C API loader (DirectML / CUDA / MIGraphX / ROCm / CPU)
   rvc_engine.h               native C RVC v2 ONNX engine (ContentVec, SwiftF0/FCPE, FAISS .index/.npy, dual-voice morph)
-  n3k0_dsp.h / n3k0_dsp.c    reentrant per-instance C DSP library (powers DAW plugins & host integrations)
+  aec_win.h / aec_win.cpp    Windows WebRTC AEC3 wrapper (allocation-free flat rings)
 plugins/clap/n3k0_clap.c   native CLAP 1.2 audio plugin (N3K0VoiceChanger.clap)
-neural_polish.h            optional streaming FlashSR neural HF polish (pipelined worker + dry/wet delay align)
-aec_win.h / aec_win.cpp    Windows WebRTC AEC3 wrapper (allocation-free flat rings)
 third_party/               vendored miniaudio.h (v0.11.26) & minimal ONNX Runtime C API headers
 assets/                    SVG + multi-size ICO icons and bundled ONNX models (flashsr, gtcrn_simple, swiftf0)
 packaging/                 AUR PKGBUILD, Flatpak manifest, AppImage builder, WinGet & Scoop manifests

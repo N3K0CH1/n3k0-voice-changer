@@ -26,7 +26,7 @@ build() {
   source scripts/c_sources.env
   cargo build --frozen --release --workspace
   # shellcheck disable=SC2086
-  gcc -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -DN3K0_VERSION="\"$pkgver\"" -I. -isystem third_party $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS -lm -lpthread -o N3K0VoiceChanger.clap
+  gcc -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -Wl,--exclude-libs,ALL -DN3K0_DSP_PURE_ONLY=1 -DN3K0_VERSION="\"$pkgver\"" -I. -isystem third_party $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS -lm -lpthread -o N3K0VoiceChanger.clap
 }
 
 package() {

@@ -75,7 +75,7 @@ export component StageWorkspace inherits Rectangle {
 
             // ---- Power Hero Card
             Card {
-                pad: 12px;
+                pad: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 9px : 12px;
                 body-spacing: 0px;
 
                 HorizontalLayout {
@@ -181,8 +181,8 @@ export component StageWorkspace inherits Rectangle {
                 title: "Voice";
                 subtitle: "presets 1 · 2 · 3";
                 vertical-stretch: 1;
-                pad: SystemState.vbcable-missing ? 10px : 13px;
-                body-spacing: SystemState.vbcable-missing ? 6px : 8px;
+                pad: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 10px : 13px;
+                body-spacing: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 4px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 5px : 8px);
 
                 if PersonaState.rvc-enable: NoticeBanner {
                     text: "Persona Mode (RVC v2) active — Pure DSP pitch & timbre sliders paused.";
@@ -199,7 +199,7 @@ export component StageWorkspace inherits Rectangle {
                     spacing: 8px;
                     PresetCard {
                         horizontal-stretch: 1;
-                        card-min-h: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 76px : 92px;
+                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 64px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
                         name: "Light";
                         desc: StageState.light-desc;
                         dots: 1;
@@ -210,7 +210,7 @@ export component StageWorkspace inherits Rectangle {
                     }
                     PresetCard {
                         horizontal-stretch: 1;
-                        card-min-h: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 76px : 92px;
+                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 64px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
                         name: "Medium";
                         desc: StageState.medium-desc;
                         dots: 2;
@@ -221,7 +221,7 @@ export component StageWorkspace inherits Rectangle {
                     }
                     PresetCard {
                         horizontal-stretch: 1;
-                        card-min-h: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 76px : 92px;
+                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 64px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
                         name: "Strong";
                         desc: StageState.strong-desc;
                         dots: 3;
@@ -457,7 +457,7 @@ export component StageWorkspace inherits Rectangle {
                         vertical-stretch: 1;
                         min-width: 0px;
                         preferred-width: 0px;
-                        min-height: 155px;
+                        min-height: 120px;
                         preferred-height: 0px;
                         border-radius: 10px;
                         background: Theme.bg;

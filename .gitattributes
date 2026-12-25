@@ -1,5 +1,6 @@
-# Always keep shell scripts LF even on Windows checkouts with core.autocrlf=true.
+# Always keep shell scripts and sourced env manifests LF even on Windows checkouts with core.autocrlf=true.
 *.sh            text eol=lf
+*.env           text eol=lf
 
 # Exclude CI/packaging metadata from source archives created by `git archive`.
 .github/        export-ignore

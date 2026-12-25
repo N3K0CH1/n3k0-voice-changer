@@ -13,6 +13,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <unistd.h>
 #else
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -42,12 +43,24 @@
 static pthread_mutex_t g_n3k0_log_lock = PTHREAD_MUTEX_INITIALIZER;
 static N3k0LogFn g_n3k0_log_fn = NULL;
 static void *g_n3k0_log_user = NULL;
+static int g_n3k0_log_inflight = 0; /* atomic: callbacks currently executing outside lock */
 
 void n3k0_log_set_cb(N3k0LogFn fn, void *user) {
     pthread_mutex_lock(&g_n3k0_log_lock);
+    N3k0LogFn prev_fn = g_n3k0_log_fn;
+    void *prev_user = g_n3k0_log_user;
     g_n3k0_log_fn = fn;
     g_n3k0_log_user = user;
     pthread_mutex_unlock(&g_n3k0_log_lock);
+    if (prev_fn && (prev_fn != fn || prev_user != user)) {
+        while (__atomic_load_n(&g_n3k0_log_inflight, __ATOMIC_ACQUIRE) != 0) {
+#ifdef _WIN32
+            Sleep(0);
+#else
+            usleep(50);
+#endif
+        }
+    }
 }
 
 static _Thread_local int g_n3k0_log_suppress = 0;
@@ -65,17 +78,17 @@ void n3k0_logf(int level, const char *fmt, ...) {
     va_end(ap);
 
     if (!g_n3k0_log_suppress && level != N3K0_LOG_INFO) {
-        /* Hold g_n3k0_log_lock across fn() so n3k0_host_stop() clearing the callback
-         * cannot free user data while an active callback is in flight. */
+        /* Copy callback under lock and track inflight count so fn() runs with ZERO locks held! */
         pthread_mutex_lock(&g_n3k0_log_lock);
         N3k0LogFn fn = g_n3k0_log_fn;
         void *user = g_n3k0_log_user;
+        if (fn) __atomic_fetch_add(&g_n3k0_log_inflight, 1, __ATOMIC_SEQ_CST);
+        pthread_mutex_unlock(&g_n3k0_log_lock);
         if (fn) {
             fn(level, msg, user);
-            pthread_mutex_unlock(&g_n3k0_log_lock);
+            __atomic_fetch_sub(&g_n3k0_log_inflight, 1, __ATOMIC_RELEASE);
             return;
         }
-        pthread_mutex_unlock(&g_n3k0_log_lock);
     }
     const char *tag = (level == N3K0_LOG_ERROR) ? "ERROR"
                     : (level == N3K0_LOG_WARN)  ? "WARN"
@@ -161,6 +174,11 @@ static inline double bq_run(Biquad *b, double x) {
     double y = b->b0 * x + b->z1;
     double z1 = b->b1 * x - b->a1 * y + b->z2;
     double z2 = b->b2 * x - b->a2 * y;
+    if (!isfinite(y) || !isfinite(z1) || !isfinite(z2)) {
+        b->z1 = 0.0;
+        b->z2 = 0.0;
+        return 0.0;
+    }
     b->z1 = fabs(z1) < 1e-20 ? 0.0 : z1;
     b->z2 = fabs(z2) < 1e-20 ? 0.0 : z2;
     return fabs(y) < 1e-20 ? 0.0 : y;
@@ -655,6 +673,12 @@ void n3k0_engine_reset_dsp(N3k0Engine *e) {
     if (e->neural) {
         gtcrn_ok = n3k0_neural_gtcrn_is_available(e->neural);
         if (gtcrn_ok) n3k0_neural_gtcrn_reset(e->neural);
+        n3k0_neural_rvc_reset_stream(e->neural);
+        float *rvc_dry = n3k0_neural_rvc_dry_ring_buf(e->neural);
+        if (rvc_dry) memset(rvc_dry, 0, sizeof(float) * N3K0_RVC_OUT_CAP);
+        e->rvc_dry_pos = 0;
+        e->rvc_active_last = 0;
+        e->rvc_dsp_skipped = 0;
         e->rvc_dsp_preroll = 0;
         n3k0_neural_np_reset_state(e->neural);
         float *np_del = n3k0_neural_np_dry_delay_buf(e->neural);
@@ -1064,7 +1088,7 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     double blk_sq = 0.0;
     for (int i = 0; i < BLOCK_SIZE; i++) {
         e->sm_in += 0.002 * (tgt_in - e->sm_in);
-        double x = isfinite(in[i]) ? (double)in[i] : 0.0;
+        double x = isfinite(in[i]) ? clampd((double)in[i], -1e4, 1e4) : 0.0;
         double m = svf_run(&e->hpf2, svf_run(&e->hpf1, x * e->sm_in));
         mono[i] = (float)m;
         raw_mono[i] = (float)m;

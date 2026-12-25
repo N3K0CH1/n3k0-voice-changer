@@ -78,9 +78,12 @@ typedef struct {
     float job_in[GT_HOP48];
     float prime_ring[4096];
     uint64_t prime_ring_pos;
-    float done_out[GT_HOP48];
+    float done_prime_prev[GT_HOP48]; /* frame f=1 [p0-2328..p0-1561] for 3-frame prime */
+    float done_out[GT_HOP48];        /* normal hop output OR prime frame f=2 [p0-1560..p0-793] */
     uint32_t done_att_bits;   /* atomic IEEE-754 float */
     int prime_pending;        /* RT-owned: async prime in flight */
+    int prime_retries;        /* RT-owned: retry cap under heavy CPU load */
+    int prime_backoff_blocks; /* RT-owned: cooldown blocks after prime retries exhausted */
 
     N3k0RFFT rfft;
     double win[GT_N];
@@ -120,7 +123,8 @@ typedef struct {
     float inter_cache[GT_INTER_LEN];
 
     double hf_gain_sm;
-    double last_att_db;
+    double worker_att_db; /* worker/sync-owned (eliminates RT vs worker race on last_att_db) */
+    double last_att_db;   /* RT/telemetry-owned */
 } GtcrnDenoiser;
 
 static inline unsigned gtcrn_latency_samples(const GtcrnDenoiser *g) {
@@ -169,6 +173,8 @@ static void gtcrn_reset(GtcrnDenoiser *g) {
     g->miss_fade = 1.0;
     g->expected_seq = 0;
     g->prime_pending = 0;
+    g->prime_retries = 0;
+    g->prime_backoff_blocks = 0;
     g->last_att_db = 0.0;
     g->active = 0;
     g->dirty_state = 0;
@@ -237,25 +243,31 @@ static void *gtcrn_worker_loop(void *arg) {
             if (g->job_is_prime) {
                 gtcrn_reset_worker_state(g);
                 const uint64_t rpos = g->prime_ring_pos;
-                /* Prime frames [-3, -2] (shifted 1 hop back for pipelined GT_LAT_PIPE alignment) */
+                /* Prime 3 frames [-3, -2, -1] ending at p0 = rpos:
+                 *   f=0: [p0-2304..p0-1537] warms recurrent caches & STFT OLA
+                 *   f=1: [p0-1536..p0-769]  -> done_prime_prev [p0-2328..p0-1561]
+                 *   f=2: [p0-768..p0-1]     -> done_out        [p0-1560..p0-793]
+                 * Supports exact sample-continuous alignment for delta = 0, 256, OR 512 (up to 10.67 ms)! */
                 const uint64_t hist_need = (uint64_t)(3 * GT_HOP48);
                 for (int k = 0; k < GT_FIR_TAPS; k++) {
                     uint64_t back = hist_need + (uint64_t)(GT_FIR_TAPS - k);
                     g->dec_hist[k] = (back <= rpos) ? g->prime_ring[(rpos - back) & 4095u] : 0.0f;
                 }
                 float chunk[GT_HOP48];
-                for (int f = 0; f < 2; f++) {
+                float discard[GT_HOP48];
+                for (int f = 0; f < 3; f++) {
                     uint64_t start_back = (uint64_t)((3 - f) * GT_HOP48);
                     for (int i = 0; i < GT_HOP48; i++) {
                         uint64_t back = start_back - (uint64_t)i;
                         chunk[i] = (back <= rpos) ? g->prime_ring[(rpos - back) & 4095u] : 0.0f;
                     }
-                    gtcrn_run_frame(g, chunk, g->done_out);
+                    float *dst = (f == 0) ? discard : (f == 1 ? g->done_prime_prev : g->done_out);
+                    gtcrn_run_frame(g, chunk, dst);
                 }
             } else {
                 gtcrn_run_frame(g, g->job_in, g->done_out);
             }
-            float att = (float)g->last_att_db;
+            float att = (float)g->worker_att_db;
             uint32_t bits = 0;
             memcpy(&bits, &att, sizeof(bits));
             __atomic_store_n(&g->done_att_bits, bits, __ATOMIC_RELEASE);
@@ -575,7 +587,7 @@ static void gtcrn_run_frame(GtcrnDenoiser *g, const float *in48, float *out48) {
     if (hf_ratio < 0.03) hf_ratio = 0.03;
     double hf_a = (hf_ratio > g->hf_gain_sm) ? 0.55 : 0.25;
     g->hf_gain_sm += hf_a * (hf_ratio - g->hf_gain_sm);
-    g->last_att_db = 20.0 * log10(g->hf_gain_sm + 1e-6);
+    g->worker_att_db = 20.0 * log10(g->hf_gain_sm + 1e-6);
 
     /* 5) 16 kHz -> 48 kHz 3x symmetric zero-stuffed polyphase FIR interpolation + HF residual */
     /* Aligned delay of (raw - lp) relative to current g->raw_pos is GT_HOP48 (STFT OLA) + GT_FIR_HALF (interp FIR)
@@ -628,6 +640,10 @@ static int gtcrn_prime_async_poll(GtcrnDenoiser *g, const float *ring4096, uint6
         return 1;
     }
     if (!g->prime_pending) {
+        if (g->prime_backoff_blocks > 0) {
+            g->prime_backoff_blocks--;
+            return 0;
+        }
         /* Never overwrite worker input buffers while a previous hop is still in flight (rapid OFF->ON race guard). */
         if (__atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE) !=
             __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED)) {
@@ -645,45 +661,56 @@ static int gtcrn_prime_async_poll(GtcrnDenoiser *g, const float *ring4096, uint6
         g->dirty_state = 1; /* ensures toggling GTCRN off mid-prime resets prime_pending cleanly */
         return 0;
     }
-    if (__atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE) != g->expected_seq) {
+    uint32_t dseq = __atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE);
+    if (dseq != g->expected_seq) {
         return 0; /* worker still priming; keep playing outgoing Bark/dry smoothly */
     }
-    /* Exact timestamp alignment:
-     * Worker primed frames [-3, -2] ending at P - 768 (P = g->prime_ring_pos), so done_out[0..767]
-     * covers [P - 2328 .. P - 1561]. At current block start Q = ring_pos = P + 256*K:
-     *   - K == 0: done_out[256..767] starts at P - 2072 = Q - GT_LAT_PIPE; in48_fill = 0.
-     *   - K == 1 (normal 0.6ms prime inside 5.33ms block): done_out[512..767] starts at
-     *             P - 1816 = (P + 256) - 2072 = Q - GT_LAT_PIPE; in48_fill = 256 holding [P .. P+255].
-     *   - Pre-submitted hop is ALWAYS [P - 768 .. P - 1], continuing worker state with ZERO skipped samples!
-     *   - If K > 1 (worker delayed >2 blocks), re-launch a fresh prime at current ring_pos. */
+    /* Exact 3-frame timestamp alignment (covers delta = 0, 256, or 512 samples = up to 10.67 ms):
+     * Worker primed frames [-3, -2, -1] ending at p0 = g->prime_ring_pos:
+     *   - done_prime_prev[0..767] covers [p0 - 2328 .. p0 - 1561]
+     *   - done_out[0..767]        covers [p0 - 1560 .. p0 - 793]
+     * At current block start Q = ring_pos = p0 + delta (delta in {0, 256, 512}):
+     *   - delta == 0:   out48_buf = done_prime_prev, out48_pos = 256, in48_fill = 0
+     *   - delta == 256: out48_buf = done_prime_prev, out48_pos = 512, in48_fill = 256 ([p0..p0+255])
+     *   - delta == 512: in48_fill = 512 ([p0..p0+511]), out48_pos = 0 (first gtcrn_process immediately
+     *                   harvests done_out [p0-1560..p0-793] and submits [p0..p0+767]!)
+     * expected_seq stays == dseq so when in48_fill reaches 768, gtcrn_process harvests done_out
+     * with ZERO skipped samples and ZERO extra worker wakeup! */
     uint64_t p0 = g->prime_ring_pos;
-    if (ring_pos < p0 || (ring_pos - p0) > 256u) {
+    if (ring_pos < p0 || (ring_pos - p0) > 512u) {
         g->prime_pending = 0;
+        if (++g->prime_retries >= 4) {
+            g->prime_retries = 0;
+            g->prime_backoff_blocks = 48; /* ~256 ms backoff under heavy CPU load prevents livelock */
+            return 0;
+        }
         return gtcrn_prime_async_poll(g, ring4096, ring_pos);
     }
-    uint32_t delta = (uint32_t)(ring_pos - p0); /* 0 or 256 */
-    memcpy(g->out48_buf, g->done_out, sizeof(g->out48_buf));
+    uint32_t delta = (uint32_t)(ring_pos - p0); /* 0, 256, or 512 */
     memcpy(g->rt_dry_ring, ring4096, sizeof(g->rt_dry_ring));
     g->rt_dry_pos = ring_pos;
     for (uint32_t i = 0; i < delta; i++) {
         g->in48_buf[i] = ring4096[(p0 + (uint64_t)i) & 4095u];
     }
     g->in48_fill = (int)delta;
-    g->out48_pos = 256 + (int)delta;
+    if (delta < 512u) {
+        memcpy(g->out48_buf, g->done_prime_prev, sizeof(g->out48_buf));
+        g->out48_pos = 256 + (int)delta;
+    } else {
+        g->out48_pos = 0;
+    }
     g->out48_ready = 1;
     g->miss_fade = 1.0;
     g->prime_pending = 0;
-    /* Pre-submit exact next hop [P - 768 .. P - 1] so recurrent cache & waveform stay sample-continuous! */
-    for (int i = 0; i < GT_HOP48; i++) {
-        uint64_t back = (uint64_t)(GT_HOP48 - i);
-        g->job_in[i] = (back <= p0) ? ring4096[(p0 - back) & 4095u] : 0.0f;
+    g->prime_retries = 0;
+    g->prime_backoff_blocks = 0;
+    g->expected_seq = dseq;
+    {
+        uint32_t ab = __atomic_load_n(&g->done_att_bits, __ATOMIC_ACQUIRE);
+        float att_f = 0.0f;
+        memcpy(&att_f, &ab, sizeof(att_f));
+        g->last_att_db = (double)att_f;
     }
-    g->job_is_prime = 0;
-    uint32_t next_seq = __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED) + 1u;
-    if (next_seq == 0u) next_seq = 1u;
-    g->expected_seq = next_seq;
-    __atomic_store_n(&g->job_seq, next_seq, __ATOMIC_RELEASE);
-    gtcrn_wake_worker(g);
     g->active = 1;
     g->dirty_state = 1;
     return 1;
@@ -742,6 +769,7 @@ static void gtcrn_process(GtcrnDenoiser *g, float *buf, int n, double strength) 
             }
         } else {
             gtcrn_run_frame(g, g->in48_buf, g->out48_buf);
+            g->last_att_db = g->worker_att_db;
             g->out48_ready = 1;
         }
         g->in48_fill = 0;

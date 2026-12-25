@@ -594,6 +594,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 let clean: String = raw_name.trim().chars().take(40).collect();
                 if clean.is_empty() {
+                    c.borrow_mut().push_toast(
+                        &win,
+                        "Enter a name for your custom preset",
+                        ToastTone::Amber,
+                        2400,
+                    );
                     return;
                 }
                 run_ctrl(&win, &c, |s| {
@@ -725,6 +731,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let hex = hsv_to_hex(s.accent_hsv.0, s.accent_hsv.1, s.accent_hsv.2);
                 s.accent_staged_hex = hex.clone();
                 let ms = win.global::<ModalState>();
+                ms.set_accent_h(s.accent_hsv.0);
+                ms.set_accent_s(s.accent_hsv.1);
+                ms.set_accent_v(s.accent_hsv.2);
                 ms.set_accent_hex_input(SharedString::from(hex.as_str()));
                 if let Some(col) = parse_hex(&hex) {
                     ms.set_accent_preview_color(col.to_slint());
@@ -745,6 +754,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let hex = hsv_to_hex(s.accent_hsv.0, s.accent_hsv.1, s.accent_hsv.2);
                 s.accent_staged_hex = hex.clone();
                 let ms = win.global::<ModalState>();
+                ms.set_accent_h(s.accent_hsv.0);
+                ms.set_accent_s(s.accent_hsv.1);
+                ms.set_accent_v(s.accent_hsv.2);
                 ms.set_accent_hex_input(SharedString::from(hex.as_str()));
                 if let Some(col) = parse_hex(&hex) {
                     ms.set_accent_preview_color(col.to_slint());
@@ -762,9 +774,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let s_txt = txt.trim().to_string();
                 let mut s = c.borrow_mut();
                 s.accent_staged_hex = s_txt.clone();
-                if let Some(col) = parse_hex(&s_txt) {
-                    win.global::<ModalState>().set_accent_preview_color(col.to_slint());
+                if let Some(col) = (s_txt.len() == 7).then(|| parse_hex(&s_txt)).flatten() {
+                    let ms = win.global::<ModalState>();
+                    ms.set_accent_preview_color(col.to_slint());
                     s.accent_hsv = hex_to_hsv(&s_txt);
+                    ms.set_accent_h(s.accent_hsv.0);
+                    ms.set_accent_s(s.accent_hsv.1);
+                    ms.set_accent_v(s.accent_hsv.2);
                     s.dirty.set(DirtyFlags::CHART_ACCENT);
                     s.sync_dirty(&win);
                 }

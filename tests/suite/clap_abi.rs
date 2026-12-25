@@ -369,6 +369,7 @@ impl Drop for DynLib {
     }
 }
 
+#[cfg(unix)]
 fn parse_c_sources_env(root: &std::path::Path) -> std::collections::BTreeMap<String, Vec<String>> {
     let txt = std::fs::read_to_string(root.join("scripts/c_sources.env"))
         .expect("read scripts/c_sources.env");
@@ -410,6 +411,7 @@ fn locate_or_build_clap(td: &TempDir) -> Option<PathBuf> {
             "-fPIC",
             "-shared",
             "-fvisibility=hidden",
+            "-Wl,--exclude-libs,ALL",
             "-DN3K0_DSP_PURE_ONLY=1",
             "-Wall",
             "-Wextra",

@@ -437,7 +437,7 @@ pub fn linux_set_default_source(name: &str) -> Result<(), String> {
         invalidate_linux_dev_cache();
         return Ok(());
     }
-    let res = pactl(&["set-default-source", name]).map(|_| ());
+    let res = pactl(&["set-default-source", "--", name]).map(|_| ());
     invalidate_linux_dev_cache();
     res
 }
@@ -468,7 +468,13 @@ fn pid_alive(pid: Option<u32>) -> bool {
     if p == 0 || is_flatpak() {
         return true;
     }
-    let rc = unsafe { libc::kill(p as libc::pid_t, 0) };
+    let Ok(pid_t) = libc::pid_t::try_from(p) else {
+        return false;
+    };
+    if pid_t <= 0 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(pid_t, 0) };
     if rc == 0 {
         return true;
     }
@@ -599,22 +605,24 @@ fn linux_graph_snapshot_or_pactl() -> GraphSnapshot {
 
 #[cfg(not(target_os = "windows"))]
 fn move_sink_input_native_or_pactl(idx: i64, sink_name: &str) -> bool {
-    if let Ok(u) = u32::try_from(idx) {
-        if engine_ffi::linux_move_sink_input(u, sink_name) {
-            return true;
-        }
+    let Ok(u) = u32::try_from(idx) else {
+        return false;
+    };
+    if engine_ffi::linux_move_sink_input(u, sink_name) {
+        return true;
     }
-    pactl(&["move-sink-input", &idx.to_string(), sink_name]).is_ok()
+    pactl(&["move-sink-input", "--", &u.to_string(), sink_name]).is_ok()
 }
 
 #[cfg(not(target_os = "windows"))]
 fn move_source_output_native_or_pactl(idx: i64, source_name: &str) -> bool {
-    if let Ok(u) = u32::try_from(idx) {
-        if engine_ffi::linux_move_source_output(u, source_name) {
-            return true;
-        }
+    let Ok(u) = u32::try_from(idx) else {
+        return false;
+    };
+    if engine_ffi::linux_move_source_output(u, source_name) {
+        return true;
     }
-    pactl(&["move-source-output", &idx.to_string(), source_name]).is_ok()
+    pactl(&["move-source-output", "--", &u.to_string(), source_name]).is_ok()
 }
 
 #[cfg(not(target_os = "windows"))]

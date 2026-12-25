@@ -406,9 +406,23 @@ export component MainWindow inherits Window {
         }
     }
 
-    property <int> _obs-toasts: ShellState.toasts.length;
-    changed _obs-toasts => {
-        if ShellState.toasts.length == 0 && FocusBus.focus-owner == "toast" {
+    property <int> _obs-toasts-rev: ShellState.toasts-rev;
+    changed _obs-toasts-rev => {
+        if FocusBus.focus-owner == "toast" {
+            key-scope.focus();
+        }
+    }
+
+    property <int> _obs-voice-cards-rev: PersonaState.voice-cards-rev;
+    changed _obs-voice-cards-rev => {
+        if ShellState.active-modal == "" && FocusBus.focus-owner == "persona-card" {
+            key-scope.focus();
+        }
+    }
+
+    property <int> _obs-take-labels-rev: LabState.take-labels-rev;
+    changed _obs-take-labels-rev => {
+        if ShellState.active-modal == "" && FocusBus.focus-owner == "lab-take" {
             key-scope.focus();
         }
     }
@@ -542,9 +556,9 @@ export component MainWindow inherits Window {
                 background: Theme.rail-bg;
 
                 HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 8px;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 6px;
 
                     // Brand Logo (+ Title in full mode; hidden in Compact Mode so ♀/♂ switch fits!)
                     Image {
@@ -575,7 +589,7 @@ export component MainWindow inherits Window {
                     // Engine Mode Pill (Pure DSP | Hybrid | Persona)
                     if !ShellState.compact-mode: SegmentedControl {
                         y: 12px;
-                        width: 196px;
+                        width: 184px;
                         seg-height: 29px;
                         font-size: 11px;
                         a11y-label: "Engine mode";
@@ -602,7 +616,7 @@ export component MainWindow inherits Window {
                     // Feminine / Masculine Mode Switch (Full mode)
                     if !ShellState.compact-mode: SegmentedControl {
                         y: 12px;
-                        width: 168px;
+                        width: 158px;
                         seg-height: 29px;
                         font-size: 11.2px;
                         a11y-label: "Voice mode";
@@ -1189,6 +1203,9 @@ export component MainWindow inherits Window {
                 border-width: 1px;
                 border-color: Theme.border-hi;
                 clip: true;
+
+                // Absorb clicks on toast body so they never fall through to ModalBackdrop!
+                TouchArea {}
 
                 // Left accent stripe
                 Rectangle {

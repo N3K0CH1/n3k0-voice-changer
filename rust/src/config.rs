@@ -1688,11 +1688,18 @@ pub fn export_full_profile(path: &Path, cfg: &AppConfig) -> std::io::Result<()> 
 }
 
 pub fn import_full_profile(path: &Path) -> Option<Value> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+    const MAX_BACKUP_BYTES: usize = 2 * 1024 * 1024;
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_BACKUP_BYTES as u64 {
         return None;
     }
-    let txt = fs::read_to_string(path).ok()?;
+    let mut raw = Vec::new();
+    let n = file.take((MAX_BACKUP_BYTES + 1) as u64).read_to_end(&mut raw).ok()?;
+    if n > MAX_BACKUP_BYTES {
+        return None;
+    }
+    let txt = String::from_utf8(raw).ok()?;
     let mut val: Value = serde_json::from_str(&txt).ok()?;
     let obj = val.as_object_mut()?;
     if obj.get("format")?.as_str()? != "n3k0profile" {

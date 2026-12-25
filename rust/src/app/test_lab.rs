@@ -197,8 +197,9 @@ impl StudioController {
                 })
             })
             .collect();
-        win.global::<LabState>()
-            .set_take_labels(ModelRc::new(VecModel::from(labels)));
+        let lab = win.global::<LabState>();
+        lab.set_take_labels(ModelRc::new(VecModel::from(labels)));
+        lab.set_take_labels_rev(lab.get_take_labels_rev().wrapping_add(1));
         let sel = self.selected_take_idx;
         if sel < 0 || (sel as usize) >= self.takes.len() {
             self.set_selected_take_idx(win, -1);
@@ -283,6 +284,8 @@ impl StudioController {
             return;
         }
         self.player.stop();
+        self.waveform.hover_x = None;
+        self.dirty.set(DirtyFlags::CHART_WAVE);
         let _ = fs::create_dir_all(&self.paths.record_dir);
         let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
         let wet = self.paths.record_dir.join(format!("test-{stamp}.wav"));
@@ -411,6 +414,8 @@ impl StudioController {
             return;
         };
         self.player.stop();
+        self.waveform.hover_x = None;
+        self.dirty.set(DirtyFlags::CHART_WAVE);
         self.lab_busy = true;
         self.offline_cancel.store(0, Ordering::Release);
         let lab = win.global::<LabState>();
@@ -457,6 +462,8 @@ impl StudioController {
             return;
         }
         self.player.stop();
+        self.waveform.hover_x = None;
+        self.dirty.set(DirtyFlags::CHART_WAVE);
         self.lab_busy = true;
         self.offline_cancel.store(0, Ordering::Release);
         let lab = win.global::<LabState>();

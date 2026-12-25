@@ -516,16 +516,29 @@ mod win_com {
         })
     }
 
+    static SAVED_COMM_CAPTURE_ID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
     pub fn any_default_capture_is_virtual() -> bool {
-        let console_virt = get_default_endpoint_pair(eCapture, eConsole)
-            .is_some_and(|(_, name)| is_virtual_endpoint_name(eCapture, &name));
-        let comm_virt = get_default_endpoint_pair(eCapture, eCommunications)
-            .is_some_and(|(_, name)| is_virtual_endpoint_name(eCapture, &name));
-        console_virt || comm_virt
+        [eConsole, eMultimedia, eCommunications].iter().any(|&role| {
+            get_default_endpoint_pair(eCapture, role)
+                .is_some_and(|(_, name)| is_virtual_endpoint_name(eCapture, &name))
+        })
     }
 
     pub fn set_default_endpoint_by_name(kind: &str, target_name: &str) -> Result<(), String> {
         let flow = if kind == "sources" { eCapture } else { eRender };
+        if flow == eCapture && is_virtual_endpoint_name(eCapture, target_name) {
+            // Preserve a distinct real `eCommunications` capture device before switching all roles
+            // to VB-Cable so stopping restores the user's exact communications microphone.
+            if let Some((comm_id, comm_name)) = get_default_endpoint_pair(eCapture, eCommunications)
+            {
+                if !is_virtual_endpoint_name(eCapture, &comm_name) {
+                    if let Ok(mut guard) = SAVED_COMM_CAPTURE_ID.lock() {
+                        *guard = Some(comm_id);
+                    }
+                }
+            }
+        }
         let endpoints = list_active_endpoints(flow);
         let id = match_endpoint_by_name(&endpoints, kind, target_name)
             .ok_or_else(|| format!("Windows audio endpoint not found: {target_name}"))?;
@@ -536,22 +549,40 @@ mod win_com {
         let endpoints = list_active_endpoints(eCapture);
         let id = match_endpoint_by_name(&endpoints, "sources", target_name)
             .ok_or_else(|| format!("Windows capture endpoint not found: {target_name}"))?;
-        let mut roles = Vec::with_capacity(3);
+        let mut std_roles = Vec::with_capacity(2);
         if get_default_endpoint_pair(eCapture, eConsole)
             .is_some_and(|(_, name)| is_virtual_endpoint_name(eCapture, &name))
         {
-            roles.push(eConsole);
-            roles.push(eMultimedia);
+            std_roles.push(eConsole);
         }
-        if get_default_endpoint_pair(eCapture, eCommunications)
+        if get_default_endpoint_pair(eCapture, eMultimedia)
             .is_some_and(|(_, name)| is_virtual_endpoint_name(eCapture, &name))
         {
-            roles.push(eCommunications);
+            std_roles.push(eMultimedia);
         }
-        if roles.is_empty() {
-            return Ok(());
+        let comm_virt = get_default_endpoint_pair(eCapture, eCommunications)
+            .is_some_and(|(_, name)| is_virtual_endpoint_name(eCapture, &name));
+        let saved_comm = SAVED_COMM_CAPTURE_ID
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        let mut res = Ok(());
+        if !std_roles.is_empty() {
+            res = set_default_endpoint_id_for_roles(id, &std_roles);
         }
-        set_default_endpoint_id_for_roles(id, &roles)
+        if comm_virt {
+            let comm_restored = saved_comm.as_deref().is_some_and(|cid| {
+                endpoints.iter().any(|(eid, _)| eid == cid)
+                    && set_default_endpoint_id_for_roles(cid, &[eCommunications]).is_ok()
+            });
+            if !comm_restored {
+                let r = set_default_endpoint_id_for_roles(id, &[eCommunications]);
+                if res.is_ok() {
+                    res = r;
+                }
+            }
+        }
+        res
     }
 
     pub fn snapshot_defaults() -> WinDefaultSnapshot {

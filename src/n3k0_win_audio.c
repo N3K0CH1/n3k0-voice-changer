@@ -51,7 +51,11 @@ typedef struct {
 
 static void win_mmcss_begin(WinMmcss *m) {
     memset(m, 0, sizeof(*m));
+#ifdef LOAD_LIBRARY_SEARCH_SYSTEM32
+    m->mod = LoadLibraryExW(L"avrt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
     m->mod = LoadLibraryW(L"avrt.dll");
+#endif
     if (!m->mod) return;
     fn_av_set_mm set_fn = (fn_av_set_mm)(void *)GetProcAddress(m->mod, "AvSetMmThreadCharacteristicsW");
     m->revert = (fn_av_revert_mm)(void *)GetProcAddress(m->mod, "AvRevertMmThreadCharacteristics");
@@ -198,8 +202,10 @@ static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     WinAudioSession *wa = (WinAudioSession *)dev->pUserData;
     if (!wa || !out || frames == 0) return;
     float *o = (float *)out;
-    if (!__atomic_load_n(&wa->mon_enabled, __ATOMIC_ACQUIRE)) {
-        rt_ring_consumer_discard(&wa->mon_ring, (double)(BLOCK_SIZE * 3));
+    /* 3-state atomic monitor gate: 0 = off (discard), 1 = prefilling (output silence, keep prefill), 2 = live */
+    int mst = __atomic_load_n(&wa->mon_enabled, __ATOMIC_ACQUIRE);
+    if (mst != 2) {
+        if (mst == 0) rt_ring_consumer_discard(&wa->mon_ring, (double)(BLOCK_SIZE * 3));
         memset(o, 0, (size_t)frames * 2 * sizeof(float));
         return;
     }
@@ -496,12 +502,14 @@ void n3k0_win_audio_push_out(WinAudioSession *wa, const float *out_256, int mon_
     n3k0_store_f32_bits(&wa->mon_gain_bits, mon_gain);
     if (mon_on && wa->has_mon) {
         if (!wa->prev_mon_on) {
+            /* Enter state 1 so win_mon_cb stops discarding while we prefill the jitter cushion */
+            __atomic_store_n(&wa->mon_enabled, 1, __ATOMIC_SEQ_CST);
             unsigned cur_mon = rt_ring_count(&wa->mon_ring);
             if (cur_mon < (unsigned)(BLOCK_SIZE * 3))
                 rt_ring_push_zeros(&wa->mon_ring, (unsigned)(BLOCK_SIZE * 3) - cur_mon, 6144u);
         }
-        __atomic_store_n(&wa->mon_enabled, 1, __ATOMIC_RELEASE);
         rt_ring_push(&wa->mon_ring, out_256, BLOCK_SIZE, 6144u);
+        __atomic_store_n(&wa->mon_enabled, 2, __ATOMIC_RELEASE);
     } else {
         __atomic_store_n(&wa->mon_enabled, 0, __ATOMIC_RELEASE);
     }

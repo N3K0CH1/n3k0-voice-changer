@@ -611,6 +611,8 @@ impl StudioController {
                 if !last_onnx.is_empty() {
                     self.pending_win.queue_focus(FocusOp::CancelEditsAndRefocus);
                     self.save_current_persona_profile();
+                    self.undo.drop_rvc_entries();
+                    self.sync_undo_buttons(win);
                     self.rvc_load_error = false;
                     self.cfg.rvc_voice_path = last_onnx.clone();
                     self.restore_persona_profile(&last_onnx);
@@ -718,18 +720,6 @@ impl StudioController {
                 aec_warn,
                 is_reconnect,
             } => {
-                if let Some(prev) = prev_default_saved {
-                    self.default_mic_guard.record_original(&prev);
-                    self.cfg.prev_default_source = prev;
-                    self.mark_dirty();
-                    self.flush_save(true);
-                }
-                if switched_default_mic && (res.is_ok() || is_reconnect) {
-                    self.prev_default_restored = false;
-                }
-                if let Some(w) = aec_warn {
-                    self.log_warn(w);
-                }
                 if gen != self.engine_gen || self.quitting {
                     if let Ok(stale_host) = res {
                         if let Some(ref w) = self.worker {
@@ -742,6 +732,18 @@ impl StudioController {
                         }
                     }
                     return;
+                }
+                if let Some(prev) = prev_default_saved {
+                    self.default_mic_guard.record_original(&prev);
+                    self.cfg.prev_default_source = prev;
+                    self.mark_dirty();
+                    self.flush_save(true);
+                }
+                if switched_default_mic && (res.is_ok() || is_reconnect) {
+                    self.prev_default_restored = false;
+                }
+                if let Some(w) = aec_warn {
+                    self.log_warn(w);
                 }
                 self.engine_busy = false;
                 match res {
@@ -1038,6 +1040,9 @@ impl StudioController {
             UndoApplied::FullSnapshot => {
                 self.push_all_params_to_engine();
                 self.save_current_persona_profile();
+                if self.cfg.rvc_enable && self.engine_state.is_live() {
+                    self.ensure_rvc_loaded_or_disarm(win, false);
+                }
             }
         }
         self.sync_undo_buttons(win);

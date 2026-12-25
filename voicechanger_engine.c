@@ -543,6 +543,18 @@ int main(int argc, char **argv) {
     scfg.on_event = cli_session_event;
     scfg.on_meter = cli_session_meter;
 
+#ifndef _WIN32
+    /* Block SIGINT/SIGTERM BEFORE spawning any engine/audio/stdin threads so every child
+     * thread inherits the blocked mask and signals deliver strictly on the main thread
+     * during n3k0_session_run() (never racing n3k0_session_destroy()). */
+    sigset_t stop_sigmask;
+    sigemptyset(&stop_sigmask);
+    sigaddset(&stop_sigmask, SIGINT);
+    sigaddset(&stop_sigmask, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &stop_sigmask, NULL);
+    signal(SIGPIPE, SIG_IGN);
+#endif
+
     N3k0Session *sess = n3k0_session_create(&scfg);
     if (!sess) {
         fprintf(stderr, "ERROR cannot initialise DSP engine\n");
@@ -560,21 +572,22 @@ int main(int argc, char **argv) {
     sa.sa_handler = handle_sig;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
-    signal(SIGPIPE, SIG_IGN);
 #endif
 
     pthread_t th_in;
     int th_in_ok = (pthread_create(&th_in, NULL, stdin_thread, sess) == 0);
+#ifndef _WIN32
+    pthread_sigmask(SIG_UNBLOCK, &stop_sigmask, NULL);
+#endif
     int rc = n3k0_session_run(sess);
+#ifndef _WIN32
+    /* Re-block before teardown so handle_sig cannot run concurrently with destroy */
+    pthread_sigmask(SIG_BLOCK, &stop_sigmask, NULL);
+#endif
     n3k0_session_request_stop(sess);
     if (th_in_ok) pthread_join(th_in, NULL);
-#ifdef _WIN32
     signal(SIGINT, SIG_DFL);
     signal(SIGTERM, SIG_DFL);
-#else
-    signal(SIGINT, SIG_DFL);
-    signal(SIGTERM, SIG_DFL);
-#endif
     __atomic_store_n(&g_cli_sig_sess, NULL, __ATOMIC_RELEASE);
     n3k0_session_destroy(sess);
     if (f0dump) fclose(f0dump);

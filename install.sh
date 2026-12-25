@@ -18,7 +18,8 @@ fi
 
 if [[ -f "$DIR/N3K0VoiceChanger.clap" ]]; then
   mkdir -p "$CLAP_DIR"
-  install -m755 "$DIR/N3K0VoiceChanger.clap" "$CLAP_DIR/N3K0VoiceChanger.clap"
+  install -m755 "$DIR/N3K0VoiceChanger.clap" "$CLAP_DIR/N3K0VoiceChanger.clap.tmp"
+  mv -f "$CLAP_DIR/N3K0VoiceChanger.clap.tmp" "$CLAP_DIR/N3K0VoiceChanger.clap"
 fi
 
 # Desktop Entry spec: escape % -> %%, then Exec double-quote chars, then string-value backslashes.

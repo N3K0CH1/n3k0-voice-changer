@@ -75,6 +75,10 @@ jobs:
           else
             TAG=""
           fi
+          if [[ "$TAG" == *".."* || "$TAG" == *"\\"* ]]; then
+            echo "ERROR: invalid release tag '$TAG'" >&2
+            exit 1
+          fi
           VER="${TAG#v}"
           if [[ -z "$VER" ]]; then VER="dev"; fi
           VER="${VER//\//-}"
@@ -229,8 +233,9 @@ jobs:
           Copy-Item win_deps/*.dll $bundle/
           Copy-Item -Recurse -Force win_deps/licenses "$bundle/licenses"
           Copy-Item LICENSE, THIRD_PARTY_LICENSES.md, README.md $bundle/
-          $tagName = if ($env:INPUT_TAG -ne "") { $env:INPUT_TAG } elseif ($env:REF_TYPE -eq "tag") { $env:REF_NAME } else { "" }
-          $ver = if ($tagName -ne "") { $tagName.TrimStart("v") } else { "dev" }
+          $tagName = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) { $env:INPUT_TAG.Trim() } elseif ($env:REF_TYPE -eq "tag" -and -not [string]::IsNullOrWhiteSpace($env:REF_NAME)) { $env:REF_NAME.Trim() } else { "" }
+          if ($tagName -match '[/\\]' -or $tagName -match '\.\.') { throw "Invalid release tag: $tagName" }
+          $ver = if ($tagName -ne "") { $tagName -replace '^v', '' } else { "dev" }
           echo "APP_VER=$ver" >> $env:GITHUB_ENV
           echo "RELEASE_TAG=$tagName" >> $env:GITHUB_ENV
           Get-ChildItem $bundle | Select-Object Name, Length

@@ -28,6 +28,8 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #ifdef __linux__
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/resource.h>
 #endif
 #endif
@@ -85,20 +87,20 @@ typedef struct {
     double sr;
     double xover_hz;
 
-    /* Async pipelined worker (double-buffered, zero audio-callback spikes) */
+    /* Lock-free SPSC pipelined worker (zero mutex locks or ONNX spikes on RT audio thread) */
     pthread_t worker_th;
-    pthread_mutex_t work_lock;
-    pthread_cond_t work_cv;
-    int worker_started;
-    int worker_stop;
-    int job_pending;
-    int job_done;
-    uint32_t reset_gen;
-    uint32_t worker_gen;
-    uint32_t next_seq;
-    uint32_t job_seq;
-    uint32_t expected_seq;
-    uint32_t out_seq;
+    int worker_started; /* atomic */
+    int worker_stop;    /* atomic */
+#ifdef __linux__
+    int work_ev_fd;
+#elif defined(_WIN32)
+    HANDLE work_ev;
+#endif
+    uint32_t reset_gen;    /* atomic: RT increments on reset */
+    uint32_t worker_gen;   /* worker-owned */
+    uint32_t job_seq;      /* atomic: RT increments after filling work_in */
+    uint32_t done_seq;     /* atomic: worker writes == job_seq after filling work_out */
+    uint32_t expected_seq; /* RT-owned */
     int out48_valid;
     float work_in[NP_WIN16];
     float work_out[NP_HOP48];
@@ -193,17 +195,32 @@ static void np_reset_filters(NeuralPolish *np, double sr) {
     np->gpeak = 0.05f;
 }
 
+static inline void np_wake_worker(NeuralPolish *np) {
+#ifdef __linux__
+    if (np->work_ev_fd >= 0) {
+        uint64_t one = 1;
+        ssize_t r = write(np->work_ev_fd, &one, sizeof(one));
+        (void)r;
+    }
+#elif defined(_WIN32)
+    if (np->work_ev) SetEvent(np->work_ev);
+#else
+    (void)np;
+#endif
+}
+
 static void np_init_struct(NeuralPolish *np, double sr, int use_pipe) {
     memset(np, 0, sizeof(*np));
+#ifdef __linux__
+    np->work_ev_fd = -1;
+#endif
     pthread_mutex_init(&np->load_lock, NULL);
-    pthread_mutex_init(&np->work_lock, NULL);
-    pthread_cond_init(&np->work_cv, NULL);
     np->use_pipe = use_pipe;
     np->active_lat = use_pipe ? NP_LAT_PIPE : NP_LAT;
     np_reset_filters(np, sr);
 }
 
-static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out, int bypass_avail) {
+static int np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out, int bypass_avail) {
     float seg[NP_WIN16];
     memcpy(seg, in_win, sizeof(seg));
     float cpk = 0.0f;
@@ -228,7 +245,7 @@ static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out,
         }
         memset(np->prev_tail, 0, sizeof(np->prev_tail));
         np->have_tail = 1;
-        return;
+        return 1;
     }
 
     float scale = cpk > np->gpeak ? cpk : np->gpeak;
@@ -255,7 +272,7 @@ static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out,
         memset(dst_out, 0, sizeof(float) * NP_HOP48);
         memset(np->prev_tail, 0, sizeof(np->prev_tail));
         np->have_tail = 0;
-        return;
+        return 0;
     }
     float *y = NULL;
     OrtTensorTypeAndShapeInfo *oi = NULL;
@@ -270,6 +287,7 @@ static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out,
     if (!st && out_et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && out_n >= (size_t)(NP_PAD48 + NP_HOP48 + NP_XF)) {
         st = np->api->GetTensorMutableData(out_t, (void **)&y);
     }
+    int ok = 0;
     if (!st && y && out_et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && out_n >= (size_t)(NP_PAD48 + NP_HOP48 + NP_XF)) {
         for (int i = 0; i < NP_HOP48; i++) {
             float v = y[NP_PAD48 + i] * scale;
@@ -286,6 +304,7 @@ static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out,
             np->prev_tail[i] = isfinite(v) ? v : 0.0f;
         }
         np->have_tail = 1;
+        ok = 1;
     } else {
         if (!np->warned_run_err) {
             n3k0_logf(N3K0_LOG_WARN, "Neural Polish output tensor mismatch (got %lu elems, need >= %d)",
@@ -299,44 +318,42 @@ static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out,
     }
     np->api->ReleaseValue(in_t);
     np->api->ReleaseValue(out_t);
+    return ok;
 }
 
 static void *np_worker_loop(void *arg) {
+#ifdef __linux__
+    (void)setpriority(PRIO_PROCESS, 0, 0);
+#endif
     NeuralPolish *np = (NeuralPolish *)arg;
-    float local_in[NP_WIN16];
-    float local_out[NP_HOP48];
-    for (;;) {
-        pthread_mutex_lock(&np->work_lock);
-        while (!np->job_pending && !np->worker_stop) {
-            pthread_cond_wait(&np->work_cv, &np->work_lock);
+    uint32_t last_seq = 0;
+    while (!__atomic_load_n(&np->worker_stop, __ATOMIC_ACQUIRE)) {
+        uint32_t jseq = __atomic_load_n(&np->job_seq, __ATOMIC_ACQUIRE);
+        if (jseq != last_seq) {
+            last_seq = jseq;
+            uint32_t rgen = __atomic_load_n(&np->reset_gen, __ATOMIC_ACQUIRE);
+            if (rgen != np->worker_gen) {
+                memset(np->prev_tail, 0, sizeof(np->prev_tail));
+                np->have_tail = 0;
+                np->gpeak = 0.05f;
+                np->worker_gen = rgen;
+            }
+            (void)np_infer_into(np, np->work_in, np->work_out, 0);
+            __atomic_store_n(&np->done_seq, jseq, __ATOMIC_RELEASE);
+            continue;
         }
-        if (np->worker_stop) {
-            pthread_mutex_unlock(&np->work_lock);
-            break;
+#ifdef __linux__
+        if (np->work_ev_fd >= 0) {
+            struct pollfd pfd = {.fd = np->work_ev_fd, .events = POLLIN};
+            if (poll(&pfd, 1, 200) > 0) {
+                uint64_t v = 0;
+                ssize_t r = read(np->work_ev_fd, &v, sizeof(v));
+                (void)r;
+            }
         }
-        memcpy(local_in, np->work_in, sizeof(local_in));
-        uint32_t my_gen = np->reset_gen;
-        uint32_t my_seq = np->job_seq;
-        np->job_pending = 0;
-        pthread_mutex_unlock(&np->work_lock);
-
-        if (my_gen != np->worker_gen) {
-            /* Safe worker-owned reset on new session after toggle OFF -> ON */
-            memset(np->prev_tail, 0, sizeof(np->prev_tail));
-            np->have_tail = 0;
-            np->gpeak = 0.05f;
-            np->worker_gen = my_gen;
-        }
-
-        np_infer_into(np, local_in, local_out, 0);
-
-        pthread_mutex_lock(&np->work_lock);
-        if (my_gen == np->reset_gen && !np->worker_stop) {
-            memcpy(np->work_out, local_out, sizeof(local_out));
-            np->out_seq = my_seq;
-            np->job_done = 1;
-        }
-        pthread_mutex_unlock(&np->work_lock);
+#elif defined(_WIN32)
+        if (np->work_ev) WaitForSingleObject(np->work_ev, 200);
+#endif
     }
     return NULL;
 }
@@ -399,38 +416,56 @@ static int np_load(NeuralPolish *np) {
     st = np->api->CreateSession(np->env, model_path, np->opts, &np->sess);
     if (st) goto fail;
 
-    /* Warm up ORT once BEFORE publishing available=1 so neither warmup nor worker setup
-     * can race with the audio thread's np_process(). */
+    /* Warm up ORT once BEFORE publishing available=1 and fail cleanly if model/shape mismatches. */
     {
         float warm_in[NP_WIN16];
         float warm_out[NP_HOP48];
         memset(warm_in, 0, sizeof(warm_in));
         warm_in[0] = 0.05f;
         warm_in[NP_PAD16] = 0.01f;
-        np_infer_into(np, warm_in, warm_out, 1);
+        if (!np_infer_into(np, warm_in, warm_out, 1)) {
+            n3k0_logf(N3K0_LOG_WARN, "Neural Polish warmup validation failed (using pure DSP)");
+            goto fail;
+        }
         memset(np->prev_tail, 0, sizeof(np->prev_tail));
         np->have_tail = 0;
         np->gpeak = 0.05f;
     }
 
     if (np->use_pipe) {
-        pthread_mutex_lock(&np->work_lock);
-        np->worker_stop = 0;
-        np->job_pending = 0;
-        np->job_done = 0;
-        np->reset_gen = 0;
-        np->worker_gen = 0;
-        np->next_seq = 1;
-        np->expected_seq = 0;
-        np->out_seq = 0;
-        if (pthread_create(&np->worker_th, NULL, np_worker_loop, np) == 0) {
-            np->worker_started = 1;
-        } else {
-            /* Keep np->use_pipe immutable so audio thread never races on it;
-             * worker_started == 0 causes np_process() to run synchronously. */
-            __atomic_store_n(&np->active_lat, NP_LAT, __ATOMIC_RELEASE);
+#ifdef __linux__
+        np->work_ev_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (np->work_ev_fd < 0) {
+            n3k0_logf(N3K0_LOG_WARN, "Neural Polish eventfd init failed (using pure DSP)");
+            goto fail;
         }
-        pthread_mutex_unlock(&np->work_lock);
+#elif defined(_WIN32)
+        np->work_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+        if (!np->work_ev) {
+            n3k0_logf(N3K0_LOG_WARN, "Neural Polish worker event init failed (using pure DSP)");
+            goto fail;
+        }
+#endif
+        __atomic_store_n(&np->worker_stop, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&np->job_seq, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&np->done_seq, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&np->reset_gen, 0u, __ATOMIC_RELEASE);
+        np->worker_gen = 0u;
+        np->expected_seq = 0u;
+        if (pthread_create(&np->worker_th, NULL, np_worker_loop, np) == 0) {
+            __atomic_store_n(&np->worker_started, 1, __ATOMIC_RELEASE);
+        } else {
+            /* Never fall back to synchronous ONNX inference on the RT audio thread! */
+#ifdef __linux__
+            close(np->work_ev_fd);
+            np->work_ev_fd = -1;
+#elif defined(_WIN32)
+            CloseHandle(np->work_ev);
+            np->work_ev = NULL;
+#endif
+            n3k0_logf(N3K0_LOG_WARN, "Neural Polish worker thread creation failed (using pure DSP)");
+            goto fail;
+        }
     }
 
     __atomic_store_n(&np->available, 1, __ATOMIC_RELEASE);
@@ -496,24 +531,9 @@ static void np_reset_state(NeuralPolish *np) {
     np->lp1_z1 = np->lp1_z2 = np->lp2_z1 = np->lp2_z2 = 0.0;
     np->hp1_z1 = np->hp1_z2 = np->hp2_z1 = np->hp2_z2 = 0.0;
     if (np->use_pipe) {
-        if (pthread_mutex_trylock(&np->work_lock) == 0) {
-            if (np->worker_started) {
-                np->job_pending = 0;
-                np->job_done = 0;
-                np->out_seq = 0;
-                np->expected_seq = 0;
-                np->reset_gen++;
-            } else if (__atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE) &&
-                       __atomic_load_n(&np->available, __ATOMIC_ACQUIRE)) {
-                /* Loader finished, worker thread creation failed -> sync fallback owns tail/gpeak */
-                memset(np->prev_tail, 0, sizeof(np->prev_tail));
-                np->have_tail = 0;
-                np->gpeak = 0.05f;
-            }
-            pthread_mutex_unlock(&np->work_lock);
-        } else {
-            /* Worker briefly holds lock during memcpy; retry reset on next RT block without blocking */
-            np->dirty_state = 1;
+        if (__atomic_load_n(&np->worker_started, __ATOMIC_ACQUIRE)) {
+            np->expected_seq = 0u;
+            __atomic_add_fetch(&np->reset_gen, 1u, __ATOMIC_RELEASE);
         }
     } else {
         memset(np->prev_tail, 0, sizeof(np->prev_tail));
@@ -545,17 +565,24 @@ static void np_free(NeuralPolish *np) {
     pthread_mutex_unlock(&np->load_lock);
     if (joined) pthread_join(th, NULL);
 
-    pthread_mutex_lock(&np->work_lock);
-    int wjoined = np->worker_started;
-    pthread_t wth = np->worker_th;
-    np->worker_stop = 1;
-    np->worker_started = 0;
-    pthread_cond_signal(&np->work_cv);
-    pthread_mutex_unlock(&np->work_lock);
-    if (wjoined) pthread_join(wth, NULL);
+    if (__atomic_load_n(&np->worker_started, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&np->worker_stop, 1, __ATOMIC_RELEASE);
+        np_wake_worker(np);
+        pthread_join(np->worker_th, NULL);
+        __atomic_store_n(&np->worker_started, 0, __ATOMIC_RELEASE);
+    }
+#ifdef __linux__
+    if (np->work_ev_fd >= 0) {
+        close(np->work_ev_fd);
+        np->work_ev_fd = -1;
+    }
+#elif defined(_WIN32)
+    if (np->work_ev) {
+        CloseHandle(np->work_ev);
+        np->work_ev = NULL;
+    }
+#endif
 
-    pthread_cond_destroy(&np->work_cv);
-    pthread_mutex_destroy(&np->work_lock);
     pthread_mutex_destroy(&np->load_lock);
     if (np->api) {
         if (np->sess) np->api->ReleaseSession(np->sess);
@@ -621,30 +648,30 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
             }
             np->in16[NP_WIN16 - NP_HOP16 + np->in16_fill++] = acc;
             if (np->in16_fill >= NP_HOP16) {
-                if (np->use_pipe && np->worker_started) {
-                    /* Non-blocking pipelined double-buffered swap (never stalls RT audio thread) */
-                    if (pthread_mutex_trylock(&np->work_lock) == 0) {
-                        if (np->job_done && np->expected_seq != 0 && np->out_seq == np->expected_seq) {
+                if (np->use_pipe) {
+                    if (__atomic_load_n(&np->worker_started, __ATOMIC_ACQUIRE)) {
+                        /* Wait-free SPSC harvest + submit (zero mutex locks on RT audio thread) */
+                        uint32_t dseq = __atomic_load_n(&np->done_seq, __ATOMIC_ACQUIRE);
+                        if (np->expected_seq != 0u && dseq == np->expected_seq) {
                             memcpy(np->out48, np->work_out, sizeof(np->out48));
                             np->out48_valid = 1;
                         } else {
                             np->out48_valid = 0; /* fall back smoothly to delayed DSP d (no HF click/desync) */
+                            np->expected_seq = 0u;
                         }
-                        np->job_done = 0;
-                        uint32_t seq = np->next_seq++;
-                        if (np->next_seq == 0) np->next_seq = 1;
-                        np->expected_seq = seq;
-                        np->job_seq = seq;
-                        memcpy(np->work_in, np->in16, sizeof(np->work_in));
-                        np->job_pending = 1;
-                        pthread_cond_signal(&np->work_cv);
-                        pthread_mutex_unlock(&np->work_lock);
+                        if (dseq == __atomic_load_n(&np->job_seq, __ATOMIC_RELAXED)) {
+                            memcpy(np->work_in, np->in16, sizeof(np->work_in));
+                            uint32_t seq = __atomic_load_n(&np->job_seq, __ATOMIC_RELAXED) + 1u;
+                            if (seq == 0u) seq = 1u;
+                            np->expected_seq = seq;
+                            __atomic_store_n(&np->job_seq, seq, __ATOMIC_RELEASE);
+                            np_wake_worker(np);
+                        }
                     } else {
                         np->out48_valid = 0;
                     }
                 } else {
-                    np_infer_into(np, np->in16, np->out48, 0);
-                    np->out48_valid = 1;
+                    np->out48_valid = np_infer_into(np, np->in16, np->out48, 0);
                 }
                 memmove(np->in16, np->in16 + NP_HOP16, sizeof(float) * (NP_WIN16 - NP_HOP16));
                 np->in16_fill = 0;

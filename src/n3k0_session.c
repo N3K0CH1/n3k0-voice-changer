@@ -15,6 +15,7 @@
 #include <windows.h>
 #endif
 
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -135,7 +136,7 @@ static void wav_write_header(FILE *fp, uint32_t data_bytes) {
     fwrite(hdr, 1, sizeof(hdr), fp);
 }
 
-static void wav_drain_locked(WavRec *w) {
+static int wav_drain_locked(WavRec *w) {
     int16_t chunk[2048];
     for (;;) {
         uint32_t r = __atomic_load_n(&w->rpos, __ATOMIC_RELAXED);
@@ -149,7 +150,6 @@ static void wav_drain_locked(WavRec *w) {
         size_t wr = fwrite(chunk, sizeof(int16_t), avail, w->fp);
         w->data_bytes += (uint32_t)(wr * sizeof(int16_t));
         if (wr < avail || ferror(w->fp)) {
-            n3k0_logf(N3K0_LOG_WARN, "recording write failed (disk full?)");
             FILE *ffp = w->fp;
             uint32_t fbytes = w->data_bytes;
             w->fp = NULL;
@@ -158,9 +158,10 @@ static void wav_drain_locked(WavRec *w) {
             fseek(ffp, 0, SEEK_SET);
             wav_write_header(ffp, fbytes);
             fclose(ffp);
-            break;
+            return 1;
         }
     }
+    return 0;
 }
 
 static void *wav_writer_thread(void *arg) {
@@ -171,7 +172,12 @@ static void *wav_writer_thread(void *arg) {
             pthread_cond_wait(&w->cv, &w->lock);
             continue;
         }
-        wav_drain_locked(w);
+        if (wav_drain_locked(w)) {
+            pthread_mutex_unlock(&w->lock);
+            n3k0_logf(N3K0_LOG_WARN, "recording write failed (disk full?)");
+            pthread_mutex_lock(&w->lock);
+            continue;
+        }
         if (w->stop_th || !w->fp) continue;
         struct timespec ts;
 #if !defined(_WIN32) && !defined(__APPLE__)
@@ -183,8 +189,9 @@ static void *wav_writer_thread(void *arg) {
         if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
         pthread_cond_timedwait(&w->cv, &w->lock, &ts);
     }
-    wav_drain_locked(w);
+    int final_err = wav_drain_locked(w);
     pthread_mutex_unlock(&w->lock);
+    if (final_err) n3k0_logf(N3K0_LOG_WARN, "recording write failed (disk full?)");
     return NULL;
 }
 
@@ -231,7 +238,7 @@ static void wav_stop_one(N3k0Session *s, WavRec *w) {
     pthread_mutex_lock(&w->lock);
     __atomic_fetch_and(&s->wav_active_mask, ~w->bit, __ATOMIC_SEQ_CST);
     wav_wait_push_idle(s);
-    wav_drain_locked(w);
+    int werr = wav_drain_locked(w);
     fp = w->fp;
     bytes = w->data_bytes;
     w->fp = NULL;
@@ -240,6 +247,7 @@ static void wav_stop_one(N3k0Session *s, WavRec *w) {
     __atomic_store_n(&w->wpos, 0u, __ATOMIC_RELEASE);
     pthread_cond_signal(&w->cv);
     pthread_mutex_unlock(&w->lock);
+    if (werr) n3k0_logf(N3K0_LOG_WARN, "recording write failed (disk full?)");
     if (fp) {
         fseek(fp, 0, SEEK_SET);
         wav_write_header(fp, bytes);
@@ -279,8 +287,7 @@ static void wav_stop_all(N3k0Session *s) {
     pthread_mutex_lock(&s->wav_dry.lock);
     __atomic_store_n(&s->wav_active_mask, 0, __ATOMIC_SEQ_CST);
     wav_wait_push_idle(s);
-    wav_drain_locked(&s->wav_wet);
-    wav_drain_locked(&s->wav_dry);
+    int werr = wav_drain_locked(&s->wav_wet) | wav_drain_locked(&s->wav_dry);
     FILE *fp_w = s->wav_wet.fp;
     uint32_t bytes_w = s->wav_wet.data_bytes;
     s->wav_wet.fp = NULL;
@@ -297,6 +304,7 @@ static void wav_stop_all(N3k0Session *s) {
     pthread_cond_signal(&s->wav_wet.cv);
     pthread_mutex_unlock(&s->wav_dry.lock);
     pthread_mutex_unlock(&s->wav_wet.lock);
+    if (werr) n3k0_logf(N3K0_LOG_WARN, "recording write failed (disk full?)");
     if (fp_w) {
         fseek(fp_w, 0, SEEK_SET);
         wav_write_header(fp_w, bytes_w);
@@ -426,6 +434,7 @@ void n3k0_session_request_stop(N3k0Session *s) {
 
 void n3k0_session_signal_stop(N3k0Session *s) {
     if (!s) return;
+    int saved_errno = errno;
     __atomic_store_n(&s->running, 0, __ATOMIC_RELAXED);
 #ifndef _WIN32
     int fd = __atomic_load_n(&s->wake_fd, __ATOMIC_RELAXED);
@@ -435,6 +444,7 @@ void n3k0_session_signal_stop(N3k0Session *s) {
         (void)r;
     }
 #endif
+    errno = saved_errno;
 }
 
 int n3k0_session_is_running(const N3k0Session *s) {
@@ -544,6 +554,7 @@ void n3k0_session_rvc_unload(N3k0Session *s) {
 
 int n3k0_session_run(N3k0Session *s) {
     if (!s || !s->eng) return 1;
+    if (!__atomic_load_n(&s->running, __ATOMIC_ACQUIRE)) return 0;
     const char *in_dev = s->in_dev;
     const char *out_dev = s->out_dev;
     const char *mon_dev = s->mon_dev[0] ? s->mon_dev : NULL;

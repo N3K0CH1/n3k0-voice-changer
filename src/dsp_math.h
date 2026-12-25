@@ -286,14 +286,21 @@ static inline void svf_set_highshelf(SvfFilter *s, double fc, double q, double d
 }
 
 static inline double svf_run(SvfFilter *s, double v0) {
+    if (!isfinite(v0)) v0 = 0.0;
     double v3 = v0 - s->ic2eq;
     double v1 = s->a1 * s->ic1eq + s->a2 * v3;
     double v2 = s->ic2eq + s->a2 * s->ic1eq + s->a3 * v3;
-    s->ic1eq = 2.0 * v1 - s->ic1eq;
-    s->ic2eq = 2.0 * v2 - s->ic2eq;
-    if (fabs(s->ic1eq) < 1e-24) s->ic1eq = 0.0;
-    if (fabs(s->ic2eq) < 1e-24) s->ic2eq = 0.0;
-    return s->m0 * v0 + s->m1 * v1 + s->m2 * v2;
+    double ic1 = 2.0 * v1 - s->ic1eq;
+    double ic2 = 2.0 * v2 - s->ic2eq;
+    double y = s->m0 * v0 + s->m1 * v1 + s->m2 * v2;
+    if (!isfinite(ic1) || !isfinite(ic2) || !isfinite(y)) {
+        s->ic1eq = 0.0;
+        s->ic2eq = 0.0;
+        return 0.0;
+    }
+    s->ic1eq = fabs(ic1) < 1e-24 ? 0.0 : ic1;
+    s->ic2eq = fabs(ic2) < 1e-24 ? 0.0 : ic2;
+    return y;
 }
 
 /* ------------------------------------------------------------------ */
@@ -410,6 +417,11 @@ static inline void lim_init(PeakLimiter *l) {
 }
 
 static inline double lim_run(PeakLimiter *l, double x, double ceil_lin, double rel_c) {
+    if (!isfinite(x)) x = 0.0;
+    if (!isfinite(l->env) || l->env <= 0.0 || l->env > 1.0) {
+        l->env = 1.0;
+        l->x1 = l->x2 = l->x3 = 0.0;
+    }
     /* 4x Catmull-Rom inter-sample peak estimate across both (x2..x1) and (x1..x) at 0 extra latency */
     double mid_prev = 0.5625 * (l->x1 + l->x2) - 0.0625 * (x + l->x3);
     double x_next = 2.0 * x - l->x1;
@@ -433,9 +445,11 @@ static inline double lim_run(PeakLimiter *l, double x, double ceil_lin, double r
     /* Instant downward attack on peaks, smooth exponential release (low THD!) */
     if (tgt_g < l->env) l->env = tgt_g;
     else l->env = rel_c * l->env + (1.0 - rel_c) * tgt_g;
+    if (!isfinite(l->env) || l->env <= 0.0 || l->env > 1.0) l->env = 1.0;
 
     double y = x * l->env;
-    if (y > ceil_lin) y = ceil_lin;
+    if (!isfinite(y)) y = 0.0;
+    else if (y > ceil_lin) y = ceil_lin;
     else if (y < -ceil_lin) y = -ceil_lin;
     l->gr_db = 20.0 * log10(l->env + 1e-9);
     return y;

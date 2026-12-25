@@ -79,6 +79,7 @@ void n3k0_neural_rvc_request_load_async(N3k0NeuralCtx *ctx, const char *voice, c
                                         const char *fcpe, const char *idx_path,
                                         const char *voice2, int ep_pref);
 void n3k0_neural_rvc_unload_async(N3k0NeuralCtx *ctx);
+void n3k0_neural_rvc_reset_stream(N3k0NeuralCtx *ctx);
 int n3k0_neural_rvc_is_ready(const N3k0NeuralCtx *ctx);
 int n3k0_neural_rvc_is_loading(const N3k0NeuralCtx *ctx);
 int n3k0_neural_rvc_is_failed(const N3k0NeuralCtx *ctx);

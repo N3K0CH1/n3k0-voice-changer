@@ -43,6 +43,7 @@ struct N3k0Host {
     N3k0EventCb cb;
     void *user;
     pthread_mutex_t cb_lock;
+    int cb_inflight; /* atomic: callbacks currently executing outside cb_lock */
 
     pthread_t th;
     int th_started;
@@ -62,8 +63,12 @@ static void host_emit(N3k0Host *h, int kind, const char *msg) {
     pthread_mutex_lock(&h->cb_lock);
     N3k0EventCb cb = h->cb;
     void *user = h->user;
-    if (cb) cb(kind, msg ? msg : "", user);
+    if (cb) __atomic_fetch_add(&h->cb_inflight, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&h->cb_lock);
+    if (cb) {
+        cb(kind, msg ? msg : "", user);
+        __atomic_fetch_sub(&h->cb_inflight, 1, __ATOMIC_RELEASE);
+    }
 }
 
 static void host_sess_event(int kind, const char *msg, void *user) {
@@ -104,13 +109,20 @@ static void *n3k0_live_thread(void *arg) {
 
 N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user) {
     if (!cfg || !cfg->in_dev || !cfg->in_dev[0] || !cfg->out_dev || !cfg->out_dev[0]) return NULL;
+    /* Reserve singleton slot and immediately release g_host_lifecycle_lock so session creation
+     * and callbacks can never invert lock ordering against g_n3k0_log_lock or h->cb_lock. */
     pthread_mutex_lock(&g_host_lifecycle_lock);
     if (g_host_active) {
         pthread_mutex_unlock(&g_host_lifecycle_lock);
         return NULL;
     }
+    g_host_active = 1;
+    pthread_mutex_unlock(&g_host_lifecycle_lock);
+
     N3k0Host *h = (N3k0Host *)calloc(1, sizeof(N3k0Host));
     if (!h) {
+        pthread_mutex_lock(&g_host_lifecycle_lock);
+        g_host_active = 0;
         pthread_mutex_unlock(&g_host_lifecycle_lock);
         return NULL;
     }
@@ -153,8 +165,21 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
     h->sess = n3k0_session_create(&scfg);
     if (!h->sess) {
         n3k0_log_set_cb(NULL, NULL);
+        pthread_mutex_lock(&h->cb_lock);
+        h->cb = NULL;
+        h->user = NULL;
+        pthread_mutex_unlock(&h->cb_lock);
+        while (__atomic_load_n(&h->cb_inflight, __ATOMIC_ACQUIRE) != 0) {
+#ifdef _WIN32
+            Sleep(0);
+#else
+            usleep(50);
+#endif
+        }
         pthread_mutex_destroy(&h->cb_lock);
         free(h);
+        pthread_mutex_lock(&g_host_lifecycle_lock);
+        g_host_active = 0;
         pthread_mutex_unlock(&g_host_lifecycle_lock);
         return NULL;
     }
@@ -163,21 +188,33 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
     if (pthread_create(&h->th, NULL, n3k0_live_thread, h) != 0) {
         __atomic_store_n(&h->alive, 0, __ATOMIC_RELEASE);
         n3k0_log_set_cb(NULL, NULL);
+        pthread_mutex_lock(&h->cb_lock);
+        h->cb = NULL;
+        h->user = NULL;
+        pthread_mutex_unlock(&h->cb_lock);
         n3k0_session_destroy(h->sess);
+        while (__atomic_load_n(&h->cb_inflight, __ATOMIC_ACQUIRE) != 0) {
+#ifdef _WIN32
+            Sleep(0);
+#else
+            usleep(50);
+#endif
+        }
         pthread_mutex_destroy(&h->cb_lock);
         free(h);
+        pthread_mutex_lock(&g_host_lifecycle_lock);
+        g_host_active = 0;
         pthread_mutex_unlock(&g_host_lifecycle_lock);
         return NULL;
     }
     h->th_started = 1;
-    g_host_active = 1;
-    pthread_mutex_unlock(&g_host_lifecycle_lock);
     return h;
 }
 
 void n3k0_host_stop(N3k0Host *h) {
     if (!h) return;
-    pthread_mutex_lock(&g_host_lifecycle_lock);
+    /* g_host_active remains 1 until teardown completes, serializing starts without holding
+     * g_host_lifecycle_lock across thread join or callback drain. */
     n3k0_log_set_cb(NULL, NULL);
     pthread_mutex_lock(&h->cb_lock);
     h->cb = NULL;
@@ -193,9 +230,17 @@ void n3k0_host_stop(N3k0Host *h) {
         n3k0_session_destroy(h->sess);
         h->sess = NULL;
     }
-    g_host_active = 0;
+    while (__atomic_load_n(&h->cb_inflight, __ATOMIC_ACQUIRE) != 0) {
+#ifdef _WIN32
+        Sleep(0);
+#else
+        usleep(50);
+#endif
+    }
     pthread_mutex_destroy(&h->cb_lock);
     free(h);
+    pthread_mutex_lock(&g_host_lifecycle_lock);
+    g_host_active = 0;
     pthread_mutex_unlock(&g_host_lifecycle_lock);
 }
 

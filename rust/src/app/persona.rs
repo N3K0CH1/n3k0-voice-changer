@@ -142,6 +142,7 @@ impl StudioController {
             i += 2;
         }
         per.set_voice_card_rows(ModelRc::new(VecModel::from(rows)));
+        per.set_voice_cards_rev(per.get_voice_cards_rev().wrapping_add(1));
 
         // If base models or selected voice vanished, safely disarm Persona
         if self.cfg.rvc_enable
@@ -342,6 +343,19 @@ impl StudioController {
 
     pub fn restore_persona_profile(&mut self, voice_path: &str) {
         let vp = Path::new(voice_path);
+        let find_sibling_index = || -> String {
+            if let (Some(parent), Some(stem)) =
+                (vp.parent(), vp.file_stem().and_then(|s| s.to_str()))
+            {
+                for ext in ["index", "npy"] {
+                    let cand = parent.join(format!("{stem}.{ext}"));
+                    if cand.is_file() {
+                        return cand.to_string_lossy().into_owned();
+                    }
+                }
+            }
+            String::new()
+        };
         let name = vp.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if let Some(prof) = self.cfg.persona_profiles.get(name).cloned() {
             if let Some(v) = prof.rvc_pitch_st {
@@ -368,24 +382,14 @@ impl StudioController {
                 } else {
                     String::new()
                 };
+            } else {
+                self.cfg.rvc_index_path = find_sibling_index();
             }
             if let Some(v) = prof.rvc_sid {
                 self.cfg.rvc_sid = v;
             }
         } else {
-            let mut auto_idx = String::new();
-            if let (Some(parent), Some(stem)) =
-                (vp.parent(), vp.file_stem().and_then(|s| s.to_str()))
-            {
-                for ext in ["index", "npy"] {
-                    let cand = parent.join(format!("{stem}.{ext}"));
-                    if cand.is_file() {
-                        auto_idx = cand.to_string_lossy().into_owned();
-                        break;
-                    }
-                }
-            }
-            self.cfg.rvc_index_path = auto_idx;
+            self.cfg.rvc_index_path = find_sibling_index();
         }
     }
 

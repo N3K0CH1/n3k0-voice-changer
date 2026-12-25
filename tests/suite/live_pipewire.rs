@@ -200,19 +200,30 @@ fn live_pipewire_gui_and_ipc_smoke() {
     assert_eq!(run_ctl(&["bypass", "off"]).0, Some(0));
     assert_eq!(run_ctl(&["mute", "off"]).0, Some(0));
     assert_eq!(run_ctl(&["stop"]).0, Some(0));
-    thread::sleep(Duration::from_millis(400));
-    let (rc3, st3) = run_ctl(&["status"]);
-    assert_eq!(rc3, Some(0));
-    assert_eq!(st3.get("live").and_then(|b| b.as_bool()), Some(false));
+    let dl = Instant::now() + Duration::from_secs(3);
+    let mut stopped = false;
+    while Instant::now() < dl && app.as_mut().try_wait().unwrap().is_none() {
+        let (rc3, st3) = run_ctl(&["status"]);
+        if rc3 == Some(0) && st3.get("live").and_then(|b| b.as_bool()) == Some(false) {
+            stopped = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(stopped, "engine failed to report live=false after stop");
 
     let exit_code = app.terminate_and_wait(Duration::from_secs(5));
     assert_eq!(exit_code, Some(0), "clean SIGTERM shutdown failed (exit={exit_code:?})");
 
-    thread::sleep(Duration::from_millis(300));
-    let sources_after = pactl_sources();
-    assert!(
-        !sources_after.contains(&vmic_name),
-        "leaked virtual mic '{vmic_name}' after exit"
-    );
+    let dl = Instant::now() + Duration::from_secs(3);
+    let mut vmic_gone = false;
+    while Instant::now() < dl {
+        if !pactl_sources().contains(&vmic_name) {
+            vmic_gone = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(vmic_gone, "leaked virtual mic '{vmic_name}' after exit");
     drop(dummy);
 }

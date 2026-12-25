@@ -856,8 +856,9 @@ impl StudioController {
                 }
             })
             .collect();
-        win.global::<ShellState>()
-            .set_toasts(ModelRc::new(VecModel::from(items)));
+        let sh = win.global::<ShellState>();
+        sh.set_toasts(ModelRc::new(VecModel::from(items)));
+        sh.set_toasts_rev(sh.get_toasts_rev().wrapping_add(1));
     }
 
     pub fn log_warn(&mut self, msg: String) {

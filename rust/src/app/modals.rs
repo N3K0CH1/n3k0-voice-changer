@@ -2,6 +2,7 @@
 //! Preset Share / JSON / Full Backup Import, Custom Accent Picker, and Diagnostics.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -313,19 +314,44 @@ impl StudioController {
     }
 
     pub fn import_preset_json_file(&mut self, win: &MainWindow, src: &Path) {
-        let size_ok = fs::metadata(src)
-            .map(|m| m.is_file() && m.len() <= 256 * 1024)
-            .unwrap_or(false);
-        if !size_ok {
+        const MAX_PRESET_BYTES: usize = 256 * 1024;
+        let Ok(file) = fs::File::open(src) else {
             self.push_toast(
                 win,
-                "Preset JSON file is missing or exceeds 256 KiB limit",
+                "Preset JSON file is missing or cannot be opened",
+                ToastTone::Red,
+                3200,
+            );
+            return;
+        };
+        let meta_ok = file
+            .metadata()
+            .map(|m| m.is_file() && m.len() <= MAX_PRESET_BYTES as u64)
+            .unwrap_or(false);
+        if !meta_ok {
+            self.push_toast(
+                win,
+                "Preset JSON file is not a regular file or exceeds 256 KiB limit",
                 ToastTone::Red,
                 3200,
             );
             return;
         }
-        if let Ok(txt) = fs::read_to_string(src) {
+        let mut raw = Vec::new();
+        let read_ok = file
+            .take((MAX_PRESET_BYTES + 1) as u64)
+            .read_to_end(&mut raw)
+            .is_ok_and(|n| n <= MAX_PRESET_BYTES);
+        if !read_ok {
+            self.push_toast(
+                win,
+                "Preset JSON file exceeds 256 KiB limit",
+                ToastTone::Red,
+                3200,
+            );
+            return;
+        }
+        if let Ok(txt) = String::from_utf8(raw) {
             if let Ok(val) = serde_json::from_str::<Value>(&txt) {
                 self.pending_win.queue_focus(FocusOp::CancelEditsAndRefocus);
                 if self.apply_imported_preset_payload(win, &val) {
@@ -502,6 +528,9 @@ impl StudioController {
         self.accent_staged_hex = hex.clone();
         self.accent_hsv = hex_to_hsv(&hex);
         let ms = win.global::<ModalState>();
+        ms.set_accent_h(self.accent_hsv.0);
+        ms.set_accent_s(self.accent_hsv.1);
+        ms.set_accent_v(self.accent_hsv.2);
         ms.set_accent_modal_title(SharedString::from(if mode == MODE_MASC {
             "Pick Masculine Custom Accent"
         } else {

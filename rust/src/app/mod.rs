@@ -312,6 +312,9 @@ pub(crate) fn flush_window_ops(
                 } else {
                     s.hud_win = Some(hud);
                     s.apply_hud_clickthrough();
+                    if s.hud_clickthrough_dirty {
+                        s.wake_ui();
+                    }
                     s.sync_hud();
                     s.sync_tray();
                 }
@@ -568,7 +571,8 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                     let _ = tx_ev.send(UiEvent::WindowOccluded(*occ));
                     wake_ev();
                 }
-                winit::event::WindowEvent::Resized(_) => {
+                winit::event::WindowEvent::Resized(_)
+                | winit::event::WindowEvent::ScaleFactorChanged { .. } => {
                     let _ = tx_ev.send(UiEvent::WindowResized);
                     wake_ev();
                 }
@@ -632,12 +636,13 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         let w = win.as_weak();
         let rx_t = ui_rx.clone();
         let timer_self = timer.clone();
+        let wake_t = ui_wake.clone();
         timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(33),
             move || {
                 if let Some(win) = w.upgrade() {
-                    let (ops, go_idle) = {
+                    let (ops, hit_cap) = {
                         let Ok(mut s) = c.try_borrow_mut() else { return; };
                         let mut drained = Vec::new();
                         if let Ok(rx) = rx_t.try_borrow() {
@@ -648,16 +653,21 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                                 }
                             }
                         }
+                        let hit_cap = drained.len() == 64;
                         for ev in drained {
                             s.process_ui_event(&win, ev);
                         }
                         s.tick(&win);
-                        let idle = s.is_fully_idle();
-                        (s.take_window_ops(), idle)
+                        (s.take_window_ops(), hit_cap)
                     };
                     let quitting = ops.quit_loop;
                     flush_window_ops(ops, &win, &c);
-                    if go_idle && !quitting {
+                    let go_idle = !quitting
+                        && !hit_cap
+                        && c.try_borrow_mut().is_ok_and(|mut s| s.is_fully_idle());
+                    if hit_cap && !quitting {
+                        wake_t();
+                    } else if go_idle {
                         timer_self.stop();
                     }
                 }
@@ -675,7 +685,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         UI_DRAIN_HOOK.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
                 let Some(win) = w.upgrade() else { return; };
-                let (ops, need_timer, hit_cap) = {
+                let (ops, hit_cap) = {
                     let Ok(mut s) = c.try_borrow_mut() else {
                         if !t_d.running() {
                             t_d.restart();
@@ -686,7 +696,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                     if SIG_STOP_REQUESTED.swap(false, Ordering::SeqCst) {
                         s.shutdown(&win);
                         s.pending_win.quit_loop = true;
-                        (s.take_window_ops(), false, false)
+                        (s.take_window_ops(), false)
                     } else {
                         let mut drained = Vec::new();
                         if let Ok(rx) = rx_d.try_borrow() {
@@ -701,8 +711,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                         for ev in drained {
                             s.process_ui_event(&win, ev);
                         }
-                        let need = !s.is_fully_idle();
-                        (s.take_window_ops(), need, hit_cap)
+                        (s.take_window_ops(), hit_cap)
                     }
                     #[cfg(not(unix))]
                     {
@@ -719,15 +728,17 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                         for ev in drained {
                             s.process_ui_event(&win, ev);
                         }
-                        let need = !s.is_fully_idle();
-                        (s.take_window_ops(), need, hit_cap)
+                        (s.take_window_ops(), hit_cap)
                     }
                 };
                 let quitting = ops.quit_loop;
                 flush_window_ops(ops, &win, &c);
-                if need_timer && !quitting && !t_d.running() {
+                let need_timer =
+                    !quitting && c.try_borrow_mut().is_ok_and(|mut s| !s.is_fully_idle());
+                if need_timer && !t_d.running() {
                     t_d.restart();
-                } else if hit_cap && !quitting {
+                }
+                if hit_cap && !quitting {
                     wake_d();
                 }
             }));

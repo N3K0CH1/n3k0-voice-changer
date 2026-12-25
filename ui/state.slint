@@ -63,6 +63,7 @@ export global ShellState {
     in-out property <bool> can-redo: false;
 
     in-out property <[ToastUi]> toasts: [];
+    in-out property <int> toasts-rev: 0;
     in-out property <bool> drop-hover: false;
     in-out property <string> active-modal: "";
 }
@@ -185,6 +186,7 @@ export global PersonaState {
     in-out property <float> dl-progress: 0.0;
     in-out property <[string]> voice-names: [];
     in-out property <[PersonaCardRow]> voice-card-rows: [];
+    in-out property <int> voice-cards-rev: 0;
     in-out property <int> voice-idx: -1;
     in-out property <string> index-label: "None (optional)";
     in-out property <[string]> voice2-names: [];
@@ -236,6 +238,7 @@ export global LabState {
     in-out property <bool> busy-processing: false;
     in-out property <string> status-text: "";
     in-out property <[string]> take-labels: [];
+    in-out property <int> take-labels-rev: 0;
     in-out property <int> selected-take-idx: -1;
     in-out property <bool> has-selected-take: false;
 }
@@ -298,6 +301,9 @@ export global ModalState {
 
     in-out property <string> diag-report: "";
     in-out property <bool> diag-copied: false;
+    in-out property <float> accent-h: 258.0;
+    in-out property <float> accent-s: 0.63;
+    in-out property <float> accent-v: 0.96;
 
     in-out property <string> save-preset-input: "";
     in-out property <string> share-paste-input: "";

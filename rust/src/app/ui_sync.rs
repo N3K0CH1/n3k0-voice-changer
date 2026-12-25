@@ -98,7 +98,11 @@ pub(crate) fn apply_theme_to_global(th: Theme<'_>, p: &ThemePalette, reduced_mot
     th.set_faint(p.faint.to_slint());
     th.set_accent(p.accent.to_slint());
     th.set_accent_hi(p.accent_hi.to_slint());
-    th.set_accent_lo(p.accent.with_alpha_f(if p.is_light { 0.14 } else { 0.24 }).to_slint());
+    th.set_accent_lo(
+        p.accent
+            .with_alpha_f(if p.high_contrast || p.is_light { 0.14 } else { 0.24 })
+            .to_slint(),
+    );
     th.set_pink(p.accent2.to_slint());
     th.set_pink_hi(p.accent2_hi.to_slint());
     th.set_on_accent(p.on_accent.to_slint());
@@ -106,15 +110,30 @@ pub(crate) fn apply_theme_to_global(th: Theme<'_>, p: &ThemePalette, reduced_mot
     th.set_amber(p.amber.to_slint());
     th.set_red(p.red.to_slint());
     th.set_cyan(p.input_col.to_slint());
-    th.set_notice_bg(if p.is_light {
+    th.set_notice_bg(if p.high_contrast {
+        Rgba::rgb(0, 0, 0).to_slint()
+    } else if p.is_light {
         Rgba::rgb(254, 243, 199).to_slint()
     } else {
         Rgba::rgb(38, 27, 18).to_slint()
     });
-    th.set_notice_border(p.amber.with_alpha_f(0.55).to_slint());
+    th.set_notice_border(p.amber.with_alpha_f(if p.high_contrast { 1.0 } else { 0.55 }).to_slint());
     th.set_badge_bg(p.surface.to_slint());
-    th.set_live_badge_bg(p.green.with_alpha_f(if p.is_light { 0.16 } else { 0.18 }).to_slint());
-    let (danger_bg, danger_fg, amber_bg, amber_fg) = if p.is_light {
+    th.set_live_badge_bg(
+        if p.high_contrast {
+            Rgba::rgb(0, 0, 0).to_slint()
+        } else {
+            p.green.with_alpha_f(if p.is_light { 0.16 } else { 0.18 }).to_slint()
+        },
+    );
+    let (danger_bg, danger_fg, amber_bg, amber_fg) = if p.high_contrast {
+        (
+            Rgba::rgb(0, 0, 0).to_slint(),
+            p.red.to_slint(),
+            Rgba::rgb(0, 0, 0).to_slint(),
+            p.amber.to_slint(),
+        )
+    } else if p.is_light {
         (
             Rgba::rgb(254, 226, 226).to_slint(),
             Rgba::rgb(153, 27, 27).to_slint(),
@@ -490,13 +509,27 @@ impl StudioController {
     }
 
     pub fn sync_pitch_hint(&mut self, win: &MainWindow) {
-        let hint = match self.cfg.pitch_mode {
-            PITCH_AUTO => format!(
-                "Average pitch moves to ≈{:.0} Hz (up to ±{:.1} st); natural intonation kept.",
-                self.cfg.target_hz, self.cfg.max_st
-            ),
-            PITCH_FIXED => format!("Pitch is always shifted by {:+.1} semitones.", self.cfg.pitch_st),
-            _ => "Pitch stays untouched — pure timbre & formant shaping (ideal for singing).".to_string(),
+        let hint = if self.cfg.rvc_enable {
+            if self.cfg.rvc_auto_pitch {
+                format!(
+                    "Persona Mode active — auto-matching pitch to ≈{:.0} Hz.",
+                    self.cfg.rvc_target_hz
+                )
+            } else {
+                format!(
+                    "Persona Mode active — shifting pitch by {:+.0} semitones.",
+                    self.cfg.rvc_pitch_st
+                )
+            }
+        } else {
+            match self.cfg.pitch_mode {
+                PITCH_AUTO => format!(
+                    "Average pitch moves to ≈{:.0} Hz (up to ±{:.1} st); natural intonation kept.",
+                    self.cfg.target_hz, self.cfg.max_st
+                ),
+                PITCH_FIXED => format!("Pitch is always shifted by {:+.1} semitones.", self.cfg.pitch_st),
+                _ => "Pitch stays untouched — pure timbre & formant shaping (ideal for singing).".to_string(),
+            }
         };
         let st = win.global::<StageState>();
         st.set_pitch_hint(SharedString::from(hint));

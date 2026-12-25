@@ -45,7 +45,7 @@ jobs:
       - name: Strict C11, CMake, build.sh, Rust clippy & workspace debug build
         run: |
           set -euo pipefail
-          source scripts/c_sources.env
+          source <(tr -d '\r' < scripts/c_sources.env)
           for tu in $N3K0_DSP_CORE_SRCS $N3K0_NEURAL_SRCS $N3K0_LINUX_SRCS $N3K0_SESSION_SRCS $N3K0_API_SRCS $N3K0_CLI_SRCS; do
             gcc -fsyntax-only -std=gnu11 -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -I. -isystem third_party "$tu"
           done
@@ -112,7 +112,7 @@ jobs:
           REQUIRE_AEC: "1"
         run: |
           set -euo pipefail
-          source scripts/c_sources.env
+          source <(tr -d '\r' < scripts/c_sources.env)
           export PATH="$(pwd)/ort:$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi '/\.cargo/bin$' | paste -sd: -)"
           export CARGO_HOME="$(cygpath -w "${RUNNER_TEMP:-/tmp}/msys2-cargo")"
           unset RUSTUP_HOME RUSTUP_TOOLCHAIN

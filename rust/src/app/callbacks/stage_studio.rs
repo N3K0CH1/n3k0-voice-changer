@@ -27,7 +27,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_preset_clicked(move |name| {
             if let Some(win) = w.upgrade() {
-                win.invoke_cancel_edits_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_cancel_edits_and_refocus();
+                }
                 run_ctrl(&win, &c, |s| s.apply_preset(&win, name.as_str()));
             }
         });
@@ -96,7 +98,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_pitch_mode_changed(move |mode| {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 let mut s = c.borrow_mut();
                 let before = ConfigUndoSnap::capture(&s.cfg);
                 s.cfg.pitch_mode = mode.clamp(0, 2);
@@ -144,7 +148,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_stage_denoise_clicked(move |choice| {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
                 let mut s = c.borrow_mut();
                 let before = ConfigUndoSnap::capture(&s.cfg);
                 match choice {
@@ -179,11 +185,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_denoise_mode_changed(move |mode| {
             if let Some(win) = w.upgrade() {
-                let overwrites_denoise = mode == DENOISE_GTCRN && c.borrow().cfg.denoise < 0.05;
-                if overwrites_denoise {
-                    win.invoke_cancel_edits_and_refocus();
-                } else {
-                    win.invoke_commit_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    let overwrites_denoise = mode == DENOISE_GTCRN && c.borrow().cfg.denoise < 0.05;
+                    if overwrites_denoise {
+                        win.invoke_cancel_edits_and_refocus();
+                    } else {
+                        win.invoke_commit_and_refocus();
+                    }
                 }
                 let mut s = c.borrow_mut();
                 let before = ConfigUndoSnap::capture(&s.cfg);
@@ -705,13 +713,33 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_eq_double_click(move |x, y, ww, hh| {
             if let Some(win) = w.upgrade() {
                 let hit = c.borrow().eq_canvas.hit_node(x, y, ww, hh);
-                if hit >= 0 {
+                if hit >= 0 && win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_cancel_edits_and_refocus();
                 }
                 let mut s = c.borrow_mut();
                 if hit >= 0 && (hit as usize) < EQ_BANDS.len() {
                     let key = EQ_BANDS[hit as usize].key;
-                    s.on_param_changed(&win, key, 0.0, true);
+                    let orig_before = s
+                        .eq_drag_start_val
+                        .take()
+                        .filter(|(k, _)| k == key)
+                        .map(|(_, v)| v)
+                        .unwrap_or_else(|| s.cfg.get_param(key));
+                    s.eq_canvas.drag_idx = -1;
+                    win.global::<StudioState>().set_eq_dragging(false);
+                    s.on_param_changed(&win, key, 0.0, false);
+                    let after = s.cfg.get_param(key);
+                    if (after - orig_before).abs() > 1e-6 {
+                        s.push_undo(
+                            UndoEntry::Param {
+                                key: key.to_string(),
+                                before: orig_before,
+                                after,
+                                at: Instant::now(),
+                            },
+                            &win,
+                        );
+                    }
                 }
             }
         });
@@ -721,7 +749,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_reset_to_preset(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_cancel_edits_and_refocus();
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_cancel_edits_and_refocus();
+                }
                 run_ctrl(&win, &c, |s| {
                     let pname = s.cfg.preset.clone();
                     s.apply_preset(&win, &pname);

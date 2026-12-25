@@ -147,7 +147,10 @@ pub struct ConfigUndoSnap {
     pub neural_polish: bool,
     pub auto_gate: bool,
     pub auto_level: bool,
+    pub denoise: f64,
+    pub gate: f64,
     pub denoise_mode: i32,
+    pub rvc_enable: bool,
     pub persona: PersonaUndoSnap,
 }
 
@@ -162,12 +165,19 @@ impl ConfigUndoSnap {
             neural_polish: cfg.neural_polish,
             auto_gate: cfg.auto_gate,
             auto_level: cfg.auto_level,
+            denoise: cfg.denoise,
+            gate: cfg.gate,
             denoise_mode: cfg.denoise_mode,
+            rvc_enable: cfg.rvc_enable,
             persona: PersonaUndoSnap::capture(cfg),
         }
     }
 
     pub fn apply_to(&self, cfg: &mut AppConfig) {
+        self.apply_with_peer(None, cfg);
+    }
+
+    pub fn apply_with_peer(&self, peer: Option<&Self>, cfg: &mut AppConfig) {
         cfg.preset = self.preset.clone();
         for (k, v) in &self.params {
             cfg.set_param(k, *v);
@@ -178,8 +188,15 @@ impl ConfigUndoSnap {
         cfg.neural_polish = self.neural_polish;
         cfg.auto_gate = self.auto_gate;
         cfg.auto_level = self.auto_level;
+        cfg.set_param("denoise", self.denoise);
+        cfg.set_param("gate", self.gate);
         cfg.denoise_mode = self.denoise_mode;
-        self.persona.apply_to(cfg);
+        if peer.is_none_or(|p| self.rvc_enable != p.rvc_enable) {
+            cfg.rvc_enable = self.rvc_enable;
+        }
+        if peer.is_none_or(|p| self.persona != p.persona) {
+            self.persona.apply_to(cfg);
+        }
     }
 }
 
@@ -198,8 +215,8 @@ pub enum UndoEntry {
         at: Instant,
     },
     Snapshot {
-        before: ConfigUndoSnap,
-        after: ConfigUndoSnap,
+        before: Box<ConfigUndoSnap>,
+        after: Box<ConfigUndoSnap>,
     },
 }
 
@@ -229,16 +246,16 @@ impl UndoHistory {
 
     pub fn push(&mut self, entry: UndoEntry) {
         self.entries.truncate(self.pos);
-        match (&entry, self.entries.last_mut()) {
+        let coalesced_noop = match (&entry, self.entries.last_mut()) {
             (
                 UndoEntry::Param {
                     key, after, at, ..
                 },
                 Some(UndoEntry::Param {
                     key: prev_k,
+                    before: prev_b,
                     after: prev_a,
                     at: prev_t,
-                    ..
                 }),
             )
             | (
@@ -247,16 +264,23 @@ impl UndoHistory {
                 },
                 Some(UndoEntry::RvcParam {
                     key: prev_k,
+                    before: prev_b,
                     after: prev_a,
                     at: prev_t,
-                    ..
                 }),
             ) if prev_k == key && at.duration_since(*prev_t) < Self::COALESCE_WINDOW => {
                 *prev_a = *after;
                 *prev_t = *at;
-                return;
+                Some((*prev_b - *after).abs() < 1e-6)
             }
-            _ => {}
+            _ => None,
+        };
+        if let Some(is_noop) = coalesced_noop {
+            if is_noop {
+                self.entries.pop();
+                self.pos = self.entries.len();
+            }
+            return;
         }
         self.entries.push(entry);
         if self.entries.len() > Self::MAX_ENTRIES {
@@ -270,7 +294,10 @@ impl UndoHistory {
         if before == after {
             return;
         }
-        self.push(UndoEntry::Snapshot { before, after });
+        self.push(UndoEntry::Snapshot {
+            before: Box::new(before),
+            after: Box::new(after),
+        });
     }
 
     pub fn can_undo(&self) -> bool {
@@ -292,6 +319,30 @@ impl UndoHistory {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.pos = 0;
+    }
+
+    /// Drops Persona-specific undo entries when switching active Persona voice so Ctrl+Z
+    /// can never overwrite Voice B's saved profile with Voice A's slider values.
+    pub fn drop_rvc_entries(&mut self) {
+        let mut new_entries = Vec::with_capacity(self.entries.len());
+        let mut new_pos = 0usize;
+        for (i, e) in self.entries.drain(..).enumerate() {
+            let is_rvc_scoped = match &e {
+                UndoEntry::RvcParam { .. } => true,
+                UndoEntry::Snapshot { before, after } => {
+                    before.persona != after.persona || before.rvc_enable != after.rvc_enable
+                }
+                UndoEntry::Param { .. } => false,
+            };
+            if !is_rvc_scoped {
+                new_entries.push(e);
+                if i < self.pos {
+                    new_pos += 1;
+                }
+            }
+        }
+        self.entries = new_entries;
+        self.pos = new_pos;
     }
 
     pub fn undo(&mut self, cfg: &mut AppConfig) -> Option<UndoApplied> {
@@ -317,8 +368,8 @@ impl UndoHistory {
                     engine_val,
                 })
             }
-            UndoEntry::Snapshot { before, .. } => {
-                before.apply_to(cfg);
+            UndoEntry::Snapshot { before, after } => {
+                before.apply_with_peer(Some(&after), cfg);
                 Some(UndoApplied::FullSnapshot)
             }
         }
@@ -348,8 +399,8 @@ impl UndoHistory {
                     engine_val,
                 })
             }
-            UndoEntry::Snapshot { after, .. } => {
-                after.apply_to(cfg);
+            UndoEntry::Snapshot { before, after } => {
+                after.apply_with_peer(Some(&before), cfg);
                 Some(UndoApplied::FullSnapshot)
             }
         }
@@ -363,6 +414,9 @@ pub fn apply_rvc_param_to_cfg(
     key: &str,
     raw_val: f64,
 ) -> Option<(f64, &'static str, f64)> {
+    if !raw_val.is_finite() {
+        return None;
+    }
     match key {
         "rvc_pitch_st" => {
             let prev = cfg.rvc_pitch_st;
