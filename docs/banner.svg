@@ -1,56 +1,132 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-label="N3K0 Voice Changer — Real-time voice feminization and masculinization studio">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0c0e16"/>
-      <stop offset="0.52" stop-color="#17102a"/>
-      <stop offset="1" stop-color="#0a1c2e"/>
+      <stop offset="0" stop-color="#0b0d17"/>
+      <stop offset="0.48" stop-color="#150e29"/>
+      <stop offset="1" stop-color="#081a2c"/>
     </linearGradient>
-    <radialGradient id="glow1" cx="0.10" cy="0.12" r="0.55">
-      <stop offset="0" stop-color="#8b5cf6" stop-opacity="0.48"/>
+    <radialGradient id="glowViolet" cx="0.12" cy="0.16" r="0.52">
+      <stop offset="0" stop-color="#8b5cf6" stop-opacity="0.44"/>
       <stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="glow2" cx="0.48" cy="0.96" r="0.45">
-      <stop offset="0" stop-color="#ec4899" stop-opacity="0.28"/>
+    <radialGradient id="glowPink" cx="0.48" cy="0.96" r="0.48">
+      <stop offset="0" stop-color="#ec4899" stop-opacity="0.24"/>
       <stop offset="1" stop-color="#ec4899" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="glow3" cx="0.94" cy="0.18" r="0.50">
-      <stop offset="0" stop-color="#06b6d4" stop-opacity="0.34"/>
+    <radialGradient id="glowCyan" cx="0.92" cy="0.22" r="0.48">
+      <stop offset="0" stop-color="#06b6d4" stop-opacity="0.32"/>
       <stop offset="1" stop-color="#06b6d4" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="acc" x1="0" y1="0" x2="1" y2="1">
+    <linearGradient id="iconGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#8b5cf6"/>
-      <stop offset="0.55" stop-color="#ec4899"/>
+      <stop offset="0.52" stop-color="#ec4899"/>
       <stop offset="1" stop-color="#06b6d4"/>
     </linearGradient>
     <linearGradient id="femLine" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#ec4899" stop-opacity="0"/>
-      <stop offset="0.25" stop-color="#f472b6" stop-opacity="0.95"/>
-      <stop offset="1" stop-color="#f472b6" stop-opacity="0.9"/>
+      <stop offset="0" stop-color="#c084fc"/>
+      <stop offset="0.45" stop-color="#f472b6"/>
+      <stop offset="1" stop-color="#ec4899"/>
+    </linearGradient>
+    <linearGradient id="femFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ec4899" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#ec4899" stop-opacity="0"/>
     </linearGradient>
     <linearGradient id="mascLine" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#22d3ee" stop-opacity="0"/>
-      <stop offset="0.25" stop-color="#22d3ee" stop-opacity="0.88"/>
-      <stop offset="1" stop-color="#38bdf8" stop-opacity="0.85"/>
+      <stop offset="0" stop-color="#60a5fa"/>
+      <stop offset="0.5" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#22d3ee"/>
     </linearGradient>
+    <linearGradient id="mascFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22d3ee" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#22d3ee" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="bannerClip">
+      <rect width="1280" height="320" rx="24"/>
+    </clipPath>
+    <clipPath id="cardClip">
+      <rect x="920" y="54" width="308" height="212" rx="18"/>
+    </clipPath>
   </defs>
-  <rect width="1280" height="320" rx="28" fill="url(#bg)"/>
-  <rect width="1280" height="320" rx="28" fill="url(#glow1)"/>
-  <rect width="1280" height="320" rx="28" fill="url(#glow2)"/>
-  <rect width="1280" height="320" rx="28" fill="url(#glow3)"/>
-  <path d="M900 226 C 950 202, 985 246, 1040 220 S 1120 194, 1170 224 S 1222 246, 1256 212" fill="none" stroke="url(#mascLine)" stroke-width="5" stroke-linecap="round"/>
-  <path d="M900 128 C 950 98, 985 152, 1040 122 S 1120 92, 1170 126 S 1222 148, 1256 110" fill="none" stroke="url(#femLine)" stroke-width="5.5" stroke-linecap="round"/>
-  <g transform="translate(76 92)">
-    <rect width="136" height="136" rx="38" fill="url(#acc)"/>
-    <g stroke="#fff" stroke-width="10" stroke-linecap="round">
-      <line x1="30" y1="55" x2="30" y2="81"/>
-      <line x1="46" y1="42" x2="46" y2="94"/>
-      <line x1="62" y1="29" x2="62" y2="107"/>
-      <line x1="78" y1="47" x2="78" y2="89"/>
-      <line x1="94" y1="36" x2="94" y2="100"/>
-      <line x1="110" y1="53" x2="110" y2="83"/>
+
+  <g clip-path="url(#bannerClip)">
+    <rect width="1280" height="320" fill="url(#bg)"/>
+    <rect width="1280" height="320" fill="url(#glowViolet)"/>
+    <rect width="1280" height="320" fill="url(#glowPink)"/>
+    <rect width="1280" height="320" fill="url(#glowCyan)"/>
+
+    <!-- App icon emblem with soft halo -->
+    <g transform="translate(62 92)">
+      <rect x="-8" y="-8" width="152" height="152" rx="44" fill="#8b5cf6" fill-opacity="0.16"/>
+      <rect width="136" height="136" rx="36" fill="url(#iconGrad)"/>
+      <rect x="1" y="1" width="134" height="134" rx="35" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/>
+      <g stroke="#ffffff" stroke-width="10" stroke-linecap="round">
+        <line x1="30" y1="55" x2="30" y2="81"/>
+        <line x1="46" y1="42" x2="46" y2="94"/>
+        <line x1="62" y1="29" x2="62" y2="107"/>
+        <line x1="78" y1="47" x2="78" y2="89"/>
+        <line x1="94" y1="36" x2="94" y2="100"/>
+        <line x1="110" y1="53" x2="110" y2="83"/>
+      </g>
+    </g>
+
+    <!-- Title & Subtitle -->
+    <text x="230" y="138" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="52" font-weight="800" letter-spacing="-0.8" fill="#f4f6fc">N3K0 Voice Changer</text>
+    <text x="232" y="180" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="21" font-weight="500" fill="#c2cae0">Real-time voice feminization &amp; masculinization studio</text>
+
+    <!-- Sleek capability pills (ends at x=884, 36px gutter before visualizer card) -->
+    <g transform="translate(232 204)" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600">
+      <rect x="0" y="0" width="142" height="30" rx="15" fill="#8b5cf6" fill-opacity="0.18" stroke="#a78bfa" stroke-opacity="0.45" stroke-width="1"/>
+      <text x="71" y="19.5" text-anchor="middle" fill="#e9d5ff">Native Rust + Slint</text>
+
+      <rect x="150" y="0" width="144" height="30" rx="15" fill="#ec4899" fill-opacity="0.16" stroke="#f472b6" stroke-opacity="0.45" stroke-width="1"/>
+      <text x="222" y="19.5" text-anchor="middle" fill="#fbcfe8">C11 HNM-PSOLA v2</text>
+
+      <rect x="302" y="0" width="176" height="30" rx="15" fill="#06b6d4" fill-opacity="0.15" stroke="#22d3ee" stroke-opacity="0.42" stroke-width="1"/>
+      <text x="390" y="19.5" text-anchor="middle" fill="#cffafe">GTCRN · FlashSR · RVC v2</text>
+
+      <rect x="486" y="0" width="166" height="30" rx="15" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1"/>
+      <text x="569" y="19.5" text-anchor="middle" fill="#dce3f4">Linux · Windows · CLAP</text>
+    </g>
+
+    <!-- Right-side mini Live Pitch Studio visualizer card -->
+    <rect x="920" y="54" width="308" height="212" rx="18" fill="#090b14" fill-opacity="0.62" stroke="#a78bfa" stroke-opacity="0.24" stroke-width="1.2"/>
+    <g clip-path="url(#cardClip)">
+      <!-- Subtle target bands -->
+      <rect x="920" y="96" width="308" height="44" fill="#ec4899" fill-opacity="0.07"/>
+      <rect x="920" y="178" width="308" height="46" fill="#06b6d4" fill-opacity="0.07"/>
+
+      <!-- Grid lines -->
+      <g stroke="#ffffff" stroke-opacity="0.07" stroke-width="1">
+        <line x1="920" y1="96" x2="1228" y2="96"/>
+        <line x1="920" y1="140" x2="1228" y2="140"/>
+        <line x1="920" y1="184" x2="1228" y2="184"/>
+        <line x1="920" y1="228" x2="1228" y2="228"/>
+      </g>
+
+      <!-- Target pitch dashed line -->
+      <line x1="928" y1="116" x2="1220" y2="116" stroke="#f59e0b" stroke-opacity="0.55" stroke-width="1.4" stroke-dasharray="5 5"/>
+
+      <!-- Feminine output pitch curve + fill -->
+      <path d="M916 128 C 950 100, 982 146, 1020 118 C 1058 90, 1094 134, 1134 108 C 1170 86, 1198 130, 1232 106 L 1232 266 L 916 266 Z" fill="url(#femFill)"/>
+      <path d="M916 128 C 950 100, 982 146, 1020 118 C 1058 90, 1094 134, 1134 108 C 1170 86, 1198 130, 1232 106" fill="none" stroke="url(#femLine)" stroke-width="4" stroke-linecap="round"/>
+
+      <!-- Masculine input pitch curve + fill -->
+      <path d="M916 212 C 950 190, 982 228, 1020 204 C 1058 180, 1094 220, 1134 196 C 1170 176, 1198 216, 1232 194 L 1232 266 L 916 266 Z" fill="url(#mascFill)"/>
+      <path d="M916 212 C 950 190, 982 228, 1020 204 C 1058 180, 1094 220, 1134 196 C 1170 176, 1198 216, 1232 194" fill="none" stroke="url(#mascLine)" stroke-width="3.5" stroke-linecap="round"/>
+
+      <!-- Exact on-curve anchor dots at x=1134 (y=108 & y=196) -->
+      <circle cx="1134" cy="108" r="9" fill="#ec4899" fill-opacity="0.26"/>
+      <circle cx="1134" cy="108" r="4" fill="#fbcfe8"/>
+      <circle cx="1134" cy="196" r="8" fill="#22d3ee" fill-opacity="0.24"/>
+      <circle cx="1134" cy="196" r="3.6" fill="#cffafe"/>
+
+      <!-- Mini header inside visualizer card -->
+      <circle cx="940" cy="74" r="4" fill="#22c55e"/>
+      <text x="952" y="78" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#e2e8f0">LIVE PITCH</text>
+      <text x="1212" y="78" text-anchor="end" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#94a3b8">~1.5% CPU</text>
     </g>
   </g>
-  <text x="246" y="156" font-family="Inter, 'Noto Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="56" font-weight="800" fill="#eef0f7">N3K0 Voice Changer</text>
-  <text x="248" y="204" font-family="Inter, 'Noto Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" fill="#b4bcd1">Real-time voice feminization &amp; masculinization</text>
-  <text x="248" y="236" font-family="Inter, 'Noto Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" fill="#8993ae">Linux &amp; Windows · HNM-PSOLA v2 · GTCRN &amp; FlashSR · RVC v2 Persona (GPU) · CLAP 1.2</text>
+
+  <!-- Crisp outer border for light & dark GitHub themes -->
+  <rect x="0.75" y="0.75" width="1278.5" height="318.5" rx="23.5" fill="none" stroke="#a78bfa" stroke-opacity="0.28" stroke-width="1.5"/>
 </svg>

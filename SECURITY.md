@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest `4.2.x` release line:
+Security fixes are applied to the latest `4.3.x` release line:
 
 | Version | Supported |
 |---|---|
-| `4.2.x` | Yes |
-| `< 4.2.0` | No |
+| `4.3.x` | Yes |
+| `< 4.3.0` | No |
 
 ## Reporting a Vulnerability
 
