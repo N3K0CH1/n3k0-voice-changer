@@ -3,7 +3,7 @@ members = [".", "crates/n3k0-ipc", "crates/n3k0vc-ctl"]
 resolver = "2"
 
 [workspace.package]
-version = "4.2.3"
+version = "4.3.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 

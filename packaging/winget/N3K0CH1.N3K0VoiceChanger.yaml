@@ -1,5 +1,5 @@
 PackageIdentifier: N3K0CH1.N3K0VoiceChanger
-PackageVersion: 4.2.3
+PackageVersion: 4.3.0
 PackageLocale: en-US
 Publisher: N3K0CH1
 PublisherUrl: https://github.com/N3K0CH1
@@ -13,7 +13,7 @@ Scope: user
 UpgradeBehavior: install
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/N3K0CH1/n3k0-voice-changer/releases/download/v4.2.3/n3k0-voice-changer-4.2.3-windows-x64-setup.exe
+    InstallerUrl: https://github.com/N3K0CH1/n3k0-voice-changer/releases/download/v4.3.0/n3k0-voice-changer-4.3.0-windows-x64-setup.exe
     InstallerSha256: 256DC86B281581AC4AFC1D7ACA9220566543120152694D85F5528E6F28C8C431
 ManifestType: singleton
 ManifestVersion: 1.6.0
