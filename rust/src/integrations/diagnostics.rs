@@ -112,6 +112,43 @@ pub fn redact_sensitive(text: &str) -> String {
             }
         }
     }
+    redact_mac_addresses(&out)
+}
+
+/// Redact Bluetooth / network MAC addresses (e.g. `bluez_input.AA_BB_CC_DD_EE_FF` or `AA:BB:CC:DD:EE:FF`).
+fn redact_mac_addresses(text: &str) -> String {
+    let bytes = text.as_bytes();
+    if bytes.len() < 17 {
+        return text.to_string();
+    }
+    let is_hex = |b: u8| b.is_ascii_hexdigit();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if i + 17 <= bytes.len() {
+            let sep = bytes[i + 2];
+            if (sep == b':' || sep == b'_' || sep == b'-')
+                && bytes[i + 5] == sep
+                && bytes[i + 8] == sep
+                && bytes[i + 11] == sep
+                && bytes[i + 14] == sep
+                && [0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16]
+                    .iter()
+                    .all(|&o| is_hex(bytes[i + o]))
+            {
+                let prev_ok = i == 0 || !bytes[i - 1].is_ascii_hexdigit();
+                let next_ok = i + 17 == bytes.len() || !bytes[i + 17].is_ascii_hexdigit();
+                if prev_ok && next_ok {
+                    out.push_str("<MAC>");
+                    i += 17;
+                    continue;
+                }
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
     out
 }
 

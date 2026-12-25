@@ -172,7 +172,7 @@ pub fn parse_cli_args() -> CliArgs {
 pub struct DirtyFlags(pub u32);
 
 impl DirtyFlags {
-    pub const PARAMS: u32 = 1 << 0;
+    pub const PARAMS_STAGE_DSP: u32 = 1 << 0;
     pub const PRESETS: u32 = 1 << 1;
     pub const STATUS: u32 = 1 << 2;
     pub const PROFILE: u32 = 1 << 3;
@@ -183,13 +183,34 @@ impl DirtyFlags {
     pub const CHART_PITCH: u32 = 1 << 8;
     pub const CHART_RES: u32 = 1 << 9;
     pub const CHART_CHAIN: u32 = 1 << 10;
-    pub const CHART_STUDIO: u32 = 1 << 11;
-    pub const CHART_COACH: u32 = 1 << 12;
+    pub const CHART_STUDIO_EQ: u32 = 1 << 11;
+    pub const CHART_COACH_PITCH: u32 = 1 << 12;
     pub const CHART_WAVE: u32 = 1 << 13;
     pub const CHART_CALIB: u32 = 1 << 14;
     pub const CHART_ACCENT: u32 = 1 << 15;
     pub const HUD: u32 = 1 << 16;
     pub const TRAY: u32 = 1 << 17;
+    pub const CHART_STUDIO_VOWEL: u32 = 1 << 18;
+    pub const CHART_STUDIO_WEIGHT: u32 = 1 << 19;
+    pub const CHART_COACH_VOWEL: u32 = 1 << 20;
+    pub const CHART_COACH_WEIGHT: u32 = 1 << 21;
+    pub const PARAMS_STUDIO_TONE: u32 = 1 << 22;
+    pub const PARAMS_RVC: u32 = 1 << 23;
+    pub const PARAMS_COACH_LAB: u32 = 1 << 24;
+    pub const PARAMS_SYSTEM: u32 = 1 << 25;
+    pub const PARAMS_SHELL: u32 = 1 << 26;
+
+    pub const PARAMS: u32 = Self::PARAMS_SHELL
+        | Self::PARAMS_STAGE_DSP
+        | Self::PARAMS_STUDIO_TONE
+        | Self::PARAMS_RVC
+        | Self::PARAMS_COACH_LAB
+        | Self::PARAMS_SYSTEM;
+
+    pub const CHART_STUDIO: u32 =
+        Self::CHART_STUDIO_EQ | Self::CHART_STUDIO_VOWEL | Self::CHART_STUDIO_WEIGHT;
+    pub const CHART_COACH: u32 =
+        Self::CHART_COACH_PITCH | Self::CHART_COACH_VOWEL | Self::CHART_COACH_WEIGHT;
 
     pub const ALL_UI: u32 = Self::PARAMS
         | Self::PRESETS
@@ -213,6 +234,15 @@ impl DirtyFlags {
 
     pub const ALL: u32 = Self::ALL_UI | Self::ALL_CHARTS;
 
+    pub fn param_section_for(key: &str) -> u32 {
+        match key {
+            "body" | "eq_pres" | "eq_sib" | "eq_air" | "intonation" | "warp" | "light"
+            | "breath" | "fric" | "max_st" | "hnm" => Self::PARAMS_STUDIO_TONE,
+            "mon_gain" => Self::PARAMS_SYSTEM,
+            _ => Self::PARAMS_STAGE_DSP,
+        }
+    }
+
     pub fn set(&mut self, bits: u32) {
         self.0 |= bits;
     }
@@ -224,6 +254,12 @@ impl DirtyFlags {
     pub fn take(&mut self, bits: u32) -> bool {
         let hit = (self.0 & bits) != 0;
         self.0 &= !bits;
+        hit
+    }
+
+    pub fn take_mask(&mut self, mask: u32) -> u32 {
+        let hit = self.0 & mask;
+        self.0 &= !mask;
         hit
     }
 
@@ -320,7 +356,8 @@ pub enum UiEvent {
     FileDropped(PathBuf),
     FileHover(bool),
     WindowOccluded(bool),
-    WindowGeometryChanged,
+    WindowResized,
+    WindowMoved,
     GraphProbeDone(crate::audio_sys::VirtualGraphInfo),
 }
 
@@ -573,9 +610,12 @@ pub struct StudioController {
     pub next_toast_id: i32,
     pub warnings_log: Vec<String>,
 
-    // Periodic guards
+    // Periodic guards & async lifecycle flags
     pub last_pw_guard: Instant,
     pub graph_probe_busy: Arc<std::sync::atomic::AtomicBool>,
+    pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
+    pub update_check_in_flight: Arc<std::sync::atomic::AtomicBool>,
+    pub save_err_warned: bool,
 
     // Integrations & Mini-HUD
     pub status_snap: Arc<Mutex<Value>>,
@@ -750,6 +790,9 @@ impl StudioController {
             warnings_log: Vec::new(),
             last_pw_guard: Instant::now(),
             graph_probe_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            update_check_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            save_err_warned: false,
             status_snap: Arc::new(Mutex::new(json!({ "version": VERSION, "live": false }))),
             ipc_server: None,
             api_server: None,
@@ -866,8 +909,18 @@ impl StudioController {
             return;
         }
         if force || self.last_save.elapsed() >= Duration::from_millis(600) {
-            let _ = save_config(&self.paths, &self.cfg);
-            self.config_dirty = false;
+            match save_config(&self.paths, &self.cfg) {
+                Ok(()) => {
+                    self.config_dirty = false;
+                    self.save_err_warned = false;
+                }
+                Err(e) => {
+                    if !self.save_err_warned {
+                        self.save_err_warned = true;
+                        self.log_warn(format!("Failed saving config.json: {e}"));
+                    }
+                }
+            }
             self.last_save = Instant::now();
         }
     }

@@ -10,8 +10,14 @@ use crate::common::{find_workspace_bin, read_cargo_version, repo_root, TempDir};
 fn version_sync_across_all_manifests() {
     let root = repo_root();
     let ver = read_cargo_version();
-    let checks: [(&str, String); 9] = [
-        ("rust/src/config.rs", format!(r#"pub const VERSION: &str = "{ver}";"#)),
+    assert_eq!(
+        n3k0_studio::config::VERSION,
+        ver,
+        "config::VERSION must match Cargo.toml workspace version"
+    );
+    let checks: [(&str, String); 12] = [
+        ("crates/n3k0-ipc/Cargo.toml", "version.workspace = true".to_string()),
+        ("crates/n3k0vc-ctl/Cargo.toml", "version.workspace = true".to_string()),
         ("CMakeLists.txt", format!("VERSION {ver}")),
         ("plugins/clap/n3k0_clap.c", format!(r#""{ver}""#)),
         ("installer/n3k0vc.iss", format!(r#"AppVersion "{ver}""#)),
@@ -23,11 +29,17 @@ fn version_sync_across_all_manifests() {
         ),
         ("README.md", format!("v{ver}")),
         ("CHANGELOG.md", format!("## {ver}")),
+        (".github/workflows/build.yml", format!("v{ver}")),
+        (".github/ISSUE_TEMPLATE/bug_report.yml", format!("v{ver}")),
     ];
     let in_git = root.join(".git").exists();
     for (rel, needle) in checks {
         let fp = root.join(rel);
-        if !fp.exists() && !in_git && (rel.starts_with("installer/") || rel.starts_with("packaging/"))
+        if !fp.exists()
+            && !in_git
+            && (rel.starts_with("installer/")
+                || rel.starts_with("packaging/")
+                || rel.starts_with(".github/"))
         {
             continue;
         }

@@ -311,8 +311,21 @@ impl StudioController {
             win.set_dock_badge_danger(false);
             win.set_dock_stats_text("starting audio…".into());
         }
-        if let Some(ref w) = self.worker {
-            w.send(WorkerJob::Start(Box::new(spec)));
+        let dispatched = self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.send(WorkerJob::Start(Box::new(spec))));
+        if !dispatched {
+            self.engine_busy = false;
+            self.engine_state = "error".into();
+            self.log_warn("Background audio lifecycle worker is unavailable.".into());
+            win.set_dock_stats_text("audio worker unavailable".into());
+            self.push_toast(
+                win,
+                "Audio worker thread unavailable — please restart N3K0.",
+                ToastTone::Red,
+                5000,
+            );
         }
         self.dirty.set(
             DirtyFlags::STATUS
@@ -388,17 +401,20 @@ impl StudioController {
             String::new()
         };
 
-        if let Some(ref w) = self.worker {
+        let stop_dispatched = if let Some(ref w) = self.worker {
             self.engine_busy = host.is_some() || !keep_vmic;
             w.send(WorkerJob::Stop {
                 gen: self.engine_gen,
-                host,
+                host: host.clone(),
                 keep_vmic,
                 restore_default_target: restore_target,
                 detach_fallback,
                 preserve_error,
-            });
+            })
         } else {
+            false
+        };
+        if !stop_dispatched {
             if let Some(h) = host {
                 h.stop_shared();
             }
@@ -899,7 +915,7 @@ impl StudioController {
             win.set_custom_preset_idx(-1);
             win.set_has_custom_selected(false);
         }
-        self.dirty.set(DirtyFlags::PARAMS);
+        self.dirty.set(DirtyFlags::param_section_for(key));
         self.sync_dirty(win);
         self.mark_dirty();
     }
@@ -3117,7 +3133,10 @@ impl StudioController {
                     }
                 }
             }
-            UiEvent::UpdateCheckDone(res) => match res {
+            UiEvent::UpdateCheckDone(res) => {
+                self.update_check_in_flight
+                    .store(false, std::sync::atomic::Ordering::Release);
+                match res {
                 Ok(upd) if upd.is_newer => {
                     win.set_update_text(SharedString::from(format!(
                         "Update available: v{} (installed v{VERSION})",
@@ -3142,7 +3161,8 @@ impl StudioController {
                     )));
                     self.push_toast(win, "Could not check GitHub for updates", ToastTone::Amber, 3000);
                 }
-            },
+                }
+            }
             UiEvent::OfflineAuditionDone { wet_out, dry_path } => {
                 self.lab_busy = false;
                 win.set_lab_busy_processing(false);
@@ -3248,10 +3268,13 @@ impl StudioController {
                     self.sync_dirty(win);
                 }
             }
-            UiEvent::WindowGeometryChanged => {
+            UiEvent::WindowResized => {
                 self.capture_window_geometry(win);
                 self.dirty.set(DirtyFlags::ALL_CHARTS);
                 self.sync_dirty(win);
+            }
+            UiEvent::WindowMoved => {
+                self.capture_window_geometry(win);
             }
             UiEvent::GraphProbeDone(info) => {
                 if self.quitting || self.engine_state != "live" {
@@ -3645,7 +3668,7 @@ impl StudioController {
                 if !info.stray_writers.is_empty() && !fallback_sink.is_empty() {
                     let _ = evacuate_stray_sink_writers(&fallback_sink);
                 }
-                if !real_mic.is_empty() {
+                if info.self_capture && !real_mic.is_empty() {
                     let _ = ensure_no_feedback(&real_mic, aec_active);
                 }
                 busy.store(false, Ordering::Release);
@@ -3924,7 +3947,11 @@ impl StudioController {
         });
 
         let tx_cmd = self.ui_tx.clone();
+        let shutting_down = self.shutting_down.clone();
         let cmd_dispatcher: crate::integrations::CommandDispatcher = Arc::new(move |cmd: String| {
+            if shutting_down.load(Ordering::Acquire) {
+                return (false, "shutting down".into());
+            }
             let (reply_tx, reply_rx) = mpsc::sync_channel::<(bool, String)>(1);
             if tx_cmd
                 .send(UiEvent::ControlCmd {
@@ -4135,6 +4162,7 @@ impl StudioController {
         }
         self.capture_window_geometry(win);
         self.quitting = true;
+        self.shutting_down.store(true, Ordering::Release);
         // Cancel in-flight HTTP downloads AND any background offline audition render immediately!
         self.offline_cancel.store(1, Ordering::Release);
         if let Some(ref dl) = self.rvc_downloader {
@@ -4199,7 +4227,13 @@ impl StudioController {
         }
         self.hud_clickthrough_dirty = false;
         self.flush_save(true);
-        drop(self.rvc_downloader.take());
-        drop(self.vbcable_installer.take());
+        // Join active background installer/downloader threads so Windows VB-Cable
+        // default-speaker hijack recovery and `.onnx.part` cleanup finish before exit.
+        if let Some(mut dl) = self.rvc_downloader.take() {
+            dl.join();
+        }
+        if let Some(mut vb) = self.vbcable_installer.take() {
+            vb.join();
+        }
     }
 }

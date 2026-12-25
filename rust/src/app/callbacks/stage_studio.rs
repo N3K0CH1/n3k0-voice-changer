@@ -233,7 +233,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
                         }
                         s.send_param("neural_polish", if on { 1.0 } else { 0.0 });
-                        s.dirty.set(DirtyFlags::HUD | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO);
+                        s.dirty.set(DirtyFlags::HUD | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO_EQ);
                     }
                     "auto_gate" => {
                         s.cfg.auto_gate = on;
@@ -546,7 +546,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                 win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
                             }
                             s.send_param("neural_polish", if want { 1.0 } else { 0.0 });
-                            s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO | DirtyFlags::HUD);
+                            s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO_EQ | DirtyFlags::HUD);
                             s.sync_dirty(&win);
                             s.refresh_status_snapshot();
                             s.mark_dirty();
@@ -595,7 +595,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     let start_v = s.cfg.get_param(key);
                     s.eq_drag_start_val = Some((key.to_string(), start_v));
                 }
-                s.dirty.set(DirtyFlags::CHART_STUDIO);
+                s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
                 s.sync_dirty(&win);
             }
         });
@@ -625,7 +625,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if s.eq_canvas.hover_idx != hit {
                     s.eq_canvas.hover_idx = hit;
                     win.set_eq_hover_idx(hit);
-                    s.dirty.set(DirtyFlags::CHART_STUDIO);
+                    s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
                     s.sync_dirty(&win);
                 }
             }
@@ -640,7 +640,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if s.eq_canvas.hover_idx != -1 {
                     s.eq_canvas.hover_idx = -1;
                     win.set_eq_hover_idx(-1);
-                    s.dirty.set(DirtyFlags::CHART_STUDIO);
+                    s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
                     s.sync_dirty(&win);
                 }
             }
@@ -668,7 +668,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         );
                     }
                 }
-                s.dirty.set(DirtyFlags::CHART_STUDIO);
+                s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
                 s.sync_dirty(&win);
             }
         });

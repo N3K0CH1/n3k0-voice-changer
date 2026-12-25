@@ -20,7 +20,7 @@ use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use tiny_skia::{
     FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path as SkPath, PathBuilder,
-    Pixmap, Point, RadialGradient, Rect, SpreadMode, Stroke, StrokeDash, Transform,
+    Pixmap, PixmapMut, Point, RadialGradient, Rect, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
 use crate::theme::{parse_hex, Rgba, ThemePalette};
@@ -45,12 +45,8 @@ fn sanitize_dpr(dpr: f32) -> f32 {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn make_pixmap(w_px: u32, h_px: u32, min_w: u32, min_h: u32) -> Option<Pixmap> {
-    make_hidpi_pixmap(w_px, h_px, min_w, min_h, 1.0).map(|(pm, ..)| pm)
-}
-
-fn make_hidpi_pixmap(w_log: u32, h_log: u32, min_w: u32, min_h: u32, dpr: f32) -> Option<(Pixmap, f32, f32, f32)> {
+#[inline]
+fn hidpi_dims(w_log: u32, h_log: u32, min_w: u32, min_h: u32, dpr: f32) -> (u32, u32, f32, f32, f32) {
     let dpr = sanitize_dpr(dpr);
     let lw = w_log.clamp(min_w.min(MAX_CANVAS_DIM), MAX_CANVAS_DIM);
     let lh = h_log.clamp(min_h.min(MAX_CANVAS_DIM), MAX_CANVAS_DIM);
@@ -60,8 +56,66 @@ fn make_hidpi_pixmap(w_log: u32, h_log: u32, min_w: u32, min_h: u32, dpr: f32) -
         .max(1.0);
     let pw = ((lw as f32 * eff_dpr).round() as u32).clamp(1, MAX_CANVAS_DIM);
     let ph = ((lh as f32 * eff_dpr).round() as u32).clamp(1, MAX_CANVAS_DIM);
-    let pm = Pixmap::new(pw, ph)?;
-    Some((pm, lw as f32, lh as f32, eff_dpr))
+    (pw, ph, lw as f32, lh as f32, eff_dpr)
+}
+
+#[cfg(test)]
+pub(crate) fn make_pixmap(w_px: u32, h_px: u32, min_w: u32, min_h: u32) -> Option<Pixmap> {
+    let (pw, ph, ..) = hidpi_dims(w_px, h_px, min_w, min_h, 1.0);
+    Pixmap::new(pw, ph)
+}
+
+fn render_hidpi_direct(
+    w_log: u32,
+    h_log: u32,
+    min_w: u32,
+    min_h: u32,
+    dpr: f32,
+    draw: impl FnOnce(&mut PixmapMut<'_>, f32, f32, f32),
+) -> Image {
+    let (pw, ph, lw, lh, eff_dpr) = hidpi_dims(w_log, h_log, min_w, min_h, dpr);
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(pw, ph);
+    if let Some(mut pix) = PixmapMut::from_bytes(buf.make_mut_bytes(), pw, ph) {
+        draw(&mut pix, lw, lh, eff_dpr);
+    } else {
+        return Image::default();
+    }
+    Image::from_rgba8_premultiplied(buf)
+}
+
+fn render_hidpi_cached<K: Eq>(
+    bg_cache: &RefCell<Option<(K, Pixmap)>>,
+    key: K,
+    pw: u32,
+    ph: u32,
+    build_bg: impl FnOnce(&mut PixmapMut<'_>),
+    draw_fg: impl FnOnce(&mut PixmapMut<'_>),
+) -> Image {
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(pw, ph);
+    {
+        let mut cache = bg_cache.borrow_mut();
+        let hit = cache.as_ref().is_some_and(|(ck, _)| *ck == key);
+        if !hit {
+            let Some(mut bg_pm) = Pixmap::new(pw, ph) else {
+                return Image::default();
+            };
+            build_bg(&mut bg_pm.as_mut());
+            *cache = Some((key, bg_pm));
+        }
+        if let Some((_, ref cpm)) = *cache {
+            let dst = buf.make_mut_bytes();
+            let src = cpm.data();
+            if dst.len() == src.len() {
+                dst.copy_from_slice(src);
+            }
+        }
+    }
+    if let Some(mut pix) = PixmapMut::from_bytes(buf.make_mut_bytes(), pw, ph) {
+        draw_fg(&mut pix);
+    } else {
+        return Image::default();
+    }
+    Image::from_rgba8_premultiplied(buf)
 }
 
 // --------------------------------------------------------------------------- Font Loading (`fontdb` + IPA) & Cached Glyph Blitter
@@ -314,7 +368,7 @@ fn elide_text(text: &str, max_w: f32, size_px: f32, kind: FontKind) -> String {
 
 #[allow(clippy::too_many_arguments)]
 fn draw_text_dpr(
-    pm: &mut Pixmap,
+    pm: &mut PixmapMut<'_>,
     text: &str,
     x: f32,
     y: f32,
@@ -450,13 +504,6 @@ fn draw_text_dpr(
 
 // --------------------------------------------------------------------------- Skia Primitives & Zero-Copy Slint Bridge
 
-fn pixmap_to_slint(pm: &Pixmap) -> Image {
-    let w = pm.width();
-    let h = pm.height();
-    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pm.data(), w, h);
-    Image::from_rgba8_premultiplied(buf)
-}
-
 fn pal_fingerprint(pal: &ThemePalette) -> u64 {
     let mut h: u64 = if pal.is_light { 1 } else { 0 };
     for c in [
@@ -526,7 +573,7 @@ fn solid_paint(col: Rgba) -> Paint<'static> {
     p
 }
 
-fn stroke_solid(pm: &mut Pixmap, path: &SkPath, col: Rgba, width: f32, dash: Option<&[f32]>, xf: Transform) {
+fn stroke_solid(pm: &mut PixmapMut<'_>, path: &SkPath, col: Rgba, width: f32, dash: Option<&[f32]>, xf: Transform) {
     let mut st = Stroke {
         width,
         line_cap: LineCap::Round,
@@ -540,7 +587,7 @@ fn stroke_solid(pm: &mut Pixmap, path: &SkPath, col: Rgba, width: f32, dash: Opt
     pm.stroke_path(path, &p, &st, xf, None);
 }
 
-fn fill_solid(pm: &mut Pixmap, path: &SkPath, col: Rgba, xf: Transform) {
+fn fill_solid(pm: &mut PixmapMut<'_>, path: &SkPath, col: Rgba, xf: Transform) {
     let p = solid_paint(col);
     pm.fill_path(path, &p, FillRule::Winding, xf, None);
 }
@@ -693,17 +740,15 @@ impl PitchGraphState {
     }
 
     pub fn render_hidpi(&self, w_log: u32, h_log: u32, dpr: f32, pal: &ThemePalette) -> Image {
-        let Some((base_pm, w, h, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 64, 48, dpr) else {
-            return Image::default();
-        };
+        let (phys_w, phys_h, w, h, eff_dpr) = hidpi_dims(w_log, h_log, 64, 48, dpr);
         let xf = Transform::from_scale(eff_dpr, eff_dpr);
         let (px, py, pw, ph) = Self::plot_rect(w, h);
         let pb = py + ph;
         let pr = px + pw;
 
         let key = PitchBgKey {
-            pw: base_pm.width(),
-            ph: base_pm.height(),
+            pw: phys_w,
+            ph: phys_h,
             dpr_q: (eff_dpr * 100.0).round() as u16,
             pal_fp: pal_fingerprint(pal),
             span_i: self.span_s as i32,
@@ -711,22 +756,13 @@ impl PitchGraphState {
             band_q: self.target_band.map(|(a, b)| (a.round() as i32, b.round() as i32)),
         };
 
-        let mut pm = {
-            let mut cache = self.bg_cache.borrow_mut();
-            if let Some((ref ck, ref cpm)) = *cache {
-                if *ck == key {
-                    cpm.clone()
-                } else {
-                    let built = self.build_bg(base_pm, w, h, eff_dpr, xf, pal);
-                    *cache = Some((key, built.clone()));
-                    built
-                }
-            } else {
-                let built = self.build_bg(base_pm, w, h, eff_dpr, xf, pal);
-                *cache = Some((key, built.clone()));
-                built
-            }
-        };
+        render_hidpi_cached(
+            &self.bg_cache,
+            key,
+            phys_w,
+            phys_h,
+            |pm| self.build_bg(pm, w, h, eff_dpr, xf, pal),
+            |pm| {
 
         // Dashed target line
         if let Some(tgt) = self.target_hz {
@@ -735,7 +771,7 @@ impl PitchGraphState {
                 || self.hover.map(|(hx, hy)| self.hit_target(hx, hy, w, h)).unwrap_or(false);
             if let Some(lp) = line_path(px, ty, pr, ty) {
                 stroke_solid(
-                    &mut pm,
+                    pm,
                     &lp,
                     pal.target_line.with_alpha_f(if active { 0.95 } else { 0.72 }),
                     if active { 2.0 } else { 1.3 },
@@ -802,9 +838,9 @@ impl PitchGraphState {
                 }
                 if let Some(path) = catmull_rom_path(seg, None) {
                     if glow {
-                        stroke_solid(&mut pm, &path, col.with_alpha_f(0.24), width + 4.4, None, xf);
+                        stroke_solid(pm, &path, col.with_alpha_f(0.24), width + 4.4, None, xf);
                     }
-                    stroke_solid(&mut pm, &path, col, width, None, xf);
+                    stroke_solid(pm, &path, col, width, None, xf);
                 }
             }
         }
@@ -813,10 +849,10 @@ impl PitchGraphState {
         if let Some((hx, hy)) = self.hover {
             if !self.dragging_target && hx >= px && hx <= pr && hy >= py && hy <= pb {
                 if let Some(vl) = line_path(hx, py, hx, pb) {
-                    stroke_solid(&mut pm, &vl, pal.muted.with_alpha_f(0.42), 1.0, Some(&[2.0, 3.0]), xf);
+                    stroke_solid(pm, &vl, pal.muted.with_alpha_f(0.42), 1.0, Some(&[2.0, 3.0]), xf);
                 }
                 if let Some(hl) = line_path(px, hy, pr, hy) {
-                    stroke_solid(&mut pm, &hl, pal.muted.with_alpha_f(0.42), 1.0, Some(&[2.0, 3.0]), xf);
+                    stroke_solid(pm, &hl, pal.muted.with_alpha_f(0.42), 1.0, Some(&[2.0, 3.0]), xf);
                 }
                 let hz = self.y_to_hz(hy, h);
                 let tip = format!("{hz:.0} Hz · {}", hz_to_note(hz));
@@ -824,10 +860,10 @@ impl PitchGraphState {
                 let tx = if hx + tw + 10.0 < pr { hx + 8.0 } else { hx - tw - 8.0 };
                 let ty = clamp_safe(hy - 10.0, py + 4.0, pb - 22.0);
                 if let Some(tp) = rounded_rect_path(tx, ty, tw, 20.0, 6.0) {
-                    fill_solid(&mut pm, &tp, pal.popup.with_alpha_f(0.94), xf);
-                    stroke_solid(&mut pm, &tp, pal.card_border, 1.0, None, xf);
+                    fill_solid(pm, &tp, pal.popup.with_alpha_f(0.94), xf);
+                    stroke_solid(pm, &tp, pal.card_border, 1.0, None, xf);
                 }
-                draw_text_dpr(&mut pm, &tip, tx, ty, tw, 20.0, 10.5, eff_dpr, FontKind::Mono, Align::Center, pal.text);
+                draw_text_dpr(pm, &tip, tx, ty, tw, 20.0, 10.5, eff_dpr, FontKind::Mono, Align::Center, pal.text);
             }
         }
 
@@ -840,11 +876,11 @@ impl PitchGraphState {
             let bx = px + 6.0;
             let by = py + 4.0;
             if let Some(bp) = rounded_rect_path(bx, by, bw, 19.0, 6.0) {
-                fill_solid(&mut pm, &bp, pal.popup.with_alpha_f(0.92), xf);
-                stroke_solid(&mut pm, &bp, pal.card_border, 1.0, None, xf);
+                fill_solid(pm, &bp, pal.popup.with_alpha_f(0.92), xf);
+                stroke_solid(pm, &bp, pal.card_border, 1.0, None, xf);
             }
             draw_text_dpr(
-                &mut pm,
+                pm,
                 &self.backend_badge,
                 bx,
                 by,
@@ -867,9 +903,9 @@ impl PitchGraphState {
             let pill_y = clamp_safe(ty - 9.0, badge_bottom, pb - 20.0);
             let pill_w = 78.0;
             if let Some(pp) = rounded_rect_path(px + 6.0, pill_y, pill_w, 18.0, 6.0) {
-                fill_solid(&mut pm, &pp, pal.popup.with_alpha_f(0.95), xf);
+                fill_solid(pm, &pp, pal.popup.with_alpha_f(0.95), xf);
                 stroke_solid(
-                    &mut pm,
+                    pm,
                     &pp,
                     pal.target_line.with_alpha_f(if active { 0.90 } else { 0.55 }),
                     if active { 1.3 } else { 1.0 },
@@ -888,10 +924,10 @@ impl PitchGraphState {
             chev.line_to(cx_ic, cy_ic + 4.2);
             chev.line_to(cx_ic + 2.6, cy_ic + 1.4);
             if let Some(cp) = chev.finish() {
-                stroke_solid(&mut pm, &cp, pal.target_line, 1.35, None, xf);
+                stroke_solid(pm, &cp, pal.target_line, 1.35, None, xf);
             }
             draw_text_dpr(
-                &mut pm,
+                pm,
                 &format!("{tgt:.0} Hz"),
                 px + 20.0,
                 pill_y,
@@ -911,28 +947,28 @@ impl PitchGraphState {
             } else {
                 "Start the voice changer to see live pitch"
             };
-            draw_text_dpr(&mut pm, msg, px, py, pw, ph, 12.5, eff_dpr, FontKind::Sans, Align::Center, pal.muted.with_alpha_f(0.9));
+            draw_text_dpr(pm, msg, px, py, pw, ph, 12.5, eff_dpr, FontKind::Sans, Align::Center, pal.muted.with_alpha_f(0.9));
         }
-
-        pixmap_to_slint(&pm)
+            },
+        )
     }
 
     fn build_bg(
         &self,
-        mut pm: Pixmap,
+        pm: &mut PixmapMut<'_>,
         w: f32,
         h: f32,
         dpr: f32,
         xf: Transform,
         pal: &ThemePalette,
-    ) -> Pixmap {
+    ) {
         let (px, py, pw, ph) = Self::plot_rect(w, h);
         let pb = py + ph;
         let pr = px + pw;
 
         if let Some(bg) = rounded_rect_path(0.5, 0.5, w - 1.0, h - 1.0, 12.0) {
-            fill_solid(&mut pm, &bg, pal.well, xf);
-            stroke_solid(&mut pm, &bg, pal.card_border, 1.0, None, xf);
+            fill_solid(pm, &bg, pal.well, xf);
+            stroke_solid(pm, &bg, pal.card_border, 1.0, None, xf);
         }
 
         for (lo, hi, col, label) in [
@@ -957,7 +993,7 @@ impl PitchGraphState {
                 }
             }
             draw_text_dpr(
-                &mut pm,
+                pm,
                 label,
                 pr - 138.0,
                 y1 + 2.0,
@@ -979,7 +1015,7 @@ impl PitchGraphState {
             }
             for yy in [y1, y2] {
                 if let Some(lp) = line_path(px, yy, pr, yy) {
-                    stroke_solid(&mut pm, &lp, pal.green.with_alpha_f(0.68), 1.2, Some(&[5.0, 4.0]), xf);
+                    stroke_solid(pm, &lp, pal.green.with_alpha_f(0.68), 1.2, Some(&[5.0, 4.0]), xf);
                 }
             }
         }
@@ -992,14 +1028,13 @@ impl PitchGraphState {
         for &(lbl, f) in grid_pts {
             let y = Self::y_of(f, py, ph);
             if let Some(lp) = line_path(px, y, pr, y) {
-                stroke_solid(&mut pm, &lp, pal.chart_grid, 1.0, None, xf);
+                stroke_solid(pm, &lp, pal.chart_grid, 1.0, None, xf);
             }
-            draw_text_dpr(&mut pm, lbl, 2.0, y - 7.0, 39.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.9));
+            draw_text_dpr(pm, lbl, 2.0, y - 7.0, 39.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.9));
         }
-        draw_text_dpr(&mut pm, &format!("−{} s", self.span_s as i32), px, pb + 4.0, 80.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Left, pal.muted.with_alpha_f(0.85));
-        draw_text_dpr(&mut pm, "now", pr - 50.0, pb + 4.0, 50.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.85));
-        draw_text_dpr(&mut pm, if self.singing_grid { "Note" } else { "Hz" }, 2.0, 2.0, 39.0, 13.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.85));
-        pm
+        draw_text_dpr(pm, &format!("−{} s", self.span_s as i32), px, pb + 4.0, 80.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Left, pal.muted.with_alpha_f(0.85));
+        draw_text_dpr(pm, "now", pr - 50.0, pb + 4.0, 50.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.85));
+        draw_text_dpr(pm, if self.singing_grid { "Note" } else { "Hz" }, 2.0, 2.0, 39.0, 13.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.85));
     }
 }
 
@@ -1120,38 +1155,27 @@ impl EqCanvasState {
     }
 
     pub fn render_hidpi(&self, w_log: u32, h_log: u32, dpr: f32, pal: &ThemePalette) -> Image {
-        let Some((base_pm, w, h, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 64, 48, dpr) else {
-            return Image::default();
-        };
+        let (phys_w, phys_h, w, h, eff_dpr) = hidpi_dims(w_log, h_log, 64, 48, dpr);
         let xf = Transform::from_scale(eff_dpr, eff_dpr);
         let (px, py, pw, ph) = Self::rect(w, h);
         let pb = py + ph;
         let pr = px + pw;
 
         let key = EqBgKey {
-            pw: base_pm.width(),
-            ph: base_pm.height(),
+            pw: phys_w,
+            ph: phys_h,
             dpr_q: (eff_dpr * 100.0).round() as u16,
             pal_fp: pal_fingerprint(pal),
             flashsr_on: self.flashsr_on,
         };
 
-        let mut pm = {
-            let mut cache = self.bg_cache.borrow_mut();
-            if let Some((ref ck, ref cpm)) = *cache {
-                if *ck == key {
-                    cpm.clone()
-                } else {
-                    let built = self.build_bg(base_pm, w, h, eff_dpr, xf, pal);
-                    *cache = Some((key, built.clone()));
-                    built
-                }
-            } else {
-                let built = self.build_bg(base_pm, w, h, eff_dpr, xf, pal);
-                *cache = Some((key, built.clone()));
-                built
-            }
-        };
+        render_hidpi_cached(
+            &self.bg_cache,
+            key,
+            phys_w,
+            phys_h,
+            |pm| self.build_bg(pm, w, h, eff_dpr, xf, pal),
+            |pm| {
 
         // Live 32-band Pre & Post FFT
         for (spec, col, alpha) in [
@@ -1169,10 +1193,10 @@ impl EqCanvasState {
                 pts.push((Self::x_f(freq, px, pw), pb - norm * ph * 0.92));
             }
             if let Some(fp) = catmull_rom_path(&pts, Some(pb)) {
-                fill_solid(&mut pm, &fp, col.with_alpha_f(alpha * 0.55), xf);
+                fill_solid(pm, &fp, col.with_alpha_f(alpha * 0.55), xf);
             }
             if let Some(sp) = catmull_rom_path(&pts, None) {
-                stroke_solid(&mut pm, &sp, col.with_alpha_f(alpha + 0.32), 1.3, None, xf);
+                stroke_solid(pm, &sp, col.with_alpha_f(alpha + 0.32), 1.3, None, xf);
             }
         }
 
@@ -1185,7 +1209,7 @@ impl EqCanvasState {
         }
         let y0 = Self::y_db(0.0, py, ph);
         if let Some(cf) = catmull_rom_path(&cpts, Some(y0)) {
-            fill_solid(&mut pm, &cf, pal.accent.with_alpha_f(0.16), xf);
+            fill_solid(pm, &cf, pal.accent.with_alpha_f(0.16), xf);
         }
         if let Some(cp) = catmull_rom_path(&cpts, None) {
             if let Some(shader) = LinearGradient::new(
@@ -1214,12 +1238,12 @@ impl EqCanvasState {
             let rad = if active { 7.5 } else { 6.0 };
             if active {
                 if let Some(halo) = circle_path(nx, ny, rad + 5.0) {
-                    fill_solid(&mut pm, &halo, pal.accent2.with_alpha_f(0.30), xf);
+                    fill_solid(pm, &halo, pal.accent2.with_alpha_f(0.30), xf);
                 }
             }
             if let Some(dot) = circle_path(nx, ny, rad) {
-                fill_solid(&mut pm, &dot, if active { pal.accent2_hi } else { pal.accent_hi }, xf);
-                stroke_solid(&mut pm, &dot, Rgba::rgb(255, 255, 255), 1.6, None, xf);
+                fill_solid(pm, &dot, if active { pal.accent2_hi } else { pal.accent_hi }, xf);
+                stroke_solid(pm, &dot, Rgba::rgb(255, 255, 255), 1.6, None, xf);
             }
             let txt = format!("{} {:+.1}", b.label, db);
             let lw = measure_text(&txt, 10.0, FontKind::Mono) + 12.0;
@@ -1239,11 +1263,11 @@ impl EqCanvasState {
             }
             placed.push((tx, ty, lw, lh));
             if let Some(lp) = rounded_rect_path(tx, ty, lw, lh, 5.0) {
-                fill_solid(&mut pm, &lp, pal.popup.with_alpha_f(0.92), xf);
-                stroke_solid(&mut pm, &lp, if active { pal.accent_hi } else { pal.card_border }, 1.0, None, xf);
+                fill_solid(pm, &lp, pal.popup.with_alpha_f(0.92), xf);
+                stroke_solid(pm, &lp, if active { pal.accent_hi } else { pal.card_border }, 1.0, None, xf);
             }
             draw_text_dpr(
-                &mut pm,
+                pm,
                 &txt,
                 tx,
                 ty,
@@ -1256,26 +1280,26 @@ impl EqCanvasState {
                 if active { pal.text } else { pal.muted },
             );
         }
-
-        pixmap_to_slint(&pm)
+            },
+        )
     }
 
     fn build_bg(
         &self,
-        mut pm: Pixmap,
+        pm: &mut PixmapMut<'_>,
         w: f32,
         h: f32,
         dpr: f32,
         xf: Transform,
         pal: &ThemePalette,
-    ) -> Pixmap {
+    ) {
         let (px, py, pw, ph) = Self::rect(w, h);
         let pb = py + ph;
         let pr = px + pw;
 
         if let Some(bg) = rounded_rect_path(0.5, 0.5, w - 1.0, h - 1.0, 12.0) {
-            fill_solid(&mut pm, &bg, pal.well, xf);
-            stroke_solid(&mut pm, &bg, pal.card_border, 1.0, None, xf);
+            fill_solid(pm, &bg, pal.well, xf);
+            stroke_solid(pm, &bg, pal.card_border, 1.0, None, xf);
         }
 
         if self.flashsr_on {
@@ -1296,7 +1320,7 @@ impl EqCanvasState {
                 }
             }
             draw_text_dpr(
-                &mut pm,
+                pm,
                 "FlashSR 8–24 kHz",
                 x8 + 4.0,
                 py + 3.0,
@@ -1314,7 +1338,7 @@ impl EqCanvasState {
             let y = Self::y_db(db as f64, py, ph);
             if let Some(lp) = line_path(px, y, pr, y) {
                 stroke_solid(
-                    &mut pm,
+                    pm,
                     &lp,
                     pal.muted.with_alpha_f(if db == 0 { 0.30 } else { 0.10 }),
                     if db == 0 { 1.2 } else { 1.0 },
@@ -1324,7 +1348,7 @@ impl EqCanvasState {
             }
             if matches!(db, -6 | 0 | 6) {
                 let s = if db == 0 { "0".to_string() } else { format!("{db:+}") };
-                draw_text_dpr(&mut pm, &s, 2.0, y - 7.0, 32.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.85));
+                draw_text_dpr(pm, &s, 2.0, y - 7.0, 32.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.85));
             }
         }
         for (f, lbl) in [
@@ -1339,11 +1363,10 @@ impl EqCanvasState {
         ] {
             let x = Self::x_f(f, px, pw);
             if let Some(lp) = line_path(x, py, x, pb) {
-                stroke_solid(&mut pm, &lp, pal.chart_grid, 1.0, None, xf);
+                stroke_solid(pm, &lp, pal.chart_grid, 1.0, None, xf);
             }
-            draw_text_dpr(&mut pm, lbl, x - 18.0, pb + 4.0, 36.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Center, pal.muted.with_alpha_f(0.85));
+            draw_text_dpr(pm, lbl, x - 18.0, pb + 4.0, 36.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Center, pal.muted.with_alpha_f(0.85));
         }
-        pm
     }
 }
 
@@ -1401,34 +1424,23 @@ impl VowelSpaceState {
     }
 
     pub fn render_hidpi(&self, w_log: u32, h_log: u32, dpr: f32, pal: &ThemePalette) -> Image {
-        let Some((base_pm, w, h, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 64, 48, dpr) else {
-            return Image::default();
-        };
+        let (phys_w, phys_h, w, h, eff_dpr) = hidpi_dims(w_log, h_log, 64, 48, dpr);
         let xf = Transform::from_scale(eff_dpr, eff_dpr);
         let (px, py, pw, ph) = (30.0, 20.0, (w - 44.0).max(20.0), (h - 42.0).max(20.0));
 
         let key = VowelBgKey {
-            pw: base_pm.width(),
-            ph: base_pm.height(),
+            pw: phys_w,
+            ph: phys_h,
             dpr_q: (eff_dpr * 100.0).round() as u16,
             pal_fp: pal_fingerprint(pal),
         };
-        let mut pm = {
-            let mut cache = self.bg_cache.borrow_mut();
-            if let Some((ref ck, ref cpm)) = *cache {
-                if *ck == key {
-                    cpm.clone()
-                } else {
-                    let built = self.build_bg(base_pm, w, h, eff_dpr, xf, pal);
-                    *cache = Some((key, built.clone()));
-                    built
-                }
-            } else {
-                let built = self.build_bg(base_pm, w, h, eff_dpr, xf, pal);
-                *cache = Some((key, built.clone()));
-                built
-            }
-        };
+        render_hidpi_cached(
+            &self.bg_cache,
+            key,
+            phys_w,
+            phys_h,
+            |pm| self.build_bg(pm, w, h, eff_dpr, xf, pal),
+            |pm| {
 
         let now = Instant::now();
         let active: Vec<(f64, f64, f64)> = self
@@ -1444,29 +1456,29 @@ impl VowelSpaceState {
             for i in 0..pts.len().saturating_sub(1) {
                 let f = (1.0 - active[i + 1].0 / 6.0).clamp(0.0, 1.0) as f32;
                 if let Some(lp) = line_path(pts[i].0, pts[i].1, pts[i + 1].0, pts[i + 1].1) {
-                    stroke_solid(&mut pm, &lp, pal.accent2_hi.with_alpha_f(0.14 + 0.50 * f), 1.2 + 1.8 * f, None, xf);
+                    stroke_solid(pm, &lp, pal.accent2_hi.with_alpha_f(0.14 + 0.50 * f), 1.2 + 1.8 * f, None, xf);
                 }
             }
             for (i, &(age, _, _)) in active.iter().enumerate() {
                 let f = (1.0 - age / 6.0).clamp(0.0, 1.0) as f32;
                 if let Some(c) = circle_path(pts[i].0, pts[i].1, 2.2 + 2.8 * f) {
-                    fill_solid(&mut pm, &c, pal.accent2_hi.with_alpha_f(0.16 + 0.65 * f), xf);
+                    fill_solid(pm, &c, pal.accent2_hi.with_alpha_f(0.16 + 0.65 * f), xf);
                 }
             }
             if let Some(&(lx, ly)) = pts.last() {
                 if let Some(halo) = circle_path(lx, ly, 10.0) {
-                    fill_solid(&mut pm, &halo, pal.accent2.with_alpha_f(0.32), xf);
+                    fill_solid(pm, &halo, pal.accent2.with_alpha_f(0.32), xf);
                 }
                 if let Some(head) = circle_path(lx, ly, 4.5) {
-                    fill_solid(&mut pm, &head, Rgba::rgb(255, 255, 255), xf);
+                    fill_solid(pm, &head, Rgba::rgb(255, 255, 255), xf);
                     if pal.is_light {
-                        stroke_solid(&mut pm, &head, pal.accent2_hi, 1.5, None, xf);
+                        stroke_solid(pm, &head, pal.accent2_hi, 1.5, None, xf);
                     }
                 }
             }
         } else {
             draw_text_dpr(
-                &mut pm,
+                pm,
                 "Speak vowels (/i/, /a/, /u/) to map resonance",
                 px,
                 py,
@@ -1479,26 +1491,26 @@ impl VowelSpaceState {
                 pal.muted.with_alpha_f(0.82),
             );
         }
-
-        pixmap_to_slint(&pm)
+            },
+        )
     }
 
     fn build_bg(
         &self,
-        mut pm: Pixmap,
+        pm: &mut PixmapMut<'_>,
         w: f32,
         h: f32,
         dpr: f32,
         xf: Transform,
         pal: &ThemePalette,
-    ) -> Pixmap {
+    ) {
         let (px, py, pw, ph) = (30.0, 20.0, (w - 44.0).max(20.0), (h - 42.0).max(20.0));
         let pb = py + ph;
         let pr = px + pw;
 
         if let Some(bg) = rounded_rect_path(0.5, 0.5, w - 1.0, h - 1.0, 12.0) {
-            fill_solid(&mut pm, &bg, pal.well, xf);
-            stroke_solid(&mut pm, &bg, pal.card_border, 1.0, None, xf);
+            fill_solid(pm, &bg, pal.well, xf);
+            stroke_solid(pm, &bg, pal.card_border, 1.0, None, xf);
         }
 
         let male_v = [("/i/", 270.0, 2290.0), ("/æ/", 660.0, 1720.0), ("/a/", 730.0, 1090.0), ("/u/", 300.0, 870.0)];
@@ -1511,27 +1523,27 @@ impl VowelSpaceState {
             }
             pb_poly.close();
             if let Some(poly) = pb_poly.finish() {
-                fill_solid(&mut pm, &poly, col.with_alpha_f(0.09), xf);
-                stroke_solid(&mut pm, &poly, col.with_alpha_f(0.45), 1.1, Some(&[4.0, 3.0]), xf);
+                fill_solid(pm, &poly, col.with_alpha_f(0.09), xf);
+                stroke_solid(pm, &poly, col.with_alpha_f(0.45), 1.1, Some(&[4.0, 3.0]), xf);
             }
             for &(sym, f1, f2) in &verts {
                 let (vx, vy) = Self::pt(f1, f2, px, py, pw, ph);
                 let lx = clamp_safe(vx, px + 14.0, pr - 14.0);
                 let ly = clamp_safe(vy + dy, py + 7.0, pb - 7.0);
                 // Use Sans (with IPA fallback) so /æ/ and /a/ render crisp at all sizes!
-                draw_text_dpr(&mut pm, sym, lx - 16.0, ly - 7.0, 32.0, 14.0, 10.2, dpr, FontKind::Sans, Align::Center, col.with_alpha_f(0.92));
+                draw_text_dpr(pm, sym, lx - 16.0, ly - 7.0, 32.0, 14.0, 10.2, dpr, FontKind::Sans, Align::Center, col.with_alpha_f(0.92));
             }
         }
 
         // Vector legend dots + labels (100% font-independent across Linux/Windows)
         if let Some(dm) = circle_path(pr - 52.0, 10.0, 3.2) {
-            fill_solid(&mut pm, &dm, pal.male_band, xf);
+            fill_solid(pm, &dm, pal.male_band, xf);
         }
-        draw_text_dpr(&mut pm, "M", pr - 46.0, 3.0, 16.0, 14.0, 9.6, dpr, FontKind::SansBold, Align::Left, pal.male_band);
+        draw_text_dpr(pm, "M", pr - 46.0, 3.0, 16.0, 14.0, 9.6, dpr, FontKind::SansBold, Align::Left, pal.male_band);
         if let Some(df) = circle_path(pr - 22.0, 10.0, 3.2) {
-            fill_solid(&mut pm, &df, pal.female_band, xf);
+            fill_solid(pm, &df, pal.female_band, xf);
         }
-        draw_text_dpr(&mut pm, "F", pr - 16.0, 3.0, 16.0, 14.0, 9.6, dpr, FontKind::SansBold, Align::Left, pal.female_band);
+        draw_text_dpr(pm, "F", pr - 16.0, 3.0, 16.0, 14.0, 9.6, dpr, FontKind::SansBold, Align::Left, pal.female_band);
 
         // Axis label with crisp vector double-arrow
         let f2_l = "F2 (bright / front";
@@ -1546,8 +1558,8 @@ impl VowelSpaceState {
         let al = sx + wl + 4.0;
         let ar = sx + wl + gap - 4.0;
         let muted_c = pal.muted.with_alpha_f(0.85);
-        draw_text_dpr(&mut pm, f2_l, sx, ay, wl + 2.0, 14.0, 9.6, dpr, FontKind::Sans, Align::Left, muted_c);
-        draw_text_dpr(&mut pm, f2_r, sx + wl + gap, ay, wr + 2.0, 14.0, 9.6, dpr, FontKind::Sans, Align::Left, muted_c);
+        draw_text_dpr(pm, f2_l, sx, ay, wl + 2.0, 14.0, 9.6, dpr, FontKind::Sans, Align::Left, muted_c);
+        draw_text_dpr(pm, f2_r, sx + wl + gap, ay, wr + 2.0, 14.0, 9.6, dpr, FontKind::Sans, Align::Left, muted_c);
         let mut arr = PathBuilder::new();
         arr.move_to(al, mid_y);
         arr.line_to(ar, mid_y);
@@ -1558,10 +1570,9 @@ impl VowelSpaceState {
         arr.line_to(ar, mid_y);
         arr.line_to(ar - 3.0, mid_y + 2.6);
         if let Some(ap) = arr.finish() {
-            stroke_solid(&mut pm, &ap, muted_c, 1.15, None, xf);
+            stroke_solid(pm, &ap, muted_c, 1.15, None, xf);
         }
-        draw_text_dpr(&mut pm, "F1", 2.0, 3.0, 26.0, 14.0, 9.6, dpr, FontKind::Mono, Align::Right, muted_c);
-        pm
+        draw_text_dpr(pm, "F1", 2.0, 3.0, 26.0, 14.0, 9.6, dpr, FontKind::Mono, Align::Right, muted_c);
     }
 }
 
@@ -1582,9 +1593,7 @@ pub fn render_vocal_weight_hidpi(
     show_shift: bool,
     pal: &ThemePalette,
 ) -> Image {
-    let Some((mut pm, w, h, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 100, 42, dpr) else {
-        return Image::default();
-    };
+    render_hidpi_direct(w_log, h_log, 100, 42, dpr, |pm, w, h, eff_dpr| {
     let xf = Transform::from_scale(eff_dpr, eff_dpr);
     let bx = 6.0;
     let by = if h < 46.0 { 17.0 } else { 20.0 };
@@ -1606,11 +1615,11 @@ pub fn render_vocal_weight_hidpi(
             let paint = Paint { shader, anti_alias: true, ..Paint::default() };
             pm.fill_path(&clip, &paint, FillRule::Winding, xf, None);
         }
-        stroke_solid(&mut pm, &clip, pal.card_border, 1.0, None, xf);
+        stroke_solid(pm, &clip, pal.card_border, 1.0, None, xf);
     }
 
     let title = if bw < 260.0 { "Vocal weight" } else { "Vocal weight (H1*−H2*)" };
-    draw_text_dpr(&mut pm, title, bx, 2.0, bw * 0.50, 15.0, 10.8, eff_dpr, FontKind::SansBold, Align::Left, pal.muted);
+    draw_text_dpr(pm, title, bx, 2.0, bw * 0.50, 15.0, 10.8, eff_dpr, FontKind::SansBold, Align::Left, pal.muted);
     let val_txt = if !has_data {
         "waiting…".to_string()
     } else if show_shift && h1_boost.abs() >= 0.05 {
@@ -1618,26 +1627,25 @@ pub fn render_vocal_weight_hidpi(
     } else {
         format!("{h12:+.1} dB")
     };
-    draw_text_dpr(&mut pm, &val_txt, bx + bw * 0.48, 2.0, bw * 0.52, 15.0, 10.8, eff_dpr, FontKind::Mono, Align::Right, pal.accent_hi);
+    draw_text_dpr(pm, &val_txt, bx + bw * 0.48, 2.0, bw * 0.52, 15.0, 10.8, eff_dpr, FontKind::Mono, Align::Right, pal.accent_hi);
 
     let eff = (h12 + if show_shift { h1_boost } else { 0.0 }).clamp(-4.0, 18.0);
     let mx = bx + ((eff + 4.0) / 22.0) as f32 * bw;
     let cy = by + bh * 0.5;
     if let Some(halo) = circle_path(mx, cy, 7.5) {
-        fill_solid(&mut pm, &halo, pal.accent2.with_alpha_f(0.35), xf);
+        fill_solid(pm, &halo, pal.accent2.with_alpha_f(0.35), xf);
     }
     if let Some(dot) = circle_path(mx, cy, 4.2) {
-        fill_solid(&mut pm, &dot, Rgba::rgb(255, 255, 255), xf);
+        fill_solid(pm, &dot, Rgba::rgb(255, 255, 255), xf);
         if pal.is_light {
-            stroke_solid(&mut pm, &dot, pal.accent2_hi, 1.5, None, xf);
+            stroke_solid(pm, &dot, pal.accent2_hi, 1.5, None, xf);
         }
     }
 
-    draw_text_dpr(&mut pm, "Heavy / full", bx, by + bh + 3.0, 90.0, 14.0, 10.0, eff_dpr, FontKind::Sans, Align::Left, pal.muted.with_alpha_f(0.85));
-    draw_text_dpr(&mut pm, "Balanced", bx + bw * 0.5 - 40.0, by + bh + 3.0, 80.0, 14.0, 10.0, eff_dpr, FontKind::Sans, Align::Center, pal.muted.with_alpha_f(0.85));
-    draw_text_dpr(&mut pm, "Light / airy", bx + bw - 90.0, by + bh + 3.0, 90.0, 14.0, 10.0, eff_dpr, FontKind::Sans, Align::Right, pal.muted.with_alpha_f(0.85));
-
-    pixmap_to_slint(&pm)
+    draw_text_dpr(pm, "Heavy / full", bx, by + bh + 3.0, 90.0, 14.0, 10.0, eff_dpr, FontKind::Sans, Align::Left, pal.muted.with_alpha_f(0.85));
+    draw_text_dpr(pm, "Balanced", bx + bw * 0.5 - 40.0, by + bh + 3.0, 80.0, 14.0, 10.0, eff_dpr, FontKind::Sans, Align::Center, pal.muted.with_alpha_f(0.85));
+    draw_text_dpr(pm, "Light / airy", bx + bw - 90.0, by + bh + 3.0, 90.0, 14.0, 10.0, eff_dpr, FontKind::Sans, Align::Right, pal.muted.with_alpha_f(0.85));
+    })
 }
 
 pub fn render_resonance_bar(w_px: u32, h_px: u32, timbre: f64, f1: f64, f2: f64, pal: &ThemePalette) -> Image {
@@ -1653,9 +1661,7 @@ pub fn render_resonance_bar_hidpi(
     f2: f64,
     pal: &ThemePalette,
 ) -> Image {
-    let Some((mut pm, w, _h, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 100, 28, dpr) else {
-        return Image::default();
-    };
+    render_hidpi_direct(w_log, h_log, 100, 28, dpr, |pm, w, _h, eff_dpr| {
     let xf = Transform::from_scale(eff_dpr, eff_dpr);
     let bx = 6.0;
     let by = 5.0;
@@ -1664,7 +1670,7 @@ pub fn render_resonance_bar_hidpi(
     let x_of = |hz: f64| bx + ((hz - 1100.0) / 500.0).clamp(0.0, 1.0) as f32 * bw;
 
     if let Some(bg) = rounded_rect_path(bx, by, bw, bh, 5.0) {
-        fill_solid(&mut pm, &bg, pal.well, xf);
+        fill_solid(pm, &bg, pal.well, xf);
     }
     for (lo, hi, col) in [
         (1100.0, 1295.0, pal.male_band),
@@ -1678,27 +1684,27 @@ pub fn render_resonance_bar_hidpi(
         }
     }
     if let Some(bd) = rounded_rect_path(bx, by, bw, bh, 5.0) {
-        stroke_solid(&mut pm, &bd, pal.card_border, 1.0, None, xf);
+        stroke_solid(pm, &bd, pal.card_border, 1.0, None, xf);
     }
     if timbre > 0.0 && timbre.is_finite() {
         let mx = x_of(timbre);
         let cy = by + bh * 0.5;
         if let Some(halo) = circle_path(mx, cy, 7.5) {
-            fill_solid(&mut pm, &halo, pal.accent2_hi.with_alpha_f(0.38), xf);
+            fill_solid(pm, &halo, pal.accent2_hi.with_alpha_f(0.38), xf);
         }
         if let Some(dot) = circle_path(mx, cy, 4.5) {
-            fill_solid(&mut pm, &dot, Rgba::rgb(255, 255, 255), xf);
+            fill_solid(pm, &dot, Rgba::rgb(255, 255, 255), xf);
             if pal.is_light {
-                stroke_solid(&mut pm, &dot, pal.accent2_hi, 1.5, None, xf);
+                stroke_solid(pm, &dot, pal.accent2_hi, 1.5, None, xf);
             }
         }
     }
-    draw_text_dpr(&mut pm, "male zone", bx, by + bh + 3.0, 88.0, 14.0, 10.2, eff_dpr, FontKind::Sans, Align::Left, pal.muted);
-    draw_text_dpr(&mut pm, "female zone", bx + bw - 92.0, by + bh + 3.0, 92.0, 14.0, 10.2, eff_dpr, FontKind::Sans, Align::Right, pal.muted);
+    draw_text_dpr(pm, "male zone", bx, by + bh + 3.0, 88.0, 14.0, 10.2, eff_dpr, FontKind::Sans, Align::Left, pal.muted);
+    draw_text_dpr(pm, "female zone", bx + bw - 92.0, by + bh + 3.0, 92.0, 14.0, 10.2, eff_dpr, FontKind::Sans, Align::Right, pal.muted);
     if f1 > 0.0 && f2 > 0.0 && bw >= 240.0 {
-        draw_text_dpr(&mut pm, &format!("F1 {f1:.0} · F2 {f2:.0} Hz"), bx + 80.0, by + bh + 3.0, bw - 160.0, 14.0, 10.2, eff_dpr, FontKind::Mono, Align::Center, pal.accent_hi);
+        draw_text_dpr(pm, &format!("F1 {f1:.0} · F2 {f2:.0} Hz"), bx + 80.0, by + bh + 3.0, bw - 160.0, 14.0, 10.2, eff_dpr, FontKind::Mono, Align::Center, pal.accent_hi);
     }
-    pixmap_to_slint(&pm)
+    })
 }
 
 // --------------------------------------------------------------------------- 5. Signal Chain Strip
@@ -1789,9 +1795,7 @@ impl SignalChainState {
     }
 
     pub fn render_hidpi(&self, w_log: u32, h_log: u32, dpr: f32, pal: &ThemePalette) -> Image {
-        let Some((mut pm, w, h, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 240, 48, dpr) else {
-            return Image::default();
-        };
+        render_hidpi_direct(w_log, h_log, 240, 48, dpr, |pm, w, h, eff_dpr| {
         let xf = Transform::from_scale(eff_dpr, eff_dpr);
         let rects = self.stage_rects(w, h);
         let gap = 4.0;
@@ -1800,7 +1804,7 @@ impl SignalChainState {
             if i > 0 {
                 let cy = ry + rh * 0.5;
                 if let Some(lp) = line_path(rx - gap + 1.0, cy, rx - 1.0, cy) {
-                    stroke_solid(&mut pm, &lp, if st.active { pal.accent_hi } else { pal.muted }.with_alpha_f(0.55), 1.4, None, xf);
+                    stroke_solid(pm, &lp, if st.active { pal.accent_hi } else { pal.muted }.with_alpha_f(0.55), 1.4, None, xf);
                 }
             }
             let hovered = self.hover == i as i32;
@@ -1819,10 +1823,10 @@ impl SignalChainState {
                         let paint = Paint { shader, anti_alias: true, ..Paint::default() };
                         pm.fill_path(&box_p, &paint, FillRule::Winding, xf, None);
                     }
-                    stroke_solid(&mut pm, &box_p, pal.accent_hi.with_alpha_f(if hovered { 0.85 } else { 0.55 }), 1.3, None, xf);
+                    stroke_solid(pm, &box_p, pal.accent_hi.with_alpha_f(if hovered { 0.85 } else { 0.55 }), 1.3, None, xf);
                 } else {
-                    fill_solid(&mut pm, &box_p, if hovered { pal.surface_hi } else { pal.surface }, xf);
-                    stroke_solid(&mut pm, &box_p, if hovered { pal.accent_hi } else { pal.card_border }, 1.0, None, xf);
+                    fill_solid(pm, &box_p, if hovered { pal.surface_hi } else { pal.surface }, xf);
+                    stroke_solid(pm, &box_p, if hovered { pal.accent_hi } else { pal.card_border }, 1.0, None, xf);
                 }
             }
 
@@ -1836,12 +1840,12 @@ impl SignalChainState {
                 pal.muted.with_alpha_f(0.40)
             };
             if let Some(dot) = circle_path(rx + 6.5, ry + 14.5, 2.5) {
-                fill_solid(&mut pm, &dot, led, xf);
+                fill_solid(pm, &dot, led, xf);
             }
 
             let lbl_w = (rw - 13.0).max(8.0);
             let lbl_txt = elide_text(&st.label, lbl_w, 10.8, FontKind::SansBold);
-            draw_text_dpr(&mut pm, &lbl_txt, rx + 11.5, ry + 5.0, lbl_w, 18.0, 10.8, eff_dpr, FontKind::SansBold, Align::Left, if st.active { pal.text } else { pal.muted });
+            draw_text_dpr(pm, &lbl_txt, rx + 11.5, ry + 5.0, lbl_w, 18.0, 10.8, eff_dpr, FontKind::SansBold, Align::Left, if st.active { pal.text } else { pal.muted });
 
             let sub_col = if self.muted && (st.id == "mic" || st.id == "out") {
                 pal.red
@@ -1854,14 +1858,34 @@ impl SignalChainState {
             };
             let sub_w = (rw - 9.0).max(8.0);
             let sub_txt = elide_text(&st.sub, sub_w, 10.2, FontKind::Sans);
-            draw_text_dpr(&mut pm, &sub_txt, rx + 6.0, ry + 26.0, sub_w, 16.0, 10.2, eff_dpr, FontKind::Sans, Align::Left, sub_col);
+            draw_text_dpr(pm, &sub_txt, rx + 6.0, ry + 26.0, sub_w, 16.0, 10.2, eff_dpr, FontKind::Sans, Align::Left, sub_col);
         }
-
-        pixmap_to_slint(&pm)
+        })
     }
 }
 
-// --------------------------------------------------------------------------- 6. Waveform Player (Test Lab)
+// --------------------------------------------------------------------------- 6. Waveform Player (Test Lab, Cached Bars + HiDPI)
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WaveBgKey {
+    pw: u32,
+    ph: u32,
+    dpr_q: u16,
+    pal_fp: u64,
+    playing_original: bool,
+    wet_fp: u64,
+    dry_fp: u64,
+}
+
+fn peaks_fingerprint(peaks: &[f32]) -> u64 {
+    let mut h: u64 = peaks.len() as u64;
+    for &p in peaks {
+        h = h
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(p.to_bits() as u64);
+    }
+    h
+}
 
 pub struct WaveformState {
     pub wet_peaks: Vec<f32>,
@@ -1871,6 +1895,7 @@ pub struct WaveformState {
     pub playing_original: bool,
     pub hover_x: Option<f32>,
     pub dragging: bool,
+    bg_cache: RefCell<Option<(WaveBgKey, Pixmap)>>,
 }
 
 impl Default for WaveformState {
@@ -1883,6 +1908,7 @@ impl Default for WaveformState {
             playing_original: false,
             hover_x: None,
             dragging: false,
+            bg_cache: RefCell::new(None),
         }
     }
 }
@@ -1897,87 +1923,104 @@ impl WaveformState {
     }
 
     pub fn render_hidpi(&self, w_log: u32, h_log: u32, dpr: f32, pal: &ThemePalette) -> Image {
-        let Some((mut pm, w, h, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 120, 96, dpr) else {
-            return Image::default();
-        };
+        let (phys_w, phys_h, w, h, eff_dpr) = hidpi_dims(w_log, h_log, 120, 96, dpr);
         let xf = Transform::from_scale(eff_dpr, eff_dpr);
         let (rx, ry, rw, rh) = (10.0, 10.0, (w - 20.0).max(20.0), (h - 32.0).max(20.0));
         let rb = ry + rh;
 
-        if let Some(bg) = rounded_rect_path(0.5, 0.5, w - 1.0, h - 1.0, 12.0) {
-            fill_solid(&mut pm, &bg, pal.well, xf);
-            stroke_solid(&mut pm, &bg, pal.card_border, 1.0, None, xf);
-        }
-
-        if self.wet_peaks.is_empty() && self.dry_peaks.is_empty() {
-            draw_text_dpr(
-                &mut pm,
-                "Record a test clip or drop an audio file to compare Original vs Changed",
-                rx,
-                ry,
-                rw,
-                rh,
-                12.0,
-                eff_dpr,
-                FontKind::Sans,
-                Align::Center,
-                pal.muted,
-            );
-            return pixmap_to_slint(&pm);
-        }
-
-        let cy = ry + rh * 0.5;
-        if let Some(cl) = line_path(rx, cy, rx + rw, cy) {
-            stroke_solid(&mut pm, &cl, pal.chart_grid, 1.0, None, xf);
-        }
-        let half_h = rh * 0.44;
-        let layers: [(&[f32], Rgba, bool); 2] = if self.playing_original {
-            [(&self.wet_peaks, pal.accent2_hi, false), (&self.dry_peaks, pal.input_col, true)]
-        } else {
-            [(&self.dry_peaks, pal.input_col, false), (&self.wet_peaks, pal.accent2_hi, true)]
+        let empty = self.wet_peaks.is_empty() && self.dry_peaks.is_empty();
+        let key = WaveBgKey {
+            pw: phys_w,
+            ph: phys_h,
+            dpr_q: (eff_dpr * 100.0).round() as u16,
+            pal_fp: pal_fingerprint(pal),
+            playing_original: self.playing_original,
+            wet_fp: peaks_fingerprint(&self.wet_peaks),
+            dry_fp: peaks_fingerprint(&self.dry_peaks),
         };
-        for (peaks, col, active) in layers {
-            if peaks.is_empty() {
-                continue;
-            }
-            let bw = rw / peaks.len() as f32;
-            let fill = col.with_alpha_f(if active { 0.88 } else { 0.24 });
-            for (i, &amp) in peaks.iter().enumerate() {
-                let bh = (amp.clamp(0.0, 1.0) * half_h).max(2.0);
-                let x = rx + i as f32 * bw;
-                if let Some(bar) = rounded_rect_path(x, cy - bh, (bw - 1.0).max(1.5), bh * 2.0, 1.2) {
-                    fill_solid(&mut pm, &bar, fill, xf);
+
+        render_hidpi_cached(
+            &self.bg_cache,
+            key,
+            phys_w,
+            phys_h,
+            |pm| {
+                if let Some(bg) = rounded_rect_path(0.5, 0.5, w - 1.0, h - 1.0, 12.0) {
+                    fill_solid(pm, &bg, pal.well, xf);
+                    stroke_solid(pm, &bg, pal.card_border, 1.0, None, xf);
                 }
-            }
-        }
-
-        if !self.dragging {
-            if let Some(hx) = self.hover_x {
-                if self.duration_s > 0.0 && hx >= rx && hx <= rx + rw {
-                    if let Some(hl) = line_path(hx, ry, hx, rb) {
-                        stroke_solid(&mut pm, &hl, pal.muted.with_alpha_f(0.45), 1.0, Some(&[2.0, 3.0]), xf);
-                    }
-                    let ht = Self::x_to_frac(hx, w) * self.duration_s;
-                    let px_pill = clamp_safe(hx - 22.0, rx, rx + rw - 44.0);
-                    if let Some(pp) = rounded_rect_path(px_pill, ry + 2.0, 44.0, 15.0, 4.0) {
-                        fill_solid(&mut pm, &pp, pal.popup.with_alpha_f(0.92), xf);
-                    }
-                    draw_text_dpr(&mut pm, &format!("{ht:.1}s"), px_pill, ry + 2.0, 44.0, 15.0, 9.5, eff_dpr, FontKind::Mono, Align::Center, pal.text);
+                if empty {
+                    draw_text_dpr(
+                        pm,
+                        "Record a test clip or drop an audio file to compare Original vs Changed",
+                        rx,
+                        ry,
+                        rw,
+                        rh,
+                        12.0,
+                        eff_dpr,
+                        FontKind::Sans,
+                        Align::Center,
+                        pal.muted,
+                    );
+                    return;
                 }
-            }
-        }
+                let cy = ry + rh * 0.5;
+                if let Some(cl) = line_path(rx, cy, rx + rw, cy) {
+                    stroke_solid(pm, &cl, pal.chart_grid, 1.0, None, xf);
+                }
+                let half_h = rh * 0.44;
+                let layers: [(&[f32], Rgba, bool); 2] = if self.playing_original {
+                    [(&self.wet_peaks, pal.accent2_hi, false), (&self.dry_peaks, pal.input_col, true)]
+                } else {
+                    [(&self.dry_peaks, pal.input_col, false), (&self.wet_peaks, pal.accent2_hi, true)]
+                };
+                for (peaks, col, active) in layers {
+                    if peaks.is_empty() {
+                        continue;
+                    }
+                    let bw = rw / peaks.len() as f32;
+                    let fill = col.with_alpha_f(if active { 0.88 } else { 0.24 });
+                    for (i, &amp) in peaks.iter().enumerate() {
+                        let bh = (amp.clamp(0.0, 1.0) * half_h).max(2.0);
+                        let x = rx + i as f32 * bw;
+                        if let Some(bar) = rounded_rect_path(x, cy - bh, (bw - 1.0).max(1.5), bh * 2.0, 1.2) {
+                            fill_solid(pm, &bar, fill, xf);
+                        }
+                    }
+                }
+            },
+            |pm| {
+                if empty {
+                    return;
+                }
+                if !self.dragging {
+                    if let Some(hx) = self.hover_x {
+                        if self.duration_s > 0.0 && hx >= rx && hx <= rx + rw {
+                            if let Some(hl) = line_path(hx, ry, hx, rb) {
+                                stroke_solid(pm, &hl, pal.muted.with_alpha_f(0.45), 1.0, Some(&[2.0, 3.0]), xf);
+                            }
+                            let ht = Self::x_to_frac(hx, w) * self.duration_s;
+                            let px_pill = clamp_safe(hx - 22.0, rx, rx + rw - 44.0);
+                            if let Some(pp) = rounded_rect_path(px_pill, ry + 2.0, 44.0, 15.0, 4.0) {
+                                fill_solid(pm, &pp, pal.popup.with_alpha_f(0.92), xf);
+                            }
+                            draw_text_dpr(pm, &format!("{ht:.1}s"), px_pill, ry + 2.0, 44.0, 15.0, 9.5, eff_dpr, FontKind::Mono, Align::Center, pal.text);
+                        }
+                    }
+                }
 
-        let plx = rx + (self.playhead.clamp(0.0, 1.0) as f32) * rw;
-        if let Some(pl) = line_path(plx, ry, plx, rb) {
-            stroke_solid(&mut pm, &pl, if pal.is_light { pal.text } else { Rgba::rgb(255, 255, 255) }, 2.0, None, xf);
-        }
+                let plx = rx + (self.playhead.clamp(0.0, 1.0) as f32) * rw;
+                if let Some(pl) = line_path(plx, ry, plx, rb) {
+                    stroke_solid(pm, &pl, if pal.is_light { pal.text } else { Rgba::rgb(255, 255, 255) }, 2.0, None, xf);
+                }
 
-        let cur_s = self.playhead * self.duration_s;
-        draw_text_dpr(&mut pm, &format!("{cur_s:.1}s / {:.1}s", self.duration_s), rx, rb + 4.0, 160.0, 14.0, 10.2, eff_dpr, FontKind::Mono, Align::Left, pal.muted);
-        let mode_s = if self.playing_original { "ORIGINAL" } else { "CHANGED" };
-        draw_text_dpr(&mut pm, mode_s, rx + rw - 110.0, rb + 4.0, 110.0, 14.0, 10.2, eff_dpr, FontKind::Mono, Align::Right, if self.playing_original { pal.input_col } else { pal.accent2_hi });
-
-        pixmap_to_slint(&pm)
+                let cur_s = self.playhead * self.duration_s;
+                draw_text_dpr(pm, &format!("{cur_s:.1}s / {:.1}s", self.duration_s), rx, rb + 4.0, 160.0, 14.0, 10.2, eff_dpr, FontKind::Mono, Align::Left, pal.muted);
+                let mode_s = if self.playing_original { "ORIGINAL" } else { "CHANGED" };
+                draw_text_dpr(pm, mode_s, rx + rw - 110.0, rb + 4.0, 110.0, 14.0, 10.2, eff_dpr, FontKind::Mono, Align::Right, if self.playing_original { pal.input_col } else { pal.accent2_hi });
+            },
+        )
     }
 }
 
@@ -2079,15 +2122,13 @@ pub fn render_level_meter_hidpi(
     col_b: Rgba,
     pal: &ThemePalette,
 ) -> Image {
-    let Some((mut pm, w, h, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 40, 14, dpr) else {
-        return Image::default();
-    };
+    render_hidpi_direct(w_log, h_log, 40, 14, dpr, |pm, w, h, eff_dpr| {
     let xf = Transform::from_scale(eff_dpr, eff_dpr);
     let (rx, ry, rw, rh) = (0.5, 2.0, w - 1.0, (h - 4.0).max(8.0));
     let norm = |db: f64| ((db + 80.0) / 80.0).clamp(0.0, 1.0) as f32;
 
     if let Some(bg) = rounded_rect_path(rx, ry, rw, rh, rh * 0.5) {
-        fill_solid(&mut pm, &bg, if pal.high_contrast { pal.track } else { pal.well }, xf);
+        fill_solid(pm, &bg, if pal.high_contrast { pal.track } else { pal.well }, xf);
     }
     let fw = rw * norm(rms_db);
     if fw > 1.5 {
@@ -2113,16 +2154,16 @@ pub fn render_level_meter_hidpi(
     for db in [-60.0, -48.0, -36.0, -24.0, -12.0, -6.0] {
         let tx = rx + rw * norm(db);
         if let Some(tl) = line_path(tx, ry + 2.5, tx, ry + rh - 2.5) {
-            stroke_solid(&mut pm, &tl, tick_col, 1.0, None, xf);
+            stroke_solid(pm, &tl, tick_col, 1.0, None, xf);
         }
     }
     if let Some(bd) = rounded_rect_path(rx, ry, rw, rh, rh * 0.5) {
-        stroke_solid(&mut pm, &bd, pal.card_border, 1.0, None, xf);
+        stroke_solid(pm, &bd, pal.card_border, 1.0, None, xf);
     }
     if let Some(mdb) = marker_db {
         let mx = rx + rw * norm(mdb);
         if let Some(ml) = line_path(mx, ry - 0.5, mx, ry + rh + 0.5) {
-            stroke_solid(&mut pm, &ml, pal.target_line, 2.2, None, xf);
+            stroke_solid(pm, &ml, pal.target_line, 2.2, None, xf);
         }
         if draggable_marker {
             let mut pb = PathBuilder::new();
@@ -2131,7 +2172,7 @@ pub fn render_level_meter_hidpi(
             pb.line_to(mx, ry + 3.4);
             pb.close();
             if let Some(tri) = pb.finish() {
-                fill_solid(&mut pm, &tri, pal.target_line, xf);
+                fill_solid(pm, &tri, pal.target_line, xf);
             }
         }
     }
@@ -2145,15 +2186,15 @@ pub fn render_level_meter_hidpi(
             Rgba::rgb(255, 255, 255)
         };
         if let Some(pl) = line_path(px, ry + 1.5, px, ry + rh - 1.5) {
-            stroke_solid(&mut pm, &pl, pcol, 2.0, None, xf);
+            stroke_solid(pm, &pl, pcol, 2.0, None, xf);
         }
     }
     if clipped {
         if let Some(dot) = circle_path(rx + rw - 6.0, ry + rh * 0.5, 4.0) {
-            fill_solid(&mut pm, &dot, pal.red, xf);
+            fill_solid(pm, &dot, pal.red, xf);
         }
     }
-    pixmap_to_slint(&pm)
+    })
 }
 
 // --------------------------------------------------------------------------- 8. Power Button, Brand Logo & HSV Color Picker
@@ -2163,9 +2204,7 @@ pub fn render_logo(size: u32, pal: &ThemePalette) -> Image {
 }
 
 pub fn render_logo_hidpi(size_log: u32, dpr: f32, pal: &ThemePalette) -> Image {
-    let Some((mut pm, sf, _, eff_dpr)) = make_hidpi_pixmap(size_log, size_log, 16, 16, dpr) else {
-        return Image::default();
-    };
+    render_hidpi_direct(size_log, size_log, 16, 16, dpr, |pm, sf, _, eff_dpr| {
     let xf = Transform::from_scale(eff_dpr, eff_dpr);
     if let Some(bg) = rounded_rect_path(1.0, 1.0, sf - 2.0, sf - 2.0, (sf - 2.0) * 0.28) {
         if let Some(shader) = LinearGradient::new(
@@ -2191,10 +2230,10 @@ pub fn render_logo_hidpi(size_log: u32, dpr: f32, pal: &ThemePalette) -> Image {
         let x = 1.0 + (sf - 2.0) * (0.20 + 0.60 * (i as f32) / ((n - 1) as f32));
         let half = (sf - 2.0) * bh * 0.5;
         if let Some(lp) = line_path(x, cy - half, x, cy + half) {
-            stroke_solid(&mut pm, &lp, bar_col, bw, None, xf);
+            stroke_solid(pm, &lp, bar_col, bw, None, xf);
         }
     }
-    pixmap_to_slint(&pm)
+    })
 }
 
 pub fn render_power_button(
@@ -2220,9 +2259,7 @@ pub fn render_power_button_hidpi(
     reduced_motion: bool,
     pal: &ThemePalette,
 ) -> Image {
-    let Some((mut pm, sf, _, eff_dpr)) = make_hidpi_pixmap(size_log, size_log, 64, 64, dpr) else {
-        return Image::default();
-    };
+    render_hidpi_direct(size_log, size_log, 64, 64, dpr, |pm, sf, _, eff_dpr| {
     let xf = Transform::from_scale(eff_dpr, eff_dpr);
     let cx = sf * 0.5;
     let cy = sf * 0.5;
@@ -2256,7 +2293,7 @@ pub fn render_power_button_hidpi(
             let pr = rad + 3.0 + 8.5 * cyc;
             let pa = (0.38 * level * (1.0 - cyc)).clamp(0.0, 1.0);
             if let Some(rp) = circle_path(cx, cy, pr) {
-                stroke_solid(&mut pm, &rp, pal.accent2_hi.with_alpha_f(pa), 1.6, None, xf);
+                stroke_solid(pm, &rp, pal.accent2_hi.with_alpha_f(pa), 1.6, None, xf);
             }
         }
     } else if hover {
@@ -2297,7 +2334,7 @@ pub fn render_power_button_hidpi(
             let paint = Paint { shader, anti_alias: true, ..Paint::default() };
             pm.fill_path(&bp, &paint, FillRule::Winding, xf, None);
         }
-        stroke_solid(&mut pm, &bp, if hover { pal.accent_hi.with_alpha_f(0.55) } else { pal.card_border }, 1.1, None, xf);
+        stroke_solid(pm, &bp, if hover { pal.accent_hi.with_alpha_f(0.55) } else { pal.card_border }, 1.1, None, xf);
     }
 
     // Ring
@@ -2330,10 +2367,10 @@ pub fn render_power_button_hidpi(
             if k == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
         }
         if let Some(arc) = pb.finish() {
-            stroke_solid(&mut pm, &arc, pal.amber, 4.8, None, xf);
+            stroke_solid(pm, &arc, pal.amber, 4.8, None, xf);
         }
     } else if let Some(rp) = circle_path(cx, cy, ring_r) {
-        stroke_solid(&mut pm, &rp, if state == "error" { pal.red } else if hover { pal.accent.with_alpha_f(0.55) } else { pal.track }, 3.8, None, xf);
+        stroke_solid(pm, &rp, if state == "error" { pal.red } else if hover { pal.accent.with_alpha_f(0.55) } else { pal.track }, 3.8, None, xf);
     }
 
     // Power icon glyph
@@ -2358,13 +2395,12 @@ pub fn render_power_button_hidpi(
         if k == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
     }
     if let Some(arc) = pb.finish() {
-        stroke_solid(&mut pm, &arc, icon_col, pw, None, xf);
+        stroke_solid(pm, &arc, icon_col, pw, None, xf);
     }
     if let Some(stem) = line_path(cx, cy - ir * 1.25, cx, cy - ir * 0.15) {
-        stroke_solid(&mut pm, &stem, icon_col, pw, None, xf);
+        stroke_solid(pm, &stem, icon_col, pw, None, xf);
     }
-
-    pixmap_to_slint(&pm)
+    })
 }
 
 // --------------------------------------------------------------------------- 9. Interactive HSV Color Picker (Accent Dialog)
@@ -2423,6 +2459,18 @@ pub fn render_hsv_sv_box(w_log: u32, h_log: u32, hue_deg: f32, sat: f32, val: f3
     render_hsv_sv_box_hidpi(w_log, h_log, 1.0, hue_deg, sat, val)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HsvSvBgKey {
+    pw: u32,
+    ph: u32,
+    hue_q: u16,
+}
+
+fn hsv_sv_cache() -> &'static Mutex<Option<(HsvSvBgKey, Pixmap)>> {
+    static CACHE: OnceLock<Mutex<Option<(HsvSvBgKey, Pixmap)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
 pub fn render_hsv_sv_box_hidpi(
     w_log: u32,
     h_log: u32,
@@ -2431,30 +2479,54 @@ pub fn render_hsv_sv_box_hidpi(
     sat: f32,
     val: f32,
 ) -> Image {
-    let Some((mut pm, lw, lh, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 64, 48, dpr) else {
-        return Image::default();
+    let (w, h, lw, lh, eff_dpr) = hidpi_dims(w_log, h_log, 64, 48, dpr);
+    let hue_norm = hue_deg.rem_euclid(360.0);
+    let key = HsvSvBgKey {
+        pw: w,
+        ph: h,
+        hue_q: (hue_norm * 4.0).round() as u16,
     };
-    let w = pm.width();
-    let h = pm.height();
-    let pixels = pm.pixels_mut();
-    for y in 0..h {
-        let v = 1.0 - (y as f32 / (h.saturating_sub(1).max(1)) as f32);
-        for x in 0..w {
-            let s = x as f32 / (w.saturating_sub(1).max(1)) as f32;
-            let (r, g, b) = hsv_to_rgb(hue_deg, s, v);
-            if let Some(p) = tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, 255) {
-                pixels[(y * w + x) as usize] = p;
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+    {
+        let mut cache = hsv_sv_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let hit = cache.as_ref().is_some_and(|(ck, _)| *ck == key);
+        if !hit {
+            let Some(mut bg_pm) = Pixmap::new(w, h) else {
+                return Image::default();
+            };
+            let pixels = bg_pm.pixels_mut();
+            for y in 0..h {
+                let v = 1.0 - (y as f32 / (h.saturating_sub(1).max(1)) as f32);
+                for x in 0..w {
+                    let s = x as f32 / (w.saturating_sub(1).max(1)) as f32;
+                    let (r, g, b) = hsv_to_rgb(hue_norm, s, v);
+                    if let Some(p) = tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, 255) {
+                        pixels[(y * w + x) as usize] = p;
+                    }
+                }
+            }
+            *cache = Some((key, bg_pm));
+        }
+        if let Some((_, ref cpm)) = *cache {
+            let dst = buf.make_mut_bytes();
+            let src = cpm.data();
+            if dst.len() == src.len() {
+                dst.copy_from_slice(src);
             }
         }
     }
-    let xf = Transform::from_scale(eff_dpr, eff_dpr);
-    let cx = sat.clamp(0.0, 1.0) * (lw - 1.0);
-    let cy = (1.0 - val.clamp(0.0, 1.0)) * (lh - 1.0);
-    if let Some(c) = circle_path(cx, cy, 6.5) {
-        stroke_solid(&mut pm, &c, Rgba::rgb(0, 0, 0), 3.0, None, xf);
-        stroke_solid(&mut pm, &c, Rgba::rgb(255, 255, 255), 1.8, None, xf);
+    if let Some(mut pix) = PixmapMut::from_bytes(buf.make_mut_bytes(), w, h) {
+        let xf = Transform::from_scale(eff_dpr, eff_dpr);
+        let cx = sat.clamp(0.0, 1.0) * (lw - 1.0);
+        let cy = (1.0 - val.clamp(0.0, 1.0)) * (lh - 1.0);
+        if let Some(c) = circle_path(cx, cy, 6.5) {
+            stroke_solid(&mut pix, &c, Rgba::rgb(0, 0, 0), 3.0, None, xf);
+            stroke_solid(&mut pix, &c, Rgba::rgb(255, 255, 255), 1.8, None, xf);
+        }
+    } else {
+        return Image::default();
     }
-    pixmap_to_slint(&pm)
+    Image::from_rgba8_premultiplied(buf)
 }
 
 pub fn render_hsv_hue_bar(w_log: u32, h_log: u32, hue_deg: f32) -> Image {
@@ -2462,9 +2534,7 @@ pub fn render_hsv_hue_bar(w_log: u32, h_log: u32, hue_deg: f32) -> Image {
 }
 
 pub fn render_hsv_hue_bar_hidpi(w_log: u32, h_log: u32, dpr: f32, hue_deg: f32) -> Image {
-    let Some((mut pm, lw, lh, eff_dpr)) = make_hidpi_pixmap(w_log, h_log, 64, 14, dpr) else {
-        return Image::default();
-    };
+    render_hidpi_direct(w_log, h_log, 64, 14, dpr, |pm, lw, lh, eff_dpr| {
     let w = pm.width();
     let h = pm.height();
     let pixels = pm.pixels_mut();
@@ -2486,8 +2556,8 @@ pub fn render_hsv_hue_bar_hidpi(w_log: u32, h_log: u32, dpr: f32, hue_deg: f32) 
         lh - 2.0,
         3.0,
     ) {
-        stroke_solid(&mut pm, &r, Rgba::rgb(0, 0, 0), 2.6, None, xf);
-        stroke_solid(&mut pm, &r, Rgba::rgb(255, 255, 255), 1.4, None, xf);
+        stroke_solid(pm, &r, Rgba::rgb(0, 0, 0), 2.6, None, xf);
+        stroke_solid(pm, &r, Rgba::rgb(255, 255, 255), 1.4, None, xf);
     }
-    pixmap_to_slint(&pm)
+    })
 }

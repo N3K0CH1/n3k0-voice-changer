@@ -82,6 +82,7 @@ pub fn render_headless_screenshot(cli: &CliArgs) -> Result<(), String> {
 
     {
         let mut s = ctrl.borrow_mut();
+        s.sync_initial_static_labels(&win);
         s.apply_theme(&win);
         s.refresh_devices_sync(&win, false);
         s.seed_demo_data(&win);

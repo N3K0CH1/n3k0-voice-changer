@@ -247,9 +247,9 @@ fn handle_http_conn(
     let target = parts.next().unwrap_or("/");
     let path = target.split('?').next().unwrap_or("/");
 
-    let mut host = String::new();
-    let mut origin = String::new();
-    let mut sec_site = String::new();
+    let mut host: Option<String> = None;
+    let mut origin: Option<String> = None;
+    let mut sec_site: Option<String> = None;
     let mut content_len: Option<usize> = None;
 
     for line in lines {
@@ -260,10 +260,32 @@ fn handle_http_conn(
             let kl = k.trim().to_ascii_lowercase();
             let vt = v.trim();
             match kl.as_str() {
-                "host" => host = vt.to_string(),
-                "origin" => origin = vt.trim_end_matches('/').to_string(),
-                "sec-fetch-site" => sec_site = vt.to_ascii_lowercase(),
+                "host" => {
+                    if host.is_some() {
+                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"duplicate_host"}"#);
+                        return;
+                    }
+                    host = Some(vt.to_string());
+                }
+                "origin" => {
+                    if origin.is_some() {
+                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"duplicate_origin"}"#);
+                        return;
+                    }
+                    origin = Some(vt.trim_end_matches('/').to_string());
+                }
+                "sec-fetch-site" => {
+                    if sec_site.is_some() {
+                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"duplicate_sec_fetch_site"}"#);
+                        return;
+                    }
+                    sec_site = Some(vt.to_ascii_lowercase());
+                }
                 "content-length" => {
+                    if content_len.is_some() {
+                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"duplicate_content_length"}"#);
+                        return;
+                    }
                     if let Ok(n) = vt.parse::<usize>() {
                         content_len = Some(n);
                     } else {
@@ -276,7 +298,17 @@ fn handle_http_conn(
         }
     }
 
-    if !host.is_empty() && !is_allowed_host(&host, bound_port) {
+    let is_http11 = req_line.contains("HTTP/1.1");
+    let host_str = match host.as_deref() {
+        Some(h) if !h.is_empty() => h,
+        _ if is_http11 => {
+            send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"missing_host"}"#);
+            return;
+        }
+        _ => "",
+    };
+
+    if !host_str.is_empty() && !is_allowed_host(host_str, bound_port) {
         send_http_response(
             &mut stream,
             403,
@@ -286,6 +318,9 @@ fn handle_http_conn(
         );
         return;
     }
+
+    let origin = origin.unwrap_or_default();
+    let sec_site = sec_site.unwrap_or_default();
 
     let allow_1 = format!("http://127.0.0.1:{bound_port}");
     let allow_2 = format!("http://localhost:{bound_port}");

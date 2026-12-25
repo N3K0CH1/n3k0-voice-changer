@@ -625,11 +625,14 @@ static void la_sanitize_virtual_prefix(char *dst, size_t cap) {
     dst[0] = '\0';
     const char *vp = getenv("N3K0_VIRTUAL_PREFIX");
     if (!vp || !vp[0]) return;
+    while (*vp == ' ' || *vp == '\t' || *vp == '\r' || *vp == '\n') vp++;
     size_t w = 0;
     for (const char *p = vp; *p && w + 1 < cap && w < 48; p++) {
         unsigned char c = (unsigned char)*p;
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            if (w == 0 && c == '-') continue; /* align with Rust virtual_prefix().trim_start_matches('-') */
             dst[w++] = (char)c;
+        }
     }
     dst[w] = '\0';
 }

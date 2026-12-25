@@ -248,11 +248,26 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<Theme>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
-                let (demo, tx) = {
+                let (demo, tx, in_flight) = {
                     let s = c.borrow();
-                    (s.demo_mode, s.ui_tx.clone())
+                    (
+                        s.demo_mode,
+                        s.ui_tx.clone(),
+                        s.update_check_in_flight.clone(),
+                    )
                 };
                 if demo {
+                    return;
+                }
+                if in_flight
+                    .compare_exchange(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
                     return;
                 }
                 win.set_update_text("Checking GitHub releases…".into());

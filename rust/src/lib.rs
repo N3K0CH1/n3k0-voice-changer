@@ -737,4 +737,62 @@ mod tests {
         assert!(VBCABLE_SHA256.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(VBCABLE_ATTRIBUTION.contains("vb-cable.com"));
     }
+
+    #[test]
+    fn test_stage1_http_header_strictness_mac_redaction_and_chart_caches() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        // 1. HTTP/1.1 missing Host and duplicate Host / Content-Length must return 400 Bad Request
+        let st_fn: crate::integrations::StatusProvider = Arc::new(|| serde_json::json!({ "live": false }));
+        let cmd_fn: crate::integrations::CommandDispatcher = Arc::new(|_| (true, "ok".into()));
+        let mut api = crate::integrations::LocalApiServer::new(st_fn, cmd_fn);
+        assert!(api.start(0), "start LocalApiServer on ephemeral port");
+        let port = api.port();
+        assert!(port > 0);
+
+        let send_raw = |req: &str| -> String {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            s.write_all(req.as_bytes()).expect("write");
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            resp
+        };
+
+        let missing_host = send_raw("GET /status HTTP/1.1\r\n\r\n");
+        assert!(missing_host.starts_with("HTTP/1.1 400"), "missing Host must 400: {missing_host}");
+        let dup_host = send_raw(&format!(
+            "GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: evil.test\r\n\r\n"
+        ));
+        assert!(dup_host.starts_with("HTTP/1.1 400"), "duplicate Host must 400: {dup_host}");
+        let dup_cl = send_raw(&format!(
+            "POST /cmd HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 4\r\nContent-Length: 6\r\n\r\nping"
+        ));
+        assert!(dup_cl.starts_with("HTTP/1.1 400"), "duplicate Content-Length must 400: {dup_cl}");
+        api.stop();
+
+        // 2. Diagnostics MAC address redaction
+        let redacted = crate::integrations::redact_sensitive(
+            "Selected bluez_input.AA_BB_CC_DD_EE_FF.1 and bt 12:34:56:78:9a:bc cleanly",
+        );
+        assert!(!redacted.contains("AA_BB_CC_DD_EE_FF"));
+        assert!(!redacted.contains("12:34:56:78:9a:bc"));
+        assert!(redacted.contains("bluez_input.<MAC>.1"));
+
+        // 3. Cached WaveformState & HSV SV box rendering across hits/misses at 2x HiDPI
+        let pal = crate::theme::resolve_palette("obsidian", 0, "", "");
+        let mut wf = crate::charts::WaveformState::default();
+        wf.wet_peaks = (0..120).map(|i| (i as f32 / 120.0).sin().abs()).collect();
+        wf.dry_peaks = wf.wet_peaks.clone();
+        wf.duration_s = 4.2;
+        wf.playhead = 0.25;
+        let _img1 = wf.render_hidpi(420, 118, 2.0, &pal);
+        wf.playhead = 0.75;
+        let _img2 = wf.render_hidpi(420, 118, 2.0, &pal);
+        let _sv1 = crate::charts::render_hsv_sv_box_hidpi(200, 120, 2.0, 260.0, 0.5, 0.8);
+        let _sv2 = crate::charts::render_hsv_sv_box_hidpi(200, 120, 2.0, 260.0, 0.9, 0.3);
+    }
 }

@@ -785,7 +785,12 @@ pub fn send_ipc_command_to(endpoint: &str, cmd: &str, timeout_ms: u64) -> Option
         let dur = Duration::from_millis(timeout_ms.max(100));
         let _ = stream.set_read_timeout(Some(dur));
         let _ = stream.set_write_timeout(Some(dur));
-        let payload = format!("{}\n", cmd.trim());
+        let clean_cmd: String = cmd
+            .trim()
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+            .collect();
+        let payload = format!("{clean_cmd}\n");
         stream.write_all(payload.as_bytes()).ok()?;
         let _ = stream.flush();
 
@@ -850,7 +855,12 @@ pub fn send_ipc_command_to(endpoint: &str, cmd: &str, timeout_ms: u64) -> Option
             return None;
         }
 
-        let payload = format!("{}\n", cmd.trim());
+        let clean_cmd: String = cmd
+            .trim()
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+            .collect();
+        let payload = format!("{clean_cmd}\n");
         let bytes = payload.as_bytes();
         let mut wov: OVERLAPPED = unsafe { std::mem::zeroed() };
         wov.hEvent = io_ev;

@@ -13,7 +13,7 @@ use crate::charts::{
 };
 use crate::config::{
     format_param, pitch_word, preset_by_name, presets_for, timbre_word, virtual_mic_desc,
-    DENOISE_GTCRN, IS_WIN, MODE_MASC, PITCH_AUTO, PITCH_FIXED, PITCH_OFF, VERSION,
+    APP_NAME, DENOISE_GTCRN, IS_WIN, MODE_MASC, PITCH_AUTO, PITCH_FIXED, PITCH_OFF, VERSION,
 };
 use crate::engine_ffi::FullTelemetry;
 use crate::integrations::TrayState;
@@ -92,6 +92,12 @@ pub(crate) fn apply_theme_to_global(th: Theme<'_>, p: &ThemePalette, reduced_mot
 }
 
 impl StudioController {
+    /// Initialize compile-time version labels from `config::VERSION` (Cargo workspace SSOT).
+    pub fn sync_initial_static_labels(&self, win: &MainWindow) {
+        win.set_version_label(SharedString::from(format!("v{VERSION}")));
+        win.set_update_text(SharedString::from(format!("Running {APP_NAME} v{VERSION}")));
+    }
+
     pub fn apply_theme(&mut self, win: &MainWindow) {
         self.pal = resolve_palette(
             &self.cfg.theme_name,
@@ -139,8 +145,9 @@ impl StudioController {
             self.sync_preset_defaults(win);
             self.sync_custom_presets_ui(win);
         }
-        if self.dirty.take(DirtyFlags::PARAMS) {
-            self.sync_params_ui(win);
+        let param_bits = self.dirty.take_mask(DirtyFlags::PARAMS);
+        if param_bits != 0 {
+            self.sync_params_ui(win, param_bits);
         }
         if self.dirty.take(DirtyFlags::STATUS) {
             self.sync_status_hero(win);
@@ -194,161 +201,181 @@ impl StudioController {
         win.set_def_comp(get("comp"));
     }
 
-    fn sync_params_ui(&mut self, win: &MainWindow) {
+    fn sync_params_ui(&mut self, win: &MainWindow, bits: u32) {
         let masc = self.cfg.voice_mode == MODE_MASC;
-        win.set_is_windows(IS_WIN);
-        win.set_voice_mode(self.cfg.voice_mode);
-        win.set_app_subtitle(SharedString::from(if masc {
-            "Masculine voice studio"
-        } else {
-            "Feminine voice studio"
-        }));
-        win.set_engine_mode(if self.cfg.rvc_enable {
-            2
-        } else if self.cfg.neural_polish {
-            1
-        } else {
-            0
-        });
-        win.set_monitor_on(self.cfg.mon_enable);
-        win.set_bypassed(self.bypass);
-        win.set_muted(self.muted);
-        win.set_hud_visible(self.hud_is_open());
-        win.set_compact_mode(self.cfg.compact_mode);
-        win.set_simple_mode(self.cfg.simple_mode);
-        win.set_active_workspace(self.cfg.last_workspace);
+        if (bits & DirtyFlags::PARAMS_SHELL) != 0 {
+            win.set_is_windows(IS_WIN);
+            win.set_voice_mode(self.cfg.voice_mode);
+            win.set_app_subtitle(SharedString::from(if masc {
+                "Masculine voice studio"
+            } else {
+                "Feminine voice studio"
+            }));
+            win.set_engine_mode(if self.cfg.rvc_enable {
+                2
+            } else if self.cfg.neural_polish {
+                1
+            } else {
+                0
+            });
+            win.set_monitor_on(self.cfg.mon_enable);
+            win.set_bypassed(self.bypass);
+            win.set_muted(self.muted);
+            win.set_hud_visible(self.hud_is_open());
+            win.set_compact_mode(self.cfg.compact_mode);
+            win.set_simple_mode(self.cfg.simple_mode);
+            win.set_active_workspace(self.cfg.last_workspace);
 
-        // Presets
-        let plist = presets_for(self.cfg.voice_mode);
-        win.set_preset_name(SharedString::from(self.cfg.preset.as_str()));
-        win.set_preset_modified(self.cfg.is_preset_modified());
-        win.set_light_desc(SharedString::from(plist[0].desc));
-        win.set_medium_desc(SharedString::from(plist[1].desc));
-        win.set_strong_desc(SharedString::from(plist[2].desc));
+            let plist = presets_for(self.cfg.voice_mode);
+            win.set_preset_name(SharedString::from(self.cfg.preset.as_str()));
+            win.set_light_desc(SharedString::from(plist[0].desc));
+            win.set_medium_desc(SharedString::from(plist[1].desc));
+            win.set_strong_desc(SharedString::from(plist[2].desc));
+        }
 
-        // Stage & Studio params
-        win.set_pitch_mode(self.cfg.pitch_mode);
-        win.set_adapt_enabled(self.cfg.auto_formant);
-        win.set_formant_val(self.cfg.formant as f32);
-        win.set_formant_txt(SharedString::from(format_param("formant", self.cfg.formant)));
-        win.set_target_hz_val(self.cfg.target_hz as f32);
-        win.set_target_hz_txt(SharedString::from(format_param("target_hz", self.cfg.target_hz)));
-        win.set_pitch_st_val(self.cfg.pitch_st as f32);
-        win.set_pitch_st_txt(SharedString::from(format_param("pitch_st", self.cfg.pitch_st)));
+        if (bits & (DirtyFlags::PARAMS_SHELL | DirtyFlags::PARAMS_STAGE_DSP | DirtyFlags::PARAMS_STUDIO_TONE)) != 0 {
+            win.set_preset_modified(self.cfg.is_preset_modified());
+            win.set_can_undo(self.undo_pos > 0);
+            win.set_can_redo(self.undo_pos < self.undo_stack.len());
+        }
 
-        win.set_body_val(self.cfg.body as f32);
-        win.set_body_txt(SharedString::from(format_param("body", self.cfg.body)));
-        win.set_eq_pres_val(self.cfg.eq_pres as f32);
-        win.set_eq_pres_txt(SharedString::from(format_param("eq_pres", self.cfg.eq_pres)));
-        win.set_eq_sib_val(self.cfg.eq_sib as f32);
-        win.set_eq_sib_txt(SharedString::from(format_param("eq_sib", self.cfg.eq_sib)));
-        win.set_eq_air_val(self.cfg.eq_air as f32);
-        win.set_eq_air_txt(SharedString::from(format_param("eq_air", self.cfg.eq_air)));
+        // Stage & Pitch / Core DSP params
+        if (bits & DirtyFlags::PARAMS_STAGE_DSP) != 0 {
+            win.set_pitch_mode(self.cfg.pitch_mode);
+            win.set_adapt_enabled(self.cfg.auto_formant);
+            win.set_formant_val(self.cfg.formant as f32);
+            win.set_formant_txt(SharedString::from(format_param("formant", self.cfg.formant)));
+            win.set_target_hz_val(self.cfg.target_hz as f32);
+            win.set_target_hz_txt(SharedString::from(format_param("target_hz", self.cfg.target_hz)));
+            win.set_pitch_st_val(self.cfg.pitch_st as f32);
+            win.set_pitch_st_txt(SharedString::from(format_param("pitch_st", self.cfg.pitch_st)));
+            win.set_denoise_mode(self.cfg.denoise_mode);
+            win.set_denoise_val(self.cfg.denoise as f32);
+            win.set_denoise_txt(SharedString::from(format_param("denoise", self.cfg.denoise)));
+            win.set_neural_polish(self.cfg.neural_polish);
+            win.set_auto_gate(self.cfg.auto_gate);
+            win.set_gate_val(self.cfg.gate as f32);
+            win.set_gate_txt(SharedString::from(format_param("gate", self.cfg.gate)));
+            win.set_auto_level(self.cfg.auto_level);
+            win.set_comp_val(self.cfg.comp as f32);
+            win.set_comp_txt(SharedString::from(format_param("comp", self.cfg.comp)));
+            win.set_input_gain_val(self.cfg.input_gain as f32);
+            win.set_input_gain_txt(SharedString::from(format_param("input_gain", self.cfg.input_gain)));
+            win.set_makeup_val(self.cfg.makeup as f32);
+            win.set_makeup_txt(SharedString::from(format_param("makeup", self.cfg.makeup)));
+            win.set_wet_val(self.cfg.wet as f32);
+            win.set_wet_txt(SharedString::from(format_param("wet", self.cfg.wet)));
+            self.sync_pitch_hint(win);
+            self.sync_stage_denoise(win);
+            self.sync_signal_chain_idle();
+        }
 
-        win.set_intonation_val(self.cfg.intonation as f32);
-        win.set_intonation_txt(SharedString::from(format_param("intonation", self.cfg.intonation)));
-        win.set_warp_val(self.cfg.warp as f32);
-        win.set_warp_txt(SharedString::from(format_param("warp", self.cfg.warp)));
-        win.set_warp_label(SharedString::from(if masc {
-            "Male resonance shape"
-        } else {
-            "Female resonance shape"
-        }));
-        win.set_light_val(self.cfg.light as f32);
-        win.set_light_txt(SharedString::from(format_param("light", self.cfg.light)));
-        win.set_light_label(SharedString::from(if masc {
-            "Heavier voice weight"
-        } else {
-            "Lighter voice weight"
-        }));
-        win.set_breath_val(self.cfg.breath as f32);
-        win.set_breath_txt(SharedString::from(format_param("breath", self.cfg.breath)));
-        win.set_fric_val(self.cfg.fric as f32);
-        win.set_fric_txt(SharedString::from(format_param("fric", self.cfg.fric)));
-        win.set_max_st_val(self.cfg.max_st as f32);
-        win.set_max_st_txt(SharedString::from(format_param("max_st", self.cfg.max_st)));
-        win.set_auto_cep(self.cfg.auto_cep);
-        win.set_hnm_val(self.cfg.hnm as f32);
-        win.set_hnm_txt(SharedString::from(format_param("hnm", self.cfg.hnm)));
+        // Studio EQ & Resonance Character params
+        if (bits & DirtyFlags::PARAMS_STUDIO_TONE) != 0 {
+            win.set_body_val(self.cfg.body as f32);
+            win.set_body_txt(SharedString::from(format_param("body", self.cfg.body)));
+            win.set_eq_pres_val(self.cfg.eq_pres as f32);
+            win.set_eq_pres_txt(SharedString::from(format_param("eq_pres", self.cfg.eq_pres)));
+            win.set_eq_sib_val(self.cfg.eq_sib as f32);
+            win.set_eq_sib_txt(SharedString::from(format_param("eq_sib", self.cfg.eq_sib)));
+            win.set_eq_air_val(self.cfg.eq_air as f32);
+            win.set_eq_air_txt(SharedString::from(format_param("eq_air", self.cfg.eq_air)));
 
-        win.set_denoise_mode(self.cfg.denoise_mode);
-        win.set_denoise_val(self.cfg.denoise as f32);
-        win.set_denoise_txt(SharedString::from(format_param("denoise", self.cfg.denoise)));
-        win.set_neural_polish(self.cfg.neural_polish);
-        win.set_auto_gate(self.cfg.auto_gate);
-        win.set_gate_val(self.cfg.gate as f32);
-        win.set_gate_txt(SharedString::from(format_param("gate", self.cfg.gate)));
-        win.set_auto_level(self.cfg.auto_level);
-        win.set_comp_val(self.cfg.comp as f32);
-        win.set_comp_txt(SharedString::from(format_param("comp", self.cfg.comp)));
-        win.set_input_gain_val(self.cfg.input_gain as f32);
-        win.set_input_gain_txt(SharedString::from(format_param("input_gain", self.cfg.input_gain)));
-        win.set_makeup_val(self.cfg.makeup as f32);
-        win.set_makeup_txt(SharedString::from(format_param("makeup", self.cfg.makeup)));
-        win.set_wet_val(self.cfg.wet as f32);
-        win.set_wet_txt(SharedString::from(format_param("wet", self.cfg.wet)));
+            win.set_intonation_val(self.cfg.intonation as f32);
+            win.set_intonation_txt(SharedString::from(format_param("intonation", self.cfg.intonation)));
+            win.set_warp_val(self.cfg.warp as f32);
+            win.set_warp_txt(SharedString::from(format_param("warp", self.cfg.warp)));
+            win.set_warp_label(SharedString::from(if masc {
+                "Male resonance shape"
+            } else {
+                "Female resonance shape"
+            }));
+            win.set_light_val(self.cfg.light as f32);
+            win.set_light_txt(SharedString::from(format_param("light", self.cfg.light)));
+            win.set_light_label(SharedString::from(if masc {
+                "Heavier voice weight"
+            } else {
+                "Lighter voice weight"
+            }));
+            win.set_breath_val(self.cfg.breath as f32);
+            win.set_breath_txt(SharedString::from(format_param("breath", self.cfg.breath)));
+            win.set_fric_val(self.cfg.fric as f32);
+            win.set_fric_txt(SharedString::from(format_param("fric", self.cfg.fric)));
+            win.set_max_st_val(self.cfg.max_st as f32);
+            win.set_max_st_txt(SharedString::from(format_param("max_st", self.cfg.max_st)));
+            win.set_auto_cep(self.cfg.auto_cep);
+            win.set_hnm_val(self.cfg.hnm as f32);
+            win.set_hnm_txt(SharedString::from(format_param("hnm", self.cfg.hnm)));
+            self.sync_eq_from_cfg();
+            self.sync_pitch_hint(win);
+        }
 
         // Persona params
-        win.set_rvc_enable(self.cfg.rvc_enable);
-        win.set_rvc_auto_pitch(self.cfg.rvc_auto_pitch);
-        win.set_rvc_pitch_st_val(self.cfg.rvc_pitch_st as f32);
-        win.set_rvc_pitch_st_txt(SharedString::from(format!("{:+.0} st", self.cfg.rvc_pitch_st)));
-        win.set_rvc_target_hz_val(self.cfg.rvc_target_hz as f32);
-        win.set_rvc_target_hz_txt(SharedString::from(format!("{:.0} Hz", self.cfg.rvc_target_hz)));
-        win.set_rvc_protect_val(self.cfg.rvc_protect as f32);
-        win.set_rvc_protect_txt(SharedString::from(format!("{:.2}", self.cfg.rvc_protect)));
-        win.set_rvc_index_rate_val(self.cfg.rvc_index_rate as f32);
-        win.set_rvc_index_rate_txt(SharedString::from(format!("{:.0}%", self.cfg.rvc_index_rate * 100.0)));
-        win.set_rvc_rms_mix_val(self.cfg.rvc_rms_mix as f32);
-        win.set_rvc_rms_mix_txt(SharedString::from(format!("{:.0}%", self.cfg.rvc_rms_mix * 100.0)));
-        win.set_rvc_morph_val(self.cfg.rvc_morph as f32);
-        win.set_rvc_morph_txt(SharedString::from(format!("{:.0}%", self.cfg.rvc_morph * 100.0)));
-        win.set_rvc_compute_ep(self.cfg.rvc_ep);
-        let cidx = match self.cfg.rvc_chunk_ms {
-            80 => 0,
-            120 => 1,
-            240 => 3,
-            _ => 2,
-        };
-        win.set_rvc_chunk_idx(cidx);
-        win.set_rvc_speaker_id(self.cfg.rvc_sid);
+        if (bits & DirtyFlags::PARAMS_RVC) != 0 {
+            win.set_rvc_enable(self.cfg.rvc_enable);
+            win.set_rvc_auto_pitch(self.cfg.rvc_auto_pitch);
+            win.set_rvc_pitch_st_val(self.cfg.rvc_pitch_st as f32);
+            win.set_rvc_pitch_st_txt(SharedString::from(format!("{:+.0} st", self.cfg.rvc_pitch_st)));
+            win.set_rvc_target_hz_val(self.cfg.rvc_target_hz as f32);
+            win.set_rvc_target_hz_txt(SharedString::from(format!("{:.0} Hz", self.cfg.rvc_target_hz)));
+            win.set_rvc_protect_val(self.cfg.rvc_protect as f32);
+            win.set_rvc_protect_txt(SharedString::from(format!("{:.2}", self.cfg.rvc_protect)));
+            win.set_rvc_index_rate_val(self.cfg.rvc_index_rate as f32);
+            win.set_rvc_index_rate_txt(SharedString::from(format!("{:.0}%", self.cfg.rvc_index_rate * 100.0)));
+            win.set_rvc_rms_mix_val(self.cfg.rvc_rms_mix as f32);
+            win.set_rvc_rms_mix_txt(SharedString::from(format!("{:.0}%", self.cfg.rvc_rms_mix * 100.0)));
+            win.set_rvc_morph_val(self.cfg.rvc_morph as f32);
+            win.set_rvc_morph_txt(SharedString::from(format!("{:.0}%", self.cfg.rvc_morph * 100.0)));
+            win.set_rvc_compute_ep(self.cfg.rvc_ep);
+            let cidx = match self.cfg.rvc_chunk_ms {
+                80 => 0,
+                120 => 1,
+                240 => 3,
+                _ => 2,
+            };
+            win.set_rvc_chunk_idx(cidx);
+            win.set_rvc_speaker_id(self.cfg.rvc_sid);
+            self.sync_pitch_hint(win);
+            self.sync_signal_chain_idle();
+        }
 
         // Coach & Lab
-        win.set_coach_goal_idx(self.coach.goal_idx as i32);
-        win.set_coach_auto_bypass(self.coach.auto_bypass);
-        win.set_coach_passage_idx(self.coach.passage_idx as i32);
-        win.set_coach_passage_text(SharedString::from(super::state::PASSAGES[self.coach.passage_idx].1));
-        win.set_lab_record_seconds(self.cfg.record_seconds);
-        if !self.recording_active {
-            win.set_lab_rec_btn_text(SharedString::from(format!("Record {} s", self.cfg.record_seconds)));
+        if (bits & DirtyFlags::PARAMS_COACH_LAB) != 0 {
+            win.set_coach_goal_idx(self.coach.goal_idx as i32);
+            win.set_coach_auto_bypass(self.coach.auto_bypass);
+            win.set_coach_passage_idx(self.coach.passage_idx as i32);
+            win.set_coach_passage_text(SharedString::from(super::state::PASSAGES[self.coach.passage_idx].1));
+            win.set_lab_record_seconds(self.cfg.record_seconds);
+            if !self.recording_active {
+                win.set_lab_rec_btn_text(SharedString::from(format!("Record {} s", self.cfg.record_seconds)));
+            }
         }
 
         // System
-        win.set_mon_gain_val(self.cfg.mon_gain as f32);
-        win.set_mon_gain_txt(SharedString::from(format_param("mon_gain", self.cfg.mon_gain)));
-        win.set_low_latency(self.cfg.low_latency);
-        win.set_echo_cancel(self.cfg.echo_cancel);
-        win.set_set_default_mic(self.cfg.set_default_mic);
-        win.set_reduced_motion(self.cfg.reduced_motion);
-        win.set_hud_opacity_val(self.cfg.hud_opacity as f32);
-        win.set_hud_opacity_txt(SharedString::from(format!("{:.0}%", self.cfg.hud_opacity * 100.0)));
-        win.set_hud_clickthrough(self.cfg.hud_clickthrough);
-        win.set_autostart(self.cfg.autostart);
-        win.set_tray_enable(self.cfg.tray);
-        win.set_close_to_tray(self.cfg.close_to_tray);
-        win.set_global_hotkeys(self.cfg.global_hotkeys);
-        win.set_osc_enable(self.cfg.osc_enable);
-        win.set_osc_port(self.cfg.osc_port as i32);
-        win.set_api_enable(self.cfg.ws_enable);
-        win.set_api_port(self.cfg.ws_port as i32);
-        win.set_can_undo(self.undo_pos > 0);
-        win.set_can_redo(self.undo_pos < self.undo_stack.len());
+        if (bits & DirtyFlags::PARAMS_SYSTEM) != 0 {
+            win.set_mon_gain_val(self.cfg.mon_gain as f32);
+            win.set_mon_gain_txt(SharedString::from(format_param("mon_gain", self.cfg.mon_gain)));
+            win.set_low_latency(self.cfg.low_latency);
+            win.set_echo_cancel(self.cfg.echo_cancel);
+            win.set_set_default_mic(self.cfg.set_default_mic);
+            win.set_reduced_motion(self.cfg.reduced_motion);
+            win.set_hud_opacity_val(self.cfg.hud_opacity as f32);
+            win.set_hud_opacity_txt(SharedString::from(format!("{:.0}%", self.cfg.hud_opacity * 100.0)));
+            win.set_hud_clickthrough(self.cfg.hud_clickthrough);
+            win.set_autostart(self.cfg.autostart);
+            win.set_tray_enable(self.cfg.tray);
+            win.set_close_to_tray(self.cfg.close_to_tray);
+            win.set_global_hotkeys(self.cfg.global_hotkeys);
+            win.set_osc_enable(self.cfg.osc_enable);
+            win.set_osc_port(self.cfg.osc_port as i32);
+            win.set_api_enable(self.cfg.ws_enable);
+            win.set_api_port(self.cfg.ws_port as i32);
+            self.sync_signal_chain_idle();
+        }
 
-        self.sync_pitch_hint(win);
-        self.sync_stage_denoise(win);
-        self.sync_eq_from_cfg();
-        self.sync_signal_chain_idle();
-        if self.engine_state != "live" {
+        if self.engine_state != "live"
+            && (bits & (DirtyFlags::PARAMS_STAGE_DSP | DirtyFlags::PARAMS_RVC | DirtyFlags::PARAMS_SYSTEM | DirtyFlags::PARAMS_SHELL)) != 0
+        {
             win.set_dock_lat_text(SharedString::from(format!(
                 "≈ {}",
                 self.estimated_idle_latency_str()
@@ -511,7 +538,7 @@ impl StudioController {
         if self.eq_canvas.gains != next_gains || self.eq_canvas.flashsr_on != next_fsr {
             self.eq_canvas.gains = next_gains;
             self.eq_canvas.flashsr_on = next_fsr;
-            self.dirty.set(DirtyFlags::CHART_STUDIO);
+            self.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
         }
     }
 
@@ -808,7 +835,7 @@ impl StudioController {
             }));
         }
 
-        if (ws == 0 || self.cfg.compact_mode) && !self.cfg.compact_mode {
+        if ws == 0 && !self.cfg.compact_mode {
             if self.dirty.take(DirtyFlags::CHART_PITCH) {
                 let pw = len_px(win.get_stage_pitch_w(), 620, 200);
                 let ph = len_px(win.get_stage_pitch_h(), 200, 120);
@@ -839,46 +866,60 @@ impl StudioController {
             }
         }
 
-        if ws == 1 && !self.cfg.compact_mode && self.dirty.take(DirtyFlags::CHART_STUDIO) {
-            let eq_w = len_px(win.get_studio_eq_w(), 560, 160);
-            let eq_h = len_px(win.get_studio_eq_h(), 205, 140);
-            let vw_w = len_px(win.get_studio_vowel_w(), 380, 140);
-            let vw_h = len_px(win.get_studio_vowel_h(), 155, 95);
-            let wt_w = len_px(win.get_studio_weight_w(), vw_w, 140);
-            let wt_h = len_px(win.get_studio_weight_h(), 44, 36);
-            win.set_eq_canvas_img(self.eq_canvas.render_hidpi(eq_w, eq_h, dpr, p));
-            win.set_vowel_space_img(self.vowel_space.render_hidpi(vw_w, vw_h, dpr, p));
-            win.set_vocal_weight_img(render_vocal_weight_hidpi(
-                wt_w,
-                wt_h,
-                dpr,
-                self.last_tel.h12_ema,
-                self.last_tel.h1_boost_db,
-                live && self.last_tel.h12_ema.is_finite() && self.last_tel.h12_ema != 0.0,
-                true,
-                p,
-            ));
+        if ws == 1 && !self.cfg.compact_mode {
+            if self.dirty.take(DirtyFlags::CHART_STUDIO_EQ) {
+                let eq_w = len_px(win.get_studio_eq_w(), 560, 160);
+                let eq_h = len_px(win.get_studio_eq_h(), 205, 140);
+                win.set_eq_canvas_img(self.eq_canvas.render_hidpi(eq_w, eq_h, dpr, p));
+            }
+            if self.dirty.take(DirtyFlags::CHART_STUDIO_VOWEL) {
+                let vw_w = len_px(win.get_studio_vowel_w(), 380, 140);
+                let vw_h = len_px(win.get_studio_vowel_h(), 155, 95);
+                win.set_vowel_space_img(self.vowel_space.render_hidpi(vw_w, vw_h, dpr, p));
+            }
+            if self.dirty.take(DirtyFlags::CHART_STUDIO_WEIGHT) {
+                let vw_w = len_px(win.get_studio_vowel_w(), 380, 140);
+                let wt_w = len_px(win.get_studio_weight_w(), vw_w, 140);
+                let wt_h = len_px(win.get_studio_weight_h(), 44, 36);
+                win.set_vocal_weight_img(render_vocal_weight_hidpi(
+                    wt_w,
+                    wt_h,
+                    dpr,
+                    self.last_tel.h12_ema,
+                    self.last_tel.h1_boost_db,
+                    live && self.last_tel.h12_ema.is_finite() && self.last_tel.h12_ema != 0.0,
+                    true,
+                    p,
+                ));
+            }
         }
 
-        if ws == 3 && !self.cfg.compact_mode && self.dirty.take(DirtyFlags::CHART_COACH) {
-            let cp_w = len_px(win.get_coach_pitch_w(), 560, 160);
-            let cp_h = len_px(win.get_coach_pitch_h(), 200, 130);
-            let cv_w = len_px(win.get_coach_vowel_w(), 380, 140);
-            let cv_h = len_px(win.get_coach_vowel_h(), 150, 95);
-            let cw_w = len_px(win.get_coach_weight_w(), cv_w, 140);
-            let cw_h = len_px(win.get_coach_weight_h(), 44, 36);
-            win.set_coach_pitch_img(self.coach_pitch_graph.render_hidpi(cp_w, cp_h, dpr, p));
-            win.set_coach_vowel_img(self.coach_vowel_space.render_hidpi(cv_w, cv_h, dpr, p));
-            win.set_coach_weight_img(render_vocal_weight_hidpi(
-                cw_w,
-                cw_h,
-                dpr,
-                self.last_tel.h12_ema,
-                0.0,
-                live && self.last_tel.h12_ema.is_finite() && self.last_tel.h12_ema != 0.0,
-                false,
-                p,
-            ));
+        if ws == 3 && !self.cfg.compact_mode {
+            if self.dirty.take(DirtyFlags::CHART_COACH_PITCH) {
+                let cp_w = len_px(win.get_coach_pitch_w(), 560, 160);
+                let cp_h = len_px(win.get_coach_pitch_h(), 200, 130);
+                win.set_coach_pitch_img(self.coach_pitch_graph.render_hidpi(cp_w, cp_h, dpr, p));
+            }
+            if self.dirty.take(DirtyFlags::CHART_COACH_VOWEL) {
+                let cv_w = len_px(win.get_coach_vowel_w(), 380, 140);
+                let cv_h = len_px(win.get_coach_vowel_h(), 150, 95);
+                win.set_coach_vowel_img(self.coach_vowel_space.render_hidpi(cv_w, cv_h, dpr, p));
+            }
+            if self.dirty.take(DirtyFlags::CHART_COACH_WEIGHT) {
+                let cv_w = len_px(win.get_coach_vowel_w(), 380, 140);
+                let cw_w = len_px(win.get_coach_weight_w(), cv_w, 140);
+                let cw_h = len_px(win.get_coach_weight_h(), 44, 36);
+                win.set_coach_weight_img(render_vocal_weight_hidpi(
+                    cw_w,
+                    cw_h,
+                    dpr,
+                    self.last_tel.h12_ema,
+                    0.0,
+                    live && self.last_tel.h12_ema.is_finite() && self.last_tel.h12_ema != 0.0,
+                    false,
+                    p,
+                ));
+            }
         }
 
         if ws == 4 && !self.cfg.compact_mode && self.dirty.take(DirtyFlags::CHART_WAVE) {

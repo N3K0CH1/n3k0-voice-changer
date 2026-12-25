@@ -252,6 +252,10 @@ static inline void clap_store_f64(uint64_t *slot, double v) {
 
 static const char *const kFeatures[] = {"audio-effect", "pitch-shifter", "voice", "mono", "stereo", NULL};
 
+#ifndef N3K0_VERSION
+#define N3K0_VERSION "4.2.3"
+#endif
+
 static const clap_plugin_descriptor_t kDesc = {
     .clap_version = CLAP_VERSION_INIT,
     .id = "com.n3k0.voice-changer",
@@ -260,7 +264,7 @@ static const clap_plugin_descriptor_t kDesc = {
     .url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .manual_url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .support_url = "https://github.com/N3K0CH1/n3k0-voice-changer/issues",
-    .version = "4.2.3",
+    .version = N3K0_VERSION,
     .description = "Real-time adaptive voice feminization & masculinization DSP plugin",
     .features = kFeatures,
 };

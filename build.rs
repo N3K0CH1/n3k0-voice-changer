@@ -2,9 +2,11 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
-const WIN_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+fn render_win_manifest(ver_quad: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="4.2.3.0" processorArchitecture="*" name="N3K0CH1.N3K0VoiceChanger" type="win32"/>
+  <assemblyIdentity version="{ver_quad}" processorArchitecture="*" name="N3K0CH1.N3K0VoiceChanger" type="win32"/>
   <description>N3K0 Voice Changer — Real-Time Voice Feminization &amp; Masculinization Studio</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
@@ -15,7 +17,7 @@ const WIN_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
   </trustInfo>
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
-      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <supportedOS Id="{{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}}"/>
     </application>
   </compatibility>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
@@ -25,14 +27,18 @@ const WIN_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
     </windowsSettings>
   </application>
 </assembly>
-"#;
+"#
+    )
+}
 
-const WIN_RC: &str = r#"1 ICON "n3k0_icon.ico"
+fn render_win_rc(ver: &str, ver_quad: &str, ver_commas: &str) -> String {
+    format!(
+        r#"1 ICON "n3k0_icon.ico"
 1 24 "n3k0.manifest"
 
 1 VERSIONINFO
-FILEVERSION 4,2,3,0
-PRODUCTVERSION 4,2,3,0
+FILEVERSION {ver_commas}
+PRODUCTVERSION {ver_commas}
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -45,12 +51,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "N3K0CH1\0"
       VALUE "FileDescription", "N3K0 Voice Changer\0"
-      VALUE "FileVersion", "4.2.3.0\0"
+      VALUE "FileVersion", "{ver_quad}\0"
       VALUE "InternalName", "n3k0-voice-changer\0"
       VALUE "LegalCopyright", "GPL-3.0-or-later\0"
       VALUE "OriginalFilename", "N3K0VoiceChanger.exe\0"
       VALUE "ProductName", "N3K0 Voice Changer\0"
-      VALUE "ProductVersion", "4.2.3\0"
+      VALUE "ProductVersion", "{ver}\0"
     END
   END
   BLOCK "VarFileInfo"
@@ -58,7 +64,9 @@ BEGIN
     VALUE "Translation", 0x0409, 1200
   END
 END
-"#;
+"#
+    )
+}
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -83,6 +91,9 @@ fn main() {
         "aec_win.cpp",
         "third_party/miniaudio.h",
         "third_party/ort/onnxruntime_c_api.h",
+        "third_party/ort/onnxruntime_error_code.h",
+        "third_party/ort/onnxruntime_ep_c_api.h",
+        "third_party/ort/onnxruntime_ep_device_ep_metadata_keys.h",
         "src/n3k0_dsp.h",
         "src/n3k0_session.h",
         "src/n3k0_engine_api.h",
@@ -224,10 +235,22 @@ fn main() {
             let manifest_path = out_dir.join("n3k0.manifest");
             let rc_path = out_dir.join("n3k0_icon.rc");
             let res_obj = out_dir.join("n3k0_icon.o");
+            let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+            let mut nums = pkg_ver
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.parse::<u16>().ok());
+            let maj = nums.next().unwrap_or(0);
+            let min = nums.next().unwrap_or(0);
+            let pat = nums.next().unwrap_or(0);
+            let ver_quad = format!("{maj}.{min}.{pat}.0");
+            let ver_commas = format!("{maj},{min},{pat},0");
+            let win_manifest = render_win_manifest(&ver_quad);
+            let win_rc = render_win_rc(&pkg_ver, &ver_quad, &ver_commas);
             let mut embedded = false;
             if std::fs::copy(&icon, &ico_local).is_ok()
-                && std::fs::write(&manifest_path, WIN_MANIFEST).is_ok()
-                && std::fs::write(&rc_path, WIN_RC).is_ok()
+                && std::fs::write(&manifest_path, &win_manifest).is_ok()
+                && std::fs::write(&rc_path, &win_rc).is_ok()
             {
                 for wr in ["windres", "x86_64-w64-mingw32-windres"] {
                     if let Ok(st) = Command::new(wr)

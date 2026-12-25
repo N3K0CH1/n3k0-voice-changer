@@ -23,7 +23,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let gi = idx.clamp(0, 2) as usize;
                 s.coach.goal_idx = gi;
                 s.coach_pitch_graph.target_band = Some((COACH_BANDS[gi].0, COACH_BANDS[gi].1));
-                s.dirty.set(DirtyFlags::CHART_COACH);
+                s.dirty.set(DirtyFlags::CHART_COACH_PITCH);
                 s.sync_dirty(&win);
             }
         });

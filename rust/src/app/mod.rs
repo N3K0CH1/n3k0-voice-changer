@@ -438,8 +438,11 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                 winit::event::WindowEvent::Occluded(occ) => {
                     let _ = tx_ev.send(UiEvent::WindowOccluded(*occ));
                 }
-                winit::event::WindowEvent::Resized(_) | winit::event::WindowEvent::Moved(_) => {
-                    let _ = tx_ev.send(UiEvent::WindowGeometryChanged);
+                winit::event::WindowEvent::Resized(_) => {
+                    let _ = tx_ev.send(UiEvent::WindowResized);
+                }
+                winit::event::WindowEvent::Moved(_) => {
+                    let _ = tx_ev.send(UiEvent::WindowMoved);
                 }
                 winit::event::WindowEvent::Focused(false) => {
                     if let Some(win) = w_ev.upgrade() {
@@ -467,6 +470,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
 
     let startup_ops = {
         let mut s = ctrl.borrow_mut();
+        s.sync_initial_static_labels(&win);
         s.apply_theme(&win);
         s.refresh_devices_async(&win, false);
         if s.demo_mode {

@@ -1087,10 +1087,44 @@ mod win_com {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let extract_dir = std::env::temp_dir().join(format!(
-            "n3k0-vbcable-{}-{stamp}",
-            std::process::id()
-        ));
+        // Extract into an exclusive directory under the user's private LOCALAPPDATA folder
+        // (never shared %TEMP% with create_dir_all) before elevating VBCABLE_Setup_x64.exe.
+        let private_tmp_root = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("N3K0VoiceChanger")
+            .join("tmp");
+        let _ = fs::create_dir_all(&private_tmp_root);
+        let mut extract_dir = None;
+        for attempt in 0u32..32 {
+            let cand = private_tmp_root.join(format!(
+                "vbcable-{}-{stamp}-{attempt}",
+                std::process::id()
+            ));
+            match fs::create_dir(&cand) {
+                Ok(()) => {
+                    extract_dir = Some(cand);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return VbCableSetupOutcome {
+                        kind: VbCableOutcomeKind::Failed,
+                        message: format!("Failed creating private VB-Cable extract folder: {e}"),
+                        speakers_restored: false,
+                        mic_restored: false,
+                    };
+                }
+            }
+        }
+        let Some(extract_dir) = extract_dir else {
+            return VbCableSetupOutcome {
+                kind: VbCableOutcomeKind::Failed,
+                message: "Could not create a unique private VB-Cable extraction folder".into(),
+                speakers_restored: false,
+                mic_restored: false,
+            };
+        };
 
         on_progress(60, "Extracting verified VB-Cable driver package…".into());
         if let Err(e) = extract_zip_safe(&zip_bytes, &extract_dir) {

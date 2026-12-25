@@ -129,8 +129,11 @@ impl EngineLifecycleWorker {
         self.latest_gen.store(gen, Ordering::Release);
     }
 
-    pub fn send(&self, job: WorkerJob) {
-        let _ = self.tx.send(job);
+    pub fn send(&self, job: WorkerJob) -> bool {
+        if self.handle.is_none() {
+            return false;
+        }
+        self.tx.send(job).is_ok()
     }
 
     pub fn shutdown(mut self) {
