@@ -146,3 +146,36 @@ fn adapt_masculine_mode_female_vs_male() {
         imf.formant
     );
 }
+
+#[test]
+fn frozen_adapt_still_tracks_live_f1_f2_and_vocal_weight() {
+    // Regression: when "Adapt to my voice" (auto_formant) is OFF and Coach Auto A/B bypass is ON,
+    // live F1/F2 vowel-space & H1*-H2* vocal weight must still populate while VTL adaptation stays frozen.
+    let mut params = adapt_medium();
+    params.insert("auto_formant".into(), 0.0);
+    params.insert("pitch_mode".into(), 1.0); // Fixed shift
+    params.insert("pitch_st".into(), 0.0);
+    params.insert("bypass".into(), 1.0);
+    params.insert("light".into(), 0.0);
+
+    let x = speech(185.0, 1.12, 5.0, 7);
+    let (_, st) = run_offline(&x, &params, false, &[]);
+    assert!(
+        st.last_f1 > 200.0 && st.last_f1 < 1100.0 && st.last_f2 > 600.0 && st.last_f2 < 3000.0,
+        "expected live F1/F2 even with auto_formant=0 & bypass=1, got F1={:.1}, F2={:.1}",
+        st.last_f1,
+        st.last_f2
+    );
+    assert!(
+        (st.h12_ema - 10.0).abs() > 0.01,
+        "expected live H1*-H2* tracking even with auto_formant=0 & light=0, got {:.3}",
+        st.h12_ema
+    );
+    assert_eq!(st.vbins, 0, "auto_formant=0 must not populate VTL adaptation bins");
+    assert_eq!(st.timbre, 0.0, "auto_formant=0 must keep VTL adaptation frozen");
+    assert!(
+        (st.formant - 1.19).abs() < 1e-6,
+        "auto_formant=0 must keep applied formant fixed at 1.19 (got {:.4})",
+        st.formant
+    );
+}

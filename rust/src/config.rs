@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const APP_NAME: &str = "N3K0 Voice Changer";
-pub const VERSION: &str = "4.2.2";
+pub const VERSION: &str = "4.2.3";
 pub const IS_WIN: bool = cfg!(target_os = "windows");
 
 pub const MIN_FULL_WIDTH: i32 = 1120;

@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.2.3 (2026-12-25)
+
+Bug-fix release resolving HiDPI chart layout jumping across Voice Coach & Voice Studio and fixing live 2D `F1 × F2` Vowel Space & Vocal Weight (`H1*−H2*`) visualization when *"Adapt to my voice"* is disabled.
+
+### HiDPI Layout Stability Across All Workspaces (`ui/{coach,studio,stage,test_lab,dialogs}.slint`, `rust/src/app/ui_sync.rs`)
+- **Eliminated HiDPI Chart Oscillation & Width Crushing:** On fractional/HiDPI displays (`1.25×`, `1.5×`, `2.0×`), Slint `Image` widgets reported their physical pixel width (`logical_w × dpr`) as `preferred-width`, creating a layout feedback loop that made the side-by-side **Target Pitch Corridor** and **Resonance & Weight** cards in **Voice Coach** jump/ping-pong continuously and crushed **Parametric EQ** vs **Vowel Space** in **Voice Studio**. Locked `min-width: 0px; preferred-width: 0px;` (and `preferred-height: 0px;` on vertically stretching chart boxes) and wrapped bare `Image` meters (`cweight-box`, `weight-box`, `res-box`, Calibration meter) inside bounded containers across all workspaces.
+- **Clamped `len_px` & Coach Header Spacing (`rust/src/app/ui_sync.rs`, `ui/coach.slint`):** Clamped laid-out chart dimensions via `.max(min_v)` instead of snapping to large fallback widths when narrow, aligned `min_v` to Slint `min-height` values, and added header spacing + `overflow: elide` on Coach's *Recent Sessions* card so the title and *Clear* button never touch.
+- **Regression Test (`tests/layout_stability.rs`):** Added a multi-DPR (`1.0×`, `1.5×`, `2.0×`) Slint layout-stability test covering Stage, Studio, Coach, and Test Lab asserting ≤ 0.5 px drift and intact 13:9 ratios.
+
+### Always-On Live F1×F2 Vowel Space & Vocal Weight Tracking (`src/{trackers,source_filter,cepstral}.h`, `voicechanger_engine.c`, `rust/src/app/{commands,state}.rs`)
+- **Decoupled Live Vowel Formants & Vocal Weight from Adaptation:** Previously, `tt_analyze()` only ran when `auto_formant` (*"Adapt to my voice"*) was enabled and `h12_ema` only updated when both `auto_formant` and `light > 0` were enabled — leaving the 2D `F1 × F2` Vowel Space completely blank and the Vocal Weight bar frozen in Coach & Studio whenever *"Adapt to my voice"* was turned off. Added a `freeze_adapt` mode to `tt_analyze()` and always-on `h12_ema` measurement in `sf_process`/`cep_process` so live `F1`/`F2`, Vocal Weight, and Coach's `Resonance` readout always work (including under Auto A/B bypass and Fixed Shift) while keeping speaker adaptation and Fixed-Shift DSP output 100% frozen when *"Adapt to my voice"* is off.
+- **Cleaner Cadence & Silence Fade (`voicechanger_engine.c`, `rust/src/app/commands.rs`):** Avoided dropping `tt_tick` windows on non-voiced/between-hop blocks, relaxed `F3` requirement for display-only `F1`/`F2` updates (keeping strict `F3` + outlier gates for VTL adaptation), stopped stamping stale frozen `(f1, f2)` dots during silence so the 6-second vowel trail fades out naturally, and removed the obsolete *"enable Adapt to my voice"* Coach tip.
+
 ## 4.2.2 (2026-12-24)
 
 Post-audit consistency, durability, demo-isolation, Windows edge-case, and CI/test hardening release.

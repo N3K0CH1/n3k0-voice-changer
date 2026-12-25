@@ -249,32 +249,36 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
     if (s->voiced) {
         if (fabs(c->formant - 1.0) > 1e-3 && c->warp > 0.0)
             for (int k = 1; k < SF_NB; k++) s->G[k] += sf_interp_bin(s->env, s->rtab[k]) - s->env[k];
+        double bf = s->f0 * SF_N / SAMPLE_RATE;
+        /* Always track Iseli & Alwan H1*-H2* vocal weight on voiced frames for Coach/Studio meters;
+         * only adapt H1 boost gain when both light > 0 and adapt_light (auto_formant) are enabled. */
+        {
+            double f1_out = c->f1 * c->formant;
+            double b1_out = c->b1 * c->formant;
+            double f2_out = c->f2 * c->formant;
+            double b2_out = c->b2 * c->formant;
+            if (s->voicing > 0.10 && rms > 1.5 * c->min_rms && f1_out > 2.0 * s->f0 && b1_out > 0.0) {
+                double h1 = -1e9, h2 = -1e9;
+                int h1_lo = (int)(bf * 0.8), h1_hi = (int)(bf * 1.2) + 1;
+                int h2_lo = (int)(bf * 1.8), h2_hi = (int)(bf * 2.2) + 1;
+                if (h1_lo < 1) h1_lo = 1;
+                if (h2_lo <= h1_hi) h2_lo = h1_hi + 1;
+                for (int k = h1_lo; k <= h1_hi && k < SF_NB; k++) h1 = fmax(h1, s->logm[k]);
+                for (int k = h2_lo; k <= h2_hi && k < SF_NB; k++) h2 = fmax(h2, s->logm[k]);
+                if (h1 > -1e8 && h2 > -1e8) {
+                    double h12_raw = 8.6859 * (h1 - h2);
+                    double corr = (formant_resp_db(s->f0, f1_out, b1_out) + formant_resp_db(s->f0, f2_out, b2_out)) -
+                                  (formant_resp_db(2.0 * s->f0, f1_out, b1_out) +
+                                   formant_resp_db(2.0 * s->f0, f2_out, b2_out));
+                    double h12_star = h12_raw - corr;
+                    if (isfinite(h12_star) && h12_star > -30.0 && h12_star < 40.0)
+                        s->h12_ema += 0.002 * (h12_star - s->h12_ema);
+                }
+            }
+        }
         if (c->light > 0.0) {
-            double bf = s->f0 * SF_N / SAMPLE_RATE;
             double delta_db = 0.0;
             if (c->adapt_light) {
-                double f1_out = c->f1 * c->formant;
-                double b1_out = c->b1 * c->formant;
-                double f2_out = c->f2 * c->formant;
-                double b2_out = c->b2 * c->formant;
-                if (s->voicing > 0.10 && rms > 1.5 * c->min_rms && f1_out > 2.0 * s->f0 && b1_out > 0.0) {
-                    double h1 = -1e9, h2 = -1e9;
-                    int h1_lo = (int)(bf * 0.8), h1_hi = (int)(bf * 1.2) + 1;
-                    int h2_lo = (int)(bf * 1.8), h2_hi = (int)(bf * 2.2) + 1;
-                    if (h1_lo < 1) h1_lo = 1;
-                    if (h2_lo <= h1_hi) h2_lo = h1_hi + 1;
-                    for (int k = h1_lo; k <= h1_hi && k < SF_NB; k++) h1 = fmax(h1, s->logm[k]);
-                    for (int k = h2_lo; k <= h2_hi && k < SF_NB; k++) h2 = fmax(h2, s->logm[k]);
-                    if (h1 > -1e8 && h2 > -1e8) {
-                        double h12_raw = 8.6859 * (h1 - h2);
-                        double corr = (formant_resp_db(s->f0, f1_out, b1_out) + formant_resp_db(s->f0, f2_out, b2_out)) -
-                                      (formant_resp_db(2.0 * s->f0, f1_out, b1_out) +
-                                       formant_resp_db(2.0 * s->f0, f2_out, b2_out));
-                        double h12_star = h12_raw - corr;
-                        if (isfinite(h12_star) && h12_star > -30.0 && h12_star < 40.0)
-                            s->h12_ema += 0.002 * (h12_star - s->h12_ema);
-                    }
-                }
                 if (c->voice_mode == MODE_MASC)
                     delta_db = -clampd(s->h12_ema - c->h1_target, 0.0, 6.0) * c->light;
                 else

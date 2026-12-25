@@ -151,6 +151,8 @@ pub struct OfflineStats {
     pub h1_boost_db: f64,
     pub ps_voiced: f64,
     pub rvc_ms: f64,
+    pub last_f1: f64,
+    pub last_f2: f64,
     pub underflows_dry: u32,
     pub ps_underflows: u32,
     pub initial_latency_samples: u32,

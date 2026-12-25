@@ -143,6 +143,8 @@ export component CoachWorkspace inherits Rectangle {
 
             Card {
                 horizontal-stretch: 13;
+                min-width: 0px;
+                preferred-width: 0px;
                 pad: 13px;
                 body-spacing: 6px;
 
@@ -154,7 +156,10 @@ export component CoachWorkspace inherits Rectangle {
 
                 cpitch-box := Rectangle {
                     vertical-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     min-height: 130px;
+                    preferred-height: 0px;
                     border-radius: 10px;
                     background: Theme.bg;
                     clip: true;
@@ -169,6 +174,8 @@ export component CoachWorkspace inherits Rectangle {
 
             Card {
                 horizontal-stretch: 9;
+                min-width: 0px;
+                preferred-width: 0px;
                 pad: 13px;
                 body-spacing: 6px;
 
@@ -180,7 +187,10 @@ export component CoachWorkspace inherits Rectangle {
 
                 cvowel-box := Rectangle {
                     vertical-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     min-height: 95px;
+                    preferred-height: 0px;
                     border-radius: 10px;
                     background: Theme.bg;
                     clip: true;
@@ -192,11 +202,18 @@ export component CoachWorkspace inherits Rectangle {
                     }
                 }
 
-                cweight-box := Image {
+                cweight-box := Rectangle {
                     height: 44px;
-                    width: 100%;
-                    source: root.vocal-weight-img;
-                    image-fit: contain;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    background: transparent;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.vocal-weight-img;
+                        image-fit: contain;
+                    }
                 }
             }
         }
@@ -207,6 +224,8 @@ export component CoachWorkspace inherits Rectangle {
 
             Card {
                 horizontal-stretch: 14;
+                min-width: 0px;
+                preferred-width: 0px;
                 pad: 13px;
                 body-spacing: 6px;
 
@@ -241,15 +260,19 @@ export component CoachWorkspace inherits Rectangle {
 
             Card {
                 horizontal-stretch: 8;
+                min-width: 0px;
+                preferred-width: 0px;
                 pad: 13px;
                 body-spacing: 6px;
 
                 HorizontalLayout {
+                    spacing: 8px;
                     alignment: space-between;
                     VerticalLayout {
+                        horizontal-stretch: 1;
                         spacing: 1px;
-                        Text { text: "Recent Sessions"; font-size: 13px; font-weight: 700; color: Theme.text; }
-                        Text { text: "saved locally"; font-size: 10.5px; color: Theme.muted; }
+                        Text { text: "Recent Sessions"; font-size: 13px; font-weight: 700; color: Theme.text; overflow: elide; }
+                        Text { text: "saved locally"; font-size: 10.5px; color: Theme.muted; overflow: elide; }
                     }
                     LinkButton {
                         text: "Clear";

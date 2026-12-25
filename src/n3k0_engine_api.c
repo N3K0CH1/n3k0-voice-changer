@@ -791,6 +791,8 @@ int n3k0_host_process_offline_ex(
         out_stats->h1_boost_db = e->backend == BK_CEP ? e->cep.h1_boost_db : e->sf.h1_boost_db;
         out_stats->ps_voiced = (double)e->ps.voiced_frames / (e->ps.frames + 1);
         out_stats->rvc_ms = 0.1 * (double)__atomic_load_n(&e->rvc.last_ms_x10, __ATOMIC_ACQUIRE);
+        out_stats->last_f1 = e->tt.last_f1;
+        out_stats->last_f2 = e->tt.last_f2;
         out_stats->underflows_dry = e->dry.underflows;
         out_stats->ps_underflows = e->ps.underflows;
         out_stats->final_latency_samples = fin_lat;

@@ -249,10 +249,11 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
             for (int k = 1; k < NB; k++) s->G[k] += fric_prob * (cep_interp_bin(s->env, NB, s->ftab[k]) - s->env[k]);
         }
     }
-    if (s->voiced && c->light > 0.0) {
+    if (s->voiced) {
         double bf = s->f0 * N / SAMPLE_RATE;
-        double delta_db = 0.0;
-        if (c->adapt_light) {
+        /* Always track Iseli & Alwan H1*-H2* vocal weight on voiced frames for Coach/Studio meters;
+         * only adapt H1 boost gain when both light > 0 and adapt_light (auto_formant) are enabled. */
+        {
             double f1_in = c->f1, b1_in = c->b1, f2_in = c->f2, b2_in = c->b2;
             if (s->voicing > 0.10 && rms > 1.5 * c->min_rms && f1_in > 2.0 * s->f0 && b1_in > 0.0) {
                 double h1 = -1e9, h2 = -1e9;
@@ -272,25 +273,30 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
                         s->h12_ema += 0.002 * (h12_star - s->h12_ema);
                 }
             }
-            if (c->voice_mode == MODE_MASC)
-                delta_db = -clampd(s->h12_ema - c->h1_target, 0.0, 6.0) * c->light;
-            else
-                delta_db = clampd(c->h1_target - s->h12_ema, 0.0, 6.0) * c->light;
-        } else {
-            delta_db = (c->voice_mode == MODE_MASC ? -6.0 : 6.0) * c->light;
         }
-        s->h1_boost_db = delta_db;
-        if (fabs(delta_db) > 0.05)
-            for (int k = 1; k < NB; k++) {
-                double z = log2(((double)k / bf)) / 0.28;
-                if (fabs(z) < 4.0) s->G[k] += delta_db / 8.6859 * exp(-0.5 * z * z);
+        if (c->light > 0.0) {
+            double delta_db = 0.0;
+            if (c->adapt_light) {
+                if (c->voice_mode == MODE_MASC)
+                    delta_db = -clampd(s->h12_ema - c->h1_target, 0.0, 6.0) * c->light;
+                else
+                    delta_db = clampd(c->h1_target - s->h12_ema, 0.0, 6.0) * c->light;
+            } else {
+                delta_db = (c->voice_mode == MODE_MASC ? -6.0 : 6.0) * c->light;
             }
-        if (fabs(c->tilt_db_oct) > 0.01) {
-            for (int k = 1; k < NB; k++) {
-                double f = (double)k * SAMPLE_RATE / N;
-                double oct = clampd(log2(f / 700.0), -1.6, 2.6);
-                double env_w = smoothstep(120.0, 260.0, f) * (1.0 - smoothstep(4200.0, 6200.0, f));
-                s->G[k] += (c->tilt_db_oct * oct * env_w) / 8.6859;
+            s->h1_boost_db = delta_db;
+            if (fabs(delta_db) > 0.05)
+                for (int k = 1; k < NB; k++) {
+                    double z = log2(((double)k / bf)) / 0.28;
+                    if (fabs(z) < 4.0) s->G[k] += delta_db / 8.6859 * exp(-0.5 * z * z);
+                }
+            if (fabs(c->tilt_db_oct) > 0.01) {
+                for (int k = 1; k < NB; k++) {
+                    double f = (double)k * SAMPLE_RATE / N;
+                    double oct = clampd(log2(f / 700.0), -1.6, 2.6);
+                    double env_w = smoothstep(120.0, 260.0, f) * (1.0 - smoothstep(4200.0, 6200.0, f));
+                    s->G[k] += (c->tilt_db_oct * oct * env_w) / 8.6859;
+                }
             }
         }
     }

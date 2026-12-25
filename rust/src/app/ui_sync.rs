@@ -23,8 +23,8 @@ use super::state::{DirtyFlags, StudioController};
 use super::{MainWindow, Theme};
 
 fn len_px(l: f32, fallback: u32, min_v: u32) -> u32 {
-    if l.is_finite() && l >= min_v as f32 {
-        l.round() as u32
+    if l.is_finite() && l >= 1.0 {
+        (l.round() as u32).max(min_v)
     } else {
         fallback.max(min_v)
     }
@@ -840,11 +840,11 @@ impl StudioController {
         }
 
         if ws == 1 && !self.cfg.compact_mode && self.dirty.take(DirtyFlags::CHART_STUDIO) {
-            let eq_w = len_px(win.get_studio_eq_w(), 560, 200);
-            let eq_h = len_px(win.get_studio_eq_h(), 210, 140);
-            let vw_w = len_px(win.get_studio_vowel_w(), 380, 160);
-            let vw_h = len_px(win.get_studio_vowel_h(), 160, 110);
-            let wt_w = len_px(win.get_studio_weight_w(), vw_w, 160);
+            let eq_w = len_px(win.get_studio_eq_w(), 560, 160);
+            let eq_h = len_px(win.get_studio_eq_h(), 205, 140);
+            let vw_w = len_px(win.get_studio_vowel_w(), 380, 140);
+            let vw_h = len_px(win.get_studio_vowel_h(), 155, 95);
+            let wt_w = len_px(win.get_studio_weight_w(), vw_w, 140);
             let wt_h = len_px(win.get_studio_weight_h(), 44, 36);
             win.set_eq_canvas_img(self.eq_canvas.render_hidpi(eq_w, eq_h, dpr, p));
             win.set_vowel_space_img(self.vowel_space.render_hidpi(vw_w, vw_h, dpr, p));
@@ -861,11 +861,11 @@ impl StudioController {
         }
 
         if ws == 3 && !self.cfg.compact_mode && self.dirty.take(DirtyFlags::CHART_COACH) {
-            let cp_w = len_px(win.get_coach_pitch_w(), 560, 200);
-            let cp_h = len_px(win.get_coach_pitch_h(), 200, 140);
-            let cv_w = len_px(win.get_coach_vowel_w(), 380, 160);
-            let cv_h = len_px(win.get_coach_vowel_h(), 150, 110);
-            let cw_w = len_px(win.get_coach_weight_w(), cv_w, 160);
+            let cp_w = len_px(win.get_coach_pitch_w(), 560, 160);
+            let cp_h = len_px(win.get_coach_pitch_h(), 200, 130);
+            let cv_w = len_px(win.get_coach_vowel_w(), 380, 140);
+            let cv_h = len_px(win.get_coach_vowel_h(), 150, 95);
+            let cw_w = len_px(win.get_coach_weight_w(), cv_w, 140);
             let cw_h = len_px(win.get_coach_weight_h(), 44, 36);
             win.set_coach_pitch_img(self.coach_pitch_graph.render_hidpi(cp_w, cp_h, dpr, p));
             win.set_coach_vowel_img(self.coach_vowel_space.render_hidpi(cv_w, cv_h, dpr, p));

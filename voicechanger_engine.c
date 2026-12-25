@@ -2281,15 +2281,17 @@ static void engine_process(Engine *e, const float *in, float *out) {
         e->prev_ps_f0 = f0;
         e->pt_last_com++;
     }
-    if (++e->tt_tick >= 4) {
+    if (e->tt_tick < 4) e->tt_tick++;
+    if (e->tt_tick >= 4 && block_qok && block_f0 > 0.0 && block_idx >= 0) {
         e->tt_tick = 0;
-        if (p.auto_formant && e->spk_xfade == 0 && block_qok && block_f0 > 0.0 && block_idx >= 0) {
-            /* Align LPC window to the accepted committed frame center */
-            double center = ps_center(block_idx);
-            int delay = (int)clampd((double)e->ps.n_in - center - TT_N * TT_DECIM * 0.5, 0.0,
-                                    (double)(TT_BUF - TT_N - 4) * TT_DECIM);
-            tt_analyze(&e->tt, block_f0, delay);
-        }
+        /* Align LPC window to the accepted committed frame center.
+         * Always track live F1/F2 for 2D Vowel Space & Vocal Weight visualizers,
+         * while keeping VTL adaptation bins strictly frozen when auto_formant is off. */
+        double center = ps_center(block_idx);
+        int delay = (int)clampd((double)e->ps.n_in - center - TT_N * TT_DECIM * 0.5, 0.0,
+                                (double)(TT_BUF - TT_N - 4) * TT_DECIM);
+        int tt_freeze = (!p.auto_formant || e->spk_xfade > 0);
+        tt_analyze(&e->tt, block_f0, delay, tt_freeze);
     }
     /* Dual-timescale joint speaker-change detection (pitch + VTL must agree; immune to laughs/falsetto) */
     if (block_qok && (!pt_freeze || p.auto_formant) && e->spk_xfade == 0) {

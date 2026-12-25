@@ -260,7 +260,7 @@ static const clap_plugin_descriptor_t kDesc = {
     .url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .manual_url = "https://github.com/N3K0CH1/n3k0-voice-changer",
     .support_url = "https://github.com/N3K0CH1/n3k0-voice-changer/issues",
-    .version = "4.2.2",
+    .version = "4.2.3",
     .description = "Real-time adaptive voice feminization & masculinization DSP plugin",
     .features = kFeatures,
 };

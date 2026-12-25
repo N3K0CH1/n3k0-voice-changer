@@ -527,6 +527,7 @@ export component StageWorkspace inherits Rectangle {
         Rectangle {
             horizontal-stretch: root.compact-mode ? 0 : 1;
             min-width: 0px;
+            preferred-width: 0px;
             max-width: root.compact-mode ? 0px : 99999px;
             visible: !root.compact-mode;
             clip: true;
@@ -595,7 +596,10 @@ export component StageWorkspace inherits Rectangle {
 
                 pitch-box := Rectangle {
                     vertical-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     min-height: 155px;
+                    preferred-height: 0px;
                     border-radius: 10px;
                     background: Theme.bg;
                     clip: true;
@@ -695,11 +699,18 @@ export component StageWorkspace inherits Rectangle {
                 }
 
                 // Resonance F1/F2 bar
-                res-box := Image {
+                res-box := Rectangle {
                     height: 30px;
-                    width: 100%;
-                    source: root.resonance-bar-img;
-                    image-fit: contain;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    background: transparent;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.resonance-bar-img;
+                        image-fit: contain;
+                    }
                 }
 
                 ToggleRow {
@@ -732,6 +743,8 @@ export component StageWorkspace inherits Rectangle {
 
                 chain-box := Rectangle {
                     height: 54px;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     background: transparent;
 
                     Image {

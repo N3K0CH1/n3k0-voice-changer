@@ -109,6 +109,8 @@ typedef struct {
     double h1_boost_db;
     double ps_voiced;
     double rvc_ms;
+    double last_f1;
+    double last_f2;
     uint32_t underflows_dry;
     uint32_t ps_underflows;
     uint32_t initial_latency_samples;

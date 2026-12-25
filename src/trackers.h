@@ -369,8 +369,10 @@ static int tt_vowel_bin(double f1, double f2, double f3) {
 }
 
 /* returns 1 if a steady oral vowel frame was accepted.
- * delay_samples: offset backwards from buffer head in 48 kHz samples to align with PSOLA's frame. */
-static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples) {
+ * delay_samples: offset backwards from buffer head in 48 kHz samples to align with PSOLA's frame.
+ * freeze_adapt: when non-zero, updates live display/H1-H2 formants (last_f1..last_f4, last_gm)
+ * without mutating speaker-adaptation VTL bins, probe, ready, or confidence. */
+static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples, int freeze_adapt) {
     unsigned off = (unsigned)clampd((double)delay_samples / TT_DECIM, 0.0, (double)(TT_BUF - TT_N - 2));
     if (t->filled < TT_N + 1 + off) return 0;
     double x[TT_N], r[TT_P + 1], a[TT_P + 1], tmp[TT_P + 1], rc[TT_P];
@@ -436,7 +438,7 @@ static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples) {
         poles[np].bw = bw;
         np++;
     }
-    if (np < 3) return 0;
+    if (np < 2) return 0;
     qsort(poles, (size_t)np, sizeof(Pole), cmp_pole);
 
     Pole F1 = {0, 0}, F2 = {0, 0}, F3 = {0, 0}, F4 = {0, 0};
@@ -452,14 +454,35 @@ static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples) {
             if (f >= fmax(F3.f + 380.0, 2750.0) && f <= 5400.0 && bw <= 680.0) F4 = poles[i];
         }
     }
-    if (!F1.f || !F2.f || !F3.f) return 0;
+    if (!F1.f || !F2.f) return 0;
 
-    /* Nasal murmur screen (/m, n, ng/) & noise-floor ghost-pole rejection for F3/F4 */
+    /* Nasal murmur screen (/m, n, ng/) */
     double e1 = lpc_env_db(a, F1.f);
     double e2 = lpc_env_db(a, F2.f);
     if (F1.f < 430.0 && e1 - e2 > 22.0) return 0;
+
+    /* Gentle trajectory continuity smoothing on display/H1-H2 F1/F2 (prevents single-frame pole jumps).
+     * Always updated on valid oral vowels so 2D Vowel Space & Vocal Weight work even when auto_formant=0
+     * or when a microphone rolls off F3. */
+    if (t->last_f1 > 0.0 && fabs(F1.f - t->last_f1) < 350.0) {
+        t->last_f1 = 0.65 * F1.f + 0.35 * t->last_f1;
+        t->last_b1 = 0.65 * F1.bw + 0.35 * t->last_b1;
+    } else {
+        t->last_f1 = F1.f;
+        t->last_b1 = F1.bw;
+    }
+    if (t->last_f2 > 0.0 && fabs(F2.f - t->last_f2) < 650.0) {
+        t->last_f2 = 0.65 * F2.f + 0.35 * t->last_f2;
+        t->last_b2 = 0.65 * F2.bw + 0.35 * t->last_b2;
+    } else {
+        t->last_f2 = F2.f;
+        t->last_b2 = F2.bw;
+    }
+
+    /* Noise-floor ghost-pole rejection for F3/F4 (required for VTL estimation) */
+    if (!F3.f) return freeze_adapt ? 1 : 0;
     double e3 = lpc_env_db(a, F3.f);
-    if (e3 < e1 - 34.0) return 0;
+    if (e3 < e1 - 34.0) return freeze_adapt ? 1 : 0;
     if (F4.f > 0.0 && lpc_env_db(a, F4.f) < e3 - 18.0) F4.f = 0.0;
 
     /* Vowel-robust VTL estimate using upper formants F3 & F4 mapped to GM(F1..F3) Hz scale
@@ -471,6 +494,11 @@ static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples) {
     } else {
         g = log2(F3.f / 2.5) + gm_offset;
     }
+    t->last_f3 = F3.f;
+    t->last_f4 = F4.f;
+    t->last_gm = pow(2.0, g);
+
+    if (freeze_adapt) return 1;
 
     /* Fast probe always tracks recent clean vowel VTL (used by joint speaker-change detector) */
     if (t->probe_n < 1.0) {
@@ -494,24 +522,6 @@ static int tt_analyze(TimbreTracker *t, double f0_now, int delay_samples) {
         t->bin_est[bin] += ba * (g - t->bin_est[bin]);
         if (t->bin_n[bin] < 120.0) t->bin_n[bin] += 1.0;
     }
-    /* Gentle trajectory continuity smoothing on display/H1-H2 F1/F2 (prevents single-frame pole jumps) */
-    if (t->last_f1 > 0.0 && fabs(F1.f - t->last_f1) < 350.0) {
-        t->last_f1 = 0.65 * F1.f + 0.35 * t->last_f1;
-        t->last_b1 = 0.65 * F1.bw + 0.35 * t->last_b1;
-    } else {
-        t->last_f1 = F1.f;
-        t->last_b1 = F1.bw;
-    }
-    if (t->last_f2 > 0.0 && fabs(F2.f - t->last_f2) < 650.0) {
-        t->last_f2 = 0.65 * F2.f + 0.35 * t->last_f2;
-        t->last_b2 = 0.65 * F2.bw + 0.35 * t->last_b2;
-    } else {
-        t->last_f2 = F2.f;
-        t->last_b2 = F2.bw;
-    }
-    t->last_f3 = F3.f;
-    t->last_f4 = F4.f;
-    t->last_gm = pow(2.0, g);
     if (t->frames < 100000) t->frames++;
     tt_recompute(t);
     return 1;

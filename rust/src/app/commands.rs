@@ -420,6 +420,8 @@ impl StudioController {
         self.eq_canvas.post_spec = [-80.0; 32];
         self.last_tel = FullTelemetry::default();
         self.last_spk_sw = 0;
+        self.last_vowel_f1 = 0.0;
+        self.last_vowel_f2 = 0.0;
         self.waveform.dragging = false;
         self.mic_meter.reset();
         self.out_meter.reset();
@@ -1635,9 +1637,6 @@ impl StudioController {
                 if self.cfg.rvc_enable {
                     msgs.push("Persona mode is active — enable Auto A/B bypass to hear your natural voice.".to_string());
                 }
-                if !self.cfg.auto_formant {
-                    msgs.push("Tip: enable 'Adapt to my voice' on Live Stage to populate the 2D vowel-space plot.".to_string());
-                }
                 if !self.connected_apps.is_empty() && self.coach.active && self.coach.forced_bypass {
                     let first: Vec<&str> = self.connected_apps.iter().take(2).map(|s| s.as_str()).collect();
                     msgs.push(format!(
@@ -1706,6 +1705,8 @@ impl StudioController {
             self.coach.vtl_n = 0;
             self.coach_pitch_graph.clear();
             self.coach_vowel_space.clear();
+            self.last_vowel_f1 = 0.0;
+            self.last_vowel_f2 = 0.0;
             self.coach_pitch_graph.live = true;
             win.set_coach_score_text("In target zone: —".into());
             win.set_coach_avg_f0_text("Avg pitch: —".into());
@@ -3735,8 +3736,14 @@ impl StudioController {
             self.eq_canvas.post_spec = tel.spec_post;
         }
         if tel.f1_hz > 100.0 && tel.f2_hz > 400.0 {
-            self.vowel_space.add(tel.f1_hz, tel.f2_hz);
-            self.coach_vowel_space.add(tel.f1_hz, tel.f2_hz);
+            let changed = (tel.f1_hz - self.last_vowel_f1).abs() > 0.5
+                || (tel.f2_hz - self.last_vowel_f2).abs() > 0.5;
+            if f_in > 45.0 || changed {
+                self.last_vowel_f1 = tel.f1_hz;
+                self.last_vowel_f2 = tel.f2_hz;
+                self.vowel_space.add(tel.f1_hz, tel.f2_hz);
+                self.coach_vowel_space.add(tel.f1_hz, tel.f2_hz);
+            }
         }
 
         self.coach_pitch_graph.live = true;
@@ -3762,6 +3769,11 @@ impl StudioController {
                 win.set_coach_avg_vtl_text(SharedString::from(format!(
                     "Resonance: {:.0} Hz",
                     self.coach.vtl_sum / (self.coach.vtl_n as f64)
+                )));
+            } else if tel.f2_hz > 400.0 {
+                win.set_coach_avg_vtl_text(SharedString::from(format!(
+                    "Resonance (F2): {:.0} Hz",
+                    tel.f2_hz
                 )));
             }
         }

@@ -504,11 +504,18 @@ export component CalibrationModal inherits Rectangle {
                 BadgePill { text: cal-card.width < 460px ? "4" : "Cluster 4"; live: root.vbins-locked >= 4; }
             }
 
-            Image {
+            Rectangle {
                 height: 18px;
-                width: 100%;
-                source: root.in-meter-img;
-                image-fit: contain;
+                min-width: 0px;
+                preferred-width: 0px;
+                background: transparent;
+                clip: true;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.in-meter-img;
+                    image-fit: contain;
+                }
             }
 
             Text {
@@ -817,6 +824,8 @@ export component AccentPickerModal inherits Rectangle {
             // Interactive HSV Saturation / Value square
             Rectangle {
                 height: 136px;
+                min-width: 0px;
+                preferred-width: 0px;
                 border-radius: 9px;
                 border-width: 1px;
                 border-color: Theme.border-hi;
@@ -845,6 +854,8 @@ export component AccentPickerModal inherits Rectangle {
             // Interactive Hue rainbow slider
             Rectangle {
                 height: 20px;
+                min-width: 0px;
+                preferred-width: 0px;
                 border-radius: 7px;
                 border-width: 1px;
                 border-color: Theme.border-hi;
