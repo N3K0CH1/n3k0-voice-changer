@@ -11,7 +11,7 @@ makedepends=('cargo' 'gcc' 'pkgconf')
 optdepends=('onnxruntime: neural GTCRN, FlashSR & RVC v2' 'ffmpeg: optional fallback decoder for exotic audio containers')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('457af4b20db278b2d38bf1144d0acfa194e7b07d3b762e88ab05a43e021dc6d8')
+sha256sums=('e59580b5798318c2fdd06bd0084ae464cdf5dbad860808e2e5bbbbba4b2bedf3')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"
