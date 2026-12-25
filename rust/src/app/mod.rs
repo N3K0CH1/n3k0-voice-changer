@@ -13,6 +13,7 @@ mod ui_sync;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
@@ -38,9 +39,24 @@ use commands::SIG_STOP_REQUESTED;
 use engine_worker::EngineLifecycleWorker;
 use state::{DirtyFlags, StudioController, UiEvent, WindowOps};
 
+thread_local! {
+    /// UI-thread-only coalesced event-drain hook (installed for the lifetime of `run_app` and cleared on exit).
+    static UI_DRAIN_HOOK: RefCell<Option<Box<dyn Fn()>>> = RefCell::new(None);
+}
+
+#[cfg(unix)]
+static SIG_WAKE_WR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
 #[cfg(unix)]
 extern "C" fn handle_unix_signal(_sig: libc::c_int) {
-    SIG_STOP_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    SIG_STOP_REQUESTED.store(true, Ordering::SeqCst);
+    let fd = SIG_WAKE_WR.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let b: u8 = 1;
+        unsafe {
+            let _ = libc::write(fd, &b as *const u8 as *const libc::c_void, 1);
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -352,19 +368,95 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
     };
 
     let (ui_tx, ui_rx) = mpsc::channel::<UiEvent>();
+    let drain_pending = Arc::new(AtomicBool::new(false));
+    let dp_wake = drain_pending.clone();
+    let ui_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if dp_wake
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            let dp_run = dp_wake.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                dp_run.store(false, Ordering::Release);
+                UI_DRAIN_HOOK.with(|hook| {
+                    if let Some(ref f) = *hook.borrow() {
+                        f();
+                    }
+                });
+            });
+        }
+    });
+    // Zero-wakeup Unix SIGINT/SIGTERM pipe watcher so idle 0 Hz timer still quits instantly on signal!
+    #[cfg(unix)]
+    let sig_pipe_cleanup = {
+        let mut fds = [-1i32; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
+            unsafe {
+                for fd in fds {
+                    let fl = libc::fcntl(fd, libc::F_GETFL);
+                    if fl >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+                    }
+                    let cl = libc::fcntl(fd, libc::F_GETFD);
+                    if cl >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFD, cl | libc::FD_CLOEXEC);
+                    }
+                }
+            }
+            let (srd, swr) = (fds[0], fds[1]);
+            SIG_WAKE_WR.store(swr, Ordering::SeqCst);
+            let wake_sig = ui_wake.clone();
+            let th = std::thread::Builder::new()
+                .name("n3k0-sig".into())
+                .spawn(move || {
+                    let mut pfd = libc::pollfd {
+                        fd: srd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    loop {
+                        let pr = unsafe { libc::poll(&mut pfd, 1, -1) };
+                        if pr < 0 {
+                            if std::io::Error::last_os_error().kind()
+                                == std::io::ErrorKind::Interrupted
+                            {
+                                continue;
+                            }
+                            break;
+                        }
+                        if (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
+                            let mut b = [0u8; 8];
+                            let n = unsafe {
+                                libc::read(srd, b.as_mut_ptr().cast(), b.len())
+                            };
+                            if SIG_STOP_REQUESTED.load(Ordering::SeqCst) {
+                                wake_sig();
+                            }
+                            if n <= 0 || (pfd.revents & libc::POLLHUP) != 0 {
+                                break;
+                            }
+                        }
+                    }
+                    unsafe {
+                        libc::close(srd);
+                    }
+                })
+                .ok();
+            Some((swr, th))
+        } else {
+            None
+        }
+    };
     let vmic = Arc::new(VirtualMic::new());
     let aec = Arc::new(EchoCancel::new());
     let worker = if cli.demo {
         None
     } else {
-        let wake = Arc::new(|| {
-            let _ = slint::invoke_from_event_loop(|| {});
-        });
         Some(EngineLifecycleWorker::spawn(
             vmic.clone(),
             aec.clone(),
             ui_tx.clone(),
-            wake,
+            ui_wake.clone(),
         ))
     };
 
@@ -378,6 +470,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         vmic,
         aec,
     )));
+    ctrl.borrow_mut().ui_wake = ui_wake.clone();
 
     let win = MainWindow::new().map_err(|e| format!("create MainWindow: {e}"))?;
 
@@ -423,26 +516,33 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
     // Hook winit window events: native OS Drag-and-Drop, Occlusion (idle GPU stop), Resize/Move & Focus Recovery!
     {
         let tx_ev = ui_tx.clone();
+        let wake_ev = ui_wake.clone();
         let w_ev = win.as_weak();
         win.window().on_winit_window_event(move |_w, ev| {
             match ev {
                 winit::event::WindowEvent::DroppedFile(path) => {
                     let _ = tx_ev.send(UiEvent::FileDropped(path.clone()));
+                    wake_ev();
                 }
                 winit::event::WindowEvent::HoveredFile(_) => {
                     let _ = tx_ev.send(UiEvent::FileHover(true));
+                    wake_ev();
                 }
                 winit::event::WindowEvent::HoveredFileCancelled => {
                     let _ = tx_ev.send(UiEvent::FileHover(false));
+                    wake_ev();
                 }
                 winit::event::WindowEvent::Occluded(occ) => {
                     let _ = tx_ev.send(UiEvent::WindowOccluded(*occ));
+                    wake_ev();
                 }
                 winit::event::WindowEvent::Resized(_) => {
                     let _ = tx_ev.send(UiEvent::WindowResized);
+                    wake_ev();
                 }
                 winit::event::WindowEvent::Moved(_) => {
                     let _ = tx_ev.send(UiEvent::WindowMoved);
+                    wake_ev();
                 }
                 winit::event::WindowEvent::Focused(false) => {
                     if let Some(win) = w_ev.upgrade() {
@@ -492,36 +592,91 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         s.take_window_ops()
     };
 
-    // 30 Hz UI event drain, telemetry, and idle-gated chart renderer
-    let timer = slint::Timer::default();
+    // Event-driven coalesced `ui_rx` drain + idle-pausing 30 Hz UI timer (0 Hz when idle!)
+    let ui_rx = Rc::new(RefCell::new(ui_rx));
+    let timer = Rc::new(slint::Timer::default());
     {
         let c = ctrl.clone();
         let w = win.as_weak();
+        let rx_t = ui_rx.clone();
+        let timer_self = timer.clone();
         timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(33),
             move || {
                 if let Some(win) = w.upgrade() {
-                    // Drain up to 64 queued UiEvents per tick safely
                     let mut drained = Vec::new();
-                    for _ in 0..64 {
-                        match ui_rx.try_recv() {
-                            Ok(ev) => drained.push(ev),
-                            Err(_) => break,
+                    if let Ok(rx) = rx_t.try_borrow() {
+                        for _ in 0..64 {
+                            match rx.try_recv() {
+                                Ok(ev) => drained.push(ev),
+                                Err(_) => break,
+                            }
                         }
                     }
-                    let ops = {
-                        let mut s = c.borrow_mut();
+                    let (ops, go_idle) = {
+                        let Ok(mut s) = c.try_borrow_mut() else { return; };
                         for ev in drained {
                             s.process_ui_event(&win, ev);
                         }
                         s.tick(&win);
-                        s.take_window_ops()
+                        let idle = s.is_fully_idle();
+                        (s.take_window_ops(), idle)
                     };
+                    let quitting = ops.quit_loop;
                     flush_window_ops(ops, &win, &c);
+                    if go_idle && !quitting {
+                        timer_self.stop();
+                    }
                 }
             },
         );
+    }
+
+    // Install coalesced event-loop drain hook so IPC/HTTP/OSC/Hotkeys/Tray/Workers execute in <1 ms
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        let rx_d = ui_rx.clone();
+        let t_d = timer.clone();
+        UI_DRAIN_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let Some(win) = w.upgrade() else { return; };
+                let mut drained = Vec::new();
+                if let Ok(rx) = rx_d.try_borrow() {
+                    for _ in 0..128 {
+                        match rx.try_recv() {
+                            Ok(ev) => drained.push(ev),
+                            Err(_) => break,
+                        }
+                    }
+                }
+                let (ops, need_timer) = {
+                    let Ok(mut s) = c.try_borrow_mut() else {
+                        if !t_d.running() {
+                            t_d.restart();
+                        }
+                        return;
+                    };
+                    #[cfg(unix)]
+                    if SIG_STOP_REQUESTED.swap(false, Ordering::SeqCst) {
+                        s.shutdown(&win);
+                        s.pending_win.quit_loop = true;
+                        return;
+                    }
+                    for ev in drained {
+                        s.process_ui_event(&win, ev);
+                    }
+                    let need = !s.is_fully_idle();
+                    (s.take_window_ops(), need)
+                };
+                let quitting = ops.quit_loop;
+                flush_window_ops(ops, &win, &c);
+                if need_timer && !quitting && !t_d.running() {
+                    t_d.restart();
+                }
+            }));
+        });
     }
 
     win.show().map_err(|e| format!("slint show: {e}"))?;
@@ -535,6 +690,19 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
     flush_window_ops(startup_ops, &win, &ctrl);
 
     let run_res = slint::run_event_loop_until_quit().map_err(|e| format!("slint run: {e}"));
+    UI_DRAIN_HOOK.with(|hook| {
+        *hook.borrow_mut() = None;
+    });
+    #[cfg(unix)]
+    if let Some((swr, th)) = sig_pipe_cleanup {
+        SIG_WAKE_WR.store(-1, Ordering::SeqCst);
+        unsafe {
+            libc::close(swr);
+        }
+        if let Some(t) = th {
+            let _ = t.join();
+        }
+    }
 
     let shutdown_ops = {
         let mut s = ctrl.borrow_mut();

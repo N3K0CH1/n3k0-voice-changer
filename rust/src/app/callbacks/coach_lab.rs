@@ -264,9 +264,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_lab_choose_file_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                let (busy, tx) = {
+                let (busy, tx, wake) = {
                     let s = c.borrow();
-                    (s.demo_mode || s.lab_busy || s.recording_active, s.ui_tx.clone())
+                    (
+                        s.demo_mode || s.lab_busy || s.recording_active,
+                        s.ui_tx.clone(),
+                        s.ui_wake.clone(),
+                    )
                 };
                 if busy {
                     return;
@@ -279,6 +283,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         .await
                     {
                         let _ = tx.send(UiEvent::AsyncPickOfflineAudio(handle.path().to_path_buf()));
+                        wake();
                     }
                 });
             }

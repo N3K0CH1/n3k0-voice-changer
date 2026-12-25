@@ -78,7 +78,7 @@ static void host_publish_telemetry(Engine *e, void *user) {
     double dn_att_db = 0.0;
     if (dn_s > 0.001) {
         if (dn_mode == 1 && __atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE)) {
-            dn_lat_ms = 1000.0 * GT_LAT / SAMPLE_RATE;
+            dn_lat_ms = 1000.0 * (double)gtcrn_latency_samples(&e->gtcrn) / SAMPLE_RATE;
             dn_att_db = e->gtcrn.last_att_db;
         } else {
             dn_lat_ms = 1000.0 * DN_HOP / SAMPLE_RATE;
@@ -238,7 +238,7 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
                 apply_param_locked(&g_p, &g_relearn, cfg->param_keys[i], cfg->param_vals[i]);
         }
     }
-    n3k0_sync_rt_param_mirrors(&g_p);
+    n3k0_live_publish_params_locked();
     if (cfg->rvc_voice && cfg->rvc_voice[0] && cfg->rvc_vec && cfg->rvc_vec[0]) {
         snprintf(g_rvc_voice, sizeof(g_rvc_voice), "%s", cfg->rvc_voice);
         snprintf(g_rvc_voice2, sizeof(g_rvc_voice2), "%s", cfg->rvc_voice2 ? cfg->rvc_voice2 : "");
@@ -246,6 +246,7 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
         snprintf(g_rvc_fcpe, sizeof(g_rvc_fcpe), "%s", cfg->rvc_fcpe ? cfg->rvc_fcpe : "");
         snprintf(g_rvc_index, sizeof(g_rvc_index), "%s", cfg->rvc_index ? cfg->rvc_index : "");
         g_rvc_cmd = 1;
+        __atomic_store_n(&g_rvc_pending, 1, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&g_lock);
 
@@ -303,8 +304,8 @@ int n3k0_host_set_params_batch(N3k0Host *h, const char *const *keys, const doubl
         if (keys[i] && apply_param_locked(&g_p, &g_relearn, keys[i], vals[i])) applied++;
     }
     if (applied > 0) {
-        n3k0_sync_rt_param_mirrors(&g_p);
         g_dirty = 1;
+        n3k0_live_publish_params_locked();
     }
     pthread_mutex_unlock(&g_lock);
     return applied;
@@ -315,6 +316,7 @@ void n3k0_host_relearn(N3k0Host *h) {
     pthread_mutex_lock(&g_lock);
     g_relearn = 1;
     g_dirty = 1;
+    n3k0_live_publish_params_locked();
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -338,6 +340,7 @@ void n3k0_host_rvc_load(N3k0Host *h, const char *voice, const char *voice2,
     snprintf(g_rvc_fcpe, sizeof(g_rvc_fcpe), "%s", fcpe ? fcpe : "");
     snprintf(g_rvc_index, sizeof(g_rvc_index), "%s", index ? index : "");
     g_rvc_cmd = 1;
+    __atomic_store_n(&g_rvc_pending, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -345,6 +348,7 @@ void n3k0_host_rvc_unload(N3k0Host *h) {
     if (!h) return;
     pthread_mutex_lock(&g_lock);
     g_rvc_cmd = 2;
+    __atomic_store_n(&g_rvc_pending, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -451,6 +455,53 @@ int n3k0_host_list_linux_devices(char *json_buf, size_t buf_cap) {
 #else
     (void)json_buf;
     (void)buf_cap;
+    return -1;
+#endif
+}
+
+int n3k0_linux_graph_snapshot(char *json_buf, size_t buf_cap) {
+#ifndef _WIN32
+    return la_linux_graph_snapshot_json(json_buf, buf_cap);
+#else
+    (void)json_buf;
+    (void)buf_cap;
+    return -1;
+#endif
+}
+
+uint64_t n3k0_linux_graph_event_seq(void) {
+#ifndef _WIN32
+    return la_linux_graph_event_seq();
+#else
+    return 0u;
+#endif
+}
+
+int n3k0_linux_set_default_source(const char *source_name) {
+#ifndef _WIN32
+    return la_linux_set_default_source(source_name);
+#else
+    (void)source_name;
+    return -1;
+#endif
+}
+
+int n3k0_linux_move_sink_input(uint32_t idx, const char *sink_name) {
+#ifndef _WIN32
+    return la_linux_move_sink_input(idx, sink_name);
+#else
+    (void)idx;
+    (void)sink_name;
+    return -1;
+#endif
+}
+
+int n3k0_linux_move_source_output(uint32_t idx, const char *source_name) {
+#ifndef _WIN32
+    return la_linux_move_source_output(idx, source_name);
+#else
+    (void)idx;
+    (void)source_name;
     return -1;
 #endif
 }

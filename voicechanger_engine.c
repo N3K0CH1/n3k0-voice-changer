@@ -345,6 +345,11 @@ static Params g_p = {
 static int g_dirty = 1;
 static int g_relearn = 0;
 static int g_np_force_pipe = 0;
+/* Wait-free live parameter seqlock (zero pthread_mutex_lock(&g_lock) on RT audio blocks!) */
+static uint32_t g_pub_seq = 0;
+static uint32_t g_pub_words[(sizeof(Params) + 3u) / 4u];
+static int g_pub_relearn = 0;
+static int g_rvc_pending = 0; /* atomic: non-zero only when an RVC load/unload is queued */
 /* Wait-free atomic mirrors for the RT DSP thread (zero g_lock/pow() on the live audio loop) */
 static int g_rt_mon_enable = 0;
 static uint32_t g_rt_mon_gain_bits = 0x3ecc0000u; /* ~10^(-8/20) */
@@ -362,6 +367,20 @@ static void n3k0_sync_rt_param_mirrors(const Params *p) {
     __atomic_store_n(&g_rt_dn_mode, p->denoise_mode, __ATOMIC_RELEASE);
     __atomic_store_n(&g_rt_spec_en, p->spec_enable ? 1 : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_rt_rvc_en, p->rvc_enable ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+/* Must be called with g_lock held whenever g_p / g_relearn changes */
+static void n3k0_live_publish_params_locked(void) {
+    n3k0_sync_rt_param_mirrors(&g_p);
+    if (g_relearn) {
+        __atomic_add_fetch(&g_pub_relearn, 1, __ATOMIC_RELAXED);
+        g_relearn = 0;
+    }
+    uint32_t seq = __atomic_load_n(&g_pub_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pub_seq, seq + 1u, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    n3k0_seqlock_write_words(g_pub_words, &g_p, sizeof(Params));
+    __atomic_store_n(&g_pub_seq, seq + 2u, __ATOMIC_RELEASE);
 }
 #endif
 /* Internal TU-inclusion guard used by src/n3k0_engine_api.c (not a standalone compile mode). */
@@ -432,8 +451,8 @@ static int apply_param(const char *key, double v) {
     pthread_mutex_lock(&g_lock);
     int matched = apply_param_locked(&g_p, &g_relearn, key, v);
     if (matched) {
-        n3k0_sync_rt_param_mirrors(&g_p);
         g_dirty = 1;
+        n3k0_live_publish_params_locked();
     }
     pthread_mutex_unlock(&g_lock);
     return matched;
@@ -451,8 +470,8 @@ static int apply_kv_locked(const char *kv) {
     if (end == eq + 1 || *end != '\0' || !isfinite(val)) return -1;
     int ok = apply_param_locked(&g_p, &g_relearn, key, val);
     if (ok) {
-        n3k0_sync_rt_param_mirrors(&g_p);
         g_dirty = 1;
+        n3k0_live_publish_params_locked();
     }
     return ok ? 0 : -1;
 }
@@ -1103,6 +1122,7 @@ static void handle_line(char *line) {
     if (!strcmp(line, "rvc_unload")) {
         pthread_mutex_lock(&g_lock);
         g_rvc_cmd = 2;
+        __atomic_store_n(&g_rvc_pending, 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&g_lock);
         return;
     }
@@ -1124,6 +1144,7 @@ static void handle_line(char *line) {
         snprintf(g_rvc_index, sizeof(g_rvc_index), "%s", parts[3] ? parts[3] : "");
         snprintf(g_rvc_voice2, sizeof(g_rvc_voice2), "%s", parts[4] ? parts[4] : "");
         g_rvc_cmd = 1;
+        __atomic_store_n(&g_rvc_pending, 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&g_lock);
         return;
     }
@@ -1372,7 +1393,7 @@ typedef struct {
     unsigned last_dn_delay;
     double last_gtcrn_strength;
     double last_bark_strength;
-    float dn_dry_ring[2048];
+    float dn_dry_ring[4096];
     uint64_t dn_dry_pos;
     Psola ps;
     NeuralPolish np;
@@ -1420,6 +1441,12 @@ typedef struct {
     int inst_audio_relearn_pending;/* audio-thread-owned relearn request */
     uint32_t inst_audio_seq;       /* last consumed inst_pub_seq */
     pthread_mutex_t inst_lock;
+#endif
+#ifndef N3K0_ENGINE_AS_LIB
+    Params live_audio_p;
+    uint32_t live_audio_seq;
+    int live_audio_relearn;
+    int live_audio_dirty;
 #endif
 #ifdef N3K0_ENGINE_NO_MAIN
     int use_iso_p;
@@ -1558,7 +1585,12 @@ static int engine_init_ex(Engine *e, const Params *iso_params, int low_latency, 
 #endif
     {
         pthread_mutex_lock(&g_lock);
+        n3k0_live_publish_params_locked();
         p = g_p;
+        e->live_audio_p = p;
+        e->live_audio_seq = __atomic_load_n(&g_pub_seq, __ATOMIC_ACQUIRE);
+        e->live_audio_relearn = __atomic_load_n(&g_pub_relearn, __ATOMIC_ACQUIRE);
+        e->live_audio_dirty = 1;
         pthread_mutex_unlock(&g_lock);
     }
 #endif
@@ -1585,7 +1617,13 @@ static int engine_init_ex(Engine *e, const Params *iso_params, int low_latency, 
     e->hpf_mode = -1;
     if (p.denoise > 0.001 && p.denoise_mode == 1) {
         e->gtcrn_tried = 1;
-        gtcrn_init(&e->gtcrn);
+#ifdef N3K0_ENGINE_AS_LIB
+        gtcrn_init_ex(&e->gtcrn, 0);
+#elif defined(N3K0_ENGINE_NO_MAIN)
+        gtcrn_init_ex(&e->gtcrn, e->use_iso_p ? 0 : 1);
+#else
+        gtcrn_init_ex(&e->gtcrn, g_offline ? 0 : 1);
+#endif
     }
     double h12_start = (!isnan(h12_init) && h12_init > -25.0 && h12_init < 35.0)
                            ? h12_init
@@ -1651,6 +1689,7 @@ static int engine_init_ex(Engine *e, const Params *iso_params, int low_latency, 
             snprintf(ifc, sizeof(ifc), "%s", g_rvc_fcpe);
             snprintf(iidx, sizeof(iidx), "%s", g_rvc_index);
             g_rvc_cmd = 0;
+            __atomic_store_n(&g_rvc_pending, 0, __ATOMIC_RELEASE);
         }
         pthread_mutex_unlock(&g_lock);
     }
@@ -1854,22 +1893,48 @@ static void engine_process(Engine *e, const float *in, float *out) {
     } else
 #endif
     {
-        pthread_mutex_lock(&g_lock);
-        p = g_p;
-        dirty = g_dirty;
-        g_dirty = 0;
-        relearn = g_relearn;
-        g_relearn = 0;
-        rvc_cmd = g_rvc_cmd;
-        if (rvc_cmd == 1) {
-            snprintf(rv_v, sizeof(rv_v), "%s", g_rvc_voice);
-            snprintf(rv_v2, sizeof(rv_v2), "%s", g_rvc_voice2);
-            snprintf(rv_c, sizeof(rv_c), "%s", g_rvc_vec);
-            snprintf(rv_f, sizeof(rv_f), "%s", g_rvc_fcpe);
-            snprintf(rv_i, sizeof(rv_i), "%s", g_rvc_index);
+        /* Wait-free seqlock pull from external writers (zero g_lock on steady-state RT blocks!) */
+        uint32_t s1 = __atomic_load_n(&g_pub_seq, __ATOMIC_ACQUIRE);
+        if (s1 != e->live_audio_seq && (s1 & 1u) == 0u) {
+            Params tmp_p;
+            n3k0_seqlock_read_words(&tmp_p, g_pub_words, sizeof(Params));
+            int tmp_rl = __atomic_load_n(&g_pub_relearn, __ATOMIC_RELAXED);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            uint32_t s2 = __atomic_load_n(&g_pub_seq, __ATOMIC_RELAXED);
+            if (s1 == s2) {
+                e->live_audio_p = tmp_p;
+                e->live_audio_dirty = 1;
+                e->live_audio_seq = s1;
+                if (tmp_rl != e->live_audio_relearn) {
+                    e->live_audio_relearn = tmp_rl;
+                    relearn = 1;
+                } else {
+                    relearn = 0;
+                }
+            } else {
+                relearn = 0;
+            }
+        } else {
+            relearn = 0;
         }
-        g_rvc_cmd = 0;
-        pthread_mutex_unlock(&g_lock);
+        p = e->live_audio_p;
+        dirty = e->live_audio_dirty;
+        e->live_audio_dirty = 0;
+        rvc_cmd = 0;
+        if (__atomic_load_n(&g_rvc_pending, __ATOMIC_ACQUIRE) != 0 &&
+            pthread_mutex_trylock(&g_lock) == 0) {
+            rvc_cmd = g_rvc_cmd;
+            if (rvc_cmd == 1) {
+                snprintf(rv_v, sizeof(rv_v), "%s", g_rvc_voice);
+                snprintf(rv_v2, sizeof(rv_v2), "%s", g_rvc_voice2);
+                snprintf(rv_c, sizeof(rv_c), "%s", g_rvc_vec);
+                snprintf(rv_f, sizeof(rv_f), "%s", g_rvc_fcpe);
+                snprintf(rv_i, sizeof(rv_i), "%s", g_rvc_index);
+            }
+            g_rvc_cmd = 0;
+            __atomic_store_n(&g_rvc_pending, 0, __ATOMIC_RELEASE);
+            pthread_mutex_unlock(&g_lock);
+        }
     }
 #endif
     if (p.voice_mode != e->last_voice_mode) {
@@ -2105,27 +2170,42 @@ static void engine_process(Engine *e, const float *in, float *out) {
     }
 
     if (want_gtcrn) {
+        int gtcrn_ready_now = was_gtcrn;
         if (!was_gtcrn && e->dn_dry_pos > 0u) {
-            /* Mid-stream activation (toggle or async model load): save outgoing path, prime GTCRN, crossfade */
-            float prev_out[BLOCK_SIZE];
-            memcpy(prev_out, mono, sizeof(prev_out));
-            if (was_bark) {
-                dn_process(&e->dn, prev_out, BLOCK_SIZE,
-                           e->last_bark_strength > 0.001 ? e->last_bark_strength : p.denoise);
-                dn_reset(&e->dn);
-            }
-            gtcrn_prime(&e->gtcrn, e->dn_dry_ring, e->dn_dry_pos);
-            gtcrn_process(&e->gtcrn, mono, BLOCK_SIZE, p.denoise);
-            for (int i = 0; i < BLOCK_SIZE; i++) {
-                float w = 0.5f - 0.5f * cosf(3.14159265f * ((float)i + 0.5f) / (float)BLOCK_SIZE);
-                mono[i] = (1.0f - w) * prev_out[i] + w * mono[i];
+            /* Mid-stream activation (toggle or async model load):
+             * In pipelined live mode, prime asynchronously on worker (zero RT stall!),
+             * keeping outgoing Bark/dry audio seamless until worker finishes (~0.6 ms). */
+            if (gtcrn_prime_async_poll(&e->gtcrn, e->dn_dry_ring, e->dn_dry_pos)) {
+                float prev_out[BLOCK_SIZE];
+                memcpy(prev_out, mono, sizeof(prev_out));
+                if (was_bark) {
+                    dn_process(&e->dn, prev_out, BLOCK_SIZE,
+                               e->last_bark_strength > 0.001 ? e->last_bark_strength : p.denoise);
+                    dn_reset(&e->dn);
+                }
+                gtcrn_process(&e->gtcrn, mono, BLOCK_SIZE, p.denoise);
+                for (int i = 0; i < BLOCK_SIZE; i++) {
+                    float w = 0.5f - 0.5f * cosf(3.14159265f * ((float)i + 0.5f) / (float)BLOCK_SIZE);
+                    mono[i] = (1.0f - w) * prev_out[i] + w * mono[i];
+                }
+                gtcrn_ready_now = 1;
+            } else {
+                /* Async prime in flight: stay cleanly on outgoing path for this 5.33 ms block */
+                if (was_bark) {
+                    dn_process(&e->dn, mono, BLOCK_SIZE,
+                               e->last_bark_strength > 0.001 ? e->last_bark_strength : p.denoise);
+                    dn_delay = DN_HOP;
+                }
             }
         } else {
             if (was_bark) dn_reset(&e->dn);
             gtcrn_process(&e->gtcrn, mono, BLOCK_SIZE, p.denoise);
+            gtcrn_ready_now = 1;
         }
-        e->last_gtcrn_strength = p.denoise;
-        dn_delay = GT_LAT;
+        if (gtcrn_ready_now) {
+            e->last_gtcrn_strength = p.denoise;
+            dn_delay = gtcrn_latency_samples(&e->gtcrn);
+        }
     } else if (p.denoise > 0.001) {
         float prev_out[BLOCK_SIZE];
         int xfade = (!was_bark && e->dn_dry_pos > 0u);
@@ -2172,10 +2252,10 @@ static void engine_process(Engine *e, const float *in, float *out) {
     int xfade_dry = (e->dn_dry_pos > 0u && dn_delay != prev_dn_delay);
     e->last_dn_delay = dn_delay;
     for (int i = 0; i < BLOCK_SIZE; i++) {
-        e->dn_dry_ring[e->dn_dry_pos & 2047] = raw_mono[i];
-        float raw_al = e->dn_dry_ring[(e->dn_dry_pos - dn_delay) & 2047];
+        e->dn_dry_ring[e->dn_dry_pos & 4095u] = raw_mono[i];
+        float raw_al = e->dn_dry_ring[(e->dn_dry_pos - dn_delay) & 4095u];
         if (xfade_dry) {
-            float old_al = e->dn_dry_ring[(e->dn_dry_pos - prev_dn_delay) & 2047];
+            float old_al = e->dn_dry_ring[(e->dn_dry_pos - prev_dn_delay) & 4095u];
             float w = 0.5f - 0.5f * cosf(3.14159265f * ((float)i + 0.5f) / (float)BLOCK_SIZE);
             raw_al = (1.0f - w) * old_al + w * raw_al;
         }
@@ -2717,7 +2797,7 @@ static void engine_meter(Engine *e, FILE *fp) {
     double dn_att_db = 0.0;
     if (dn_s > 0.001) {
         if (dn_mode == 1 && __atomic_load_n(&e->gtcrn.available, __ATOMIC_ACQUIRE)) {
-            dn_lat_ms = 1000.0 * GT_LAT / SAMPLE_RATE;
+            dn_lat_ms = 1000.0 * (double)gtcrn_latency_samples(&e->gtcrn) / SAMPLE_RATE;
             dn_att_db = e->gtcrn.last_att_db;
         } else {
             dn_lat_ms = 1000.0 * DN_HOP / SAMPLE_RATE;
@@ -2810,7 +2890,9 @@ static int run_offline(const char *inp, const char *outp, int low_latency, doubl
     }
     unsigned dn_lat = 0;
     if (g_p.denoise > 0.001) {
-        dn_lat = (g_p.denoise_mode == 1 && e.gtcrn.available) ? GT_LAT : DN_HOP;
+        dn_lat = (g_p.denoise_mode == 1 && __atomic_load_n(&e.gtcrn.available, __ATOMIC_ACQUIRE))
+                     ? gtcrn_latency_samples(&e.gtcrn)
+                     : DN_HOP;
     }
     int rvc_off_on = (g_p.rvc_enable && __atomic_load_n(&e.rvc.ready, __ATOMIC_ACQUIRE));
     unsigned base_lat = rvc_off_on ? (unsigned)e.rvc.latency_samples : e.latency;
@@ -2974,7 +3056,7 @@ int main(int argc, char **argv) {
     }
 
     pthread_mutex_lock(&g_lock);
-    n3k0_sync_rt_param_mirrors(&g_p);
+    n3k0_live_publish_params_locked();
     pthread_mutex_unlock(&g_lock);
 
 #ifdef _WIN32

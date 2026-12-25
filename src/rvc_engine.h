@@ -1582,8 +1582,11 @@ fail:
     return 0;
 }
 
+static void rvc_ensure_buffers(RvcEngine *r);
+
 static int rvc_load_sync2(RvcEngine *r, const char *voice_path, const char *vec_path, const char *fcpe_path,
                           const char *index_path, const char *voice2_path, int ep_pref) {
+    rvc_ensure_buffers(r);
     return rvc_load_sync_impl(r, voice_path, vec_path, fcpe_path, index_path, voice2_path, ep_pref, 1, 0, 0u);
 }
 
@@ -2477,6 +2480,36 @@ static void *rvc_ctrl_loop(void *arg) {
     return NULL;
 }
 
+static void rvc_ensure_buffers(RvcEngine *r) {
+    if (!r->w_feats) r->w_feats = (float *)calloc((size_t)RVC_MAX_FRAMES * RVC_MAX_DIM, sizeof(float));
+    if (!r->w_rnd) r->w_rnd = (float *)calloc((size_t)512 * RVC_MAX_FRAMES, sizeof(float));
+    if (!r->w_slice48) r->w_slice48 = (float *)calloc(RVC_SLICE48_CAP, sizeof(float));
+    if (!r->w_slice48_b) r->w_slice48_b = (float *)calloc(RVC_SLICE48_CAP, sizeof(float));
+}
+
+static void rvc_ensure_workers(RvcEngine *r) {
+    rvc_ensure_buffers(r);
+    if (!r->use_async) return;
+    pthread_mutex_lock(&r->work_lock);
+    if (!r->work_started) {
+        r->work_stop = 0;
+        if (pthread_create(&r->work_th, NULL, rvc_worker_loop, r) == 0) {
+            r->work_started = 1;
+        } else {
+            r->use_async = 0;
+        }
+    }
+    pthread_mutex_unlock(&r->work_lock);
+    pthread_mutex_lock(&r->ctrl_lock);
+    if (!r->ctrl_started) {
+        r->ctrl_stop = 0;
+        if (pthread_create(&r->ctrl_th, NULL, rvc_ctrl_loop, r) == 0) {
+            r->ctrl_started = 1;
+        }
+    }
+    pthread_mutex_unlock(&r->ctrl_lock);
+}
+
 static void rvc_init(RvcEngine *r, int use_async) {
     memset(r, 0, sizeof(*r));
     rvc_init_resampler_tables();
@@ -2496,30 +2529,15 @@ static void rvc_init(RvcEngine *r, int use_async) {
     for (int i = 0; i < RVC_FCPE_BINS; i++) {
         r->fcpe_cents[i] = c0 + (c1 - c0) * (double)i / (double)(RVC_FCPE_BINS - 1);
     }
-
-    r->w_feats = (float *)calloc((size_t)RVC_MAX_FRAMES * RVC_MAX_DIM, sizeof(float));
-    r->w_rnd = (float *)calloc((size_t)512 * RVC_MAX_FRAMES, sizeof(float));
-    r->w_slice48 = (float *)calloc(RVC_SLICE48_CAP, sizeof(float));
-    r->w_slice48_b = (float *)calloc(RVC_SLICE48_CAP, sizeof(float));
-
-    if (use_async) {
-        r->work_stop = 0;
-        if (pthread_create(&r->work_th, NULL, rvc_worker_loop, r) == 0) {
-            r->work_started = 1;
-        } else {
-            r->use_async = 0;
-        }
-        r->ctrl_stop = 0;
-        if (pthread_create(&r->ctrl_th, NULL, rvc_ctrl_loop, r) == 0) {
-            r->ctrl_started = 1;
-        }
-    }
+    /* Worker threads and ~600 KB scratch buffers are allocated lazily on first RVC load
+     * so Pure-DSP / Hybrid sessions spawn zero idle RVC threads! */
 }
 
-/* Non-blocking async load request (safe to call on realtime audio thread) */
+/* Non-blocking async load request (spawns RVC workers lazily on first Persona load) */
 static void rvc_request_load_async2(RvcEngine *r, const char *voice, const char *vec, const char *fcpe,
                                     const char *index, const char *voice2, int ep_pref) {
     __atomic_store_n(&r->ready, 0, __ATOMIC_RELEASE);
+    rvc_ensure_workers(r);
     if (!r->ctrl_started) {
         rvc_load_sync2(r, voice, vec, fcpe, index, voice2, ep_pref);
         return;
@@ -2681,9 +2699,9 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
         return 0;
     }
 
-    /* Harvest completed async worker chunks (2-slot queue prevents fast-GPU overwrite). */
-    if (r->use_async && r->work_started && __atomic_load_n(&r->job_ready, __ATOMIC_ACQUIRE)) {
-        pthread_mutex_lock(&r->work_lock);
+    /* Harvest completed async worker chunks (non-blocking trylock on RT thread). */
+    if (r->use_async && r->work_started && __atomic_load_n(&r->job_ready, __ATOMIC_ACQUIRE) &&
+        pthread_mutex_trylock(&r->work_lock) == 0) {
         while (r->done_cnt > 0) {
             int slot = r->done_r & 1;
             int dn = r->done_n48[slot];
@@ -2753,37 +2771,38 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                 }
 
                 if (r->use_async && r->work_started) {
-                    pthread_mutex_lock(&r->work_lock);
-                    while (r->done_cnt > 0) {
-                        int slot = r->done_r & 1;
-                        int dn = r->done_n48[slot];
-                        for (int s = 0; s < dn; s++) {
-                            if (r->out_count < RVC_OUT_CAP) {
-                                r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->done_out48[slot][s];
-                                r->out_count++;
+                    if (pthread_mutex_trylock(&r->work_lock) == 0) {
+                        while (r->done_cnt > 0) {
+                            int slot = r->done_r & 1;
+                            int dn = r->done_n48[slot];
+                            for (int s = 0; s < dn; s++) {
+                                if (r->out_count < RVC_OUT_CAP) {
+                                    r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->done_out48[slot][s];
+                                    r->out_count++;
+                                }
                             }
+                            r->done_r = (slot + 1) & 1;
+                            r->done_cnt--;
+                            if (r->prime_wait48 <= 0) r->primed = 1;
                         }
-                        r->done_r = (slot + 1) & 1;
-                        r->done_cnt--;
-                        if (r->prime_wait48 <= 0) r->primed = 1;
-                    }
-                    __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
-                    if (!r->job_pending) {
-                        memcpy(r->job_in16, r->hist16, (size_t)win16 * sizeof(float));
-                        memcpy(r->job_f0, wf0, sizeof(wf0));
-                        r->job_n16 = win16;
-                        r->job_chunk_ms = use_ms;
-                        r->job_ctl = *ctl;
-                        r->job_pending = 1;
-                        if (!r->prime_started) {
-                            /* Hold 1 full chunk margin before draining out_ring so latency is exact
-                             * 2 * chunk48 + right48 and silence->speech onset never underruns. */
-                            r->prime_started = 1;
-                            r->prime_wait48 = chunk48;
+                        __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
+                        if (!r->job_pending) {
+                            memcpy(r->job_in16, r->hist16, (size_t)win16 * sizeof(float));
+                            memcpy(r->job_f0, wf0, sizeof(wf0));
+                            r->job_n16 = win16;
+                            r->job_chunk_ms = use_ms;
+                            r->job_ctl = *ctl;
+                            r->job_pending = 1;
+                            if (!r->prime_started) {
+                                /* Hold 1 full chunk margin before draining out_ring so latency is exact
+                                 * 2 * chunk48 + right48 and silence->speech onset never underruns. */
+                                r->prime_started = 1;
+                                r->prime_wait48 = chunk48;
+                            }
+                            pthread_cond_signal(&r->work_cv);
                         }
-                        pthread_cond_signal(&r->work_cv);
+                        pthread_mutex_unlock(&r->work_lock);
                     }
-                    pthread_mutex_unlock(&r->work_lock);
                 } else {
                     float sync_out[RVC_MAX_CHUNK48];
                     rvc_infer_chunk(r, r->hist16, wf0, win16, use_ms, ctl, sync_out);

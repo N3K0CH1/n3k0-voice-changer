@@ -46,14 +46,35 @@ document.getElementById('s').textContent=sub;
 struct ActiveHttpServer {
     port: u16,
     stop: Arc<AtomicBool>,
+    #[cfg(unix)]
+    wake_wr: std::os::unix::io::RawFd,
     thread: Option<JoinHandle<()>>,
 }
 
 impl ActiveHttpServer {
     fn shutdown(mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        #[cfg(unix)]
+        if self.wake_wr >= 0 {
+            let b: u8 = 1;
+            unsafe {
+                let _ = libc::write(self.wake_wr, &b as *const u8 as *const libc::c_void, 1);
+            }
+        }
+        #[cfg(windows)]
+        {
+            // Poke loopback listener so blocking accept() wakes immediately (0 ms shutdown).
+            let _ = TcpStream::connect(("127.0.0.1", self.port));
+        }
         if let Some(th) = self.thread.take() {
             let _ = th.join();
+        }
+        #[cfg(unix)]
+        if self.wake_wr >= 0 {
+            unsafe {
+                libc::close(self.wake_wr);
+            }
+            self.wake_wr = -1;
         }
     }
 }
@@ -88,12 +109,34 @@ impl LocalApiServer {
             Ok(l) => l,
             Err(_) => return false,
         };
+        #[cfg(unix)]
         if listener.set_nonblocking(true).is_err() {
             return false;
         }
         let bound_port = match listener.local_addr() {
             Ok(a) => a.port(),
             Err(_) => port,
+        };
+
+        #[cfg(unix)]
+        let (wake_rd, wake_wr) = {
+            let mut fds = [-1i32; 2];
+            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+                return false;
+            }
+            unsafe {
+                for fd in fds {
+                    let fl = libc::fcntl(fd, libc::F_GETFL);
+                    if fl >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+                    }
+                    let cl = libc::fcntl(fd, libc::F_GETFD);
+                    if cl >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFD, cl | libc::FD_CLOEXEC);
+                    }
+                }
+            }
+            (fds[0], fds[1])
         };
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -104,22 +147,31 @@ impl LocalApiServer {
         let th = match thread::Builder::new()
             .name("n3k0-http".into())
             .spawn(move || {
+                #[cfg(unix)]
+                http_accept_loop(listener, stop_bg, bound_port, status_fn, cmd_fn, wake_rd);
+                #[cfg(not(unix))]
                 http_accept_loop(listener, stop_bg, bound_port, status_fn, cmd_fn);
             }) {
             Ok(t) => t,
-            Err(_) => return false,
+            Err(_) => {
+                #[cfg(unix)]
+                unsafe {
+                    libc::close(wake_rd);
+                    libc::close(wake_wr);
+                }
+                return false;
+            }
         };
 
         let old = self.active.replace(ActiveHttpServer {
             port: bound_port,
             stop,
+            #[cfg(unix)]
+            wake_wr,
             thread: Some(th),
         });
         if let Some(prev) = old {
-            thread::Builder::new()
-                .name("n3k0-http-stop".into())
-                .spawn(move || prev.shutdown())
-                .ok();
+            prev.shutdown();
         }
         true
     }
@@ -150,11 +202,45 @@ fn http_accept_loop(
     bound_port: u16,
     status_provider: StatusProvider,
     cmd_dispatcher: CommandDispatcher,
+    #[cfg(unix)] wake_rd: std::os::unix::io::RawFd,
 ) {
     let active_conns = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Relaxed) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let mut pfds = [
+                libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: wake_rd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let pr = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
+            if pr < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if stop.load(Ordering::Relaxed) || (pfds[1].revents & libc::POLLIN) != 0 {
+                break;
+            }
+            if (pfds[0].revents & libc::POLLIN) == 0 {
+                continue;
+            }
+        }
         match listener.accept() {
             Ok((stream, _addr)) => {
+                if stop.load(Ordering::Relaxed) {
+                    drop(stream);
+                    break;
+                }
                 if active_conns.load(Ordering::Acquire) >= 16 {
                     drop(stream);
                     continue;
@@ -171,15 +257,19 @@ fn http_accept_loop(
                         handle_http_conn(stream, bound_port, &st_fn, &cm_fn, &stop_c);
                     });
             }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(20));
-            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
             Err(_) => {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
                 thread::sleep(Duration::from_millis(40));
             }
+        }
+    }
+    #[cfg(unix)]
+    if wake_rd >= 0 {
+        unsafe {
+            libc::close(wake_rd);
         }
     }
 }

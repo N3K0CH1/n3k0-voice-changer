@@ -795,4 +795,52 @@ mod tests {
         let _sv1 = crate::charts::render_hsv_sv_box_hidpi(200, 120, 2.0, 260.0, 0.5, 0.8);
         let _sv2 = crate::charts::render_hsv_sv_box_hidpi(200, 120, 2.0, 260.0, 0.9, 0.3);
     }
+
+    #[test]
+    fn test_stage2_instant_server_shutdown_and_zero_polling() {
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        // 1. LocalApiServer (HTTP) stops via self-pipe / loopback poke without polling delay
+        let st_fn: crate::integrations::StatusProvider = Arc::new(|| serde_json::json!({ "live": false }));
+        let cmd_fn: crate::integrations::CommandDispatcher = Arc::new(|_| (true, "ok".into()));
+        let mut api = crate::integrations::LocalApiServer::new(st_fn.clone(), cmd_fn.clone());
+        assert!(api.start(0));
+        let t0 = Instant::now();
+        api.stop();
+        assert!(
+            t0.elapsed().as_millis() < 120,
+            "LocalApiServer stop should wake immediately (took {:?})",
+            t0.elapsed()
+        );
+
+        // 2. VrchatOscListener stops immediately via self-pipe / loopback poke
+        let mut osc = crate::integrations::VrchatOscListener::new(Arc::new(|_, _| {}));
+        assert!(osc.start(0));
+        let t1 = Instant::now();
+        osc.stop();
+        assert!(
+            t1.elapsed().as_millis() < 120,
+            "VrchatOscListener stop should wake immediately (took {:?})",
+            t1.elapsed()
+        );
+
+        // 3. LocalIpcServer stops immediately via self-pipe
+        let sock_path = std::env::temp_dir().join(format!("n3k0-ipc-s2-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock_path);
+        let mut ipc = n3k0_ipc::LocalIpcServer::start_at(
+            sock_path.to_string_lossy().into_owned(),
+            st_fn,
+            cmd_fn,
+        )
+        .expect("start LocalIpcServer");
+        let t2 = Instant::now();
+        ipc.stop();
+        assert!(
+            t2.elapsed().as_millis() < 120,
+            "LocalIpcServer stop should wake immediately (took {:?})",
+            t2.elapsed()
+        );
+        let _ = std::fs::remove_file(&sock_path);
+    }
 }

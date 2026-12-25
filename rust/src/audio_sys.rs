@@ -422,6 +422,13 @@ pub fn set_default_source(name: &str) -> Result<(), String> {
     if IS_WIN {
         return crate::win_audio::win_set_default_endpoint_by_name("sources", name);
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if crate::engine_ffi::linux_set_default_source(name) {
+            invalidate_linux_dev_cache();
+            return Ok(());
+        }
+    }
     let res = pactl(&["set-default-source", name]).map(|_| ());
     invalidate_linux_dev_cache();
     res
@@ -545,6 +552,71 @@ fn pw_relink_capture(capture_node: &str, bad_sources: &HashSet<String>, real_mic
     unlinked > 0 || linked > 0
 }
 
+#[cfg(not(target_os = "windows"))]
+struct NativeGraphSnapshot {
+    sources: Vec<serde_json::Value>,
+    sinks: Vec<serde_json::Value>,
+    source_outputs: Vec<serde_json::Value>,
+    sink_inputs: Vec<serde_json::Value>,
+}
+
+#[cfg(not(target_os = "windows"))]
+fn linux_graph_snapshot_or_pactl() -> NativeGraphSnapshot {
+    if let Some(raw) = crate::engine_ffi::linux_graph_snapshot_json() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let take = |k: &str| {
+                v.get(k)
+                    .and_then(|a| a.as_array())
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            return NativeGraphSnapshot {
+                sources: take("sources"),
+                sinks: take("sinks"),
+                source_outputs: take("source_outputs"),
+                sink_inputs: take("sink_inputs"),
+            };
+        }
+    }
+    NativeGraphSnapshot {
+        sources: pactl_list_json("sources"),
+        sinks: pactl_list_json("sinks"),
+        source_outputs: pactl_list_json("source-outputs"),
+        sink_inputs: pactl_list_json("sink-inputs"),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn move_sink_input_native_or_pactl(idx: i64, sink_name: &str) -> bool {
+    if let Ok(u) = u32::try_from(idx) {
+        if crate::engine_ffi::linux_move_sink_input(u, sink_name) {
+            return true;
+        }
+    }
+    pactl(&["move-sink-input", &idx.to_string(), sink_name]).is_ok()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn move_source_output_native_or_pactl(idx: i64, source_name: &str) -> bool {
+    if let Ok(u) = u32::try_from(idx) {
+        if crate::engine_ffi::linux_move_source_output(u, source_name) {
+            return true;
+        }
+    }
+    pactl(&["move-source-output", &idx.to_string(), source_name]).is_ok()
+}
+
+pub fn linux_graph_event_seq() -> u64 {
+    #[cfg(not(target_os = "windows"))]
+    {
+        crate::engine_ffi::linux_graph_event_seq()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        0
+    }
+}
+
 pub fn inspect_virtual_graph(my_pid: Option<u32>) -> VirtualGraphInfo {
     #[cfg(target_os = "windows")]
     {
@@ -557,10 +629,11 @@ pub fn inspect_virtual_graph(my_pid: Option<u32>) -> VirtualGraphInfo {
         if IS_WIN {
             return info;
         }
-        let sources = pactl_list_json("sources");
-        let sinks = pactl_list_json("sinks");
-        let source_outputs = pactl_list_json("source-outputs");
-        let sink_inputs = pactl_list_json("sink-inputs");
+        let snap = linux_graph_snapshot_or_pactl();
+        let sources = snap.sources;
+        let sinks = snap.sinks;
+        let source_outputs = snap.source_outputs;
+        let sink_inputs = snap.sink_inputs;
 
         let vm = virtual_mic();
         let vs = virtual_sink();
@@ -683,7 +756,8 @@ pub fn evacuate_stray_sink_writers(fallback_sink: &str) -> Vec<String> {
             return moved;
         }
         let vs = virtual_sink();
-        let sinks = pactl_list_json("sinks");
+        let snap = linux_graph_snapshot_or_pactl();
+        let sinks = snap.sinks;
         let vs_idxs: HashSet<i64> = sinks
             .iter()
             .filter(|s| s.get("name").and_then(|v| v.as_str()) == Some(vs.as_str()))
@@ -710,7 +784,7 @@ pub fn evacuate_stray_sink_writers(fallback_sink: &str) -> Vec<String> {
             pw_out_node(), pw_mon_node(),
             "n3k0_processed_voice".into(), "n3k0_voice_monitor".into(),
         ]);
-        for si in pactl_list_json("sink-inputs") {
+        for si in snap.sink_inputs {
             let sink = si.get("sink").and_then(|v| v.as_i64()).unwrap_or(-1);
             if !vs_idxs.contains(&sink) {
                 continue;
@@ -722,7 +796,7 @@ pub fn evacuate_stray_sink_writers(fallback_sink: &str) -> Vec<String> {
                 continue;
             }
             if let Some(idx) = si.get("index").and_then(|v| v.as_i64()) {
-                if pactl(&["move-sink-input", &idx.to_string(), &target]).is_ok() {
+                if move_sink_input_native_or_pactl(idx, &target) {
                     moved.push(if !app.is_empty() { app.to_string() } else { node.to_string() });
                 }
             }
@@ -743,7 +817,8 @@ pub fn ensure_no_feedback(real_mic: &str, echo_active: bool) -> usize {
             return 0;
         }
         let em = echo_mic();
-        let sources = pactl_list_json("sources");
+        let snap = linux_graph_snapshot_or_pactl();
+        let sources = snap.sources;
         let all_vsrc = all_virtual_sources();
         let bad_idxs: HashSet<i64> = sources
             .iter()
@@ -768,9 +843,9 @@ pub fn ensure_no_feedback(real_mic: &str, echo_active: bool) -> usize {
             "n3k0_mic_capture".into(),
             aec_cap_node.clone(),
         ]);
-        let use_aec = echo_active && source_exists(&em);
+        let use_aec = echo_active && !em_idxs.is_empty();
         let mut moved = 0usize;
-        for so in pactl_list_json("source-outputs") {
+        for so in snap.source_outputs {
             let src = so.get("source").and_then(|v| v.as_i64()).unwrap_or(-1);
             if !bad_idxs.contains(&src) {
                 continue;
@@ -800,7 +875,7 @@ pub fn ensure_no_feedback(real_mic: &str, echo_active: bool) -> usize {
                 let mut done = false;
                 if !dont_rec {
                     if let Some(idx) = so.get("index").and_then(|v| v.as_i64()) {
-                        done = pactl(&["move-source-output", &idx.to_string(), target_src]).is_ok();
+                        done = move_source_output_native_or_pactl(idx, target_src);
                     }
                 }
                 if !done && !node.is_empty() {
@@ -830,7 +905,8 @@ pub fn detach_virtual_clients(fallback_source: &str) -> usize {
         let vm = virtual_mic();
         let vs = virtual_sink();
         let vnames = all_virtual_names();
-        let sources = pactl_list_json("sources");
+        let snap = linux_graph_snapshot_or_pactl();
+        let sources = snap.sources;
         let vm_idxs: HashSet<i64> = sources
             .iter()
             .filter(|s| s.get("name").and_then(|v| v.as_str()) == Some(vm.as_str()))
@@ -850,12 +926,12 @@ pub fn detach_virtual_clients(fallback_source: &str) -> usize {
             if !target.is_empty() {
                 let mut vm_set = HashSet::new();
                 vm_set.insert(vm.clone());
-                for so in pactl_list_json("source-outputs") {
+                for so in snap.source_outputs {
                     let src = so.get("source").and_then(|v| v.as_i64()).unwrap_or(-1);
                     if vm_idxs.contains(&src) {
                         let mut done = false;
                         if let Some(idx) = so.get("index").and_then(|v| v.as_i64()) {
-                            done = pactl(&["move-source-output", &idx.to_string(), &target]).is_ok();
+                            done = move_source_output_native_or_pactl(idx, &target);
                         }
                         if !done {
                             let node = so
@@ -874,7 +950,7 @@ pub fn detach_virtual_clients(fallback_source: &str) -> usize {
                 }
             }
         }
-        let sinks = pactl_list_json("sinks");
+        let sinks = snap.sinks;
         let vs_idxs: HashSet<i64> = sinks
             .iter()
             .filter(|s| s.get("name").and_then(|v| v.as_str()) == Some(vs.as_str()))
@@ -897,7 +973,7 @@ pub fn detach_virtual_clients(fallback_source: &str) -> usize {
                 }
             };
             if !def_sink.is_empty() && !bad.contains(&def_sink) {
-                for si in pactl_list_json("sink-inputs") {
+                for si in snap.sink_inputs {
                     let sink = si.get("sink").and_then(|v| v.as_i64()).unwrap_or(-1);
                     if !vs_idxs.contains(&sink) {
                         continue;
@@ -909,7 +985,7 @@ pub fn detach_virtual_clients(fallback_source: &str) -> usize {
                         continue;
                     }
                     if let Some(idx) = si.get("index").and_then(|v| v.as_i64()) {
-                        if pactl(&["move-sink-input", &idx.to_string(), &def_sink]).is_ok() {
+                        if move_sink_input_native_or_pactl(idx, &def_sink) {
                             moved += 1;
                         }
                     }

@@ -182,17 +182,17 @@ static void dn_process(Denoiser *d, float *buf, int n, double strength) {
     memset(d->ola + DN_N - DN_HOP, 0, sizeof(double) * DN_HOP);
 }
 
-/* Pre-prime Bark denoiser from the most recent DN_N samples in a 2048-sample ring
+/* Pre-prime Bark denoiser from the most recent DN_N samples in a 4096-sample ring
  * so mid-stream activation starts at full COLA with zero 5.33 ms silence hole. */
-static void dn_prime(Denoiser *d, const float *ring2048, uint64_t ring_pos, double strength) {
-    if (!d || !ring2048 || ring_pos == 0u || strength <= 0.001) return;
+static void dn_prime(Denoiser *d, const float *ring4096, uint64_t ring_pos, double strength) {
+    if (!d || !ring4096 || ring_pos == 0u || strength <= 0.001) return;
     dn_reset(d);
     float tmp[DN_HOP];
     for (int f = 0; f < 2; f++) {
         uint64_t start_back = (uint64_t)((2 - f) * DN_HOP);
         for (int i = 0; i < DN_HOP; i++) {
             uint64_t back = start_back - (uint64_t)i;
-            tmp[i] = (back <= ring_pos) ? ring2048[(ring_pos - back) & 2047u] : 0.0f;
+            tmp[i] = (back <= ring_pos) ? ring4096[(ring_pos - back) & 4095u] : 0.0f;
         }
         dn_process(d, tmp, DN_HOP, strength);
     }

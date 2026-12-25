@@ -426,13 +426,18 @@ struct LinuxAudio {
     uint32_t live_quantum; /* atomic observed PipeWire playback quantum */
     uint32_t cap_quantum;  /* atomic observed PipeWire/PulseAudio capture quantum */
 
-    /* Monitor state */
+    /* Monitor state (stream open/close/recovery runs on dedicated non-RT control thread!) */
     int mon_enabled;        /* atomic 0/1 */
     uint32_t mon_gain_bits; /* atomic IEEE-754 float bits */
     char mon_dev[256];
-    int mon_open;
+    int mon_open;           /* atomic 0/1 */
     int mon_open_fails;
     int64_t mon_retry_ms;
+    int mon_ev_fd;
+    pthread_t mon_th;
+    int mon_th_started;
+    int mon_th_stop;        /* atomic 0/1 */
+    int pa_shrink_want;     /* atomic 0/1 */
 
     /* Disconnect / error tracking */
     int fatal_err; /* atomic 0=ok, 5=cap err, 6=out err */
@@ -967,9 +972,43 @@ fail:
 /* ------------------------------------------------------------------ */
 /* Public LinuxAudio Entry Points                                      */
 /* ------------------------------------------------------------------ */
+static void la_mon_ctrl_step(LinuxAudio *la);
+
+static void *la_mon_ctrl_thread(void *arg) {
+    (void)setpriority(PRIO_PROCESS, 0, 0);
+    LinuxAudio *la = (LinuxAudio *)arg;
+    while (!__atomic_load_n(&la->mon_th_stop, __ATOMIC_ACQUIRE)) {
+        la_mon_ctrl_step(la);
+        int want = __atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE);
+        int open = __atomic_load_n(&la->mon_open, __ATOMIC_ACQUIRE);
+        /* Sleep indefinitely in poll() when steady-state PipeWire; 500 ms retry/health poll only when needed */
+        int tmo = -1;
+        if (want && !open) tmo = 500;
+        else if (open && la->backend == LA_PULSE_ASYNC) tmo = 500;
+        struct pollfd pfd = {.fd = la->mon_ev_fd, .events = POLLIN};
+        int pr = poll(&pfd, 1, tmo);
+        if (pr > 0) la_drain_fd(la->mon_ev_fd);
+    }
+    return NULL;
+}
+
+static void la_start_mon_ctrl(LinuxAudio *la) {
+    la->mon_ev_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (la->mon_ev_fd < 0) return;
+    __atomic_store_n(&la->mon_th_stop, 0, __ATOMIC_RELEASE);
+    if (pthread_create(&la->mon_th, NULL, la_mon_ctrl_thread, la) == 0) {
+        la->mon_th_started = 1;
+    } else {
+        close(la->mon_ev_fd);
+        la->mon_ev_fd = -1;
+    }
+}
+
 static int linux_audio_open(LinuxAudio *la, const char *in_dev, const char *out_dev, const char *mon_dev,
                             int low_latency, int echo_cancel) {
     memset(la, 0, sizeof(*la));
+    la->wake_fd = -1;
+    la->mon_ev_fd = -1;
     la->low_latency = low_latency;
     la->echo_cancel = echo_cancel;
     la->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -994,6 +1033,7 @@ static int linux_audio_open(LinuxAudio *la, const char *in_dev, const char *out_
     if (try_pw) {
         int pw_rc = la_open_pipewire(la, in_dev, out_dev);
         if (pw_rc == 0) {
+            la_start_mon_ctrl(la);
             fprintf(stderr, "INFO Linux audio backend: native PipeWire (RTKit SCHED_FIFO/RR)\n");
             fflush(stderr);
             return 0;
@@ -1019,6 +1059,7 @@ static int linux_audio_open(LinuxAudio *la, const char *in_dev, const char *out_
 
     int pa_rc = la_open_pulse_async(la, in_dev, out_dev);
     if (pa_rc == 0) {
+        la_start_mon_ctrl(la);
         fprintf(stderr, "INFO Linux audio backend: PulseAudio async (bounded self-healing ring)\n");
         fflush(stderr);
         return 0;
@@ -1081,13 +1122,30 @@ static int linux_audio_wait_block(LinuxAudio *la, float *in_dst, int is_silent, 
     return 1;
 }
 
-static void la_sync_monitor(LinuxAudio *la, int mon_on, float mon_gain) {
-    __atomic_store_n(&la->mon_enabled, mon_on ? 1 : 0, __ATOMIC_RELEASE);
-    la_store_f32(&la->mon_gain_bits, mon_gain);
+/* Runs exclusively on non-RT `la_mon_ctrl_thread` (never on RTKit DSP thread!). */
+static void la_mon_ctrl_step(LinuxAudio *la) {
+    int want = (__atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE) && la->mon_dev[0] != '\0');
+    int open = __atomic_load_n(&la->mon_open, __ATOMIC_ACQUIRE);
 
-    int want = (mon_on && la->mon_dev[0] != '\0');
+    /* Handle PulseAudio tlength shrink off the RT thread */
+    if (la->backend == LA_PULSE_ASYNC && la->pa.st_set_attr && la->pa_ml && la->pa_out &&
+        __atomic_exchange_n(&la->pa_shrink_want, 0, __ATOMIC_ACQ_REL)) {
+        uint32_t want_tl = __atomic_load_n(&la->pa_want_tlength, __ATOMIC_ACQUIRE);
+        uint32_t blk_out = 256u * 2u * (uint32_t)sizeof(float);
+        uint32_t maxl = want_tl * 2u;
+        if (maxl < blk_out * 4u) maxl = blk_out * 4u;
+        N3k0PaBufAttr attr = {maxl, want_tl, blk_out, blk_out, (uint32_t)-1};
+        __atomic_store_n(&la->pa_shrink_pending, 1, __ATOMIC_RELEASE);
+        la->pa.ml_lock(la->pa_ml);
+        void *op = la->pa.st_set_attr(la->pa_out, &attr, la_pa_shrink_cb, la);
+        if (op) la->pa.op_unref(op);
+        else __atomic_store_n(&la->pa_shrink_pending, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&la->pa_tlength_inflated, 0, __ATOMIC_RELEASE);
+        la->pa.ml_unlock(la->pa_ml);
+    }
+
     /* Tear down dead monitor streams (e.g. unplugged USB headset) so we can cleanly retry */
-    if (la->mon_open) {
+    if (open) {
         int dead = 0;
         if (la->backend == LA_PIPEWIRE) {
             int ms = __atomic_load_n(&la->pw_mon.state, __ATOMIC_ACQUIRE);
@@ -1099,6 +1157,7 @@ static void la_sync_monitor(LinuxAudio *la, int mon_on, float mon_gain) {
             if (ps == N3K0_PA_ST_FAILED || ps == N3K0_PA_ST_TERMINATED) dead = 1;
         }
         if (dead) {
+            __atomic_store_n(&la->mon_open, 0, __ATOMIC_RELEASE);
             if (la->backend == LA_PIPEWIRE && la->pw_loop) {
                 la->pw.tloop_lock(la->pw_loop);
                 if (la->pw_mon.stream) {
@@ -1115,13 +1174,13 @@ static void la_sync_monitor(LinuxAudio *la, int mon_on, float mon_gain) {
                 }
                 la->pa.ml_unlock(la->pa_ml);
             }
-            rt_ring_reset(&la->mon_ring, la->mon_target);
-            la->mon_open = 0;
+            open = 0;
             la->mon_retry_ms = la_now_ms() + 1000LL;
         }
     }
     if (!want) {
-        if (la->mon_open) {
+        if (open) {
+            __atomic_store_n(&la->mon_open, 0, __ATOMIC_RELEASE);
             if (la->backend == LA_PIPEWIRE && la->pw_loop) {
                 la->pw.tloop_lock(la->pw_loop);
                 if (la->pw_mon.stream) {
@@ -1138,13 +1197,11 @@ static void la_sync_monitor(LinuxAudio *la, int mon_on, float mon_gain) {
                 }
                 la->pa.ml_unlock(la->pa_ml);
             }
-            rt_ring_reset(&la->mon_ring, la->mon_target);
-            la->mon_open = 0;
         }
         return;
     }
 
-    if (!la->mon_open) {
+    if (!open) {
         int64_t now = la_now_ms();
         if (now < la->mon_retry_ms) return;
         rt_ring_reset(&la->mon_ring, la->mon_target);
@@ -1180,7 +1237,7 @@ static void la_sync_monitor(LinuxAudio *la, int mon_on, float mon_gain) {
             la->pa.ml_unlock(la->pa_ml);
         }
         if (ok) {
-            la->mon_open = 1;
+            __atomic_store_n(&la->mon_open, 1, __ATOMIC_RELEASE);
             la->mon_open_fails = 0;
         } else {
             if (++la->mon_open_fails == 1) {
@@ -1192,6 +1249,7 @@ static void la_sync_monitor(LinuxAudio *la, int mon_on, float mon_gain) {
     }
 }
 
+/* 100% wait-free RT output push (zero PipeWire/Pulse locks, zero stream open/close!) */
 static void linux_audio_push_out(LinuxAudio *la, const float *out_src, int mon_on, float mon_gain) {
     uint32_t pq = __atomic_load_n(&la->live_quantum, __ATOMIC_RELAXED);
     uint32_t cq = __atomic_load_n(&la->cap_quantum, __ATOMIC_RELAXED);
@@ -1200,15 +1258,25 @@ static void linux_audio_push_out(LinuxAudio *la, const float *out_src, int mon_o
     if (max_keep < 6144u) max_keep = 6144u;
     if (max_keep >= RT_RING_CAP) max_keep = RT_RING_CAP - 1u;
     rt_ring_push(&la->out_ring, out_src, 256u, max_keep);
-    la_sync_monitor(la, mon_on, mon_gain);
-    if (mon_on && la->mon_open) {
+
+    int want = (mon_on && la->mon_dev[0] != '\0') ? 1 : 0;
+    __atomic_store_n(&la->mon_enabled, want, __ATOMIC_RELEASE);
+    la_store_f32(&la->mon_gain_bits, mon_gain);
+
+    int open = __atomic_load_n(&la->mon_open, __ATOMIC_ACQUIRE);
+    int mon_err = (open && la->backend == LA_PIPEWIRE &&
+                   __atomic_load_n(&la->pw_mon.state, __ATOMIC_ACQUIRE) == N3K0_PW_STATE_ERROR);
+    if (want != open || mon_err) {
+        la_wake_fd(la->mon_ev_fd);
+    }
+    if (want && open) {
         int mon_live = (la->backend == LA_PIPEWIRE)
                            ? (__atomic_load_n(&la->pw_mon.state, __ATOMIC_ACQUIRE) == N3K0_PW_STATE_STREAMING)
                            : 1;
         if (mon_live) rt_ring_push(&la->mon_ring, out_src, 256u, max_keep);
     }
 
-    /* PulseAudio fallback: shrink tlength back down after 2 s of clean playback post-underrun */
+    /* PulseAudio fallback: delegate tlength shrink off RT thread after 2 s of clean playback */
     if (la->backend == LA_PULSE_ASYNC && la->pa.st_set_attr &&
         __atomic_load_n(&la->pa_tlength_inflated, __ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&la->pa_shrink_pending, __ATOMIC_ACQUIRE)) {
@@ -1220,18 +1288,8 @@ static void linux_audio_push_out(LinuxAudio *la, const float *out_src, int mon_o
             la->pa_last_underruns = u;
             la->pa_clean_since_ms = now;
         } else if (now - la->pa_clean_since_ms >= 2000LL) {
-            uint32_t want = __atomic_load_n(&la->pa_want_tlength, __ATOMIC_ACQUIRE);
-            uint32_t blk_out = 256u * 2u * (uint32_t)sizeof(float);
-            uint32_t maxl = want * 2u;
-            if (maxl < blk_out * 4u) maxl = blk_out * 4u;
-            N3k0PaBufAttr attr = {maxl, want, blk_out, blk_out, (uint32_t)-1};
-            __atomic_store_n(&la->pa_shrink_pending, 1, __ATOMIC_RELEASE);
-            la->pa.ml_lock(la->pa_ml);
-            void *op = la->pa.st_set_attr(la->pa_out, &attr, la_pa_shrink_cb, la);
-            if (op) la->pa.op_unref(op);
-            else __atomic_store_n(&la->pa_shrink_pending, 0, __ATOMIC_RELEASE);
-            __atomic_store_n(&la->pa_tlength_inflated, 0, __ATOMIC_RELEASE);
-            la->pa.ml_unlock(la->pa_ml);
+            __atomic_store_n(&la->pa_shrink_want, 1, __ATOMIC_RELEASE);
+            la_wake_fd(la->mon_ev_fd);
             la->pa_clean_since_ms = now;
         }
     }
@@ -1253,6 +1311,17 @@ static uint32_t linux_audio_xruns(const LinuxAudio *la) {
 
 static void linux_audio_close(LinuxAudio *la) {
     if (!la) return;
+    if (la->mon_th_started) {
+        __atomic_store_n(&la->mon_th_stop, 1, __ATOMIC_RELEASE);
+        la_wake_fd(la->mon_ev_fd);
+        pthread_join(la->mon_th, NULL);
+        la->mon_th_started = 0;
+    }
+    if (la->mon_ev_fd >= 0) {
+        close(la->mon_ev_fd);
+        la->mon_ev_fd = -1;
+    }
+    __atomic_store_n(&la->mon_open, 0, __ATOMIC_RELEASE);
     if (la->backend == LA_PIPEWIRE && la->pw_loop) {
         la->pw.tloop_stop(la->pw_loop);
         if (la->pw_mon.stream) { la->pw.stream_destroy(la->pw_mon.stream); la->pw_mon.stream = NULL; }
@@ -1315,14 +1384,13 @@ static int la_json_append_esc(char *buf, size_t cap, size_t *pos, const char *s)
     return la_json_append_str(buf, cap, pos, "\"");
 }
 
-/* Frozen ABI prefix of pa_source_info & pa_sink_info since PulseAudio 0.9.0 */
+/* Frozen ABI structs since PulseAudio 0.9.11 (verified against libpulse 17.0) */
 struct n3k0_pa_dev_head {
     const char *name;
     uint32_t index;
     const char *description;
 };
 
-/* Frozen ABI prefix of pa_server_info since PulseAudio 0.9.0 */
 struct n3k0_pa_server_info {
     const char *user_name;
     const char *host_name;
@@ -1334,22 +1402,199 @@ struct n3k0_pa_server_info {
 };
 
 typedef struct {
+    uint8_t channels;
+    int map[32];
+} N3k0PaChannelMap;
+
+typedef struct {
+    uint8_t channels;
+    uint32_t values[32];
+} N3k0PaCVolume;
+
+struct n3k0_pa_sink_input_info {
+    uint32_t index;
+    const char *name;
+    uint32_t owner_module;
+    uint32_t client;
+    uint32_t sink;
+    N3k0PaSpec sample_spec;
+    N3k0PaChannelMap channel_map;
+    N3k0PaCVolume volume;
+    uint64_t buffer_usec;
+    uint64_t sink_usec;
+    const char *resample_method;
+    const char *driver;
+    int mute;
+    const void *proplist;
+};
+
+struct n3k0_pa_source_output_info {
+    uint32_t index;
+    const char *name;
+    uint32_t owner_module;
+    uint32_t client;
+    uint32_t source;
+    N3k0PaSpec sample_spec;
+    N3k0PaChannelMap channel_map;
+    uint64_t buffer_usec;
+    uint64_t source_usec;
+    const char *resample_method;
+    const char *driver;
+    const void *proplist;
+};
+
+enum {
+    N3K0_PA_SUB_SINK = 0x0001u,
+    N3K0_PA_SUB_SOURCE = 0x0002u,
+    N3K0_PA_SUB_SINK_INPUT = 0x0004u,
+    N3K0_PA_SUB_SOURCE_OUTPUT = 0x0008u,
+    N3K0_PA_SUB_SERVER = 0x0080u,
+};
+
+typedef struct {
     void *ml;
     void (*ml_signal)(void *, int);
+    const char *(*proplist_gets)(const void *, const char *);
     char *buf;
     size_t cap;
     size_t pos;
     int count;
     int err;
     int done;
+    int ok_val;
+    int include_index;
     char def_sink[256];
     char def_src[256];
 } LaListCtx;
 
-static void la_list_ctx_state_cb(void *ctx, void *ud) {
+typedef struct {
+    pthread_mutex_t lock;
+    int loaded;
+    int connected;
+    PaAsyncApi pa;
+    void *ml;
+    void *ctx;
+    void *(*get_sources)(void *, void (*)(void *, const struct n3k0_pa_dev_head *, int, void *), void *);
+    void *(*get_sinks)(void *, void (*)(void *, const struct n3k0_pa_dev_head *, int, void *), void *);
+    void *(*get_srv)(void *, void (*)(void *, const struct n3k0_pa_server_info *, void *), void *);
+    void *(*get_sink_inputs)(void *, void (*)(void *, const struct n3k0_pa_sink_input_info *, int, void *), void *);
+    void *(*get_source_outputs)(void *, void (*)(void *, const struct n3k0_pa_source_output_info *, int, void *), void *);
+    void *(*set_def_source)(void *, const char *, void (*)(void *, int, void *), void *);
+    void *(*move_sink_input)(void *, uint32_t, const char *, void (*)(void *, int, void *), void *);
+    void *(*move_source_output)(void *, uint32_t, const char *, void (*)(void *, int, void *), void *);
+    void (*set_sub_cb)(void *, void (*)(void *, int, uint32_t, void *), void *);
+    void *(*subscribe)(void *, unsigned, void (*)(void *, int, void *), void *);
+    const char *(*proplist_gets)(const void *, const char *);
+    uint64_t event_seq; /* atomic monotonic counter bumped by pa_context_subscribe */
+} LaPulseCtl;
+
+static LaPulseCtl g_pa_ctl = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static void la_pa_ctl_state_cb(void *ctx, void *ud) {
     (void)ctx;
-    LaListCtx *c = (LaListCtx *)ud;
-    if (c && c->ml && c->ml_signal) c->ml_signal(c->ml, 0);
+    LaPulseCtl *ctl = (LaPulseCtl *)ud;
+    if (ctl && ctl->ml && ctl->pa.ml_signal) ctl->pa.ml_signal(ctl->ml, 0);
+}
+
+static void la_pa_ctl_sub_cb(void *ctx, int t, uint32_t idx, void *ud) {
+    (void)ctx; (void)t; (void)idx;
+    LaPulseCtl *ctl = (LaPulseCtl *)ud;
+    if (ctl) __atomic_add_fetch(&ctl->event_seq, 1u, __ATOMIC_RELEASE);
+}
+
+/* Must be called with g_pa_ctl.lock held. Keeps one persistent lazy libpulse connection
+ * pinned for process lifetime (zero repeated dlopen/connect handshakes; auto-reconnects if daemon restarts). */
+static int la_pa_ctl_ensure_locked(void) {
+    if (!g_pa_ctl.loaded) {
+        if (n3k0_load_pa_async_api(&g_pa_ctl.pa) != 0) return -1;
+        void *dl = g_pa_ctl.pa.dl;
+        g_pa_ctl.get_sources = (void *(*)(void *, void (*)(void *, const struct n3k0_pa_dev_head *, int, void *), void *))
+            dlsym(dl, "pa_context_get_source_info_list");
+        g_pa_ctl.get_sinks = (void *(*)(void *, void (*)(void *, const struct n3k0_pa_dev_head *, int, void *), void *))
+            dlsym(dl, "pa_context_get_sink_info_list");
+        g_pa_ctl.get_srv = (void *(*)(void *, void (*)(void *, const struct n3k0_pa_server_info *, void *), void *))
+            dlsym(dl, "pa_context_get_server_info");
+        g_pa_ctl.get_sink_inputs =
+            (void *(*)(void *, void (*)(void *, const struct n3k0_pa_sink_input_info *, int, void *), void *))
+            dlsym(dl, "pa_context_get_sink_input_info_list");
+        g_pa_ctl.get_source_outputs =
+            (void *(*)(void *, void (*)(void *, const struct n3k0_pa_source_output_info *, int, void *), void *))
+            dlsym(dl, "pa_context_get_source_output_info_list");
+        g_pa_ctl.set_def_source =
+            (void *(*)(void *, const char *, void (*)(void *, int, void *), void *))
+            dlsym(dl, "pa_context_set_default_source");
+        g_pa_ctl.move_sink_input =
+            (void *(*)(void *, uint32_t, const char *, void (*)(void *, int, void *), void *))
+            dlsym(dl, "pa_context_move_sink_input_by_name");
+        g_pa_ctl.move_source_output =
+            (void *(*)(void *, uint32_t, const char *, void (*)(void *, int, void *), void *))
+            dlsym(dl, "pa_context_move_source_output_by_name");
+        g_pa_ctl.set_sub_cb =
+            (void (*)(void *, void (*)(void *, int, uint32_t, void *), void *))
+            dlsym(dl, "pa_context_set_subscribe_callback");
+        g_pa_ctl.subscribe =
+            (void *(*)(void *, unsigned, void (*)(void *, int, void *), void *))
+            dlsym(dl, "pa_context_subscribe");
+        g_pa_ctl.proplist_gets =
+            (const char *(*)(const void *, const char *))dlsym(dl, "pa_proplist_gets");
+        if (!g_pa_ctl.get_sources || !g_pa_ctl.get_sinks || !g_pa_ctl.get_srv) return -1;
+        g_pa_ctl.loaded = 1;
+    }
+
+    if (g_pa_ctl.connected && g_pa_ctl.ml && g_pa_ctl.ctx) {
+        g_pa_ctl.pa.ml_lock(g_pa_ctl.ml);
+        int cs = g_pa_ctl.pa.ctx_get_state(g_pa_ctl.ctx);
+        g_pa_ctl.pa.ml_unlock(g_pa_ctl.ml);
+        if (cs == N3K0_PA_CTX_READY) return 0;
+        /* Server restarted or dropped connection -> tear down stale handle and reconnect */
+        g_pa_ctl.pa.ml_stop(g_pa_ctl.ml);
+        g_pa_ctl.pa.ctx_disconnect(g_pa_ctl.ctx);
+        g_pa_ctl.pa.ctx_unref(g_pa_ctl.ctx);
+        g_pa_ctl.pa.ml_free(g_pa_ctl.ml);
+        g_pa_ctl.ctx = NULL;
+        g_pa_ctl.ml = NULL;
+        g_pa_ctl.connected = 0;
+    }
+
+    void *ml = g_pa_ctl.pa.ml_new();
+    if (!ml) return -1;
+    void *ctx = g_pa_ctl.pa.ctx_new(g_pa_ctl.pa.ml_get_api(ml), "N3K0 Audio Control");
+    if (!ctx) { g_pa_ctl.pa.ml_free(ml); return -1; }
+    g_pa_ctl.ml = ml;
+    g_pa_ctl.ctx = ctx;
+    g_pa_ctl.pa.ctx_set_state_cb(ctx, la_pa_ctl_state_cb, &g_pa_ctl);
+    if (g_pa_ctl.set_sub_cb) g_pa_ctl.set_sub_cb(ctx, la_pa_ctl_sub_cb, &g_pa_ctl);
+
+    g_pa_ctl.pa.ml_lock(ml);
+    int ready = 0;
+    if (g_pa_ctl.pa.ml_start(ml) == 0 && g_pa_ctl.pa.ctx_connect(ctx, NULL, 0, NULL) == 0) {
+        for (;;) {
+            int cs = g_pa_ctl.pa.ctx_get_state(ctx);
+            if (cs == N3K0_PA_CTX_READY) { ready = 1; break; }
+            if (cs == N3K0_PA_CTX_FAILED || cs == N3K0_PA_CTX_TERMINATED) break;
+            g_pa_ctl.pa.ml_wait(ml);
+        }
+        if (ready && g_pa_ctl.subscribe) {
+            unsigned mask = N3K0_PA_SUB_SINK | N3K0_PA_SUB_SOURCE |
+                            N3K0_PA_SUB_SINK_INPUT | N3K0_PA_SUB_SOURCE_OUTPUT | N3K0_PA_SUB_SERVER;
+            void *sop = g_pa_ctl.subscribe(ctx, mask, NULL, NULL);
+            if (sop) g_pa_ctl.pa.op_unref(sop);
+            __atomic_add_fetch(&g_pa_ctl.event_seq, 1u, __ATOMIC_RELEASE);
+        }
+    }
+    g_pa_ctl.pa.ml_unlock(ml);
+
+    if (!ready) {
+        g_pa_ctl.pa.ml_stop(ml);
+        g_pa_ctl.pa.ctx_disconnect(ctx);
+        g_pa_ctl.pa.ctx_unref(ctx);
+        g_pa_ctl.pa.ml_free(ml);
+        g_pa_ctl.ctx = NULL;
+        g_pa_ctl.ml = NULL;
+        return -1;
+    }
+    g_pa_ctl.connected = 1;
+    return 0;
 }
 
 static void la_list_dev_cb(void *ctx, const struct n3k0_pa_dev_head *info, int eol, void *ud) {
@@ -1365,11 +1610,95 @@ static void la_list_dev_cb(void *ctx, const struct n3k0_pa_dev_head *info, int e
     if (!info || !info->name || c->err) return;
     const char *desc = (info->description && info->description[0]) ? info->description : info->name;
     if (c->count > 0 && la_json_append_str(c->buf, c->cap, &c->pos, ",") != 0) { c->err = 1; return; }
-    if (la_json_append_str(c->buf, c->cap, &c->pos, "[") != 0 ||
-        la_json_append_esc(c->buf, c->cap, &c->pos, info->name) != 0 ||
-        la_json_append_str(c->buf, c->cap, &c->pos, ",") != 0 ||
-        la_json_append_esc(c->buf, c->cap, &c->pos, desc) != 0 ||
-        la_json_append_str(c->buf, c->cap, &c->pos, "]") != 0) {
+    if (c->include_index) {
+        char idbuf[48];
+        snprintf(idbuf, sizeof(idbuf), "{\"index\":%u,\"name\":", info->index);
+        if (la_json_append_str(c->buf, c->cap, &c->pos, idbuf) != 0 ||
+            la_json_append_esc(c->buf, c->cap, &c->pos, info->name) != 0 ||
+            la_json_append_str(c->buf, c->cap, &c->pos, ",\"description\":") != 0 ||
+            la_json_append_esc(c->buf, c->cap, &c->pos, desc) != 0 ||
+            la_json_append_str(c->buf, c->cap, &c->pos, "}") != 0) {
+            c->err = 1;
+            return;
+        }
+    } else {
+        if (la_json_append_str(c->buf, c->cap, &c->pos, "[") != 0 ||
+            la_json_append_esc(c->buf, c->cap, &c->pos, info->name) != 0 ||
+            la_json_append_str(c->buf, c->cap, &c->pos, ",") != 0 ||
+            la_json_append_esc(c->buf, c->cap, &c->pos, desc) != 0 ||
+            la_json_append_str(c->buf, c->cap, &c->pos, "]") != 0) {
+            c->err = 1;
+            return;
+        }
+    }
+    c->count++;
+}
+
+static int la_append_proplist_json(LaListCtx *c, const void *proplist) {
+    static const char *const keys[6] = {
+        "application.name",
+        "node.name",
+        "application.process.id",
+        "application.process.binary",
+        "media.name",
+        "node.dont-reconnect",
+    };
+    if (la_json_append_str(c->buf, c->cap, &c->pos, "\"properties\":{") != 0) return -1;
+    int first = 1;
+    if (proplist && c->proplist_gets) {
+        for (int i = 0; i < 6; i++) {
+            const char *val = c->proplist_gets(proplist, keys[i]);
+            if (!val || !val[0]) continue;
+            if (!first && la_json_append_str(c->buf, c->cap, &c->pos, ",") != 0) return -1;
+            if (la_json_append_esc(c->buf, c->cap, &c->pos, keys[i]) != 0 ||
+                la_json_append_str(c->buf, c->cap, &c->pos, ":") != 0 ||
+                la_json_append_esc(c->buf, c->cap, &c->pos, val) != 0) return -1;
+            first = 0;
+        }
+    }
+    return la_json_append_str(c->buf, c->cap, &c->pos, "}");
+}
+
+static void la_list_sink_input_cb(void *ctx, const struct n3k0_pa_sink_input_info *info, int eol, void *ud) {
+    (void)ctx;
+    LaListCtx *c = (LaListCtx *)ud;
+    if (!c) return;
+    if (eol != 0) {
+        if (eol < 0) c->err = 1;
+        c->done = 1;
+        c->ml_signal(c->ml, 0);
+        return;
+    }
+    if (!info || c->err) return;
+    if (c->count > 0 && la_json_append_str(c->buf, c->cap, &c->pos, ",") != 0) { c->err = 1; return; }
+    char head[64];
+    snprintf(head, sizeof(head), "{\"index\":%u,\"sink\":%u,", info->index, info->sink);
+    if (la_json_append_str(c->buf, c->cap, &c->pos, head) != 0 ||
+        la_append_proplist_json(c, info->proplist) != 0 ||
+        la_json_append_str(c->buf, c->cap, &c->pos, "}") != 0) {
+        c->err = 1;
+        return;
+    }
+    c->count++;
+}
+
+static void la_list_source_output_cb(void *ctx, const struct n3k0_pa_source_output_info *info, int eol, void *ud) {
+    (void)ctx;
+    LaListCtx *c = (LaListCtx *)ud;
+    if (!c) return;
+    if (eol != 0) {
+        if (eol < 0) c->err = 1;
+        c->done = 1;
+        c->ml_signal(c->ml, 0);
+        return;
+    }
+    if (!info || c->err) return;
+    if (c->count > 0 && la_json_append_str(c->buf, c->cap, &c->pos, ",") != 0) { c->err = 1; return; }
+    char head[64];
+    snprintf(head, sizeof(head), "{\"index\":%u,\"source\":%u,", info->index, info->source);
+    if (la_json_append_str(c->buf, c->cap, &c->pos, head) != 0 ||
+        la_append_proplist_json(c, info->proplist) != 0 ||
+        la_json_append_str(c->buf, c->cap, &c->pos, "}") != 0) {
         c->err = 1;
         return;
     }
@@ -1384,6 +1713,15 @@ static void la_list_srv_cb(void *ctx, const struct n3k0_pa_server_info *info, vo
         if (info->default_sink_name) snprintf(c->def_sink, sizeof(c->def_sink), "%s", info->default_sink_name);
         if (info->default_source_name) snprintf(c->def_src, sizeof(c->def_src), "%s", info->default_source_name);
     }
+    c->done = 1;
+    c->ml_signal(c->ml, 0);
+}
+
+static void la_pa_success_cb(void *ctx, int success, void *ud) {
+    (void)ctx;
+    LaListCtx *c = (LaListCtx *)ud;
+    if (!c) return;
+    c->ok_val = success ? 1 : 0;
     c->done = 1;
     c->ml_signal(c->ml, 0);
 }
@@ -1404,70 +1742,161 @@ static int la_list_wait_op(PaAsyncApi *pa, void *ctx, LaListCtx *lc, void *op) {
 
 static int la_list_linux_devices_json(char *json_buf, size_t buf_cap) {
     if (!json_buf || buf_cap < 64) return -1;
-    PaAsyncApi pa;
-    if (n3k0_load_pa_async_api(&pa) != 0) return -1;
-    typedef void *(*fn_get_devs)(void *, void (*)(void *, const struct n3k0_pa_dev_head *, int, void *), void *);
-    typedef void *(*fn_get_srv)(void *, void (*)(void *, const struct n3k0_pa_server_info *, void *), void *);
-    fn_get_devs get_sources = (fn_get_devs)dlsym(pa.dl, "pa_context_get_source_info_list");
-    fn_get_devs get_sinks = (fn_get_devs)dlsym(pa.dl, "pa_context_get_sink_info_list");
-    fn_get_srv get_srv = (fn_get_srv)dlsym(pa.dl, "pa_context_get_server_info");
-    if (!get_sources || !get_sinks || !get_srv) {
-        dlclose(pa.dl);
+    pthread_mutex_lock(&g_pa_ctl.lock);
+    if (la_pa_ctl_ensure_locked() != 0) {
+        pthread_mutex_unlock(&g_pa_ctl.lock);
         return -1;
     }
-
-    void *ml = pa.ml_new();
-    if (!ml) { dlclose(pa.dl); return -1; }
-    void *ctx = pa.ctx_new(pa.ml_get_api(ml), "N3K0 Device Probe");
-    if (!ctx) { pa.ml_free(ml); dlclose(pa.dl); return -1; }
-
     LaListCtx lc;
     memset(&lc, 0, sizeof(lc));
-    lc.ml = ml;
-    lc.ml_signal = pa.ml_signal;
+    lc.ml = g_pa_ctl.ml;
+    lc.ml_signal = g_pa_ctl.pa.ml_signal;
     lc.buf = json_buf;
     lc.cap = buf_cap;
+    lc.include_index = 0;
     json_buf[0] = '\0';
 
-    pa.ctx_set_state_cb(ctx, la_list_ctx_state_cb, &lc);
-    pa.ml_lock(ml);
     int rc = -1;
-    if (pa.ml_start(ml) == 0 && pa.ctx_connect(ctx, NULL, 0, NULL) == 0) {
-        int ready = 0;
-        for (;;) {
-            int cs = pa.ctx_get_state(ctx);
-            if (cs == N3K0_PA_CTX_READY) { ready = 1; break; }
-            if (cs == N3K0_PA_CTX_FAILED || cs == N3K0_PA_CTX_TERMINATED) break;
-            pa.ml_wait(ml);
-        }
-        if (ready && la_json_append_str(lc.buf, lc.cap, &lc.pos, "{\"sources\":[") == 0) {
+    g_pa_ctl.pa.ml_lock(g_pa_ctl.ml);
+    if (la_json_append_str(lc.buf, lc.cap, &lc.pos, "{\"sources\":[") == 0) {
+        lc.count = 0; lc.done = 0;
+        void *op1 = g_pa_ctl.get_sources(g_pa_ctl.ctx, la_list_dev_cb, &lc);
+        if (la_list_wait_op(&g_pa_ctl.pa, g_pa_ctl.ctx, &lc, op1) == 0 &&
+            la_json_append_str(lc.buf, lc.cap, &lc.pos, "],\"sinks\":[") == 0) {
             lc.count = 0; lc.done = 0;
-            void *op1 = get_sources(ctx, la_list_dev_cb, &lc);
-            if (la_list_wait_op(&pa, ctx, &lc, op1) == 0 &&
-                la_json_append_str(lc.buf, lc.cap, &lc.pos, "],\"sinks\":[") == 0) {
+            void *op2 = g_pa_ctl.get_sinks(g_pa_ctl.ctx, la_list_dev_cb, &lc);
+            if (la_list_wait_op(&g_pa_ctl.pa, g_pa_ctl.ctx, &lc, op2) == 0) {
+                lc.done = 0;
+                void *op3 = g_pa_ctl.get_srv(g_pa_ctl.ctx, la_list_srv_cb, &lc);
+                if (la_list_wait_op(&g_pa_ctl.pa, g_pa_ctl.ctx, &lc, op3) == 0 &&
+                    la_json_append_str(lc.buf, lc.cap, &lc.pos, "],\"default_source\":") == 0 &&
+                    la_json_append_esc(lc.buf, lc.cap, &lc.pos, lc.def_src) == 0 &&
+                    la_json_append_str(lc.buf, lc.cap, &lc.pos, ",\"default_sink\":") == 0 &&
+                    la_json_append_esc(lc.buf, lc.cap, &lc.pos, lc.def_sink) == 0 &&
+                    la_json_append_str(lc.buf, lc.cap, &lc.pos, "}") == 0) {
+                    rc = 0;
+                }
+            }
+        }
+    }
+    g_pa_ctl.pa.ml_unlock(g_pa_ctl.ml);
+    pthread_mutex_unlock(&g_pa_ctl.lock);
+    return rc;
+}
+
+static int la_linux_graph_snapshot_json(char *json_buf, size_t buf_cap) {
+    if (!json_buf || buf_cap < 128) return -1;
+    pthread_mutex_lock(&g_pa_ctl.lock);
+    if (la_pa_ctl_ensure_locked() != 0 || !g_pa_ctl.get_sink_inputs || !g_pa_ctl.get_source_outputs) {
+        pthread_mutex_unlock(&g_pa_ctl.lock);
+        return -1;
+    }
+    LaListCtx lc;
+    memset(&lc, 0, sizeof(lc));
+    lc.ml = g_pa_ctl.ml;
+    lc.ml_signal = g_pa_ctl.pa.ml_signal;
+    lc.proplist_gets = g_pa_ctl.proplist_gets;
+    lc.buf = json_buf;
+    lc.cap = buf_cap;
+    lc.include_index = 1;
+    json_buf[0] = '\0';
+
+    int rc = -1;
+    g_pa_ctl.pa.ml_lock(g_pa_ctl.ml);
+    if (la_json_append_str(lc.buf, lc.cap, &lc.pos, "{\"sources\":[") == 0) {
+        lc.count = 0; lc.done = 0;
+        void *op1 = g_pa_ctl.get_sources(g_pa_ctl.ctx, la_list_dev_cb, &lc);
+        if (la_list_wait_op(&g_pa_ctl.pa, g_pa_ctl.ctx, &lc, op1) == 0 &&
+            la_json_append_str(lc.buf, lc.cap, &lc.pos, "],\"sinks\":[") == 0) {
+            lc.count = 0; lc.done = 0;
+            void *op2 = g_pa_ctl.get_sinks(g_pa_ctl.ctx, la_list_dev_cb, &lc);
+            if (la_list_wait_op(&g_pa_ctl.pa, g_pa_ctl.ctx, &lc, op2) == 0 &&
+                la_json_append_str(lc.buf, lc.cap, &lc.pos, "],\"source_outputs\":[") == 0) {
                 lc.count = 0; lc.done = 0;
-                void *op2 = get_sinks(ctx, la_list_dev_cb, &lc);
-                if (la_list_wait_op(&pa, ctx, &lc, op2) == 0) {
-                    lc.done = 0;
-                    void *op3 = get_srv(ctx, la_list_srv_cb, &lc);
-                    if (la_list_wait_op(&pa, ctx, &lc, op3) == 0 &&
-                        la_json_append_str(lc.buf, lc.cap, &lc.pos, "],\"default_source\":") == 0 &&
-                        la_json_append_esc(lc.buf, lc.cap, &lc.pos, lc.def_src) == 0 &&
-                        la_json_append_str(lc.buf, lc.cap, &lc.pos, ",\"default_sink\":") == 0 &&
-                        la_json_append_esc(lc.buf, lc.cap, &lc.pos, lc.def_sink) == 0 &&
-                        la_json_append_str(lc.buf, lc.cap, &lc.pos, "}") == 0) {
-                        rc = 0;
+                void *op3 = g_pa_ctl.get_source_outputs(g_pa_ctl.ctx, la_list_source_output_cb, &lc);
+                if (la_list_wait_op(&g_pa_ctl.pa, g_pa_ctl.ctx, &lc, op3) == 0 &&
+                    la_json_append_str(lc.buf, lc.cap, &lc.pos, "],\"sink_inputs\":[") == 0) {
+                    lc.count = 0; lc.done = 0;
+                    void *op4 = g_pa_ctl.get_sink_inputs(g_pa_ctl.ctx, la_list_sink_input_cb, &lc);
+                    if (la_list_wait_op(&g_pa_ctl.pa, g_pa_ctl.ctx, &lc, op4) == 0) {
+                        lc.done = 0;
+                        void *op5 = g_pa_ctl.get_srv(g_pa_ctl.ctx, la_list_srv_cb, &lc);
+                        if (la_list_wait_op(&g_pa_ctl.pa, g_pa_ctl.ctx, &lc, op5) == 0 &&
+                            la_json_append_str(lc.buf, lc.cap, &lc.pos, "],\"default_source\":") == 0 &&
+                            la_json_append_esc(lc.buf, lc.cap, &lc.pos, lc.def_src) == 0 &&
+                            la_json_append_str(lc.buf, lc.cap, &lc.pos, ",\"default_sink\":") == 0 &&
+                            la_json_append_esc(lc.buf, lc.cap, &lc.pos, lc.def_sink) == 0 &&
+                            la_json_append_str(lc.buf, lc.cap, &lc.pos, "}") == 0) {
+                            rc = 0;
+                        }
                     }
                 }
             }
         }
     }
-    pa.ml_unlock(ml);
-    pa.ml_stop(ml);
-    pa.ctx_disconnect(ctx);
-    pa.ctx_unref(ctx);
-    pa.ml_free(ml);
-    dlclose(pa.dl);
+    g_pa_ctl.pa.ml_unlock(g_pa_ctl.ml);
+    pthread_mutex_unlock(&g_pa_ctl.lock);
+    return rc;
+}
+
+static uint64_t la_linux_graph_event_seq(void) {
+    return __atomic_load_n(&g_pa_ctl.event_seq, __ATOMIC_ACQUIRE);
+}
+
+static int la_linux_set_default_source(const char *source_name) {
+    if (!source_name || !source_name[0]) return -1;
+    pthread_mutex_lock(&g_pa_ctl.lock);
+    if (la_pa_ctl_ensure_locked() != 0 || !g_pa_ctl.set_def_source) {
+        pthread_mutex_unlock(&g_pa_ctl.lock);
+        return -1;
+    }
+    LaListCtx lc;
+    memset(&lc, 0, sizeof(lc));
+    lc.ml = g_pa_ctl.ml;
+    lc.ml_signal = g_pa_ctl.pa.ml_signal;
+    g_pa_ctl.pa.ml_lock(g_pa_ctl.ml);
+    void *op = g_pa_ctl.set_def_source(g_pa_ctl.ctx, source_name, la_pa_success_cb, &lc);
+    int rc = (la_list_wait_op(&g_pa_ctl.pa, g_pa_ctl.ctx, &lc, op) == 0 && lc.ok_val) ? 0 : -1;
+    g_pa_ctl.pa.ml_unlock(g_pa_ctl.ml);
+    pthread_mutex_unlock(&g_pa_ctl.lock);
+    return rc;
+}
+
+static int la_linux_move_sink_input(uint32_t idx, const char *sink_name) {
+    if (!sink_name || !sink_name[0]) return -1;
+    pthread_mutex_lock(&g_pa_ctl.lock);
+    if (la_pa_ctl_ensure_locked() != 0 || !g_pa_ctl.move_sink_input) {
+        pthread_mutex_unlock(&g_pa_ctl.lock);
+        return -1;
+    }
+    LaListCtx lc;
+    memset(&lc, 0, sizeof(lc));
+    lc.ml = g_pa_ctl.ml;
+    lc.ml_signal = g_pa_ctl.pa.ml_signal;
+    g_pa_ctl.pa.ml_lock(g_pa_ctl.ml);
+    void *op = g_pa_ctl.move_sink_input(g_pa_ctl.ctx, idx, sink_name, la_pa_success_cb, &lc);
+    int rc = (la_list_wait_op(&g_pa_ctl.pa, g_pa_ctl.ctx, &lc, op) == 0 && lc.ok_val) ? 0 : -1;
+    g_pa_ctl.pa.ml_unlock(g_pa_ctl.ml);
+    pthread_mutex_unlock(&g_pa_ctl.lock);
+    return rc;
+}
+
+static int la_linux_move_source_output(uint32_t idx, const char *source_name) {
+    if (!source_name || !source_name[0]) return -1;
+    pthread_mutex_lock(&g_pa_ctl.lock);
+    if (la_pa_ctl_ensure_locked() != 0 || !g_pa_ctl.move_source_output) {
+        pthread_mutex_unlock(&g_pa_ctl.lock);
+        return -1;
+    }
+    LaListCtx lc;
+    memset(&lc, 0, sizeof(lc));
+    lc.ml = g_pa_ctl.ml;
+    lc.ml_signal = g_pa_ctl.pa.ml_signal;
+    g_pa_ctl.pa.ml_lock(g_pa_ctl.ml);
+    void *op = g_pa_ctl.move_source_output(g_pa_ctl.ctx, idx, source_name, la_pa_success_cb, &lc);
+    int rc = (la_list_wait_op(&g_pa_ctl.pa, g_pa_ctl.ctx, &lc, op) == 0 && lc.ok_val) ? 0 : -1;
+    g_pa_ctl.pa.ml_unlock(g_pa_ctl.ml);
+    pthread_mutex_unlock(&g_pa_ctl.lock);
     return rc;
 }
 

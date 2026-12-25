@@ -203,6 +203,11 @@ extern "C" {
     fn n3k0_host_poll_telemetry(h: *mut N3k0HostOpaque, out: *mut FullTelemetry) -> c_int;
     fn n3k0_host_list_win_devices(json_buf: *mut c_char, buf_cap: usize) -> c_int;
     fn n3k0_host_list_linux_devices(json_buf: *mut c_char, buf_cap: usize) -> c_int;
+    fn n3k0_linux_graph_snapshot(json_buf: *mut c_char, buf_cap: usize) -> c_int;
+    fn n3k0_linux_graph_event_seq() -> u64;
+    fn n3k0_linux_set_default_source(source_name: *const c_char) -> c_int;
+    fn n3k0_linux_move_sink_input(idx: u32, sink_name: *const c_char) -> c_int;
+    fn n3k0_linux_move_source_output(idx: u32, source_name: *const c_char) -> c_int;
     fn n3k0_host_set_ort_lib_hint(path: *const c_char);
     fn n3k0_sample_play_f32(
         pcm: *const c_float,
@@ -579,6 +584,44 @@ pub fn list_linux_devices_json() -> Option<String> {
     }
     let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     Some(String::from_utf8_lossy(&buf[..nul]).into_owned())
+}
+
+pub fn linux_graph_snapshot_json() -> Option<String> {
+    let mut buf = vec![0u8; 262144];
+    let rc = unsafe { n3k0_linux_graph_snapshot(buf.as_mut_ptr() as *mut c_char, buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Some(String::from_utf8_lossy(&buf[..nul]).into_owned())
+}
+
+pub fn linux_graph_event_seq() -> u64 {
+    unsafe { n3k0_linux_graph_event_seq() }
+}
+
+pub fn linux_set_default_source(source_name: &str) -> bool {
+    if source_name.is_empty() {
+        return false;
+    }
+    let cname = to_cstring(source_name);
+    unsafe { n3k0_linux_set_default_source(cname.as_ptr()) == 0 }
+}
+
+pub fn linux_move_sink_input(idx: u32, sink_name: &str) -> bool {
+    if sink_name.is_empty() {
+        return false;
+    }
+    let cname = to_cstring(sink_name);
+    unsafe { n3k0_linux_move_sink_input(idx, cname.as_ptr()) == 0 }
+}
+
+pub fn linux_move_source_output(idx: u32, source_name: &str) -> bool {
+    if source_name.is_empty() {
+        return false;
+    }
+    let cname = to_cstring(source_name);
+    unsafe { n3k0_linux_move_source_output(idx, cname.as_ptr()) == 0 }
 }
 
 pub fn set_ort_lib_hint(path: &str) {

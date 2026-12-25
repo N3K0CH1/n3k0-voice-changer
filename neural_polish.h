@@ -501,21 +501,25 @@ static void np_reset_state(NeuralPolish *np) {
     np->lp1_z1 = np->lp1_z2 = np->lp2_z1 = np->lp2_z2 = 0.0;
     np->hp1_z1 = np->hp1_z2 = np->hp2_z1 = np->hp2_z2 = 0.0;
     if (np->use_pipe) {
-        pthread_mutex_lock(&np->work_lock);
-        if (np->worker_started) {
-            np->job_pending = 0;
-            np->job_done = 0;
-            np->out_seq = 0;
-            np->expected_seq = 0;
-            np->reset_gen++;
-        } else if (__atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE) &&
-                   __atomic_load_n(&np->available, __ATOMIC_ACQUIRE)) {
-            /* Loader finished, worker thread creation failed -> sync fallback owns tail/gpeak */
-            memset(np->prev_tail, 0, sizeof(np->prev_tail));
-            np->have_tail = 0;
-            np->gpeak = 0.05f;
+        if (pthread_mutex_trylock(&np->work_lock) == 0) {
+            if (np->worker_started) {
+                np->job_pending = 0;
+                np->job_done = 0;
+                np->out_seq = 0;
+                np->expected_seq = 0;
+                np->reset_gen++;
+            } else if (__atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE) &&
+                       __atomic_load_n(&np->available, __ATOMIC_ACQUIRE)) {
+                /* Loader finished, worker thread creation failed -> sync fallback owns tail/gpeak */
+                memset(np->prev_tail, 0, sizeof(np->prev_tail));
+                np->have_tail = 0;
+                np->gpeak = 0.05f;
+            }
+            pthread_mutex_unlock(&np->work_lock);
+        } else {
+            /* Worker briefly holds lock during memcpy; retry reset on next RT block without blocking */
+            np->dirty_state = 1;
         }
-        pthread_mutex_unlock(&np->work_lock);
     } else {
         memset(np->prev_tail, 0, sizeof(np->prev_tail));
         np->have_tail = 0;
@@ -627,23 +631,26 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
             np->in16[NP_WIN16 - NP_HOP16 + np->in16_fill++] = acc;
             if (np->in16_fill >= NP_HOP16) {
                 if (np->use_pipe && np->worker_started) {
-                    /* Pipelined double-buffered swap (<0.05 ms on audio thread), sequence-checked */
-                    pthread_mutex_lock(&np->work_lock);
-                    if (np->job_done && np->expected_seq != 0 && np->out_seq == np->expected_seq) {
-                        memcpy(np->out48, np->work_out, sizeof(np->out48));
-                        np->out48_valid = 1;
+                    /* Non-blocking pipelined double-buffered swap (never stalls RT audio thread) */
+                    if (pthread_mutex_trylock(&np->work_lock) == 0) {
+                        if (np->job_done && np->expected_seq != 0 && np->out_seq == np->expected_seq) {
+                            memcpy(np->out48, np->work_out, sizeof(np->out48));
+                            np->out48_valid = 1;
+                        } else {
+                            np->out48_valid = 0; /* fall back smoothly to delayed DSP d (no HF click/desync) */
+                        }
+                        np->job_done = 0;
+                        uint32_t seq = np->next_seq++;
+                        if (np->next_seq == 0) np->next_seq = 1;
+                        np->expected_seq = seq;
+                        np->job_seq = seq;
+                        memcpy(np->work_in, np->in16, sizeof(np->work_in));
+                        np->job_pending = 1;
+                        pthread_cond_signal(&np->work_cv);
+                        pthread_mutex_unlock(&np->work_lock);
                     } else {
-                        np->out48_valid = 0; /* fall back smoothly to delayed DSP d (no HF click/desync) */
+                        np->out48_valid = 0;
                     }
-                    np->job_done = 0;
-                    uint32_t seq = np->next_seq++;
-                    if (np->next_seq == 0) np->next_seq = 1;
-                    np->expected_seq = seq;
-                    np->job_seq = seq;
-                    memcpy(np->work_in, np->in16, sizeof(np->work_in));
-                    np->job_pending = 1;
-                    pthread_cond_signal(&np->work_cv);
-                    pthread_mutex_unlock(&np->work_lock);
                 } else {
                     np_infer_into(np, np->in16, np->out48, 0);
                     np->out48_valid = 1;

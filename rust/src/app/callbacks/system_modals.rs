@@ -193,9 +193,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_backup_export_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                let (demo, tx) = {
+                let (demo, tx, wake) = {
                     let s = c.borrow();
-                    (s.demo_mode, s.ui_tx.clone())
+                    (s.demo_mode, s.ui_tx.clone(), s.ui_wake.clone())
                 };
                 if demo {
                     return;
@@ -209,6 +209,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         .await
                     {
                         let _ = tx.send(UiEvent::AsyncExportBackup(handle.path().to_path_buf()));
+                        wake();
                     }
                 });
             }
@@ -220,9 +221,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_backup_import_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                let (demo, tx) = {
+                let (demo, tx, wake) = {
                     let s = c.borrow();
-                    (s.demo_mode, s.ui_tx.clone())
+                    (s.demo_mode, s.ui_tx.clone(), s.ui_wake.clone())
                 };
                 if demo {
                     return;
@@ -235,6 +236,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         .await
                     {
                         let _ = tx.send(UiEvent::AsyncImportBackup(handle.path().to_path_buf()));
+                        wake();
                     }
                 });
             }
@@ -248,12 +250,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<Theme>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
-                let (demo, tx, in_flight) = {
+                let (demo, tx, in_flight, wake) = {
                     let s = c.borrow();
                     (
                         s.demo_mode,
                         s.ui_tx.clone(),
                         s.update_check_in_flight.clone(),
+                        s.ui_wake.clone(),
                     )
                 };
                 if demo {
@@ -274,7 +277,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 thread::spawn(move || {
                     let res = check_github_updates();
                     let _ = tx.send(UiEvent::UpdateCheckDone(res));
-                    let _ = slint::invoke_from_event_loop(|| {});
+                    wake();
                 });
             }
         });
@@ -506,9 +509,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         win.on_diag_save(move || {
-            let (demo, tx) = {
+            let (demo, tx, wake) = {
                 let s = c.borrow();
-                (s.demo_mode, s.ui_tx.clone())
+                (s.demo_mode, s.ui_tx.clone(), s.ui_wake.clone())
             };
             if demo {
                 return;
@@ -522,6 +525,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     .await
                 {
                     let _ = tx.send(UiEvent::AsyncSaveDiag(handle.path().to_path_buf()));
+                    wake();
                 }
             });
         });
@@ -607,9 +611,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         win.on_share_export_json(move || {
-            let (demo, tx) = {
+            let (demo, tx, wake) = {
                 let s = c.borrow();
-                (s.demo_mode, s.ui_tx.clone())
+                (s.demo_mode, s.ui_tx.clone(), s.ui_wake.clone())
             };
             if demo {
                 return;
@@ -623,6 +627,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     .await
                 {
                     let _ = tx.send(UiEvent::AsyncExportPresetJson(handle.path().to_path_buf()));
+                    wake();
                 }
             });
         });
@@ -630,9 +635,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         win.on_share_import_json(move || {
-            let (demo, tx) = {
+            let (demo, tx, wake) = {
                 let s = c.borrow();
-                (s.demo_mode, s.ui_tx.clone())
+                (s.demo_mode, s.ui_tx.clone(), s.ui_wake.clone())
             };
             if demo {
                 return;
@@ -645,6 +650,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     .await
                 {
                     let _ = tx.send(UiEvent::AsyncImportPresetJson(handle.path().to_path_buf()));
+                    wake();
                 }
             });
         });

@@ -3,7 +3,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum OscArg {
@@ -84,6 +83,8 @@ pub struct VrchatOscListener {
     callback: OscCallback,
     port: Arc<AtomicU16>,
     stop: Option<Arc<AtomicBool>>,
+    #[cfg(unix)]
+    wake_wr: std::os::unix::io::RawFd,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -93,6 +94,8 @@ impl VrchatOscListener {
             callback,
             port: Arc::new(AtomicU16::new(0)),
             stop: None,
+            #[cfg(unix)]
+            wake_wr: -1,
             thread: None,
         }
     }
@@ -110,12 +113,34 @@ impl VrchatOscListener {
             Ok(s) => s,
             Err(_) => return false,
         };
-        if sock.set_read_timeout(Some(Duration::from_millis(200))).is_err() {
+        #[cfg(unix)]
+        if sock.set_nonblocking(true).is_err() {
             return false;
         }
         let bound_port = sock.local_addr().map(|a| a.port()).unwrap_or(port);
 
         self.stop();
+
+        #[cfg(unix)]
+        let (wake_rd, wake_wr) = {
+            let mut fds = [-1i32; 2];
+            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+                return false;
+            }
+            unsafe {
+                for fd in fds {
+                    let fl = libc::fcntl(fd, libc::F_GETFL);
+                    if fl >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+                    }
+                    let cl = libc::fcntl(fd, libc::F_GETFD);
+                    if cl >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFD, cl | libc::FD_CLOEXEC);
+                    }
+                }
+            }
+            (fds[0], fds[1])
+        };
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = stop.clone();
@@ -128,8 +153,43 @@ impl VrchatOscListener {
             .spawn(move || {
                 let mut buf = [0u8; 4096];
                 while !stop_bg.load(Ordering::Relaxed) {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::io::AsRawFd;
+                        let mut pfds = [
+                            libc::pollfd {
+                                fd: sock.as_raw_fd(),
+                                events: libc::POLLIN,
+                                revents: 0,
+                            },
+                            libc::pollfd {
+                                fd: wake_rd,
+                                events: libc::POLLIN,
+                                revents: 0,
+                            },
+                        ];
+                        let pr = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
+                        if pr < 0 {
+                            if std::io::Error::last_os_error().kind()
+                                == std::io::ErrorKind::Interrupted
+                            {
+                                continue;
+                            }
+                            break;
+                        }
+                        if stop_bg.load(Ordering::Relaxed) || (pfds[1].revents & libc::POLLIN) != 0
+                        {
+                            break;
+                        }
+                        if (pfds[0].revents & libc::POLLIN) == 0 {
+                            continue;
+                        }
+                    }
                     match sock.recv_from(&mut buf) {
                         Ok((n, _addr)) if n > 0 => {
+                            if stop_bg.load(Ordering::Relaxed) {
+                                break;
+                            }
                             for (addr, args) in parse_osc_packets(&buf[..n]) {
                                 cb(addr, args);
                             }
@@ -143,16 +203,31 @@ impl VrchatOscListener {
                         Err(_) => break,
                     }
                 }
+                #[cfg(unix)]
+                if wake_rd >= 0 {
+                    unsafe {
+                        libc::close(wake_rd);
+                    }
+                }
                 port_bg.store(0, Ordering::Release);
             }) {
             Ok(t) => t,
             Err(_) => {
+                #[cfg(unix)]
+                unsafe {
+                    libc::close(wake_rd);
+                    libc::close(wake_wr);
+                }
                 self.port.store(0, Ordering::Release);
                 return false;
             }
         };
 
         self.stop = Some(stop);
+        #[cfg(unix)]
+        {
+            self.wake_wr = wake_wr;
+        }
         self.thread = Some(th);
         true
     }
@@ -161,8 +236,31 @@ impl VrchatOscListener {
         if let Some(s) = self.stop.take() {
             s.store(true, Ordering::SeqCst);
         }
+        #[cfg(unix)]
+        if self.wake_wr >= 0 {
+            let b: u8 = 1;
+            unsafe {
+                let _ = libc::write(self.wake_wr, &b as *const u8 as *const libc::c_void, 1);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let p = self.port.load(Ordering::Acquire);
+            if p > 0 {
+                if let Ok(poke) = std::net::UdpSocket::bind(("127.0.0.1", 0)) {
+                    let _ = poke.send_to(&[], ("127.0.0.1", p));
+                }
+            }
+        }
         if let Some(th) = self.thread.take() {
             let _ = th.join();
+        }
+        #[cfg(unix)]
+        if self.wake_wr >= 0 {
+            unsafe {
+                libc::close(self.wake_wr);
+            }
+            self.wake_wr = -1;
         }
         self.port.store(0, Ordering::Release);
     }

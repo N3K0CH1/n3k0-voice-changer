@@ -18,8 +18,9 @@ use crate::audio_sys::{
     active_virtual_mic_target, any_default_capture_is_virtual, decode_audio_to_48k_mono,
     default_device, default_device_fresh, detach_virtual_clients, ensure_no_feedback,
     evacuate_stray_sink_writers, extract_wav_peaks, find_paired_dry, find_vbcable_sink,
-    inspect_virtual_graph, is_own_virtual_mic, list_devices, restore_default_capture_target,
-    set_default_source, virtual_mic_display_name, write_wav_16bit_48k_mono,
+    inspect_virtual_graph, is_own_virtual_mic, linux_graph_event_seq, list_devices,
+    restore_default_capture_target, set_default_source, virtual_mic_display_name,
+    write_wav_16bit_48k_mono,
 };
 use crate::charts::hex_to_hsv;
 use crate::config::{
@@ -311,10 +312,12 @@ impl StudioController {
             win.set_dock_badge_danger(false);
             win.set_dock_stats_text("starting audio…".into());
         }
+        self.pw_graph_ever_probed = false;
         let dispatched = self
             .worker
             .as_ref()
             .is_some_and(|w| w.send(WorkerJob::Start(Box::new(spec))));
+        self.wake_ui();
         if !dispatched {
             self.engine_busy = false;
             self.engine_state = "error".into();
@@ -627,6 +630,32 @@ impl StudioController {
                 } else {
                     self.push_toast(win, "No valid .onnx / .index / .npy files imported", ToastTone::Amber, 2800);
                 }
+            }
+            WorkerResult::ConfigSaveResult(res) => match res {
+                Ok(()) => {
+                    self.save_err_warned = false;
+                }
+                Err(e) => {
+                    if !self.save_err_warned {
+                        self.save_err_warned = true;
+                        self.log_warn(format!("Failed saving config.json: {e}"));
+                    }
+                }
+            },
+            WorkerResult::WavPeaksReady {
+                gen,
+                wet_peaks,
+                dry_peaks,
+                duration_s,
+            } => {
+                if gen != self.wav_peaks_gen {
+                    return;
+                }
+                self.waveform.wet_peaks = wet_peaks;
+                self.waveform.dry_peaks = dry_peaks;
+                self.waveform.duration_s = duration_s;
+                self.dirty.set(DirtyFlags::CHART_WAVE);
+                self.sync_dirty(win);
             }
             WorkerResult::Stopped {
                 gen,
@@ -1830,17 +1859,8 @@ impl StudioController {
     pub fn load_take_into_waveform(&mut self, win: &MainWindow, wet: Option<PathBuf>, dry: Option<PathBuf>) {
         self.last_wet = wet.clone();
         self.last_dry = dry.clone();
-        let (wp, wd) = wet
-            .as_deref()
-            .map(|p| extract_wav_peaks(p, 120))
-            .unwrap_or_default();
-        let (dp, dd) = dry
-            .as_deref()
-            .map(|p| extract_wav_peaks(p, 120))
-            .unwrap_or_default();
-        self.waveform.wet_peaks = wp;
-        self.waveform.dry_peaks = dp;
-        self.waveform.duration_s = wd.max(dd);
+        self.wav_peaks_gen = self.wav_peaks_gen.wrapping_add(1);
+        let gen = self.wav_peaks_gen;
         self.waveform.playhead = 0.0;
         self.waveform.playing_original = false;
         self.waveform.dragging = false;
@@ -1848,6 +1868,26 @@ impl StudioController {
         win.set_lab_can_play_wet(self.last_wet.as_ref().is_some_and(|p| p.exists()));
         win.set_lab_can_play_dry(self.last_dry.as_ref().is_some_and(|p| p.exists()));
         win.set_lab_can_audition(self.last_dry.as_ref().is_some_and(|p| p.exists()));
+        if let Some(ref w) = self.worker {
+            if w.send(WorkerJob::ExtractWavPeaks { gen, wet, dry }) {
+                self.dirty.set(DirtyFlags::CHART_WAVE);
+                self.sync_dirty(win);
+                return;
+            }
+        }
+        let (wp, wd) = self
+            .last_wet
+            .as_deref()
+            .map(|p| extract_wav_peaks(p, 120))
+            .unwrap_or_default();
+        let (dp, dd) = self
+            .last_dry
+            .as_deref()
+            .map(|p| extract_wav_peaks(p, 120))
+            .unwrap_or_default();
+        self.waveform.wet_peaks = wp;
+        self.waveform.dry_peaks = dp;
+        self.waveform.duration_s = wd.max(dd);
         self.dirty.set(DirtyFlags::CHART_WAVE);
         self.sync_dirty(win);
     }
@@ -1868,6 +1908,7 @@ impl StudioController {
             win.set_lab_playing_dry(dry);
             self.dirty.set(DirtyFlags::CHART_WAVE);
             self.sync_dirty(win);
+            self.wake_ui();
         }
     }
 
@@ -2008,6 +2049,8 @@ impl StudioController {
         let req_template = self.build_offline_request(Vec::new());
         let cancel = self.offline_cancel.clone();
         let tx = self.ui_tx.clone();
+        let wake = self.ui_wake.clone();
+        self.wake_ui();
         thread::spawn(move || {
             let job = (|| -> Result<PathBuf, String> {
                 let samples = decode_audio_to_48k_mono(&dry_path)?;
@@ -2033,7 +2076,7 @@ impl StudioController {
                     let _ = tx.send(UiEvent::OfflineFailed(err));
                 }
             }
-            let _ = slint::invoke_from_event_loop(|| {});
+            wake();
         });
     }
 
@@ -2054,6 +2097,8 @@ impl StudioController {
         let req_template = self.build_offline_request(Vec::new());
         let cancel = self.offline_cancel.clone();
         let tx = self.ui_tx.clone();
+        let wake = self.ui_wake.clone();
+        self.wake_ui();
         thread::spawn(move || {
             let job = (|| -> Result<(PathBuf, PathBuf), String> {
                 let _ = fs::create_dir_all(&rec_dir);
@@ -2079,7 +2124,7 @@ impl StudioController {
                     let _ = tx.send(UiEvent::OfflineFailed(err));
                 }
             }
-            let _ = slint::invoke_from_event_loop(|| {});
+            wake();
         });
     }
 
@@ -2476,7 +2521,9 @@ impl StudioController {
         }
 
         let tx_p = self.ui_tx.clone();
+        let wake_p = self.ui_wake.clone();
         let tx_d = self.ui_tx.clone();
+        let wake_d = self.ui_wake.clone();
         let inst = VbCableInstaller::start(
             Arc::new(move |pct, msg| {
                 let _ = tx_p.send(UiEvent::VbCableSetupProgress {
@@ -2484,14 +2531,15 @@ impl StudioController {
                     pct,
                     msg,
                 });
-                let _ = slint::invoke_from_event_loop(|| {});
+                wake_p();
             }),
             Arc::new(move |outcome| {
                 let _ = tx_d.send(UiEvent::VbCableSetupDone { setup_gen, outcome });
-                let _ = slint::invoke_from_event_loop(|| {});
+                wake_d();
             }),
         );
         self.vbcable_installer = Some(inst);
+        self.wake_ui();
     }
 
     // ========================================================================
@@ -3647,34 +3695,43 @@ impl StudioController {
             }
         }
 
-        // Periodic Linux PipeWire graph guard (offloaded off the UI thread so 30 Hz tick never stalls!)
-        if !IS_WIN
-            && self.engine_state == "live"
-            && self.last_pw_guard.elapsed() >= Duration::from_millis(2500)
-            && self
-                .graph_probe_busy
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-        {
-            self.last_pw_guard = now;
-            let busy = self.graph_probe_busy.clone();
-            let fallback_sink = self.selected_mon_name(win);
-            let real_mic = self.selected_mic_name(win);
-            let aec_active = self.aec.active();
-            let pid = std::process::id();
-            let tx = self.ui_tx.clone();
-            thread::spawn(move || {
-                let info = inspect_virtual_graph(Some(pid));
-                if !info.stray_writers.is_empty() && !fallback_sink.is_empty() {
-                    let _ = evacuate_stray_sink_writers(&fallback_sink);
-                }
-                if info.self_capture && !real_mic.is_empty() {
-                    let _ = ensure_no_feedback(&real_mic, aec_active);
-                }
-                busy.store(false, Ordering::Release);
-                let _ = tx.send(UiEvent::GraphProbeDone(info));
-                let _ = slint::invoke_from_event_loop(|| {});
-            });
+        // Event-driven Linux PipeWire/PulseAudio graph guard (zero pactl forks, zero work when unchanged!)
+        if !IS_WIN && self.engine_state == "live" {
+            let cur_seq = linux_graph_event_seq();
+            let graph_due = !self.pw_graph_ever_probed
+                || (cur_seq > 0
+                    && cur_seq != self.last_pw_graph_seq
+                    && self.last_pw_guard.elapsed() >= Duration::from_millis(300))
+                || (cur_seq == 0 && self.last_pw_guard.elapsed() >= Duration::from_millis(2500));
+            if graph_due
+                && self
+                    .graph_probe_busy
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            {
+                self.pw_graph_ever_probed = true;
+                self.last_pw_graph_seq = cur_seq;
+                self.last_pw_guard = now;
+                let busy = self.graph_probe_busy.clone();
+                let fallback_sink = self.selected_mon_name(win);
+                let real_mic = self.selected_mic_name(win);
+                let aec_active = self.aec.active();
+                let pid = std::process::id();
+                let tx = self.ui_tx.clone();
+                let wake = self.ui_wake.clone();
+                thread::spawn(move || {
+                    let info = inspect_virtual_graph(Some(pid));
+                    if !info.stray_writers.is_empty() && !fallback_sink.is_empty() {
+                        let _ = evacuate_stray_sink_writers(&fallback_sink);
+                    }
+                    if info.self_capture && !real_mic.is_empty() {
+                        let _ = ensure_no_feedback(&real_mic, aec_active);
+                    }
+                    busy.store(false, Ordering::Release);
+                    let _ = tx.send(UiEvent::GraphProbeDone(info));
+                    wake();
+                });
+            }
         }
 
         // Idle-gated chart & UI flush: does NOTHING when stopped & clean!
@@ -3947,6 +4004,7 @@ impl StudioController {
         });
 
         let tx_cmd = self.ui_tx.clone();
+        let wake_cmd = self.ui_wake.clone();
         let shutting_down = self.shutting_down.clone();
         let cmd_dispatcher: crate::integrations::CommandDispatcher = Arc::new(move |cmd: String| {
             if shutting_down.load(Ordering::Acquire) {
@@ -3962,7 +4020,7 @@ impl StudioController {
             {
                 return (false, "controller unavailable".into());
             }
-            let _ = slint::invoke_from_event_loop(|| {});
+            wake_cmd();
             reply_rx
                 .recv_timeout(Duration::from_millis(800))
                 .unwrap_or((false, "timeout".into()))
@@ -3979,9 +4037,10 @@ impl StudioController {
         }
 
         let tx_osc = self.ui_tx.clone();
+        let wake_osc = self.ui_wake.clone();
         let osc_cb: crate::integrations::OscCallback = Arc::new(move |addr, args| {
             let _ = tx_osc.send(UiEvent::Osc { addr, args });
-            let _ = slint::invoke_from_event_loop(|| {});
+            wake_osc();
         });
         self.osc_listener = Some(VrchatOscListener::new(osc_cb));
         if self.cfg.osc_enable {
@@ -4084,9 +4143,10 @@ impl StudioController {
             return;
         }
         let tx = self.ui_tx.clone();
+        let wake = self.ui_wake.clone();
         let cb = Arc::new(move |action: TrayAction| {
             let _ = tx.send(UiEvent::Tray(action));
-            let _ = slint::invoke_from_event_loop(|| {});
+            wake();
         });
         let init = TrayState {
             live: self.engine_state == "live",
@@ -4108,9 +4168,10 @@ impl StudioController {
             return;
         }
         let tx = self.ui_tx.clone();
+        let wake = self.ui_wake.clone();
         let cb = Arc::new(move |act: HotkeyAction| {
             let _ = tx.send(UiEvent::Hotkey(act));
-            let _ = slint::invoke_from_event_loop(|| {});
+            wake();
         });
         // Honors custom user `cfg.hotkeys` bindings!
         self.hotkeys = GlobalHotkeyManager::start_with_bindings(&self.cfg.hotkeys, cb);

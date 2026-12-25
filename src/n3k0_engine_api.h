@@ -141,9 +141,14 @@ void n3k0_host_rvc_load(N3k0Host *h, const char *voice, const char *voice2,
 void n3k0_host_rvc_unload(N3k0Host *h);
 int n3k0_host_poll_telemetry(N3k0Host *h, N3k0FullTelemetry *out);
 
-/* Native zero-fork device enumeration (Windows WASAPI / Linux libpulse.so.0) */
+/* Native zero-fork device enumeration & persistent Linux PulseAudio/PipeWire control */
 int n3k0_host_list_win_devices(char *json_buf, size_t buf_cap);
 int n3k0_host_list_linux_devices(char *json_buf, size_t buf_cap);
+int n3k0_linux_graph_snapshot(char *json_buf, size_t buf_cap);
+uint64_t n3k0_linux_graph_event_seq(void);
+int n3k0_linux_set_default_source(const char *source_name);
+int n3k0_linux_move_sink_input(uint32_t idx, const char *sink_name);
+int n3k0_linux_move_source_output(uint32_t idx, const char *source_name);
 
 /* Thread-safe ONNX Runtime library path hint (checked after N3K0_ORT_LIB) */
 void n3k0_host_set_ort_lib_hint(const char *path);

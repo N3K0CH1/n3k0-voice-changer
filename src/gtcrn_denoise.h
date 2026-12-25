@@ -19,7 +19,12 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef __linux__
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/resource.h>
+#include <unistd.h>
+#elif defined(_WIN32)
+#include <windows.h>
 #endif
 #include "dsp_math.h"
 #include "ort_shared.h"
@@ -32,6 +37,8 @@
 #define GT_FIR_HALF 12
 /* Exact latency: 2*256 (3-block frame fill) + 768 (16ms STFT OLA) + 24 (dec+int FIR) = 1304 */
 #define GT_LAT 1304
+/* Pipelined live worker adds exactly 1 hop (768 samples = 16 ms) -> 2072 samples (43.17 ms) */
+#define GT_LAT_PIPE (GT_LAT + GT_HOP48)
 #define GT_CONV_LEN (2 * 1 * 16 * 16 * 33) /* 16896 */
 #define GT_TRA_LEN (2 * 3 * 1 * 1 * 16)    /* 96 */
 #define GT_INTER_LEN (2 * 1 * 33 * 16)     /* 1056 */
@@ -41,6 +48,7 @@ typedef struct {
     int init_tried;
     int active;
     int dirty_state;
+    int use_pipe;
     pthread_t load_th;
     int load_started;
     int loading;
@@ -50,6 +58,28 @@ typedef struct {
     OrtSessionOptions *opts;
     OrtSession *sess;
     OrtMemoryInfo *mem_info;
+
+    /* Lock-free single-slot pipelined worker for live RT safety (zero ONNX on RT audio thread!) */
+    pthread_t work_th;
+    int work_started; /* atomic */
+    int work_stop;    /* atomic */
+#ifdef __linux__
+    int work_ev_fd;
+#elif defined(_WIN32)
+    HANDLE work_ev;
+#endif
+    uint32_t job_seq;         /* atomic: RT increments after filling job_in / prime_ring */
+    uint32_t done_seq;        /* atomic: worker writes == job_seq after filling done_out */
+    uint32_t expected_seq;    /* RT-owned */
+    uint32_t reset_gen;       /* atomic: RT increments on reset */
+    uint32_t worker_reset_gen;/* worker-owned */
+    int job_is_prime;         /* RT writes before job_seq++ */
+    float job_in[GT_HOP48];
+    float prime_ring[4096];
+    uint64_t prime_ring_pos;
+    float done_out[GT_HOP48];
+    uint32_t done_att_bits;   /* atomic IEEE-754 float */
+    int prime_pending;        /* RT-owned: async prime in flight */
 
     N3k0RFFT rfft;
     double win[GT_N];
@@ -64,10 +94,15 @@ typedef struct {
     int out48_pos;
     int out48_ready;
 
-    /* Delayed raw 48 kHz ring matching GT_LAT for dry/wet blend + HF preservation */
-    float raw_delay[2048];
+    /* RT-owned 4096-sample raw delay ring for lock-free wet/dry blending */
+    float rt_dry_ring[4096];
+    uint64_t rt_dry_pos;
+    double miss_fade;
+
+    /* Worker/sync-owned delayed raw 48 kHz ring matching GT_LAT for HF preservation */
+    float raw_delay[4096];
     unsigned raw_pos;
-    float lp_delay[2048];
+    float lp_delay[4096];
     unsigned lp_pos;
 
     /* 16 kHz STFT/ISTFT state */
@@ -87,11 +122,29 @@ typedef struct {
     double last_att_db;
 } GtcrnDenoiser;
 
-static void gtcrn_reset(GtcrnDenoiser *g) {
+static inline unsigned gtcrn_latency_samples(const GtcrnDenoiser *g) {
+    if (g && g->use_pipe && __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE))
+        return (unsigned)GT_LAT_PIPE;
+    return (unsigned)GT_LAT;
+}
+
+static inline void gtcrn_wake_worker(GtcrnDenoiser *g) {
+#ifdef __linux__
+    if (g->work_ev_fd >= 0) {
+        uint64_t one = 1;
+        ssize_t r = write(g->work_ev_fd, &one, sizeof(one));
+        (void)r;
+    }
+#elif defined(_WIN32)
+    if (g->work_ev) SetEvent(g->work_ev);
+#else
+    (void)g;
+#endif
+}
+
+static void gtcrn_reset_worker_state(GtcrnDenoiser *g) {
     memset(g->dec_hist, 0, sizeof(g->dec_hist));
     memset(g->int_hist, 0, sizeof(g->int_hist));
-    memset(g->in48_buf, 0, sizeof(g->in48_buf));
-    memset(g->out48_buf, 0, sizeof(g->out48_buf));
     memset(g->raw_delay, 0, sizeof(g->raw_delay));
     memset(g->lp_delay, 0, sizeof(g->lp_delay));
     memset(g->stft_hist, 0, sizeof(g->stft_hist));
@@ -99,15 +152,30 @@ static void gtcrn_reset(GtcrnDenoiser *g) {
     memset(g->conv_cache, 0, sizeof(g->conv_cache));
     memset(g->tra_cache, 0, sizeof(g->tra_cache));
     memset(g->inter_cache, 0, sizeof(g->inter_cache));
-    g->in48_fill = 0;
-    g->out48_pos = 0;
-    g->out48_ready = 0;
     g->raw_pos = 0;
     g->lp_pos = 0;
     g->hf_gain_sm = 1.0;
+}
+
+static void gtcrn_reset(GtcrnDenoiser *g) {
+    memset(g->in48_buf, 0, sizeof(g->in48_buf));
+    memset(g->out48_buf, 0, sizeof(g->out48_buf));
+    memset(g->rt_dry_ring, 0, sizeof(g->rt_dry_ring));
+    g->in48_fill = 0;
+    g->out48_pos = 0;
+    g->out48_ready = 0;
+    g->rt_dry_pos = 0;
+    g->miss_fade = 1.0;
+    g->expected_seq = 0;
+    g->prime_pending = 0;
     g->last_att_db = 0.0;
     g->active = 0;
     g->dirty_state = 0;
+    if (g->use_pipe && __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE)) {
+        __atomic_add_fetch(&g->reset_gen, 1u, __ATOMIC_RELEASE);
+    } else {
+        gtcrn_reset_worker_state(g);
+    }
 }
 
 static void gtcrn_init_tables(GtcrnDenoiser *g) {
@@ -146,6 +214,90 @@ static int gtcrn_validate_tensor_f32(const OrtApi *api, const OrtValue *val, siz
     if (s1) api->ReleaseStatus(s1);
     if (s2) api->ReleaseStatus(s2);
     return ok;
+}
+
+static void gtcrn_run_frame(GtcrnDenoiser *g, const float *in48, float *out48);
+
+static void *gtcrn_worker_loop(void *arg) {
+#ifdef __linux__
+    (void)setpriority(PRIO_PROCESS, 0, 0);
+#endif
+    GtcrnDenoiser *g = (GtcrnDenoiser *)arg;
+    uint32_t last_seq = 0;
+    while (!__atomic_load_n(&g->work_stop, __ATOMIC_ACQUIRE)) {
+        uint32_t jseq = __atomic_load_n(&g->job_seq, __ATOMIC_ACQUIRE);
+        if (jseq != last_seq) {
+            last_seq = jseq;
+            uint32_t rgen = __atomic_load_n(&g->reset_gen, __ATOMIC_ACQUIRE);
+            if (rgen != g->worker_reset_gen) {
+                gtcrn_reset_worker_state(g);
+                g->worker_reset_gen = rgen;
+            }
+            if (g->job_is_prime) {
+                gtcrn_reset_worker_state(g);
+                const uint64_t rpos = g->prime_ring_pos;
+                /* Prime frames [-3, -2] (shifted 1 hop back for pipelined GT_LAT_PIPE alignment) */
+                const uint64_t hist_need = (uint64_t)(3 * GT_HOP48);
+                for (int k = 0; k < GT_FIR_TAPS; k++) {
+                    uint64_t back = hist_need + (uint64_t)(GT_FIR_TAPS - k);
+                    g->dec_hist[k] = (back <= rpos) ? g->prime_ring[(rpos - back) & 4095u] : 0.0f;
+                }
+                float chunk[GT_HOP48];
+                for (int f = 0; f < 2; f++) {
+                    uint64_t start_back = (uint64_t)((3 - f) * GT_HOP48);
+                    for (int i = 0; i < GT_HOP48; i++) {
+                        uint64_t back = start_back - (uint64_t)i;
+                        chunk[i] = (back <= rpos) ? g->prime_ring[(rpos - back) & 4095u] : 0.0f;
+                    }
+                    gtcrn_run_frame(g, chunk, g->done_out);
+                }
+            } else {
+                gtcrn_run_frame(g, g->job_in, g->done_out);
+            }
+            float att = (float)g->last_att_db;
+            uint32_t bits = 0;
+            memcpy(&bits, &att, sizeof(bits));
+            __atomic_store_n(&g->done_att_bits, bits, __ATOMIC_RELEASE);
+            __atomic_store_n(&g->done_seq, jseq, __ATOMIC_RELEASE);
+            continue;
+        }
+#ifdef __linux__
+        if (g->work_ev_fd >= 0) {
+            struct pollfd pfd = {.fd = g->work_ev_fd, .events = POLLIN};
+            if (poll(&pfd, 1, 200) > 0) {
+                uint64_t v = 0;
+                ssize_t r = read(g->work_ev_fd, &v, sizeof(v));
+                (void)r;
+            }
+        }
+#elif defined(_WIN32)
+        if (g->work_ev) WaitForSingleObject(g->work_ev, 200);
+#endif
+    }
+    return NULL;
+}
+
+static void gtcrn_start_worker_if_pipe(GtcrnDenoiser *g) {
+    if (!g->use_pipe || __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE)) return;
+#ifdef __linux__
+    g->work_ev_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (g->work_ev_fd < 0) return;
+#elif defined(_WIN32)
+    g->work_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!g->work_ev) return;
+#endif
+    __atomic_store_n(&g->work_stop, 0, __ATOMIC_RELEASE);
+    if (pthread_create(&g->work_th, NULL, gtcrn_worker_loop, g) == 0) {
+        __atomic_store_n(&g->work_started, 1, __ATOMIC_RELEASE);
+    } else {
+#ifdef __linux__
+        close(g->work_ev_fd);
+        g->work_ev_fd = -1;
+#elif defined(_WIN32)
+        CloseHandle(g->work_ev);
+        g->work_ev = NULL;
+#endif
+    }
 }
 
 static int gtcrn_load_session(GtcrnDenoiser *g) {
@@ -228,16 +380,26 @@ static int gtcrn_load_session(GtcrnDenoiser *g) {
         return -1;
     }
     gtcrn_reset(g);
+    gtcrn_start_worker_if_pipe(g);
     __atomic_store_n(&g->available, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g->init_tried, 1, __ATOMIC_RELEASE);
-    fprintf(stderr, "INFO Neural Denoiser ready (GTCRN, 16ms hop, 48kHz HF-preserving)\n");
+    fprintf(stderr, "INFO Neural Denoiser ready (GTCRN, 16ms hop, 48kHz HF-preserving%s)\n",
+            __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE) ? ", async-pipelined" : "");
     fflush(stderr);
     return 0;
 }
 
-static int gtcrn_init(GtcrnDenoiser *g) {
+static int gtcrn_init_ex(GtcrnDenoiser *g, int use_pipe) {
     memset(g, 0, sizeof(*g));
+#ifdef __linux__
+    g->work_ev_fd = -1;
+#endif
+    g->use_pipe = use_pipe ? 1 : 0;
     return gtcrn_load_session(g);
+}
+
+static int gtcrn_init(GtcrnDenoiser *g) {
+    return gtcrn_init_ex(g, 0);
 }
 
 static void *gtcrn_loader_thread(void *arg) {
@@ -251,9 +413,13 @@ static void *gtcrn_loader_thread(void *arg) {
 }
 
 /* Non-blocking background loader for live toggles (never stalls the real-time audio thread!). */
-static void gtcrn_start_load_async(GtcrnDenoiser *g) {
+static void gtcrn_start_load_async_ex(GtcrnDenoiser *g, int use_pipe) {
     if (__atomic_load_n(&g->init_tried, __ATOMIC_ACQUIRE)) return;
     if (__atomic_exchange_n(&g->loading, 1, __ATOMIC_ACQ_REL) != 0) return;
+    g->use_pipe = use_pipe ? 1 : 0;
+#ifdef __linux__
+    g->work_ev_fd = -1;
+#endif
     if (pthread_create(&g->load_th, NULL, gtcrn_loader_thread, g) == 0) {
         g->load_started = 1;
     } else {
@@ -262,11 +428,32 @@ static void gtcrn_start_load_async(GtcrnDenoiser *g) {
     }
 }
 
+static void gtcrn_start_load_async(GtcrnDenoiser *g) {
+    gtcrn_start_load_async_ex(g, 1);
+}
+
 static void gtcrn_free(GtcrnDenoiser *g) {
     if (g->load_started) {
         pthread_join(g->load_th, NULL);
         g->load_started = 0;
     }
+    if (__atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&g->work_stop, 1, __ATOMIC_RELEASE);
+        gtcrn_wake_worker(g);
+        pthread_join(g->work_th, NULL);
+        __atomic_store_n(&g->work_started, 0, __ATOMIC_RELEASE);
+    }
+#ifdef __linux__
+    if (g->work_ev_fd >= 0) {
+        close(g->work_ev_fd);
+        g->work_ev_fd = -1;
+    }
+#elif defined(_WIN32)
+    if (g->work_ev) {
+        CloseHandle(g->work_ev);
+        g->work_ev = NULL;
+    }
+#endif
     int avail = __atomic_load_n(&g->available, __ATOMIC_ACQUIRE);
     if (!avail && !g->sess && !g->opts) return;
     if (g->api) {
@@ -292,8 +479,8 @@ static void gtcrn_run_frame(GtcrnDenoiser *g, const float *in48, float *out48) {
         float lp = 0.0f;
         for (int k = 0; k < GT_FIR_TAPS; k++) lp += g->fir[k] * g->dec_hist[k];
         /* dec_hist[GT_FIR_HALF] is in48 aligned with lp (exact 12-sample FIR delay) */
-        g->raw_delay[g->raw_pos & 2047] = g->dec_hist[GT_FIR_HALF];
-        g->lp_delay[g->lp_pos & 2047] = lp;
+        g->raw_delay[g->raw_pos & 4095] = g->dec_hist[GT_FIR_HALF];
+        g->lp_delay[g->lp_pos & 4095] = lp;
         g->raw_pos++;
         g->lp_pos++;
         if ((i % 3) == 0) in16[i / 3] = (double)lp;
@@ -401,33 +588,31 @@ static void gtcrn_run_frame(GtcrnDenoiser *g, const float *in48, float *out48) {
         float lo48 = 0.0f;
         for (int k = 0; k < GT_FIR_TAPS; k++) lo48 += g->fir[k] * g->int_hist[k];
 
-        unsigned idx = (g->raw_pos - (unsigned)(2 * GT_HOP48 - i) - (unsigned)GT_FIR_HALF) & 2047;
+        unsigned idx = (g->raw_pos - (unsigned)(2 * GT_HOP48 - i) - (unsigned)GT_FIR_HALF) & 4095;
         float hf48 = g->raw_delay[idx] - g->lp_delay[idx];
         out48[i] = lo48 + (float)(g->hf_gain_sm * (double)hf48);
     }
 }
 
-/* Pre-prime GTCRN from the most recent 2*GT_HOP48 + GT_FIR_TAPS samples in a 2048-sample ring
- * so mid-stream toggles and async load completions start at full COLA with zero silence gap! */
-static void gtcrn_prime(GtcrnDenoiser *g, const float *ring2048, uint64_t ring_pos) {
-    if (!__atomic_load_n(&g->available, __ATOMIC_ACQUIRE) || !ring2048 || ring_pos == 0u) return;
+/* Pre-prime GTCRN synchronously (offline mode) from a 4096-sample ring so mid-stream toggles
+ * and async load completions start at full COLA with zero silence gap. */
+static void gtcrn_prime(GtcrnDenoiser *g, const float *ring4096, uint64_t ring_pos) {
+    if (!__atomic_load_n(&g->available, __ATOMIC_ACQUIRE) || !ring4096 || ring_pos == 0u) return;
     gtcrn_reset(g);
     const uint64_t hist_need = (uint64_t)(2 * GT_HOP48);
-    /* Fill dec_hist with the GT_FIR_TAPS samples immediately preceding frame 1 so FIR has zero edge transient */
     for (int k = 0; k < GT_FIR_TAPS; k++) {
         uint64_t back = hist_need + (uint64_t)(GT_FIR_TAPS - k);
-        g->dec_hist[k] = (back <= ring_pos) ? ring2048[(ring_pos - back) & 2047u] : 0.0f;
+        g->dec_hist[k] = (back <= ring_pos) ? ring4096[(ring_pos - back) & 4095u] : 0.0f;
     }
     float chunk[GT_HOP48];
     for (int f = 0; f < 2; f++) {
         uint64_t start_back = (uint64_t)((2 - f) * GT_HOP48);
         for (int i = 0; i < GT_HOP48; i++) {
             uint64_t back = start_back - (uint64_t)i;
-            chunk[i] = (back <= ring_pos) ? ring2048[(ring_pos - back) & 2047u] : 0.0f;
+            chunk[i] = (back <= ring_pos) ? ring4096[(ring_pos - back) & 4095u] : 0.0f;
         }
         gtcrn_run_frame(g, chunk, g->out48_buf);
     }
-    /* out48_buf[256..767] now covers [t - GT_LAT .. t - GT_LAT + 511] at exact GT_LAT alignment */
     g->in48_fill = 0;
     g->out48_pos = 256;
     g->out48_ready = 1;
@@ -435,7 +620,55 @@ static void gtcrn_prime(GtcrnDenoiser *g, const float *ring2048, uint64_t ring_p
     g->dirty_state = 1;
 }
 
-/* Process one 256-sample block in place. Exact latency = GT_LAT (1304 samples = 27.17 ms).
+/* Non-blocking async prime for live pipelined mode (zero ONNX inference on RT audio thread!).
+ * Returns 1 when primed and ready to crossfade into GTCRN, 0 while worker is priming (~0.6 ms). */
+static int gtcrn_prime_async_poll(GtcrnDenoiser *g, const float *ring4096, uint64_t ring_pos) {
+    if (!__atomic_load_n(&g->available, __ATOMIC_ACQUIRE) || !ring4096 || ring_pos == 0u) return 0;
+    if (!g->use_pipe || !__atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE)) {
+        gtcrn_prime(g, ring4096, ring_pos);
+        return 1;
+    }
+    if (!g->prime_pending) {
+        memcpy(g->prime_ring, ring4096, sizeof(g->prime_ring));
+        g->prime_ring_pos = ring_pos;
+        g->job_is_prime = 1;
+        uint32_t seq = __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED) + 1u;
+        if (seq == 0u) seq = 1u;
+        g->expected_seq = seq;
+        __atomic_store_n(&g->job_seq, seq, __ATOMIC_RELEASE);
+        gtcrn_wake_worker(g);
+        g->prime_pending = 1;
+        return 0;
+    }
+    if (__atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE) != g->expected_seq) {
+        return 0; /* worker still priming; keep playing outgoing Bark/dry smoothly */
+    }
+    memcpy(g->out48_buf, g->done_out, sizeof(g->out48_buf));
+    memcpy(g->rt_dry_ring, ring4096, sizeof(g->rt_dry_ring));
+    g->rt_dry_pos = ring_pos;
+    g->in48_fill = 0;
+    g->out48_pos = 256;
+    g->out48_ready = 1;
+    g->miss_fade = 1.0;
+    g->prime_pending = 0;
+    /* Pre-submit the 768-sample hop immediately preceding current ring_pos so next hop is already in flight! */
+    for (int i = 0; i < GT_HOP48; i++) {
+        uint64_t back = (uint64_t)(GT_HOP48 - i);
+        g->job_in[i] = (back <= ring_pos) ? ring4096[(ring_pos - back) & 4095u] : 0.0f;
+    }
+    g->job_is_prime = 0;
+    uint32_t next_seq = __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED) + 1u;
+    if (next_seq == 0u) next_seq = 1u;
+    g->expected_seq = next_seq;
+    __atomic_store_n(&g->job_seq, next_seq, __ATOMIC_RELEASE);
+    gtcrn_wake_worker(g);
+    g->active = 1;
+    g->dirty_state = 1;
+    return 1;
+}
+
+/* Process one 256-sample block in place.
+ * Exact latency = GT_LAT (1304 samples = 27.17 ms) in sync mode, or GT_LAT_PIPE (2072 = 43.17 ms) in pipelined mode.
  * Dry/wet strength blends GTCRN output with exact time-aligned raw input! */
 static void gtcrn_process(GtcrnDenoiser *g, float *buf, int n, double strength) {
     if (!__atomic_load_n(&g->available, __ATOMIC_ACQUIRE) || n != 256) return;
@@ -447,25 +680,71 @@ static void gtcrn_process(GtcrnDenoiser *g, float *buf, int n, double strength) 
     g->active = 1;
     g->dirty_state = 1;
 
-    /* Copy incoming 256 samples into 3-block accumulation buffer */
+    const int piped = (g->use_pipe && __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE));
+
+    /* Copy incoming 256 samples into 3-block accumulation buffer (+ RT dry ring if piped) */
     memcpy(g->in48_buf + g->in48_fill, buf, sizeof(float) * 256);
     g->in48_fill += 256;
-
-    if (g->in48_fill >= GT_HOP48) {
-        gtcrn_run_frame(g, g->in48_buf, g->out48_buf);
-        g->in48_fill = 0;
-        g->out48_pos = 0;
-        g->out48_ready = 1;
+    if (piped) {
+        for (int i = 0; i < 256; i++) {
+            g->rt_dry_ring[g->rt_dry_pos & 4095u] = isfinite(buf[i]) ? buf[i] : 0.0f;
+            g->rt_dry_pos++;
+        }
     }
 
-    if (g->out48_ready) {
+    if (g->in48_fill >= GT_HOP48) {
+        if (piped) {
+            /* Wait-free SPSC harvest + submit (<0.01 ms on RT audio thread, zero mutex!) */
+            if (g->expected_seq != 0u &&
+                __atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE) == g->expected_seq) {
+                memcpy(g->out48_buf, g->done_out, sizeof(g->out48_buf));
+                uint32_t ab = __atomic_load_n(&g->done_att_bits, __ATOMIC_ACQUIRE);
+                float att_f = 0.0f;
+                memcpy(&att_f, &ab, sizeof(att_f));
+                g->last_att_db = (double)att_f;
+                g->out48_ready = 1;
+            } else if (g->expected_seq != 0u) {
+                g->out48_ready = 0; /* worker late -> smooth miss_fade to time-aligned dry */
+            }
+            if (__atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE) == __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED)) {
+                memcpy(g->job_in, g->in48_buf, sizeof(g->job_in));
+                g->job_is_prime = 0;
+                uint32_t seq = __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED) + 1u;
+                if (seq == 0u) seq = 1u;
+                g->expected_seq = seq;
+                __atomic_store_n(&g->job_seq, seq, __ATOMIC_RELEASE);
+                gtcrn_wake_worker(g);
+            }
+        } else {
+            gtcrn_run_frame(g, g->in48_buf, g->out48_buf);
+            g->out48_ready = 1;
+        }
+        g->in48_fill = 0;
+        g->out48_pos = 0;
+    }
+
+    if (piped) {
+        double mf_tgt = g->out48_ready ? 1.0 : 0.0;
+        for (int i = 0; i < 256; i++) {
+            uint64_t sample_pos = g->rt_dry_pos - 256u + (uint64_t)i;
+            float raw_al = (sample_pos >= (uint64_t)GT_LAT_PIPE)
+                               ? g->rt_dry_ring[(sample_pos - (uint64_t)GT_LAT_PIPE) & 4095u]
+                               : 0.0f;
+            float enh = g->out48_ready ? g->out48_buf[g->out48_pos + i] : raw_al;
+            g->miss_fade += 0.03 * (mf_tgt - g->miss_fade);
+            double e_blend = g->miss_fade * (double)enh + (1.0 - g->miss_fade) * (double)raw_al;
+            buf[i] = (float)(strength * e_blend + (1.0 - strength) * (double)raw_al);
+        }
+        g->out48_pos += 256;
+        if (g->out48_pos >= GT_HOP48) g->out48_pos = 0;
+    } else if (g->out48_ready) {
         /* Blend enhanced audio with exact delay-aligned raw input for smooth strength control */
         for (int i = 0; i < 256; i++) {
             float enh = g->out48_buf[g->out48_pos + i];
             /* Raw sample delayed by GT_LAT relative to current block end */
             unsigned ridx = (g->raw_pos - (unsigned)(GT_HOP48 + GT_FIR_HALF) - (unsigned)(GT_HOP48 - g->out48_pos) +
                              (unsigned)i) &
-                            2047;
+                            4095u;
             float raw_al = g->raw_delay[ridx];
             buf[i] = (float)(strength * (double)enh + (1.0 - strength) * (double)raw_al);
         }

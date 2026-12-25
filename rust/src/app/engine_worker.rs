@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use crate::audio_sys::{
     active_virtual_mic_target, any_default_capture_is_virtual, default_device,
-    default_device_fresh, detach_virtual_clients, find_vbcable_sink, is_own_virtual_mic,
-    list_devices, restore_default_capture_target, set_default_source, virtual_mic_display_name,
-    AudioDevice, EchoCancel, VirtualMic,
+    default_device_fresh, detach_virtual_clients, extract_wav_peaks, find_vbcable_sink,
+    is_own_virtual_mic, list_devices, restore_default_capture_target, set_default_source,
+    virtual_mic_display_name, AudioDevice, EchoCancel, VirtualMic,
 };
-use crate::config::{echo_mic, virtual_sink, AppPaths, IS_WIN};
+use crate::config::{echo_mic, save_config, virtual_sink, AppConfig, AppPaths, IS_WIN};
 use crate::engine_ffi::{EngineHost, HostStartConfig};
 
 use super::state::UiEvent;
@@ -61,6 +61,15 @@ pub enum WorkerJob {
         files: Vec<PathBuf>,
         dst_dir: PathBuf,
     },
+    SaveConfig {
+        paths: Box<AppPaths>,
+        cfg: Box<AppConfig>,
+    },
+    ExtractWavPeaks {
+        gen: u64,
+        wet: Option<PathBuf>,
+        dry: Option<PathBuf>,
+    },
     SyncSavedDefault(Option<String>),
     Shutdown,
 }
@@ -93,6 +102,13 @@ pub enum WorkerResult {
         count: usize,
         last_onnx: String,
         last_idx: String,
+    },
+    ConfigSaveResult(Result<(), String>),
+    WavPeaksReady {
+        gen: u64,
+        wet_peaks: Vec<f32>,
+        dry_peaks: Vec<f32>,
+        duration_s: f64,
     },
 }
 
@@ -200,6 +216,30 @@ fn worker_loop(
             match job {
                 WorkerJob::SyncSavedDefault(next) => {
                     saved_prev_default = next;
+                }
+                WorkerJob::SaveConfig { paths, cfg } => {
+                    let res = save_config(&paths, &cfg).map_err(|e| e.to_string());
+                    let _ = ui_tx.send(UiEvent::Worker(WorkerResult::ConfigSaveResult(res)));
+                    wake();
+                }
+                WorkerJob::ExtractWavPeaks { gen, wet, dry } => {
+                    let (wet_peaks, wet_dur) = wet
+                        .as_deref()
+                        .filter(|p| p.is_file())
+                        .map(|p| extract_wav_peaks(p, 120))
+                        .unwrap_or_else(|| (Vec::new(), 0.0));
+                    let (dry_peaks, dry_dur) = dry
+                        .as_deref()
+                        .filter(|p| p.is_file())
+                        .map(|p| extract_wav_peaks(p, 120))
+                        .unwrap_or_else(|| (Vec::new(), 0.0));
+                    let _ = ui_tx.send(UiEvent::Worker(WorkerResult::WavPeaksReady {
+                        gen,
+                        wet_peaks,
+                        dry_peaks,
+                        duration_s: wet_dur.max(dry_dur),
+                    }));
+                    wake();
                 }
                 WorkerJob::Shutdown => {
                     if let Some(h) = active_host.take() {

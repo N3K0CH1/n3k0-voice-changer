@@ -181,6 +181,8 @@ impl Drop for WinStopEvent {
 pub struct LocalIpcServer {
     endpoint: String,
     stop_flag: Arc<AtomicBool>,
+    #[cfg(unix)]
+    wake_wr: std::os::unix::io::RawFd,
     #[cfg(windows)]
     stop_ev: Arc<WinStopEvent>,
     thread: Option<JoinHandle<()>>,
@@ -238,11 +240,57 @@ impl LocalIpcServer {
                 .set_nonblocking(true)
                 .map_err(|e| format!("nonblocking unix socket: {e}"))?;
 
+            let mut wake_fds = [-1i32; 2];
+            if unsafe { libc::pipe(wake_fds.as_mut_ptr()) } != 0 {
+                return Err("pipe failed for unix IPC wakeup".into());
+            }
+            unsafe {
+                for fd in wake_fds {
+                    let fl = libc::fcntl(fd, libc::F_GETFL);
+                    if fl >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+                    }
+                    let cl = libc::fcntl(fd, libc::F_GETFD);
+                    if cl >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFD, cl | libc::FD_CLOEXEC);
+                    }
+                }
+            }
+            let (wake_rd, wake_wr) = (wake_fds[0], wake_fds[1]);
+
             let my_uid = unsafe { libc::geteuid() };
-            let th = thread::Builder::new()
+            let th = match thread::Builder::new()
                 .name("n3k0-ipc".into())
                 .spawn(move || {
                     while !stop_bg.load(Ordering::Relaxed) {
+                        let mut pfds = [
+                            libc::pollfd {
+                                fd: listener.as_raw_fd(),
+                                events: libc::POLLIN,
+                                revents: 0,
+                            },
+                            libc::pollfd {
+                                fd: wake_rd,
+                                events: libc::POLLIN,
+                                revents: 0,
+                            },
+                        ];
+                        let pr = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
+                        if pr < 0 {
+                            if std::io::Error::last_os_error().kind()
+                                == std::io::ErrorKind::Interrupted
+                            {
+                                continue;
+                            }
+                            break;
+                        }
+                        if stop_bg.load(Ordering::Relaxed) || (pfds[1].revents & libc::POLLIN) != 0
+                        {
+                            break;
+                        }
+                        if (pfds[0].revents & libc::POLLIN) == 0 {
+                            continue;
+                        }
                         match listener.accept() {
                             Ok((mut stream, _)) => {
                                 if !peer_uid_matches(stream.as_raw_fd(), my_uid) {
@@ -261,9 +309,7 @@ impl LocalIpcServer {
                                     let _ = stream.flush();
                                 }
                             }
-                            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                thread::sleep(Duration::from_millis(25));
-                            }
+                            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                             Err(_) => {
                                 if stop_bg.load(Ordering::Relaxed) {
                                     break;
@@ -272,17 +318,29 @@ impl LocalIpcServer {
                             }
                         }
                     }
+                    unsafe {
+                        libc::close(wake_rd);
+                    }
                     if let Ok(meta) = fs::symlink_metadata(&ep_bg) {
                         if meta.file_type().is_socket() {
                             let _ = fs::remove_file(&ep_bg);
                         }
                     }
-                })
-                .map_err(|e| format!("spawn ipc thread: {e}"))?;
+                }) {
+                Ok(t) => t,
+                Err(e) => {
+                    unsafe {
+                        libc::close(wake_rd);
+                        libc::close(wake_wr);
+                    }
+                    return Err(format!("spawn ipc thread: {e}"));
+                }
+            };
 
             Ok(Self {
                 endpoint,
                 stop_flag,
+                wake_wr,
                 thread: Some(th),
             })
         }
@@ -367,6 +425,13 @@ impl LocalIpcServer {
 
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        #[cfg(unix)]
+        if self.wake_wr >= 0 {
+            let b: u8 = 1;
+            unsafe {
+                let _ = libc::write(self.wake_wr, &b as *const u8 as *const libc::c_void, 1);
+            }
+        }
         #[cfg(windows)]
         unsafe {
             windows_sys::Win32::System::Threading::SetEvent(self.stop_ev.0);
@@ -376,6 +441,12 @@ impl LocalIpcServer {
         }
         #[cfg(unix)]
         {
+            if self.wake_wr >= 0 {
+                unsafe {
+                    libc::close(self.wake_wr);
+                }
+                self.wake_wr = -1;
+            }
             use std::os::unix::fs::FileTypeExt;
             if let Ok(meta) = fs::symlink_metadata(&self.endpoint) {
                 if meta.file_type().is_socket() {

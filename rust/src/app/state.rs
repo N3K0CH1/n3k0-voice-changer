@@ -612,10 +612,14 @@ pub struct StudioController {
 
     // Periodic guards & async lifecycle flags
     pub last_pw_guard: Instant,
+    pub last_pw_graph_seq: u64,
+    pub pw_graph_ever_probed: bool,
     pub graph_probe_busy: Arc<std::sync::atomic::AtomicBool>,
     pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
     pub update_check_in_flight: Arc<std::sync::atomic::AtomicBool>,
     pub save_err_warned: bool,
+    pub wav_peaks_gen: u64,
+    pub ui_wake: Arc<dyn Fn() + Send + Sync>,
 
     // Integrations & Mini-HUD
     pub status_snap: Arc<Mutex<Value>>,
@@ -789,10 +793,14 @@ impl StudioController {
             next_toast_id: 1,
             warnings_log: Vec::new(),
             last_pw_guard: Instant::now(),
+            last_pw_graph_seq: 0,
+            pw_graph_ever_probed: false,
             graph_probe_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             update_check_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             save_err_warned: false,
+            wav_peaks_gen: 0,
+            ui_wake: Arc::new(|| {}),
             status_snap: Arc::new(Mutex::new(json!({ "version": VERSION, "live": false }))),
             ipc_server: None,
             api_server: None,
@@ -847,6 +855,7 @@ impl StudioController {
             self.toasts.drain(0..extra);
         }
         self.sync_toasts(win);
+        (self.ui_wake)();
         id
     }
 
@@ -902,6 +911,7 @@ impl StudioController {
 
     pub fn mark_dirty(&mut self) {
         self.config_dirty = true;
+        (self.ui_wake)();
     }
 
     pub fn flush_save(&mut self, force: bool) {
@@ -909,6 +919,18 @@ impl StudioController {
             return;
         }
         if force || self.last_save.elapsed() >= Duration::from_millis(600) {
+            if !force {
+                if let Some(ref w) = self.worker {
+                    if w.send(super::engine_worker::WorkerJob::SaveConfig {
+                        paths: Box::new(self.paths.clone()),
+                        cfg: Box::new(self.cfg.clone()),
+                    }) {
+                        self.config_dirty = false;
+                        self.last_save = Instant::now();
+                        return;
+                    }
+                }
+            }
             match save_config(&self.paths, &self.cfg) {
                 Ok(()) => {
                     self.config_dirty = false;
@@ -925,6 +947,30 @@ impl StudioController {
         }
     }
 
+    /// Returns true when no audio, animations, timers, downloads, playback, or dirty saves
+    /// are pending — allowing the 30 Hz UI timer to pause at 0 Hz until an event arrives.
+    pub fn is_fully_idle(&mut self) -> bool {
+        self.engine_state != "live"
+            && self.engine_state != "starting"
+            && self.engine_state != "reconnecting"
+            && !self.engine_busy
+            && !self.recording_active
+            && !self.player.is_playing()
+            && !self.calib.active
+            && !self.coach.active
+            && !self.reconnect.active
+            && !self.config_dirty
+            && self.toasts.is_empty()
+            && !self.lab_busy
+            && self.rvc_downloader.as_ref().is_none_or(|d| !d.is_running())
+            && self.vbcable_installer.as_ref().is_none_or(|v| !v.is_running())
+            && self.mic_meter.rms_db <= -89.0
+            && self.mic_meter.peak_hold_db <= -89.0
+            && self.out_meter.rms_db <= -89.0
+            && self.out_meter.peak_hold_db <= -89.0
+            && self.dirty.0 == 0
+    }
+
     pub fn hud_is_open(&self) -> bool {
         self.hud_win.is_some() || self.pending_win.create_hud
     }
@@ -933,8 +979,8 @@ impl StudioController {
         std::mem::take(&mut self.pending_win)
     }
 
-    /// Wake the Slint event loop cleanly so queued `UiEvent`s drain promptly.
-    pub fn wake_ui(&self, win: &MainWindow) {
-        let _ = win;
+    /// Wake the Slint event loop cleanly so queued `UiEvent`s drain promptly (<1 ms).
+    pub fn wake_ui(&self) {
+        (self.ui_wake)();
     }
 }

@@ -61,9 +61,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_rvc_import_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                let (demo, tx) = {
+                let (demo, tx, wake) = {
                     let s = c.borrow();
-                    (s.demo_mode, s.ui_tx.clone())
+                    (s.demo_mode, s.ui_tx.clone(), s.ui_wake.clone())
                 };
                 if demo {
                     return;
@@ -77,6 +77,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     {
                         let paths = handles.into_iter().map(|h| h.path().to_path_buf()).collect();
                         let _ = tx.send(UiEvent::AsyncImportRvc(paths));
+                        wake();
                     }
                 });
             }
@@ -146,17 +147,20 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 win.set_rvc_dl_btn_text("Cancel".into());
 
                 let tx_p = s.ui_tx.clone();
+                let wake_p = s.ui_wake.clone();
                 let on_prog = Arc::new(move |pct: u32, msg: String| {
                     let _ = tx_p.send(UiEvent::RvcDlProgress { dl_gen, pct, msg });
-                    let _ = slint::invoke_from_event_loop(|| {});
+                    wake_p();
                 });
                 let tx_d = s.ui_tx.clone();
+                let wake_d = s.ui_wake.clone();
                 let on_done = Arc::new(move |ok: bool, msg: String| {
                     let _ = tx_d.send(UiEvent::RvcDlDone { dl_gen, ok, msg });
-                    let _ = slint::invoke_from_event_loop(|| {});
+                    wake_d();
                 });
                 let dl = BaseModelDownloader::start(s.paths.clone(), verify_existing, on_prog, on_done);
                 s.rvc_downloader = Some(dl);
+                s.wake_ui();
             }
         });
     }
@@ -193,9 +197,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_rvc_browse_index_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                let (demo, tx) = {
+                let (demo, tx, wake) = {
                     let s = c.borrow();
-                    (s.demo_mode, s.ui_tx.clone())
+                    (s.demo_mode, s.ui_tx.clone(), s.ui_wake.clone())
                 };
                 if demo {
                     return;
@@ -208,6 +212,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         .await
                     {
                         let _ = tx.send(UiEvent::AsyncPickIndex(handle.path().to_path_buf()));
+                        wake();
                     }
                 });
             }
