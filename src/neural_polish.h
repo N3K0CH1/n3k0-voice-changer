@@ -578,13 +578,10 @@ static void np_free(NeuralPolish *np) {
  * voice_mode: 0 = Fem (higher crossover keeps real sibilants), 1 = Masc (lower crossover restores more air). */
 static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voice_mode) {
     int tried = __atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE);
-    if (enable && !tried) {
-        if (!np->use_pipe) {
-            np_load(np); /* deterministic synchronous load in offline mode */
-            tried = __atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE);
-        } else {
-            np_start_load_async(np);
-        }
+    if (enable && !tried && !np->use_pipe) {
+        /* Deterministic synchronous load in offline mode; live async load is triggered off-RT in set_param! */
+        np_load(np);
+        tried = __atomic_load_n(&np->init_tried, __ATOMIC_ACQUIRE);
     }
     int avail = tried && __atomic_load_n(&np->available, __ATOMIC_ACQUIRE);
     int active = enable && avail;

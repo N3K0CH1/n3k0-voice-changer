@@ -24,7 +24,6 @@ use super::core::{
 use super::engine_worker::{StartSpec, WorkerJob, WorkerResult};
 use super::state::{
     DirtyFlags, FocusOp, StudioController, ToastActionKind, ToastTone, UiEvent, UndoEntry,
-    COACH_BANDS,
 };
 use super::{
     CoachState, LabState, MainWindow, ModalState, PersonaState, ShellState, StageState,
@@ -226,6 +225,7 @@ impl StudioController {
             );
             self.sync_signal_chain_idle();
             self.sync_dirty(win);
+            self.wake_ui();
             if self.pending_wizard_calib {
                 self.pending_wizard_calib = false;
                 self.open_calibration(win);
@@ -658,6 +658,12 @@ impl StudioController {
                     if !self.save_err_warned {
                         self.save_err_warned = true;
                         self.log_warn(format!("Failed saving config.json: {e}"));
+                        self.push_toast(
+                            win,
+                            &format!("Could not save settings: {e}"),
+                            ToastTone::Amber,
+                            4500,
+                        );
                     }
                 }
             },
@@ -1021,8 +1027,17 @@ impl StudioController {
             UndoApplied::SingleParam { key, engine_val } => {
                 self.send_param(&key, engine_val);
             }
+            UndoApplied::RvcParam {
+                engine_key,
+                engine_val,
+                ..
+            } => {
+                self.send_param(engine_key, engine_val);
+                self.save_current_persona_profile();
+            }
             UndoApplied::FullSnapshot => {
                 self.push_all_params_to_engine();
+                self.save_current_persona_profile();
             }
         }
         self.sync_undo_buttons(win);
@@ -1066,6 +1081,11 @@ impl StudioController {
         let now = Instant::now();
         self.expire_toasts(win, now);
         self.flush_save(false);
+        if let Some(msg) = self.pending_save_err_toast.take() {
+            if !self.quitting {
+                self.push_toast(win, &msg, ToastTone::Amber, 4500);
+            }
+        }
 
         // Hotplug Auto-Reconnect timer
         if !self.engine_busy && self.reconnect.is_retry_due(now) {
@@ -1150,6 +1170,8 @@ impl StudioController {
         if self.demo_mode {
             if self.engine_state.is_live() && self.window_visible && !self.window_occluded {
                 self.step_demo_telemetry(win);
+            } else {
+                self.sync_dirty(win);
             }
             return;
         }
@@ -1490,28 +1512,16 @@ impl StudioController {
         self.coach_pitch_graph.live = true;
         self.coach_pitch_graph.add(f_in, f_in);
         if self.coach.active && f_in > 45.0 {
-            self.coach.voiced_ticks += 1;
-            self.coach.f0_sum += f_in;
-            let (lo, hi, _) = COACH_BANDS[self.coach.goal_idx];
-            if f_in >= lo && f_in <= hi {
-                self.coach.in_zone_ticks += 1;
-            }
-            if tel.timbre_est > 0.0 {
-                self.coach.vtl_sum += tel.timbre_est;
-                self.coach.vtl_n += 1;
-            }
-            let pct = 100.0 * (self.coach.in_zone_ticks as f64) / (self.coach.voiced_ticks as f64);
+            self.coach.record_sample(f_in, tel.timbre_est);
             let co = win.global::<CoachState>();
-            co.set_score_text(SharedString::from(format!("In target zone: {pct:.0}%")));
-            co.set_avg_f0_text(SharedString::from(format!(
-                "Avg pitch: {:.0} Hz",
-                self.coach.f0_sum / (self.coach.voiced_ticks as f64)
-            )));
-            if self.coach.vtl_n > 0 {
-                co.set_avg_vtl_text(SharedString::from(format!(
-                    "Resonance: {:.0} Hz",
-                    self.coach.vtl_sum / (self.coach.vtl_n as f64)
-                )));
+            if let Some(pct) = self.coach.in_zone_pct() {
+                co.set_score_text(SharedString::from(format!("In target zone: {pct:.0}%")));
+            }
+            if let Some(avg_f0) = self.coach.avg_pitch_hz() {
+                co.set_avg_f0_text(SharedString::from(format!("Avg pitch: {avg_f0:.0} Hz")));
+            }
+            if let Some(avg_vtl) = self.coach.avg_vtl_hz() {
+                co.set_avg_vtl_text(SharedString::from(format!("Resonance: {avg_vtl:.0} Hz")));
             } else if tel.f2_hz > 400.0 {
                 co.set_avg_vtl_text(SharedString::from(format!(
                     "Resonance (F2): {:.0} Hz",

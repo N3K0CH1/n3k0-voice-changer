@@ -31,6 +31,10 @@ source scripts/c_sources.env
 
 CC="${CC:-gcc}"
 N3K0_VER="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
+if [[ -z "$N3K0_VER" ]]; then
+  echo "ERROR: failed to extract version from Cargo.toml" >&2
+  exit 1
+fi
 ARCH_FLAGS=()
 if [[ "${N3K0_MARCH_V2:-0}" == "1" && "$(uname -m)" == "x86_64" ]]; then
   ARCH_FLAGS=(-march=x86-64-v2)

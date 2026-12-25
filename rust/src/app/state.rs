@@ -381,6 +381,7 @@ pub struct WindowOps {
     pub hide_main: bool,
     pub create_hud: bool,
     pub hide_huds: Vec<MiniHudWindow>,
+    pub reposition_hud: Option<(i32, i32)>,
     pub resize_logical: Option<(f32, f32)>,
     pub focus: Option<FocusOp>,
     pub quit_loop: bool,
@@ -403,6 +404,10 @@ impl WindowOps {
 
     pub fn queue_hide_hud(&mut self, hud: MiniHudWindow) {
         self.hide_huds.push(hud);
+    }
+
+    pub fn queue_reposition_hud(&mut self, x: i32, y: i32) {
+        self.reposition_hud = Some((x, y));
     }
 
     pub fn queue_focus(&mut self, op: FocusOp) {
@@ -554,6 +559,7 @@ pub struct StudioController {
     pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
     pub update_check_in_flight: Arc<std::sync::atomic::AtomicBool>,
     pub save_err_warned: bool,
+    pub pending_save_err_toast: Option<String>,
     pub wav_peaks_gen: u64,
     pub ui_wake: Arc<dyn Fn() + Send + Sync>,
 
@@ -750,6 +756,7 @@ impl StudioController {
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             update_check_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             save_err_warned: false,
+            pending_save_err_toast: None,
             wav_peaks_gen: 0,
             ui_wake: Arc::new(|| {}),
             status_snap: Arc::new(Mutex::new(json!({ "version": VERSION, "live": false }))),
@@ -892,6 +899,7 @@ impl StudioController {
                     if !self.save_err_warned {
                         self.save_err_warned = true;
                         self.log_warn(format!("Failed saving config.json: {e}"));
+                        self.pending_save_err_toast = Some(format!("Could not save settings: {e}"));
                     }
                 }
             }
@@ -945,8 +953,38 @@ impl StudioController {
         sh.set_can_redo(self.undo.can_redo());
     }
 
-    /// Returns true when no audio, animations, timers, downloads, playback, or dirty saves
-    /// are pending — allowing the 30 Hz UI timer to pause at 0 Hz until an event arrives.
+    /// Dirty bits that `sync_dirty()` can actually consume right now given visibility,
+    /// compact mode, active workspace, and active modal. Unconsumable off-tab chart bits
+    /// remain set until the user opens that tab/window without keeping the 30 Hz timer awake!
+    pub fn actionable_dirty_mask(&self) -> u32 {
+        let mut mask = DirtyFlags::ALL_UI;
+        if self.window_visible && !self.window_occluded {
+            mask |= DirtyFlags::CHART_POWER | DirtyFlags::CHART_DOCK;
+            if !self.cfg.compact_mode {
+                match self.cfg.last_workspace {
+                    0 => {
+                        mask |= DirtyFlags::CHART_PITCH
+                            | DirtyFlags::CHART_RES
+                            | DirtyFlags::CHART_CHAIN
+                    }
+                    1 => mask |= DirtyFlags::CHART_STUDIO,
+                    3 => mask |= DirtyFlags::CHART_COACH,
+                    4 => mask |= DirtyFlags::CHART_WAVE,
+                    _ => {}
+                }
+            }
+            if self.calib.active {
+                mask |= DirtyFlags::CHART_CALIB;
+            }
+            if self.active_modal == ActiveModal::Accent {
+                mask |= DirtyFlags::CHART_ACCENT;
+            }
+        }
+        mask
+    }
+
+    /// Returns true when no audio, animations, timers, downloads, playback, or actionable
+    /// UI updates are pending — allowing the 30 Hz UI timer to pause at 0 Hz until an event arrives.
     pub fn is_fully_idle(&mut self) -> bool {
         !self.engine_state.is_running_or_pending()
             && !self.engine_busy
@@ -956,6 +994,8 @@ impl StudioController {
             && !self.coach.active
             && !self.reconnect.active
             && !self.config_dirty
+            && !self.hud_clickthrough_dirty
+            && self.pending_save_err_toast.is_none()
             && self.toasts.is_empty()
             && !self.lab_busy
             && self.rvc_downloader.as_ref().is_none_or(|d| !d.is_running())
@@ -964,7 +1004,7 @@ impl StudioController {
             && self.mic_meter.peak_hold_db <= -89.0
             && self.out_meter.rms_db <= -89.0
             && self.out_meter.peak_hold_db <= -89.0
-            && self.dirty.0 == 0
+            && (self.dirty.0 & self.actionable_dirty_mask()) == 0
     }
 
     pub fn hud_is_open(&self) -> bool {
@@ -978,5 +1018,66 @@ impl StudioController {
     /// Wake the Slint event loop cleanly so queued `UiEvent`s drain promptly (<1 ms).
     pub fn wake_ui(&self) {
         (self.ui_wake)();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_ctrl() -> StudioController {
+        let (tx, _rx) = mpsc::channel();
+        let tmp = std::env::temp_dir().join(format!("n3k0-idle-ut-{}", std::process::id()));
+        let paths = AppPaths::with_override_dir(&tmp);
+        let mut s = StudioController::new(
+            paths,
+            AppConfig::default(),
+            &CliArgs::default(),
+            None,
+            tx,
+            None,
+            Arc::new(VirtualMic::new()),
+            Arc::new(EchoCancel::new()),
+        );
+        s.mic_meter.reset();
+        s.out_meter.reset();
+        s.dirty = DirtyFlags(0);
+        s
+    }
+
+    #[test]
+    fn is_fully_idle_ignores_inactive_tab_chart_dirty_bits_and_tracks_hud_clickthrough() {
+        let mut s = test_ctrl();
+        s.cfg.last_workspace = 0;
+        s.window_visible = true;
+        s.window_occluded = false;
+        assert!(s.is_fully_idle());
+
+        // Off-tab chart bits (Studio EQ, Coach Pitch, Waveform, Calibration, Accent) must NOT keep 30 Hz timer awake!
+        s.dirty.set(
+            DirtyFlags::CHART_STUDIO
+                | DirtyFlags::CHART_COACH
+                | DirtyFlags::CHART_WAVE
+                | DirtyFlags::CHART_CALIB
+                | DirtyFlags::CHART_ACCENT,
+        );
+        assert!(
+            s.is_fully_idle(),
+            "off-tab chart dirty bits should not prevent 0 Hz idle pause"
+        );
+
+        // Active-tab chart bit (Stage Pitch) MUST keep timer awake until rendered
+        s.dirty.set(DirtyFlags::CHART_PITCH);
+        assert!(!s.is_fully_idle());
+
+        // When window is occluded/hidden, even active-tab chart bits are not actionable
+        s.window_occluded = true;
+        assert!(s.is_fully_idle());
+
+        // Pending HUD click-through update MUST keep timer awake
+        s.hud_clickthrough_dirty = true;
+        assert!(!s.is_fully_idle());
+        s.hud_clickthrough_dirty = false;
+        assert!(s.is_fully_idle());
     }
 }

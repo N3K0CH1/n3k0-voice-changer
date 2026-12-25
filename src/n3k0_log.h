@@ -19,6 +19,7 @@ enum {
 typedef void (*N3k0LogFn)(int level, const char *msg, void *user);
 
 void n3k0_log_set_cb(N3k0LogFn fn, void *user);
+void n3k0_log_set_thread_suppress(int suppress);
 
 #if defined(__MINGW32__) && defined(__MINGW_PRINTF_FORMAT)
 __attribute__((format(__MINGW_PRINTF_FORMAT, 2, 3)))

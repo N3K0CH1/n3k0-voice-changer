@@ -151,49 +151,10 @@ static inline int n3k0_quantize_rvc_chunk_ms(int ms) {
 static inline Params n3k0_params_default(void) {
     Params p;
     memset(&p, 0, sizeof(p));
-    p.voice_mode = MODE_FEM;
-    p.formant = 1.19;
-    p.pitch_mode = PITCH_AUTO;
-    p.pitch_st = 6.0;
-    p.target_hz = 185.0;
-    p.max_st = 8.0;
-    p.body_db = -3.0;
-    p.pres_db = 1.5;
-    p.sib_db = -0.5;
-    p.air_db = 1.5;
-    p.input_gain_db = 0.0;
-    p.makeup_db = 0.0;
-    p.gate_db = -55.0;
-    p.comp = 0.28;
-    p.wet = 1.0;
-    p.mon_gain_db = -8.0;
-    p.bypass = 0;
-    p.mute = 0;
-    p.mon_enable = 0;
-    p.auto_formant = 1;
-    p.auto_gate = 1;
-    p.auto_level = 1;
-    p.intonation = 1.25;
-    p.warp = 0.50;
-    p.light = 0.30;
-    p.breath = 0.30;
-    p.fric = 1.00;
-    p.neural_polish = 0;
-    p.denoise = 0.0;
-    p.denoise_mode = 0;
-    p.hnm = 1.0;
-    p.spec_enable = 0;
-    p.auto_cep = 0;
-    p.rvc_enable = 0;
-    p.rvc_pitch_st = 0.0;
-    p.rvc_protect = 0.33;
-    p.rvc_index_rate = 0.35;
-    p.rvc_rms_mix = 0.25;
-    p.rvc_chunk_ms = 160;
-    p.rvc_ep = 0;
-    p.rvc_sid = 0;
-    p.rvc_auto_pitch = 0;
-    p.rvc_morph = 0.0;
+#define N3K0_X_DEF(id, key, field, kind, def, lo, hi) \
+    p.field = ((kind) == 0) ? (def) : ((kind) == 3 ? n3k0_quantize_rvc_chunk_ms((int)(def)) : (int)(def));
+    N3K0_PARAM_LIST(N3K0_X_DEF)
+#undef N3K0_X_DEF
     return p;
 }
 

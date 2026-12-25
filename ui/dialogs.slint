@@ -247,6 +247,8 @@ export component SetupWizardModal inherits Rectangle {
                         spacing: 8px;
                         SubCard {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
                             Text { text: "Discord"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
                             Text {
                                 text: "1. Input Device → " + StageState.vmic-name + "\n2. Turn OFF Krisp Noise Suppression\n3. Turn OFF Echo Cancellation & AGC";
@@ -255,6 +257,8 @@ export component SetupWizardModal inherits Rectangle {
                         }
                         SubCard {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
                             Text { text: "VRChat / Games"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
                             Text {
                                 text: "1. Audio → Microphone → " + StageState.vmic-name + "\n2. Enable N3K0 Echo Cancellation if using speakers\n3. Optional: enable VRChat OSC in System";
@@ -266,6 +270,8 @@ export component SetupWizardModal inherits Rectangle {
                         spacing: 8px;
                         SubCard {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
                             Text { text: "OBS Studio"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
                             Text {
                                 text: "1. Audio Input Capture → " + StageState.vmic-name + "\n2. Or load the native N3K0 CLAP plugin\n3. Overlay:\n   http://127.0.0.1:" + SystemState.api-port + "/overlay";
@@ -274,6 +280,8 @@ export component SetupWizardModal inherits Rectangle {
                         }
                         SubCard {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
                             Text { text: "Zoom / Teams"; font-size: 12.5px; font-weight: 700; color: Theme.text; }
                             Text {
                                 text: "1. Microphone → " + StageState.vmic-name + "\n2. Set Background Noise Suppression to Low/Off\n3. Disable Automatic Gain Control if voice pumps";
@@ -474,7 +482,7 @@ export component DiagnosticsModal inherits Rectangle {
     height: 100%;
     background: transparent;
 
-    ModalDialog {
+    diag-dlg := ModalDialog {
         max-w: 650px;
         max-h: 470px;
         margin: 48px;
@@ -504,6 +512,7 @@ export component DiagnosticsModal inherits Rectangle {
                 height: 100%;
                 content-height: max(self.height, rep-ti.preferred-height + 20px);
                 rep-ti := TextInput {
+                    accessible-label: "Sanitized diagnostics report";
                     x: 12px;
                     y: 10px;
                     width: max(1px, parent.width - 28px);
@@ -536,16 +545,28 @@ export component DiagnosticsModal inherits Rectangle {
         }
 
         HorizontalLayout {
-            spacing: 8px;
+            spacing: diag-dlg.card-width < 460px ? 6px : 8px;
             StudioButton {
                 in-modal: true;
-                text: ModalState.diag-copied ? "Copied ✓" : "Copy Sanitized Report";
+                text: ModalState.diag-copied ? "Copied ✓"
+                    : (diag-dlg.card-width < 460px ? "Copy Report" : "Copy Sanitized Report");
                 primary: true;
+                h-pad: diag-dlg.card-width < 460px ? 9px : 12px;
                 clicked => { root.copy-clicked(); }
             }
-            StudioButton { in-modal: true; text: "Save Report…"; clicked => { root.save-clicked(); } }
+            StudioButton {
+                in-modal: true;
+                text: diag-dlg.card-width < 460px ? "Save…" : "Save Report…";
+                h-pad: diag-dlg.card-width < 460px ? 9px : 12px;
+                clicked => { root.save-clicked(); }
+            }
             Rectangle { horizontal-stretch: 1; background: transparent; }
-            StudioButton { in-modal: true; text: "Close"; clicked => { root.close-clicked(); } }
+            StudioButton {
+                in-modal: true;
+                text: "Close";
+                h-pad: diag-dlg.card-width < 460px ? 9px : 12px;
+                clicked => { root.close-clicked(); }
+            }
         }
     }
 }
@@ -580,6 +601,7 @@ export component SavePresetModal inherits Rectangle {
             border-width: name-ti.has-focus ? 1.5px : 1px;
             border-color: name-ti.has-focus ? Theme.pink-hi : Theme.border-hi;
             name-ti := TextInput {
+                accessible-label: "Custom preset name";
                 x: 10px;
                 width: parent.width - 20px;
                 height: parent.height;
@@ -657,6 +679,7 @@ export component SharePresetModal inherits Rectangle {
                 border-width: paste-ti.has-focus ? 1.5px : 1px;
                 border-color: paste-ti.has-focus ? Theme.pink-hi : Theme.border-hi;
                 paste-ti := TextInput {
+                    accessible-label: "Preset share code";
                     x: 10px;
                     width: parent.width - 20px;
                     height: parent.height;
@@ -698,6 +721,10 @@ export component AccentPickerModal inherits Rectangle {
     width: 100%;
     height: 100%;
     background: transparent;
+
+    init => {
+        hex-ti.focus();
+    }
 
     ModalDialog {
         max-w: 440px;
@@ -813,6 +840,7 @@ export component AccentPickerModal inherits Rectangle {
 
                 accessible-role: button;
                 accessible-label: "Accent color " + sw.hex;
+                accessible-checked: ModalState.accent-hex-input == sw.hex;
             }
         }
 
@@ -834,6 +862,7 @@ export component AccentPickerModal inherits Rectangle {
                 border-width: hex-ti.has-focus ? 1.5px : 1px;
                 border-color: hex-ti.has-focus ? Theme.pink-hi : Theme.border-hi;
                 hex-ti := TextInput {
+                    accessible-label: "Hex accent color";
                     x: 10px;
                     width: parent.width - 20px;
                     height: parent.height;
@@ -883,6 +912,11 @@ export component MonitorPopoverModal inherits Rectangle {
     width: 100%;
     height: 100%;
     background: transparent;
+
+    property <int> _obs-commit: FocusBus.edit-commit-seq;
+    changed _obs-commit => { mon-param.commit(); }
+    property <int> _obs-cancel: FocusBus.edit-cancel-seq;
+    changed _obs-cancel => { mon-param.cancel-edit(); }
 
     TouchArea {
         clicked => {

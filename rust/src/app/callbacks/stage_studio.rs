@@ -14,7 +14,9 @@ use crate::audio_sys::{
 use crate::charts::EQ_BANDS;
 use crate::config::{DENOISE_BARK, DENOISE_GTCRN, IS_WIN, PITCH_AUTO};
 
-use super::super::core::{apply_custom_preset_by_name, ConfigUndoSnap, EngineState};
+use super::super::core::{
+    apply_custom_preset_by_name, apply_rvc_param_change, ConfigUndoSnap, EngineState,
+};
 use super::super::state::{DirtyFlags, StudioController, ToastTone, UndoEntry};
 use super::super::{FocusBus, MainWindow, ModalState, StageState, StudioState, SystemState};
 use super::run_ctrl;
@@ -409,12 +411,21 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     s.pitch_graph.hover = Some((x, y));
                     if s.cfg.rvc_enable && s.cfg.rvc_auto_pitch {
                         let hz = s.pitch_graph.y_to_hz(y, hh).clamp(80.0, 320.0).round();
-                        s.cfg.rvc_target_hz = hz;
-                        s.send_param("target_hz", s.cfg.effective_engine_target_hz());
-                        s.save_current_persona_profile();
-                        s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_PITCH);
-                        s.sync_dirty(&win);
-                        s.mark_dirty();
+                        let s_ref = &mut *s;
+                        if let Some((ek, ev, bits)) = apply_rvc_param_change(
+                            &mut s_ref.cfg,
+                            &mut s_ref.undo,
+                            "rvc_target_hz",
+                            hz,
+                            Instant::now(),
+                        ) {
+                            s.sync_undo_buttons(&win);
+                            s.send_param(ek, ev);
+                            s.save_current_persona_profile();
+                            s.dirty.set(bits);
+                            s.sync_dirty(&win);
+                            s.mark_dirty();
+                        }
                     } else if !s.cfg.rvc_enable && s.cfg.pitch_mode == PITCH_AUTO {
                         let hz = s.pitch_graph.y_to_hz(y, hh).clamp(85.0, 260.0).round();
                         s.on_param_changed(&win, "target_hz", hz, true);
@@ -729,6 +740,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 }
                 {
                     let mut s = c.borrow_mut();
+                    let before = ConfigUndoSnap::capture(&s.cfg);
                     let _ = s.set_rvc_enabled(&win, false);
                     if s.cfg.neural_polish {
                         s.cfg.neural_polish = false;
@@ -743,6 +755,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         s.refresh_status_snapshot();
                         s.mark_dirty();
                     }
+                    let after = ConfigUndoSnap::capture(&s.cfg);
+                    s.push_undo_snapshot(before, after, &win);
                     s.push_toast(&win, "Switched to Pure DSP mode", ToastTone::Green, 2200);
                 }
                 win.invoke_focus_shortcuts();

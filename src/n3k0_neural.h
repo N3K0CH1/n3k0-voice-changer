@@ -61,6 +61,7 @@ void n3k0_neural_gtcrn_set_available_test(N3k0NeuralCtx *ctx, int avail);
 
 /* FlashSR neural high-band polish */
 int n3k0_neural_np_load_sync(N3k0NeuralCtx *ctx);
+void n3k0_neural_np_start_load_async(N3k0NeuralCtx *ctx);
 int n3k0_neural_np_is_available(const N3k0NeuralCtx *ctx);
 int n3k0_neural_np_init_tried(const N3k0NeuralCtx *ctx);
 int n3k0_neural_np_active_lat(const N3k0NeuralCtx *ctx);

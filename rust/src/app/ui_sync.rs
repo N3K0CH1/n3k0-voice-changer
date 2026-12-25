@@ -6,7 +6,8 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use serde_json::{json, Value};
+use n3k0_ipc::StatusSnapshot;
+use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::charts::{
@@ -1124,22 +1125,27 @@ impl StudioController {
         } else {
             0.0
         };
-        json!({
-            "version": VERSION,
-            "state": self.engine_state.as_str(),
-            "live": live,
-            "mode": if self.cfg.voice_mode == MODE_MASC { "Masculine" } else { "Feminine" },
-            "preset": self.cfg.preset,
-            "bypass": self.bypass,
-            "muted": self.muted,
-            "monitor": self.cfg.mon_enable,
-            "flashsr": self.cfg.neural_polish && !self.cfg.rvc_enable,
-            "persona": self.cfg.rvc_enable,
-            "f0_in": f0_in,
-            "f0_out": f0_out,
-            "lat_ms": if live { self.last_tel.lat_ms } else { 0.0 },
-            "connected_apps": self.connected_apps,
-        })
+        StatusSnapshot {
+            version: VERSION.to_string(),
+            state: self.engine_state.as_str().to_string(),
+            live,
+            mode: if self.cfg.voice_mode == MODE_MASC {
+                "Masculine".to_string()
+            } else {
+                "Feminine".to_string()
+            },
+            preset: self.cfg.preset.clone(),
+            bypass: self.bypass,
+            muted: self.muted,
+            monitor: self.cfg.mon_enable,
+            flashsr: self.cfg.neural_polish && !self.cfg.rvc_enable,
+            persona: self.cfg.rvc_enable,
+            f0_in,
+            f0_out,
+            lat_ms: if live { self.last_tel.lat_ms } else { 0.0 },
+            connected_apps: self.connected_apps.clone(),
+        }
+        .to_json_value()
     }
 
     pub fn refresh_status_snapshot(&self) {

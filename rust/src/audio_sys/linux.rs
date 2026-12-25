@@ -415,14 +415,11 @@ pub fn linux_list_devices(kind: &str, force: bool) -> Vec<AudioDevice> {
 #[cfg(not(target_os = "windows"))]
 pub fn linux_default_device(kind: &str, force: bool) -> String {
     if let Some(snap) = linux_native_devices(force) {
-        let d = if kind == "sources" {
+        return if kind == "sources" {
             snap.default_source
         } else {
             snap.default_sink
         };
-        if !d.is_empty() {
-            return d;
-        }
     }
     let arg = if kind == "sources" {
         "get-default-source"

@@ -32,14 +32,6 @@ export struct PersonaCardRow {
     right-meta: string,
 }
 
-// Focus & modal coordination bus (kept cleanly separated from Theme palette tokens)
-export global FocusBus {
-    in-out property <int> text-input-count: 0;
-    in-out property <bool> param-blurred: false;
-    in-out property <string> focus-owner: "";
-    in-out property <bool> modal-open: false;
-}
-
 // Top Bar, Sidebar Rail, Bottom Dock, Toast Stack & Active Modal State
 export global ShellState {
     in-out property <image> logo-img;
@@ -52,7 +44,7 @@ export global ShellState {
     in-out property <bool> hud-visible: false;
     in-out property <bool> compact-mode: false;
     in-out property <bool> simple-mode: false;
-    in-out property <string> version-label: "v4.2.3";
+    in-out property <string> version-label: "";
     in-out property <int> active-workspace: 0; // 0=Stage..5=System
 
     // Bottom live dock telemetry
@@ -73,6 +65,16 @@ export global ShellState {
     in-out property <[ToastUi]> toasts: [];
     in-out property <bool> drop-hover: false;
     in-out property <string> active-modal: "";
+}
+
+// Focus & modal coordination bus (reactive `modal-open` eliminates 1-frame lag)
+export global FocusBus {
+    in-out property <int> text-input-count: 0;
+    in-out property <bool> param-blurred: false;
+    in-out property <string> focus-owner: "";
+    out property <bool> modal-open: ShellState.active-modal != "";
+    in-out property <int> edit-commit-seq: 0;
+    in-out property <int> edit-cancel-seq: 0;
 }
 
 // Workspace 1 — Live Stage State

@@ -50,6 +50,12 @@ void n3k0_log_set_cb(N3k0LogFn fn, void *user) {
     pthread_mutex_unlock(&g_n3k0_log_lock);
 }
 
+static _Thread_local int g_n3k0_log_suppress = 0;
+
+void n3k0_log_set_thread_suppress(int suppress) {
+    g_n3k0_log_suppress = suppress ? 1 : 0;
+}
+
 void n3k0_logf(int level, const char *fmt, ...) {
     if (!fmt) return;
     char msg[1024];
@@ -58,14 +64,18 @@ void n3k0_logf(int level, const char *fmt, ...) {
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
 
-    pthread_mutex_lock(&g_n3k0_log_lock);
-    N3k0LogFn fn = g_n3k0_log_fn;
-    void *user = g_n3k0_log_user;
-    pthread_mutex_unlock(&g_n3k0_log_lock);
-
-    if (fn && level != N3K0_LOG_INFO) {
-        fn(level, msg, user);
-        return;
+    if (!g_n3k0_log_suppress && level != N3K0_LOG_INFO) {
+        /* Hold g_n3k0_log_lock across fn() so n3k0_host_stop() clearing the callback
+         * cannot free user data while an active callback is in flight. */
+        pthread_mutex_lock(&g_n3k0_log_lock);
+        N3k0LogFn fn = g_n3k0_log_fn;
+        void *user = g_n3k0_log_user;
+        if (fn) {
+            fn(level, msg, user);
+            pthread_mutex_unlock(&g_n3k0_log_lock);
+            return;
+        }
+        pthread_mutex_unlock(&g_n3k0_log_lock);
     }
     const char *tag = (level == N3K0_LOG_ERROR) ? "ERROR"
                     : (level == N3K0_LOG_WARN)  ? "WARN"
@@ -283,7 +293,7 @@ struct N3k0Engine {
 
 #ifndef N3K0_DSP_PURE_ONLY
     N3k0NeuralCtx *neural;
-    int gtcrn_tried;
+    int gtcrn_tried; /* atomic 0/1 */
     double last_gtcrn_strength;
     unsigned rvc_dry_pos;
     int rvc_active_last;
@@ -294,15 +304,6 @@ struct N3k0Engine {
     float w_rvcmix[BLOCK_SIZE];
     float w_yrvc[BLOCK_SIZE];
     float w_rvc_dry[BLOCK_SIZE];
-    /* Per-instance RVC async load/unload queue (zero globals) */
-    pthread_mutex_t rvc_cmd_lock;
-    int rvc_pending; /* atomic */
-    int rvc_cmd;     /* 0=none, 1=load, 2=unload */
-    char rvc_voice[1024];
-    char rvc_voice2[1024];
-    char rvc_vec[1024];
-    char rvc_fcpe[1024];
-    char rvc_index[1024];
 #endif
 
     /* Reentrant per-instance work buffers */
@@ -354,14 +355,34 @@ static void engine_sync_rt_mirrors(N3k0Engine *e, const Params *p) {
 
 static void engine_publish_params_locked(N3k0Engine *e, int bump_relearn) {
     engine_sync_rt_mirrors(e, &e->ctrl_p);
-    if (bump_relearn) {
-        __atomic_add_fetch(&e->pub_relearn, 1, __ATOMIC_RELAXED);
-    }
     uint32_t seq = __atomic_load_n(&e->pub_seq, __ATOMIC_RELAXED);
     __atomic_store_n(&e->pub_seq, seq + 1u, __ATOMIC_RELEASE);
     __atomic_thread_fence(__ATOMIC_RELEASE);
+    if (bump_relearn) {
+        __atomic_add_fetch(&e->pub_relearn, 1, __ATOMIC_RELAXED);
+    }
     n3k0_seqlock_write_words(e->pub_words, &e->ctrl_p, sizeof(Params));
     __atomic_store_n(&e->pub_seq, seq + 2u, __ATOMIC_RELEASE);
+}
+
+/* Off-RT non-blocking trigger for live GTCRN & FlashSR async ONNX loader threads
+ * (zero pthread_create / blocking load_lock calls on the real-time audio thread!). */
+static void engine_maybe_trigger_neural_loads(N3k0Engine *e, const Params *p) {
+#ifndef N3K0_DSP_PURE_ONLY
+    if (!e || !p || e->is_offline || !e->neural) return;
+    if (p->denoise > 0.001 && p->denoise_mode == 1) {
+        if (__atomic_exchange_n(&e->gtcrn_tried, 1, __ATOMIC_ACQ_REL) == 0) {
+            n3k0_neural_gtcrn_start_load_async(e->neural);
+        }
+    }
+    if (p->neural_polish && !p->rvc_enable) {
+        if (!n3k0_neural_np_init_tried(e->neural)) {
+            n3k0_neural_np_start_load_async(e->neural);
+        }
+    }
+#else
+    (void)e; (void)p;
+#endif
 }
 
 static double target_shift_st(const N3k0Engine *e, const Params *p) {
@@ -466,9 +487,6 @@ N3k0Engine *n3k0_engine_create(const N3k0EngineInitOpts *opts) {
     double conf_init = opts ? opts->conf_init : NAN;
 
     pthread_mutex_init(&e->param_lock, NULL);
-#ifndef N3K0_DSP_PURE_ONLY
-    pthread_mutex_init(&e->rvc_cmd_lock, NULL);
-#endif
     e->ctrl_p = p;
     e->audio_p = p;
     e->audio_dirty = 1;
@@ -502,7 +520,7 @@ N3k0Engine *n3k0_engine_create(const N3k0EngineInitOpts *opts) {
 #ifndef N3K0_DSP_PURE_ONLY
     e->neural = n3k0_neural_create(!is_offline, opts ? opts->force_np_pipe : 0);
     if (e->neural && p.denoise > 0.001 && p.denoise_mode == 1) {
-        e->gtcrn_tried = 1;
+        __atomic_store_n(&e->gtcrn_tried, 1, __ATOMIC_RELEASE);
         n3k0_neural_gtcrn_init_sync(e->neural, !is_offline);
     }
 #endif
@@ -571,7 +589,6 @@ void n3k0_engine_destroy(N3k0Engine *e) {
 #ifndef N3K0_DSP_PURE_ONLY
     n3k0_neural_destroy(e->neural);
     e->neural = NULL;
-    pthread_mutex_destroy(&e->rvc_cmd_lock);
 #endif
     pthread_mutex_destroy(&e->param_lock);
     free(e);
@@ -683,7 +700,9 @@ void n3k0_engine_reset_dsp(N3k0Engine *e) {
     e->dn_dry_pos = 0;
 #ifndef N3K0_DSP_PURE_ONLY
     e->last_dn_delay = (p->denoise > 0.001)
-                           ? ((p->denoise_mode == 1 && gtcrn_ok) ? (unsigned)N3K0_GT_LAT : (unsigned)DN_HOP)
+                           ? ((p->denoise_mode == 1 && gtcrn_ok)
+                                  ? n3k0_neural_gtcrn_latency(e->neural)
+                                  : (unsigned)DN_HOP)
                            : 0u;
 #else
     e->last_dn_delay = (p->denoise > 0.001) ? (unsigned)DN_HOP : 0u;
@@ -719,8 +738,10 @@ int n3k0_engine_set_param_id(N3k0Engine *e, int param_id, double value) {
     pthread_mutex_lock(&e->param_lock);
     int rl = 0;
     int ok = n3k0_apply_param_id(&e->ctrl_p, &rl, param_id, value);
+    Params snap = e->ctrl_p;
     if (ok) engine_publish_params_locked(e, rl);
     pthread_mutex_unlock(&e->param_lock);
+    if (ok) engine_maybe_trigger_neural_loads(e, &snap);
     return ok;
 }
 
@@ -738,8 +759,10 @@ int n3k0_engine_set_params_id_batch(N3k0Engine *e, const N3k0ParamKv *items, int
     for (int i = 0; i < count; i++) {
         if (n3k0_apply_param_id(&e->ctrl_p, &rl, items[i].id, items[i].val)) applied++;
     }
+    Params snap = e->ctrl_p;
     if (applied > 0) engine_publish_params_locked(e, rl);
     pthread_mutex_unlock(&e->param_lock);
+    if (applied > 0) engine_maybe_trigger_neural_loads(e, &snap);
     return applied;
 }
 
@@ -751,8 +774,10 @@ int n3k0_engine_set_params_key_batch(N3k0Engine *e, const char *const *keys, con
     for (int i = 0; i < count; i++) {
         if (keys[i] && n3k0_apply_param_key(&e->ctrl_p, &rl, keys[i], vals[i])) applied++;
     }
+    Params snap = e->ctrl_p;
     if (applied > 0) engine_publish_params_locked(e, rl);
     pthread_mutex_unlock(&e->param_lock);
+    if (applied > 0) engine_maybe_trigger_neural_loads(e, &snap);
     return applied;
 }
 
@@ -798,16 +823,14 @@ float n3k0_engine_rt_mon_gain(const N3k0Engine *e) {
 void n3k0_engine_rvc_load_async(N3k0Engine *e, const char *voice, const char *voice2,
                                 const char *vec, const char *fcpe, const char *idx_path) {
 #ifndef N3K0_DSP_PURE_ONLY
-    if (!e) return;
-    pthread_mutex_lock(&e->rvc_cmd_lock);
-    snprintf(e->rvc_voice, sizeof(e->rvc_voice), "%s", voice ? voice : "");
-    snprintf(e->rvc_voice2, sizeof(e->rvc_voice2), "%s", voice2 ? voice2 : "");
-    snprintf(e->rvc_vec, sizeof(e->rvc_vec), "%s", vec ? vec : "");
-    snprintf(e->rvc_fcpe, sizeof(e->rvc_fcpe), "%s", fcpe ? fcpe : "");
-    snprintf(e->rvc_index, sizeof(e->rvc_index), "%s", idx_path ? idx_path : "");
-    e->rvc_cmd = 1;
-    __atomic_store_n(&e->rvc_pending, 1, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&e->rvc_cmd_lock);
+    if (!e || !e->neural) return;
+    /* Execute directly on the non-RT control thread — zero calloc/pthread_create/locks on RT audio thread! */
+    pthread_mutex_lock(&e->param_lock);
+    int ep = e->ctrl_p.rvc_ep;
+    pthread_mutex_unlock(&e->param_lock);
+    n3k0_neural_rvc_request_load_async(e->neural, voice ? voice : "", vec ? vec : "",
+                                       fcpe ? fcpe : "", idx_path ? idx_path : "",
+                                       voice2 ? voice2 : "", ep);
 #else
     (void)e; (void)voice; (void)voice2; (void)vec; (void)fcpe; (void)idx_path;
 #endif
@@ -815,11 +838,8 @@ void n3k0_engine_rvc_load_async(N3k0Engine *e, const char *voice, const char *vo
 
 void n3k0_engine_rvc_unload_async(N3k0Engine *e) {
 #ifndef N3K0_DSP_PURE_ONLY
-    if (!e) return;
-    pthread_mutex_lock(&e->rvc_cmd_lock);
-    e->rvc_cmd = 2;
-    __atomic_store_n(&e->rvc_pending, 1, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&e->rvc_cmd_lock);
+    if (!e || !e->neural) return;
+    n3k0_neural_rvc_unload_async(e->neural);
 #else
     (void)e;
 #endif
@@ -856,25 +876,6 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     int relearn = e->audio_relearn_pending;
     e->audio_relearn_pending = 0;
 
-#ifndef N3K0_DSP_PURE_ONLY
-    int rvc_cmd = 0;
-    char rv_v[1024], rv_v2[1024], rv_c[1024], rv_f[1024], rv_i[1024];
-    if (__atomic_load_n(&e->rvc_pending, __ATOMIC_ACQUIRE) != 0 &&
-        pthread_mutex_trylock(&e->rvc_cmd_lock) == 0) {
-        rvc_cmd = e->rvc_cmd;
-        if (rvc_cmd == 1) {
-            snprintf(rv_v, sizeof(rv_v), "%s", e->rvc_voice);
-            snprintf(rv_v2, sizeof(rv_v2), "%s", e->rvc_voice2);
-            snprintf(rv_c, sizeof(rv_c), "%s", e->rvc_vec);
-            snprintf(rv_f, sizeof(rv_f), "%s", e->rvc_fcpe);
-            snprintf(rv_i, sizeof(rv_i), "%s", e->rvc_index);
-        }
-        e->rvc_cmd = 0;
-        __atomic_store_n(&e->rvc_pending, 0, __ATOMIC_RELEASE);
-        pthread_mutex_unlock(&e->rvc_cmd_lock);
-    }
-#endif
-
     if (p.voice_mode != e->last_voice_mode) {
         e->last_voice_mode = p.voice_mode;
         e->spk_cusum = 0.0;
@@ -887,15 +888,6 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         engine_update_filters(e, &p);
     }
     if (dirty) engine_update_filters(e, &p);
-#ifndef N3K0_DSP_PURE_ONLY
-    if (e->neural) {
-        if (rvc_cmd == 1) {
-            n3k0_neural_rvc_request_load_async(e->neural, rv_v, rv_c, rv_f, rv_i, rv_v2, p.rvc_ep);
-        } else if (rvc_cmd == 2) {
-            n3k0_neural_rvc_unload_async(e->neural);
-        }
-    }
-#endif
     if (relearn) {
         pt_reset(&e->pt);
         tt_reset(&e->tt);
@@ -1088,10 +1080,9 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     int was_gtcrn = (gtcrn_avail && n3k0_neural_gtcrn_is_active(e->neural));
     int want_gtcrn = 0;
     if (e->neural && p.denoise > 0.001 && p.denoise_mode == 1) {
-        if (!e->gtcrn_tried) {
-            e->gtcrn_tried = 1;
-            if (e->is_offline) n3k0_neural_gtcrn_init_sync(e->neural, 0);
-            else n3k0_neural_gtcrn_start_load_async(e->neural);
+        /* Deterministic sync load in offline mode only; live async load is triggered off-RT in set_param! */
+        if (e->is_offline && __atomic_exchange_n(&e->gtcrn_tried, 1, __ATOMIC_ACQ_REL) == 0) {
+            n3k0_neural_gtcrn_init_sync(e->neural, 0);
             gtcrn_avail = n3k0_neural_gtcrn_is_available(e->neural);
         }
         want_gtcrn = gtcrn_avail;
@@ -1867,11 +1858,13 @@ int n3k0_engine_snapshot_telemetry(N3k0Engine *e, uint64_t seq, int force, N3k0F
     else if (e->pt.ready) prof_conf = clampd(e->pt.n_eff / 200.0, 0.0, 1.0);
     else if (e->tt.ready) prof_conf = e->tt.conf;
 
-    int np_en = __atomic_load_n(&e->rt_np_en, __ATOMIC_ACQUIRE);
-    double dn_s = (double)n3k0_load_f32_bits(&e->rt_dn_bits);
-    int dn_mode = __atomic_load_n(&e->rt_dn_mode, __ATOMIC_ACQUIRE);
-    int spec_en = __atomic_load_n(&e->rt_spec_en, __ATOMIC_ACQUIRE);
-    int rvc_en = __atomic_load_n(&e->rt_rvc_en, __ATOMIC_ACQUIRE);
+    /* Runs on RT audio thread right after n3k0_engine_process(): read e->audio_p directly
+     * so telemetry stays 100% consistent with the just-processed block (zero 1-block skew). */
+    int np_en = e->audio_p.neural_polish ? 1 : 0;
+    double dn_s = e->audio_p.denoise;
+    int dn_mode = e->audio_p.denoise_mode;
+    int spec_en = e->audio_p.spec_enable ? 1 : 0;
+    int rvc_en = e->audio_p.rvc_enable ? 1 : 0;
 
     double np_lat_ms = 0.0;
     int np_state = 0;

@@ -228,7 +228,12 @@ fn http_accept_loop(
                 }
                 break;
             }
-            if stop.load(Ordering::Relaxed) || (pfds[1].revents & libc::POLLIN) != 0 {
+            if stop.load(Ordering::Relaxed)
+                || (pfds[1].revents
+                    & (libc::POLLIN | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL))
+                    != 0
+                || (pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0
+            {
                 break;
             }
             if (pfds[0].revents & libc::POLLIN) == 0 {

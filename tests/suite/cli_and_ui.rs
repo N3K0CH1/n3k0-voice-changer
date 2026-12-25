@@ -15,7 +15,7 @@ fn version_sync_across_all_manifests() {
         ver,
         "config::VERSION must match Cargo.toml workspace version"
     );
-    let checks: [(&str, String); 12] = [
+    let checks: [(&str, String); 14] = [
         ("crates/n3k0-ipc/Cargo.toml", "version.workspace = true".to_string()),
         ("crates/n3k0vc-ctl/Cargo.toml", "version.workspace = true".to_string()),
         ("CMakeLists.txt", format!("VERSION {ver}")),
@@ -24,8 +24,16 @@ fn version_sync_across_all_manifests() {
         ("packaging/aur/PKGBUILD", format!("pkgver={ver}")),
         ("packaging/scoop/n3k0-voice-changer.json", format!(r#""version": "{ver}""#)),
         (
+            "packaging/scoop/n3k0-voice-changer.json",
+            format!("v{ver}/n3k0-voice-changer-{ver}-windows-x64.zip"),
+        ),
+        (
             "packaging/winget/N3K0CH1.N3K0VoiceChanger.yaml",
             format!("PackageVersion: {ver}"),
+        ),
+        (
+            "packaging/winget/N3K0CH1.N3K0VoiceChanger.yaml",
+            format!("v{ver}/n3k0-voice-changer-{ver}-windows-x64-setup.exe"),
         ),
         ("README.md", format!("v{ver}")),
         ("CHANGELOG.md", format!("## {ver}")),
@@ -50,6 +58,62 @@ fn version_sync_across_all_manifests() {
             "{rel} missing expected version marker {needle:?}"
         );
     }
+
+    // Ensure ui/state.slint has no stale hardcoded version string (driven by config::VERSION SSOT)
+    let state_slint = fs::read_to_string(root.join("ui/state.slint")).expect("read ui/state.slint");
+    assert!(
+        state_slint.contains(r#"version-label: "";"#),
+        "ui/state.slint should keep version-label empty (populated from config::VERSION)"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_sh_desktop_escaping_handles_metacharacters() {
+    let root = repo_root();
+    let td = TempDir::new("install-esc");
+    let tricky_name = r#"n3k0_&a$b%c"d`e\f"#;
+    let inst_dir = td.path().join(tricky_name);
+    let fake_home = td.path().join("home");
+    let fake_xdg = fake_home.join(".local/share");
+    fs::create_dir_all(inst_dir.join("assets")).expect("mkdir inst assets");
+    fs::create_dir_all(&fake_home).expect("mkdir fake home");
+    fs::copy(root.join("install.sh"), inst_dir.join("install.sh")).expect("copy install.sh");
+    fs::copy(root.join("assets/icon.svg"), inst_dir.join("assets/icon.svg")).expect("copy icon");
+    fs::copy(
+        root.join("assets/n3k0-voice-changer.desktop.in"),
+        inst_dir.join("assets/n3k0-voice-changer.desktop.in"),
+    )
+    .expect("copy desktop.in");
+
+    let out = Command::new("bash")
+        .arg(inst_dir.join("install.sh"))
+        .env("HOME", &fake_home)
+        .env("XDG_DATA_HOME", &fake_xdg)
+        .output()
+        .expect("run install.sh");
+    assert!(
+        out.status.success(),
+        "install.sh failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let desktop = fs::read_to_string(fake_xdg.join("applications/n3k0-voice-changer.desktop"))
+        .expect("read generated .desktop");
+    let exec_line = desktop
+        .lines()
+        .find(|l| l.starts_with("Exec="))
+        .expect("missing Exec= line in generated .desktop");
+    assert!(
+        !exec_line.contains("@EXEC@"),
+        "awk gsub expanded '&' into '@EXEC@': {exec_line}"
+    );
+    // Desktop Entry spec two-layer escaping: % -> %%, \ -> \\\\, " -> \\", $ -> \\$, ` -> \\`, & literal
+    let expected_fragment = r#"n3k0_&a\\$b%%c\\"d\\`e\\\\f/launch.sh""#;
+    assert!(
+        exec_line.ends_with(expected_fragment),
+        "unexpected Exec= escaping:\n  got:  {exec_line}\n  want suffix: {expected_fragment}"
+    );
 }
 
 #[cfg(unix)]

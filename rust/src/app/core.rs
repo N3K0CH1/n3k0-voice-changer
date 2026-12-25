@@ -191,6 +191,12 @@ pub enum UndoEntry {
         after: f64,
         at: Instant,
     },
+    RvcParam {
+        key: String,
+        before: f64,
+        after: f64,
+        at: Instant,
+    },
     Snapshot {
         before: ConfigUndoSnap,
         after: ConfigUndoSnap,
@@ -199,7 +205,15 @@ pub enum UndoEntry {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UndoApplied {
-    SingleParam { key: String, engine_val: f64 },
+    SingleParam {
+        key: String,
+        engine_val: f64,
+    },
+    RvcParam {
+        key: String,
+        engine_key: &'static str,
+        engine_val: f64,
+    },
     FullSnapshot,
 }
 
@@ -215,26 +229,34 @@ impl UndoHistory {
 
     pub fn push(&mut self, entry: UndoEntry) {
         self.entries.truncate(self.pos);
-        if let UndoEntry::Param {
-            ref key,
-            after,
-            at,
-            ..
-        } = entry
-        {
-            if let Some(UndoEntry::Param {
-                key: prev_k,
-                after: prev_a,
-                at: prev_t,
-                ..
-            }) = self.entries.last_mut()
-            {
-                if prev_k == key && at.duration_since(*prev_t) < Self::COALESCE_WINDOW {
-                    *prev_a = after;
-                    *prev_t = at;
-                    return;
-                }
+        match (&entry, self.entries.last_mut()) {
+            (
+                UndoEntry::Param {
+                    key, after, at, ..
+                },
+                Some(UndoEntry::Param {
+                    key: prev_k,
+                    after: prev_a,
+                    at: prev_t,
+                    ..
+                }),
+            )
+            | (
+                UndoEntry::RvcParam {
+                    key, after, at, ..
+                },
+                Some(UndoEntry::RvcParam {
+                    key: prev_k,
+                    after: prev_a,
+                    at: prev_t,
+                    ..
+                }),
+            ) if prev_k == key && at.duration_since(*prev_t) < Self::COALESCE_WINDOW => {
+                *prev_a = *after;
+                *prev_t = *at;
+                return;
             }
+            _ => {}
         }
         self.entries.push(entry);
         if self.entries.len() > Self::MAX_ENTRIES {
@@ -287,6 +309,14 @@ impl UndoHistory {
                 };
                 Some(UndoApplied::SingleParam { key, engine_val })
             }
+            UndoEntry::RvcParam { key, before, .. } => {
+                let (_, engine_key, engine_val) = apply_rvc_param_to_cfg(cfg, &key, before)?;
+                Some(UndoApplied::RvcParam {
+                    key,
+                    engine_key,
+                    engine_val,
+                })
+            }
             UndoEntry::Snapshot { before, .. } => {
                 before.apply_to(cfg);
                 Some(UndoApplied::FullSnapshot)
@@ -310,12 +340,96 @@ impl UndoHistory {
                 };
                 Some(UndoApplied::SingleParam { key, engine_val })
             }
+            UndoEntry::RvcParam { key, after, .. } => {
+                let (_, engine_key, engine_val) = apply_rvc_param_to_cfg(cfg, &key, after)?;
+                Some(UndoApplied::RvcParam {
+                    key,
+                    engine_key,
+                    engine_val,
+                })
+            }
             UndoEntry::Snapshot { after, .. } => {
                 after.apply_to(cfg);
                 Some(UndoApplied::FullSnapshot)
             }
         }
     }
+}
+
+/// Applies a Persona/RVC continuous slider value to `AppConfig`, returning
+/// `(previous_val, engine_param_key, engine_param_val)`.
+pub fn apply_rvc_param_to_cfg(
+    cfg: &mut AppConfig,
+    key: &str,
+    raw_val: f64,
+) -> Option<(f64, &'static str, f64)> {
+    match key {
+        "rvc_pitch_st" => {
+            let prev = cfg.rvc_pitch_st;
+            cfg.rvc_pitch_st = raw_val.clamp(-24.0, 24.0);
+            Some((prev, "rvc_pitch_st", cfg.rvc_pitch_st))
+        }
+        "rvc_target_hz" => {
+            let prev = cfg.rvc_target_hz;
+            cfg.rvc_target_hz = raw_val.clamp(80.0, 320.0);
+            Some((prev, "target_hz", cfg.effective_engine_target_hz()))
+        }
+        "rvc_protect" => {
+            let prev = cfg.rvc_protect;
+            cfg.rvc_protect = raw_val.clamp(0.0, 0.5);
+            Some((prev, "rvc_protect", cfg.rvc_protect))
+        }
+        "rvc_index_rate" => {
+            let prev = cfg.rvc_index_rate;
+            cfg.rvc_index_rate = raw_val.clamp(0.0, 1.0);
+            Some((prev, "rvc_index_rate", cfg.rvc_index_rate))
+        }
+        "rvc_rms_mix" => {
+            let prev = cfg.rvc_rms_mix;
+            cfg.rvc_rms_mix = raw_val.clamp(0.0, 1.0);
+            Some((prev, "rvc_rms_mix", cfg.rvc_rms_mix))
+        }
+        "rvc_morph" => {
+            let prev = cfg.rvc_morph;
+            cfg.rvc_morph = raw_val.clamp(0.0, 1.0);
+            Some((prev, "rvc_morph", cfg.rvc_morph))
+        }
+        _ => None,
+    }
+}
+
+/// Applies a Persona/RVC slider mutation with 650 ms coalesced undo tracking and granular dirty flags.
+pub fn apply_rvc_param_change(
+    cfg: &mut AppConfig,
+    undo: &mut UndoHistory,
+    key: &str,
+    raw_val: f64,
+    now: Instant,
+) -> Option<(&'static str, f64, u32)> {
+    let (prev, engine_key, engine_val) = apply_rvc_param_to_cfg(cfg, key, raw_val)?;
+    let next = match key {
+        "rvc_pitch_st" => cfg.rvc_pitch_st,
+        "rvc_target_hz" => cfg.rvc_target_hz,
+        "rvc_protect" => cfg.rvc_protect,
+        "rvc_index_rate" => cfg.rvc_index_rate,
+        "rvc_rms_mix" => cfg.rvc_rms_mix,
+        "rvc_morph" => cfg.rvc_morph,
+        _ => return None,
+    };
+    if (next - prev).abs() < 1e-6 {
+        return None;
+    }
+    undo.push(UndoEntry::RvcParam {
+        key: key.to_string(),
+        before: prev,
+        after: next,
+        at: now,
+    });
+    let mut dirty_bits = DirtyFlags::PARAMS_RVC;
+    if key == "rvc_target_hz" {
+        dirty_bits |= DirtyFlags::CHART_PITCH;
+    }
+    Some((engine_key, engine_val, dirty_bits))
 }
 
 // ============================================================================
@@ -521,18 +635,16 @@ impl CoachState {
     }
 
     pub fn record_sample(&mut self, f0_hz: f64, vtl_hz: f64) {
-        if !self.active {
+        if !self.active || f0_hz <= 45.0 {
             return;
         }
         let (lo, hi, _) = self.band();
-        if f0_hz > 50.0 {
-            self.voiced_ticks = self.voiced_ticks.saturating_add(1);
-            self.f0_sum += f0_hz;
-            if f0_hz >= lo && f0_hz <= hi {
-                self.in_zone_ticks = self.in_zone_ticks.saturating_add(1);
-            }
+        self.voiced_ticks = self.voiced_ticks.saturating_add(1);
+        self.f0_sum += f0_hz;
+        if f0_hz >= lo && f0_hz <= hi {
+            self.in_zone_ticks = self.in_zone_ticks.saturating_add(1);
         }
-        if vtl_hz > 700.0 {
+        if vtl_hz > 0.0 {
             self.vtl_sum += vtl_hz;
             self.vtl_n = self.vtl_n.saturating_add(1);
         }
@@ -630,22 +742,37 @@ impl Default for CalibState {
 
 impl CalibState {
     pub fn begin(cfg: &AppConfig, awaiting_relearn_epoch: i32, now: Instant) -> Self {
+        Self::begin_with_opts(cfg, None, awaiting_relearn_epoch, -70.0, false, now)
+    }
+
+    pub fn begin_with_opts(
+        cfg: &AppConfig,
+        prev_active: Option<&CalibState>,
+        awaiting_relearn_epoch: i32,
+        noise_db: f64,
+        relearn_seen: bool,
+        now: Instant,
+    ) -> Self {
+        let (prev_f0, prev_timbre, prev_h12, prev_conf) = match prev_active {
+            Some(prev) if prev.active => (prev.prev_f0, prev.prev_timbre, prev.prev_h12, prev.prev_conf),
+            _ => (cfg.f0_est, cfg.timbre_est, cfg.h12_est, cfg.profile_conf),
+        };
         Self {
             active: true,
             phase: 0,
             quiet_started: now,
             opened_at: now,
             awaiting_relearn_epoch,
-            relearn_seen: false,
-            noise_db: -70.0,
+            relearn_seen,
+            noise_db,
             f0: 0.0,
             vtl: 0.0,
             h12: 0.0,
             conf: 0.0,
-            prev_f0: cfg.f0_est,
-            prev_timbre: cfg.timbre_est,
-            prev_h12: cfg.h12_est,
-            prev_conf: cfg.profile_conf,
+            prev_f0,
+            prev_timbre,
+            prev_h12,
+            prev_conf,
         }
     }
 
@@ -660,13 +787,15 @@ impl CalibState {
         if self.f0 > 50.0 {
             cfg.f0_est = self.f0;
         }
-        if self.vtl > 700.0 {
+        if self.vtl > 400.0 {
             cfg.timbre_est = self.vtl;
         }
         if self.h12.is_finite() && self.h12.abs() < 40.0 && self.h12 != 0.0 {
             cfg.h12_est = Some(self.h12);
         }
-        cfg.profile_conf = self.conf.clamp(0.0, 1.0);
+        if self.conf > 0.0 {
+            cfg.profile_conf = self.conf.clamp(0.0, 1.0);
+        }
     }
 }
 
@@ -956,5 +1085,43 @@ mod tests {
         assert!(EngineState::Live.is_live());
         assert!(EngineState::Starting.is_active_anim());
         assert!(!EngineState::Stopped.is_active_anim());
+    }
+
+    #[test]
+    fn rvc_param_drags_coalesce_within_window_and_undo_cleanly() {
+        let mut cfg = AppConfig::default();
+        let mut undo = UndoHistory::default();
+        let t0 = Instant::now();
+
+        let (ek1, ev1, bits1) =
+            apply_rvc_param_change(&mut cfg, &mut undo, "rvc_pitch_st", 4.0, t0).unwrap();
+        assert_eq!(ek1, "rvc_pitch_st");
+        assert!((ev1 - 4.0).abs() < 1e-6);
+        assert_eq!(bits1, DirtyFlags::PARAMS_RVC);
+
+        let _ = apply_rvc_param_change(
+            &mut cfg,
+            &mut undo,
+            "rvc_pitch_st",
+            9.0,
+            t0 + Duration::from_millis(120),
+        )
+        .unwrap();
+        assert_eq!(undo.len(), 1, "rapid RVC slider drags must coalesce to 1 undo entry");
+        assert!((cfg.rvc_pitch_st - 9.0).abs() < 1e-6);
+
+        let applied = undo.undo(&mut cfg).unwrap();
+        assert!(matches!(
+            applied,
+            UndoApplied::RvcParam { ref key, engine_key: "rvc_pitch_st", .. } if key == "rvc_pitch_st"
+        ));
+        assert!((cfg.rvc_pitch_st - 0.0).abs() < 1e-6);
+
+        let redone = undo.redo(&mut cfg).unwrap();
+        assert!(matches!(
+            redone,
+            UndoApplied::RvcParam { ref key, .. } if key == "rvc_pitch_st"
+        ));
+        assert!((cfg.rvc_pitch_st - 9.0).abs() < 1e-6);
     }
 }

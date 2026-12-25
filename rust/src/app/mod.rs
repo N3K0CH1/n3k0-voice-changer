@@ -134,6 +134,14 @@ pub(crate) fn flush_window_ops(
     for hud in ops.hide_huds {
         let _ = hud.hide();
     }
+    if let Some((hx, hy)) = ops.reposition_hud {
+        let hud_opt = ctrl.borrow().hud_win.as_ref().map(|h| h.as_weak());
+        if let Some(hw) = hud_opt {
+            if let Some(hud) = hw.upgrade() {
+                hud.window().set_position(PhysicalPosition::new(hx, hy));
+            }
+        }
+    }
     if let Some((w, h)) = ops.resize_logical {
         if w <= 500.0 {
             win.window().with_winit_window(|ww| {
@@ -263,6 +271,7 @@ pub(crate) fn flush_window_ops(
                                 s.window_visible = true;
                                 s.dirty.set(DirtyFlags::ALL_CHARTS);
                                 s.pending_win.queue_show_main();
+                                s.wake_ui();
                                 s.take_window_ops()
                             };
                             flush_window_ops(ops, &w, &c);
@@ -628,17 +637,17 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
             Duration::from_millis(33),
             move || {
                 if let Some(win) = w.upgrade() {
-                    let mut drained = Vec::new();
-                    if let Ok(rx) = rx_t.try_borrow() {
-                        for _ in 0..64 {
-                            match rx.try_recv() {
-                                Ok(ev) => drained.push(ev),
-                                Err(_) => break,
-                            }
-                        }
-                    }
                     let (ops, go_idle) = {
                         let Ok(mut s) = c.try_borrow_mut() else { return; };
+                        let mut drained = Vec::new();
+                        if let Ok(rx) = rx_t.try_borrow() {
+                            for _ in 0..64 {
+                                match rx.try_recv() {
+                                    Ok(ev) => drained.push(ev),
+                                    Err(_) => break,
+                                }
+                            }
+                        }
                         for ev in drained {
                             s.process_ui_event(&win, ev);
                         }
@@ -662,19 +671,11 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         let w = win.as_weak();
         let rx_d = ui_rx.clone();
         let t_d = timer.clone();
+        let wake_d = ui_wake.clone();
         UI_DRAIN_HOOK.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
                 let Some(win) = w.upgrade() else { return; };
-                let mut drained = Vec::new();
-                if let Ok(rx) = rx_d.try_borrow() {
-                    for _ in 0..128 {
-                        match rx.try_recv() {
-                            Ok(ev) => drained.push(ev),
-                            Err(_) => break,
-                        }
-                    }
-                }
-                let (ops, need_timer) = {
+                let (ops, need_timer, hit_cap) = {
                     let Ok(mut s) = c.try_borrow_mut() else {
                         if !t_d.running() {
                             t_d.restart();
@@ -685,18 +686,49 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                     if SIG_STOP_REQUESTED.swap(false, Ordering::SeqCst) {
                         s.shutdown(&win);
                         s.pending_win.quit_loop = true;
-                        return;
+                        (s.take_window_ops(), false, false)
+                    } else {
+                        let mut drained = Vec::new();
+                        if let Ok(rx) = rx_d.try_borrow() {
+                            for _ in 0..128 {
+                                match rx.try_recv() {
+                                    Ok(ev) => drained.push(ev),
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                        let hit_cap = drained.len() == 128;
+                        for ev in drained {
+                            s.process_ui_event(&win, ev);
+                        }
+                        let need = !s.is_fully_idle();
+                        (s.take_window_ops(), need, hit_cap)
                     }
-                    for ev in drained {
-                        s.process_ui_event(&win, ev);
+                    #[cfg(not(unix))]
+                    {
+                        let mut drained = Vec::new();
+                        if let Ok(rx) = rx_d.try_borrow() {
+                            for _ in 0..128 {
+                                match rx.try_recv() {
+                                    Ok(ev) => drained.push(ev),
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                        let hit_cap = drained.len() == 128;
+                        for ev in drained {
+                            s.process_ui_event(&win, ev);
+                        }
+                        let need = !s.is_fully_idle();
+                        (s.take_window_ops(), need, hit_cap)
                     }
-                    let need = !s.is_fully_idle();
-                    (s.take_window_ops(), need)
                 };
                 let quitting = ops.quit_loop;
                 flush_window_ops(ops, &win, &c);
                 if need_timer && !quitting && !t_d.running() {
                     t_d.restart();
+                } else if hit_cap && !quitting {
+                    wake_d();
                 }
             }));
         });

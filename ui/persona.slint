@@ -1,7 +1,7 @@
 // Workspace 3 — Persona / Neural Mode (RVC v2 ONNX + Bundled SwiftF0 + Native FAISS .index + Dual-Voice Morph)
 // Binds directly to `PersonaState` and `ShellState`.
 import { Theme } from "theme.slint";
-import { PersonaState, ShellState } from "state.slint";
+import { FocusBus, PersonaState, ShellState } from "state.slint";
 import { Card, NoticeBanner, ParamRow, PersonaVoiceCard, ScrollPane, SegmentedControl, StudioButton, StudioCombo, StudioSpinBox, SubCard, ThinBar, ToggleRow } from "components.slint";
 
 export component PersonaWorkspace inherits Rectangle {
@@ -261,8 +261,10 @@ export component PersonaWorkspace inherits Rectangle {
                                 meta: row.left-meta;
                                 selected: row.left-idx == PersonaState.voice-idx;
                                 clicked => {
-                                    root.commit-inputs();
-                                    root.focus-released();
+                                    if FocusBus.text-input-count > 0 {
+                                        root.commit-inputs();
+                                        root.focus-released();
+                                    }
                                     PersonaState.voice-idx = row.left-idx;
                                     root.voice-selected(row.left-idx);
                                 }
@@ -273,14 +275,18 @@ export component PersonaWorkspace inherits Rectangle {
                                 meta: row.right-meta;
                                 selected: row.right-idx == PersonaState.voice-idx;
                                 clicked => {
-                                    root.commit-inputs();
-                                    root.focus-released();
+                                    if FocusBus.text-input-count > 0 {
+                                        root.commit-inputs();
+                                        root.focus-released();
+                                    }
                                     PersonaState.voice-idx = row.right-idx;
                                     root.voice-selected(row.right-idx);
                                 }
                             }
                             if !row.has-right: Rectangle {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
                                 background: transparent;
                             }
                         }

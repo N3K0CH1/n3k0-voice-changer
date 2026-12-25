@@ -146,11 +146,24 @@ void n3k0_host_rvc_load(N3k0Host *h, const char *voice, const char *voice2,
 void n3k0_host_rvc_unload(N3k0Host *h);
 int n3k0_host_poll_telemetry(N3k0Host *h, N3k0FullTelemetry *out);
 
-/* FFI ABI layout verification helper (used by Rust FFI struct-size/count assertion tests) */
-void n3k0_host_get_abi_layout(size_t *out_tel_size, size_t *out_off_size, int *out_param_count);
+typedef struct {
+    size_t tel_size;
+    size_t off_size;
+    size_t cfg_size;
+    size_t kv_size;
+    size_t sched_size;
+    int param_count;
+    size_t off_tel_in_db;
+    size_t off_tel_rvc_state;
+    size_t off_tel_spec_post;
+    size_t off_off_final_lat;
+    size_t off_off_rvc_sr;
+} N3k0AbiLayout;
+
+/* FFI ABI layout verification helper (used by Rust FFI struct-size/offset assertion tests) */
+void n3k0_host_get_abi_layout(N3k0AbiLayout *out);
 
 /* Native zero-fork device enumeration & persistent Linux PulseAudio/PipeWire control */
-int n3k0_host_list_win_devices(char *json_buf, size_t buf_cap);
 int n3k0_host_list_linux_devices(char *json_buf, size_t buf_cap);
 int n3k0_linux_graph_snapshot(char *json_buf, size_t buf_cap);
 uint64_t n3k0_linux_graph_event_seq(void);

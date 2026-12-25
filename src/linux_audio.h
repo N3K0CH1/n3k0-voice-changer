@@ -33,6 +33,7 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <time.h>
+#include "n3k0_params.h"
 #include <unistd.h>
 
 #include "rt_ring.h"
@@ -341,6 +342,7 @@ typedef struct {
     void *(*st_set_attr)(void *, const N3k0PaBufAttr *, void (*)(void *, int, void *), void *);
     int (*st_disconnect)(void *);
     void (*st_unref)(void *);
+    void (*op_cancel)(void *);
     void (*op_unref)(void *);
 } PaAsyncApi;
 
@@ -383,6 +385,7 @@ static int n3k0_load_pa_async_api(PaAsyncApi *a) {
         dlsym(a->dl, "pa_stream_set_buffer_attr");
     a->st_disconnect = (int (*)(void *))dlsym(a->dl, "pa_stream_disconnect");
     a->st_unref = (void (*)(void *))dlsym(a->dl, "pa_stream_unref");
+    a->op_cancel = (void (*)(void *))dlsym(a->dl, "pa_operation_cancel");
     a->op_unref = (void (*)(void *))dlsym(a->dl, "pa_operation_unref");
     if (!a->ml_new || !a->ml_start || !a->ml_stop || !a->ml_lock || !a->ml_unlock || !a->ml_wait || !a->ml_signal ||
         !a->ml_free || !a->ml_get_api || !a->ctx_new || !a->ctx_set_state_cb || !a->ctx_connect || !a->ctx_get_state ||
@@ -432,6 +435,7 @@ struct LinuxAudio {
     uint32_t mon_gain_bits; /* atomic IEEE-754 float bits */
     char mon_dev[256];
     int mon_open;           /* atomic 0/1 */
+    int mon_pushing;        /* atomic Dekker guard for mon_ring / pw_mon reset */
     int mon_open_fails;
     int64_t mon_retry_ms;
     int mon_ev_fd;
@@ -470,19 +474,6 @@ struct LinuxAudio {
     uint32_t pa_last_underruns;
     int64_t pa_clean_since_ms;
 };
-
-static inline float la_load_f32(const uint32_t *slot) {
-    uint32_t b = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
-    float v;
-    memcpy(&v, &b, sizeof(v));
-    return v;
-}
-
-static inline void la_store_f32(uint32_t *slot, float v) {
-    uint32_t b;
-    memcpy(&b, &v, sizeof(b));
-    __atomic_store_n(slot, b, __ATOMIC_RELEASE);
-}
 
 /* ---- Native PipeWire RT Callbacks (< 5 us, zero locks, zero allocs) ---- */
 static void la_pw_on_state(void *data, int old_s, int new_s, const char *err) {
@@ -574,7 +565,7 @@ static void la_pw_on_mon(void *data) {
         if (sd->data && nf > 0u) {
             float *dst = (float *)sd->data;
             int en = __atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE);
-            float gain = la_load_f32(&la->mon_gain_bits);
+            float gain = n3k0_load_f32_bits(&la->mon_gain_bits);
             if (!en) {
                 memset(dst, 0, (size_t)nf * 8u);
             } else {
@@ -825,7 +816,7 @@ static void la_pa_write_mon_cb(void *st, size_t nbytes, void *ud) {
     uint32_t nf = (uint32_t)(nbytes / 8u);
     if (nf == 0u) return;
     int en = __atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE);
-    float gain = la_load_f32(&la->mon_gain_bits);
+    float gain = n3k0_load_f32_bits(&la->mon_gain_bits);
     float stereo[4096];
     uint32_t done = 0u;
     while (done < nf) {
@@ -1121,6 +1112,12 @@ static int linux_audio_wait_block(LinuxAudio *la, float *in_dst, int is_silent, 
     return 1;
 }
 
+static void la_mon_wait_push_idle(LinuxAudio *la) {
+    while (__atomic_load_n(&la->mon_pushing, __ATOMIC_SEQ_CST) != 0) {
+        usleep(50);
+    }
+}
+
 /* Runs exclusively on non-RT `la_mon_ctrl_thread` (never on RTKit DSP thread!). */
 static void la_mon_ctrl_step(LinuxAudio *la) {
     int want = (__atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE) && la->mon_dev[0] != '\0');
@@ -1156,7 +1153,8 @@ static void la_mon_ctrl_step(LinuxAudio *la) {
             if (ps == N3K0_PA_ST_FAILED || ps == N3K0_PA_ST_TERMINATED) dead = 1;
         }
         if (dead) {
-            __atomic_store_n(&la->mon_open, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&la->mon_open, 0, __ATOMIC_SEQ_CST);
+            la_mon_wait_push_idle(la);
             if (la->backend == LA_PIPEWIRE && la->pw_loop) {
                 la->pw.tloop_lock(la->pw_loop);
                 if (la->pw_mon.stream) {
@@ -1179,7 +1177,8 @@ static void la_mon_ctrl_step(LinuxAudio *la) {
     }
     if (!want) {
         if (open) {
-            __atomic_store_n(&la->mon_open, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&la->mon_open, 0, __ATOMIC_SEQ_CST);
+            la_mon_wait_push_idle(la);
             if (la->backend == LA_PIPEWIRE && la->pw_loop) {
                 la->pw.tloop_lock(la->pw_loop);
                 if (la->pw_mon.stream) {
@@ -1203,6 +1202,7 @@ static void la_mon_ctrl_step(LinuxAudio *la) {
     if (!open) {
         int64_t now = la_now_ms();
         if (now < la->mon_retry_ms) return;
+        la_mon_wait_push_idle(la);
         rt_ring_reset(&la->mon_ring, la->mon_target);
         rt_ring_push_zeros(&la->mon_ring, (unsigned)la->mon_target, 6144u);
         int ok = 0;
@@ -1210,7 +1210,11 @@ static void la_mon_ctrl_step(LinuxAudio *la) {
             char mon_nn[96];
             la_pw_node_name(mon_nn, sizeof(mon_nn), "voice_monitor");
             la->pw.tloop_lock(la->pw_loop);
-            la->pw_mon = (PwStreamSlot){.la = la, .kind = 2};
+            la->pw_mon.la = la;
+            la->pw_mon.stream = NULL;
+            la->pw_mon.kind = 2;
+            __atomic_store_n(&la->pw_mon.state, N3K0_PW_STATE_UNCONNECTED, __ATOMIC_RELEASE);
+            __atomic_store_n(&la->pw_mon.ever_streamed, 0, __ATOMIC_RELEASE);
             void *ms = la_pw_create_stream(la, &la->pw_mon, "Voice Monitor", mon_nn, "Playback",
                                            la->mon_dev, N3K0_PW_DIR_OUTPUT, 2u, &la->pw_ev_mon);
             la->pw.tloop_unlock(la->pw_loop);
@@ -1259,19 +1263,25 @@ static void linux_audio_push_out(LinuxAudio *la, const float *out_src, int mon_o
 
     int want = (mon_on && la->mon_dev[0] != '\0') ? 1 : 0;
     __atomic_store_n(&la->mon_enabled, want, __ATOMIC_RELEASE);
-    la_store_f32(&la->mon_gain_bits, mon_gain);
+    n3k0_store_f32_bits(&la->mon_gain_bits, mon_gain);
 
     int open = __atomic_load_n(&la->mon_open, __ATOMIC_ACQUIRE);
-    int mon_err = (open && la->backend == LA_PIPEWIRE &&
-                   __atomic_load_n(&la->pw_mon.state, __ATOMIC_ACQUIRE) == N3K0_PW_STATE_ERROR);
+    int mon_err = 0;
+    if (open) {
+        __atomic_fetch_add(&la->mon_pushing, 1, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&la->mon_open, __ATOMIC_SEQ_CST)) {
+            int pw_st = (la->backend == LA_PIPEWIRE)
+                            ? __atomic_load_n(&la->pw_mon.state, __ATOMIC_ACQUIRE)
+                            : N3K0_PW_STATE_STREAMING;
+            if (la->backend == LA_PIPEWIRE && pw_st == N3K0_PW_STATE_ERROR) mon_err = 1;
+            if (want && pw_st == N3K0_PW_STATE_STREAMING) {
+                rt_ring_push(&la->mon_ring, out_src, 256u, max_keep);
+            }
+        }
+        __atomic_fetch_sub(&la->mon_pushing, 1, __ATOMIC_RELEASE);
+    }
     if (want != open || mon_err) {
         la_wake_fd(la->mon_ev_fd);
-    }
-    if (want && open) {
-        int mon_live = (la->backend == LA_PIPEWIRE)
-                           ? (__atomic_load_n(&la->pw_mon.state, __ATOMIC_ACQUIRE) == N3K0_PW_STATE_STREAMING)
-                           : 1;
-        if (mon_live) rt_ring_push(&la->mon_ring, out_src, 256u, max_keep);
     }
 
     /* PulseAudio fallback: delegate tlength shrink off RT thread after 2 s of clean playback */
@@ -1489,9 +1499,16 @@ typedef struct {
 static LaPulseCtl g_pa_ctl = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 static void la_pa_ctl_state_cb(void *ctx, void *ud) {
-    (void)ctx;
     LaPulseCtl *ctl = (LaPulseCtl *)ud;
-    if (ctl && ctl->ml && ctl->pa.ml_signal) ctl->pa.ml_signal(ctl->ml, 0);
+    if (!ctl) return;
+    if (ctx && ctl->pa.ctx_get_state) {
+        int cs = ctl->pa.ctx_get_state(ctx);
+        if (cs == N3K0_PA_CTX_FAILED || cs == N3K0_PA_CTX_TERMINATED) {
+            /* Reset event_seq to 0 so graph monitors trigger a snapshot & auto-reconnect */
+            __atomic_store_n(&ctl->event_seq, 0u, __ATOMIC_RELEASE);
+        }
+    }
+    if (ctl->ml && ctl->pa.ml_signal) ctl->pa.ml_signal(ctl->ml, 0);
 }
 
 static void la_pa_ctl_sub_cb(void *ctx, int t, uint32_t idx, void *ud) {
@@ -1535,15 +1552,28 @@ static int la_pa_ctl_ensure_locked(void) {
             dlsym(dl, "pa_context_subscribe");
         g_pa_ctl.proplist_gets =
             (const char *(*)(const void *, const char *))dlsym(dl, "pa_proplist_gets");
-        if (!g_pa_ctl.get_sources || !g_pa_ctl.get_sinks || !g_pa_ctl.get_srv) return -1;
+        if (!g_pa_ctl.get_sources || !g_pa_ctl.get_sinks || !g_pa_ctl.get_srv) {
+            dlclose(dl);
+            memset(&g_pa_ctl.pa, 0, sizeof(g_pa_ctl.pa));
+            g_pa_ctl.get_sources = NULL;
+            g_pa_ctl.get_sinks = NULL;
+            g_pa_ctl.get_srv = NULL;
+            return -1;
+        }
         g_pa_ctl.loaded = 1;
     }
 
     if (g_pa_ctl.connected && g_pa_ctl.ml && g_pa_ctl.ctx) {
         g_pa_ctl.pa.ml_lock(g_pa_ctl.ml);
         int cs = g_pa_ctl.pa.ctx_get_state(g_pa_ctl.ctx);
+        if (cs == N3K0_PA_CTX_READY) {
+            g_pa_ctl.pa.ml_unlock(g_pa_ctl.ml);
+            return 0;
+        }
+        /* Clear callbacks under mainloop lock before stopping/disconnecting */
+        g_pa_ctl.pa.ctx_set_state_cb(g_pa_ctl.ctx, NULL, NULL);
+        if (g_pa_ctl.set_sub_cb) g_pa_ctl.set_sub_cb(g_pa_ctl.ctx, NULL, NULL);
         g_pa_ctl.pa.ml_unlock(g_pa_ctl.ml);
-        if (cs == N3K0_PA_CTX_READY) return 0;
         /* Server restarted or dropped connection -> tear down stale handle and reconnect */
         g_pa_ctl.pa.ml_stop(g_pa_ctl.ml);
         g_pa_ctl.pa.ctx_disconnect(g_pa_ctl.ctx);
@@ -1565,7 +1595,8 @@ static int la_pa_ctl_ensure_locked(void) {
 
     g_pa_ctl.pa.ml_lock(ml);
     int ready = 0;
-    if (g_pa_ctl.pa.ml_start(ml) == 0 && g_pa_ctl.pa.ctx_connect(ctx, NULL, 0, NULL) == 0) {
+    int ml_started = (g_pa_ctl.pa.ml_start(ml) == 0);
+    if (ml_started && g_pa_ctl.pa.ctx_connect(ctx, NULL, 0, NULL) == 0) {
         for (;;) {
             int cs = g_pa_ctl.pa.ctx_get_state(ctx);
             if (cs == N3K0_PA_CTX_READY) { ready = 1; break; }
@@ -1580,10 +1611,14 @@ static int la_pa_ctl_ensure_locked(void) {
             __atomic_add_fetch(&g_pa_ctl.event_seq, 1u, __ATOMIC_RELEASE);
         }
     }
+    if (!ready) {
+        g_pa_ctl.pa.ctx_set_state_cb(ctx, NULL, NULL);
+        if (g_pa_ctl.set_sub_cb) g_pa_ctl.set_sub_cb(ctx, NULL, NULL);
+    }
     g_pa_ctl.pa.ml_unlock(ml);
 
     if (!ready) {
-        g_pa_ctl.pa.ml_stop(ml);
+        if (ml_started) g_pa_ctl.pa.ml_stop(ml);
         g_pa_ctl.pa.ctx_disconnect(ctx);
         g_pa_ctl.pa.ctx_unref(ctx);
         g_pa_ctl.pa.ml_free(ml);
@@ -1729,6 +1764,7 @@ static int la_list_wait_op(PaAsyncApi *pa, void *ctx, LaListCtx *lc, void *op) {
     while (!lc->done) {
         int st = pa->ctx_get_state(ctx);
         if (st == N3K0_PA_CTX_FAILED || st == N3K0_PA_CTX_TERMINATED) {
+            if (pa->op_cancel) pa->op_cancel(op);
             pa->op_unref(op);
             return -1;
         }
@@ -1929,7 +1965,7 @@ static LinuxSamplePlayer g_linux_sp = {.lock = PTHREAD_MUTEX_INITIALIZER};
 static void la_sp_fill_stereo(LinuxSamplePlayer *sp, float *dst, uint32_t nf) {
     size_t cur = __atomic_load_n(&sp->cursor, __ATOMIC_ACQUIRE);
     size_t tot = sp->total;
-    float gain = la_load_f32(&sp->gain_bits);
+    float gain = n3k0_load_f32_bits(&sp->gain_bits);
     if (!sp->pcm || cur >= tot || !__atomic_load_n(&sp->playing, __ATOMIC_ACQUIRE)) {
         memset(dst, 0, (size_t)nf * 2u * sizeof(float));
         if (cur >= tot) {
@@ -2085,7 +2121,7 @@ static int la_sample_play_f32(const float *pcm, size_t n_samples, const char *de
     __atomic_store_n(&g_linux_sp.total, n_samples, __ATOMIC_RELEASE);
     __atomic_store_n(&g_linux_sp.cursor, start_f, __ATOMIC_RELEASE);
     __atomic_store_n(&g_linux_sp.drain_blocks, 0, __ATOMIC_RELEASE);
-    la_store_f32(&g_linux_sp.gain_bits, gain > 0.0f ? gain : 1.0f);
+    n3k0_store_f32_bits(&g_linux_sp.gain_bits, gain > 0.0f ? gain : 1.0f);
     __atomic_store_n(&g_linux_sp.playing, 1, __ATOMIC_RELEASE);
 
     /* 1. Try native PipeWire first unless N3K0_AUDIO_BACKEND=pulse is requested */

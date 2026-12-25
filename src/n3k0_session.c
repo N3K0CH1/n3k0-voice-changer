@@ -88,6 +88,7 @@ struct N3k0Session {
     WinAudioSession *wa;
 #else
     LinuxAudio *la;
+    int wake_fd; /* atomic async-signal-safe eventfd mirror (-1 when closed) */
 #endif
 };
 
@@ -377,6 +378,9 @@ N3k0Session *n3k0_session_create(const N3k0SessionConfig *cfg) {
     s->user = cfg->user;
 
     pthread_mutex_init(&s->wake_lock, NULL);
+#ifndef _WIN32
+    s->wake_fd = -1;
+#endif
     wav_init(&s->wav_wet, 1, &s->wav_active_mask);
     wav_init(&s->wav_dry, 2, &s->wav_active_mask);
 
@@ -424,8 +428,12 @@ void n3k0_session_signal_stop(N3k0Session *s) {
     if (!s) return;
     __atomic_store_n(&s->running, 0, __ATOMIC_RELAXED);
 #ifndef _WIN32
-    LinuxAudio *la = __atomic_load_n(&s->la, __ATOMIC_RELAXED);
-    if (la) n3k0_la_wake_signal_safe(la);
+    int fd = __atomic_load_n(&s->wake_fd, __ATOMIC_RELAXED);
+    if (fd >= 0) {
+        uint64_t one = 1u;
+        ssize_t r = write(fd, &one, sizeof(one));
+        (void)r;
+    }
 #endif
 }
 
@@ -647,6 +655,7 @@ int n3k0_session_run(N3k0Session *s) {
     }
     pthread_mutex_lock(&s->wake_lock);
     __atomic_store_n(&s->la, la, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->wake_fd, n3k0_la_wake_fd(la), __ATOMIC_RELEASE);
     pthread_mutex_unlock(&s->wake_lock);
 
     if (s->echo_cancel) n3k0_engine_set_extra_lat_ms(s->eng, 10.0);
@@ -686,6 +695,7 @@ int n3k0_session_run(N3k0Session *s) {
 
     wav_stop_all(s);
     pthread_mutex_lock(&s->wake_lock);
+    __atomic_store_n(&s->wake_fd, -1, __ATOMIC_RELEASE);
     __atomic_store_n(&s->la, NULL, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&s->wake_lock);
     n3k0_la_close(la);

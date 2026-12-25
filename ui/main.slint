@@ -148,6 +148,7 @@ component RailItem inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.label;
+    accessible-checked: root.selected;
 }
 
 export component MainWindow inherits Window {
@@ -193,6 +194,7 @@ export component MainWindow inherits Window {
     }
 
     public function commit-and-refocus() {
+        FocusBus.edit-commit-seq += 1;
         if ShellState.active-workspace == 0 || ShellState.compact-mode {
             stage-ws.commit-inputs();
         } else if ShellState.active-workspace == 1 {
@@ -211,6 +213,7 @@ export component MainWindow inherits Window {
     }
 
     public function cancel-edits-and-refocus() {
+        FocusBus.edit-cancel-seq += 1;
         if ShellState.active-workspace == 0 || ShellState.compact-mode {
             stage-ws.cancel-edits();
         } else if ShellState.active-workspace == 1 {
@@ -234,6 +237,7 @@ export component MainWindow inherits Window {
     callback engine-mode-selected(int);
     callback voice-mode-selected(int);
     callback toggle-monitor();
+    callback set-monitor-explicit(bool);
     callback toggle-bypass();
     callback toggle-mute();
     callback toggle-hud();
@@ -392,12 +396,19 @@ export component MainWindow inherits Window {
     // ================================================================ Focus-Recovery Observers on Domain Globals
     property <string> _obs-modal: ShellState.active-modal;
     changed _obs-modal => {
-        FocusBus.modal-open = ShellState.active-modal != "";
         FocusBus.text-input-count = 0;
         root.active-modal-changed(ShellState.active-modal);
         if ShellState.active-modal != ""
             && ShellState.active-modal != "save_preset"
-            && ShellState.active-modal != "share" {
+            && ShellState.active-modal != "share"
+            && ShellState.active-modal != "accent" {
+            key-scope.focus();
+        }
+    }
+
+    property <int> _obs-toasts: ShellState.toasts.length;
+    changed _obs-toasts => {
+        if ShellState.toasts.length == 0 && FocusBus.focus-owner == "toast" {
             key-scope.focus();
         }
     }
@@ -945,7 +956,7 @@ export component MainWindow inherits Window {
                             refresh-devices-clicked => { root.refresh-devices-clicked(); }
                             mic-selected(i) => { root.mic-selected(i); }
                             mon-selected(i) => { root.mon-selected(i); }
-                            mon-toggled(_v) => { root.toggle-monitor(); }
+                            mon-toggled(v) => { root.set-monitor-explicit(v); }
                             mon-gain-changed(v) => { root.param-changed("mon_gain", v); }
                             mon-gain-reset => { root.param-reset("mon_gain"); }
                             mon-gain-text-submitted(t) => { root.param-text-submitted("mon_gain", t); }
@@ -1207,7 +1218,8 @@ export component MainWindow inherits Window {
 
                     if t.action-label != "": ChipButton {
                         text: t.action-label;
-                        tab-focusable: false;
+                        in-modal: true;
+                        focus-tag: "toast";
                         min-h: 24px;
                         h-pad: 9px;
                         font-size: 11px;
@@ -1223,7 +1235,8 @@ export component MainWindow inherits Window {
                         background: dis-ta.has-hover ? Theme.input : transparent;
 
                         dis-fs := FocusScope {
-                            focus-on-tab-navigation: false;
+                            focus-on-tab-navigation: true;
+                            focus-gained => { FocusBus.focus-owner = "toast"; }
                             key-pressed(ev) => {
                                 if ev.text == " " || ev.text == Key.Return {
                                     root.toast-dismiss(t.id);

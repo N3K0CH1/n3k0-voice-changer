@@ -36,6 +36,7 @@
 #include <pthread.h>
 
 #include "ort_shared.h"
+#include "n3k0_log.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -249,6 +250,7 @@ typedef struct {
     RvcCtl job_ctl;
     float done_out48[2][RVC_MAX_CHUNK48];
     int done_n48[2];
+    uint32_t done_gen[2];
     int done_r;
     int done_w;
     int done_cnt;
@@ -314,13 +316,7 @@ static double rvc_now_ms(void) {
 }
 
 static int rvc_quantize_chunk_ms(int ms) {
-    if (ms < RVC_MIN_CHUNK_MS) ms = RVC_MIN_CHUNK_MS;
-    if (ms > RVC_MAX_CHUNK_MS) ms = RVC_MAX_CHUNK_MS;
-    /* Round to exact multiple of 20 ms so ContentVec 20 ms framing has zero phase drift */
-    ms = ((ms + 10) / 20) * 20;
-    if (ms < RVC_MIN_CHUNK_MS) ms = RVC_MIN_CHUNK_MS;
-    if (ms > RVC_MAX_CHUNK_MS) ms = RVC_MAX_CHUNK_MS;
-    return ms;
+    return n3k0_quantize_rvc_chunk_ms(ms);
 }
 
 static float rvc_randn(uint32_t *st) {
@@ -598,8 +594,7 @@ static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
     fp = fopen(path, "rb");
 #endif
     if (!fp) {
-        fprintf(stderr, "WARN RVC index not found: %s\n", path);
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "RVC index not found: %s", path);
         return 0;
     }
     unsigned char hdr[12];
@@ -614,8 +609,7 @@ static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
         int fok = rvc_load_faiss_index(fp, expect_dim, &raw, &frows);
         fclose(fp);
         if (!fok || !raw || frows <= 0) {
-            fprintf(stderr, "WARN RVC index unsupported format: %s\n", path);
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "RVC index unsupported format: %s", path);
             return 0;
         }
         float *norm = (float *)malloc((size_t)frows * (size_t)expect_dim * sizeof(float));
@@ -635,8 +629,7 @@ static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
         r->idx_norm = norm;
         r->idx_rows = frows;
         r->idx_dim = expect_dim;
-        fprintf(stderr, "INFO RVC FAISS index loaded natively: %d x %d (%s)\n", frows, expect_dim, path);
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_INFO, "RVC FAISS index loaded natively: %d x %d (%s)", frows, expect_dim, path);
         return 1;
     }
     uint8_t maj = hdr[6];
@@ -678,8 +671,7 @@ static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
     }
     free(dict);
     if ((!is_f32 && !is_f16) || !c_order || rows <= 0 || rows > 50000000L || cols != expect_dim) {
-        fprintf(stderr, "WARN RVC index unsupported format (rows=%ld cols=%ld expect_dim=%d)\n", rows, cols, expect_dim);
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "RVC index unsupported format (rows=%ld cols=%ld expect_dim=%d)", rows, cols, expect_dim);
         fclose(fp);
         return 0;
     }
@@ -744,8 +736,7 @@ static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
     r->idx_norm = norm;
     r->idx_rows = (int)rows;
     r->idx_dim = (int)cols;
-    fprintf(stderr, "INFO RVC index loaded: %ld x %ld (%s)\n", rows, cols, path);
-    fflush(stderr);
+    n3k0_logf(N3K0_LOG_INFO, "RVC index loaded: %ld x %ld (%s)", rows, cols, path);
     return 1;
 }
 
@@ -943,8 +934,7 @@ static int rvc_inspect_models(RvcEngine *r) {
                 rvc_consume_st(api, s2);
             }
         } else if (st) {
-            fprintf(stderr, "WARN ContentVec warmup failed: %s\n", api->GetErrorMessage(st));
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "ContentVec warmup failed: %s", api->GetErrorMessage(st));
             api->ReleaseStatus(st);
             st = NULL;
         }
@@ -1009,10 +999,9 @@ static int rvc_inspect_models(RvcEngine *r) {
                         int64_t dims[3] = {0};
                         OrtStatus *s4 = api->GetDimensions(tsi, dims, 3);
                         if (!s4 && dims[2] > 0 && dims[2] <= RVC_MAX_DIM && dims[2] != r->vec_dim) {
-                            fprintf(stderr,
-                                    "WARN RVC feature dim mismatch: voice expects %lld, ContentVec outputs %d\n",
-                                    (long long)dims[2], r->vec_dim);
-                            fflush(stderr);
+                            n3k0_logf(N3K0_LOG_WARN,
+                                      "RVC feature dim mismatch: voice expects %lld, ContentVec outputs %d",
+                                      (long long)dims[2], r->vec_dim);
                         }
                         rvc_consume_st(api, s4);
                     }
@@ -1074,8 +1063,7 @@ static int rvc_inspect_models(RvcEngine *r) {
     }
 
     if (!r->rvc_in_phone[0] || !r->rvc_in_plen[0] || !r->rvc_in_ds[0]) {
-        fprintf(stderr, "WARN RVC model missing required inputs (phone/phone_lengths/ds)\n");
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "RVC model missing required inputs (phone/phone_lengths/ds)");
         return 0;
     }
 
@@ -1147,12 +1135,10 @@ static int rvc_inspect_models(RvcEngine *r) {
             else r->rvc_sr = 32000;
             ok = 1;
         } else {
-            fprintf(stderr, "WARN RVC model output is not mono float32/float16\n");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "RVC model output is not mono float32/float16");
         }
     } else if (st) {
-        fprintf(stderr, "WARN RVC warmup failed: %s\n", api->GetErrorMessage(st));
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "RVC warmup failed: %s", api->GetErrorMessage(st));
         api->ReleaseStatus(st);
     }
     for (int i = 0; i < ni; i++) if (in_vals[i]) api->ReleaseValue(in_vals[i]);
@@ -1221,8 +1207,7 @@ static int rvc_warmup_fcpe(RvcEngine *r) {
     }
     int ok = (!st && fout != NULL);
     if (st) {
-        fprintf(stderr, "WARN FCPE warmup failed: %s\n", api->GetErrorMessage(st));
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "FCPE warmup failed: %s", api->GetErrorMessage(st));
         api->ReleaseStatus(st);
     }
     if (fin) api->ReleaseValue(fin);
@@ -1323,9 +1308,8 @@ static int rvc_inspect_voice2(RvcEngine *r) {
                     int64_t dims[3] = {0};
                     OrtStatus *s4 = api->GetDimensions(tsi, dims, 3);
                     if (!s4 && dims[2] > 0 && dims[2] != r->vec_dim) {
-                        fprintf(stderr, "WARN RVC morph voice2 feature dim mismatch (expected %d, got %lld)\n",
-                                r->vec_dim, (long long)dims[2]);
-                        fflush(stderr);
+                        n3k0_logf(N3K0_LOG_WARN, "RVC morph voice2 feature dim mismatch (expected %d, got %lld)",
+                                  r->vec_dim, (long long)dims[2]);
                         dim_ok = 0;
                     }
                     rvc_consume_st(api, s4);
@@ -1426,9 +1410,8 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
 
     if (!voice_path || !voice_path[0] || !vec_path || !vec_path[0] ||
         !n3k0_file_exists_utf8(voice_path) || !n3k0_file_exists_utf8(vec_path)) {
-        fprintf(stderr, "WARN RVC model file not found (voice='%s', vec='%s')\n",
-                voice_path ? voice_path : "", vec_path ? vec_path : "");
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "RVC model file not found (voice='%s', vec='%s')",
+                  voice_path ? voice_path : "", vec_path ? vec_path : "");
         __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&r->state_lock);
         return 0;
@@ -1466,8 +1449,7 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
             if (st) { api->ReleaseStatus(st); st = NULL; }
             if (r->fcpe_sess) { api->ReleaseSession(r->fcpe_sess); r->fcpe_sess = NULL; }
             if (r->fcpe_opts) { api->ReleaseSessionOptions(r->fcpe_opts); r->fcpe_opts = NULL; }
-            fprintf(stderr, "WARN FCPE GPU session failed — retrying FCPE on CPU\n");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "FCPE GPU session failed — retrying FCPE on CPU");
             st = api->CreateSessionOptions(&r->fcpe_opts);
             if (!st) {
                 n3k0_ort_configure_options(api, r->lib, r->fcpe_opts, N3K0_EP_CPU, 4);
@@ -1476,9 +1458,8 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
             fcpe_ok = (!st && r->fcpe_sess && rvc_warmup_fcpe(r));
         }
         if (!fcpe_ok) {
-            fprintf(stderr, "WARN FCPE failed to load (%s), falling back to Viterbi pitch\n",
-                    st ? api->GetErrorMessage(st) : "warmup failed");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "FCPE failed to load (%s), falling back to Viterbi pitch",
+                      st ? api->GetErrorMessage(st) : "warmup failed");
             if (st) { api->ReleaseStatus(st); st = NULL; }
             if (r->fcpe_sess) { api->ReleaseSession(r->fcpe_sess); r->fcpe_sess = NULL; }
             if (r->fcpe_opts) { api->ReleaseSessionOptions(r->fcpe_opts); r->fcpe_opts = NULL; }
@@ -1515,8 +1496,7 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
             s2 = NULL;
             if (r->rvc2_sess) { api->ReleaseSession(r->rvc2_sess); r->rvc2_sess = NULL; }
             if (r->rvc2_opts) { api->ReleaseSessionOptions(r->rvc2_opts); r->rvc2_opts = NULL; }
-            fprintf(stderr, "WARN RVC morph voice2 GPU warmup failed — retrying on CPU\n");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "RVC morph voice2 GPU warmup failed — retrying on CPU");
             s2 = api->CreateSessionOptions(&r->rvc2_opts);
             if (!s2) {
                 n3k0_ort_configure_options(api, r->lib, r->rvc2_opts, N3K0_EP_CPU, 6);
@@ -1525,12 +1505,10 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
             v2_ok = (!s2 && r->rvc2_sess && rvc_inspect_voice2(r));
         }
         if (v2_ok) {
-            fprintf(stderr, "INFO RVC secondary morph voice ready (%s, sr=%d Hz)\n", voice2_path, r->rvc2_sr);
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_INFO, "RVC secondary morph voice ready (%s, sr=%d Hz)", voice2_path, r->rvc2_sr);
         } else {
-            fprintf(stderr, "WARN RVC secondary morph voice failed to load (%s)\n",
-                    s2 ? api->GetErrorMessage(s2) : "incompatible or warmup failed");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "RVC secondary morph voice failed to load (%s)",
+                      s2 ? api->GetErrorMessage(s2) : "incompatible or warmup failed");
             rvc_consume_st(api, s2);
             if (r->rvc2_sess) { api->ReleaseSession(r->rvc2_sess); r->rvc2_sess = NULL; }
             if (r->rvc2_opts) { api->ReleaseSessionOptions(r->rvc2_opts); r->rvc2_opts = NULL; }
@@ -1551,17 +1529,15 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
     __atomic_add_fetch(&r->load_gen, 1u, __ATOMIC_ACQ_REL);
     __atomic_store_n(&r->ready, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&r->failed, 0, __ATOMIC_RELEASE);
-    fprintf(stderr, "INFO RVC Persona ready (sr=%d Hz, dim=%d, f0=%s, ep=%s, idx=%d)\n",
-            r->rvc_sr, r->vec_dim, r->has_fcpe ? "fcpe" : (r->has_swiftf0 ? "swiftf0" : "viterbi"),
-            n3k0_ort_ep_name(r->rvc_ep_active), r->idx_rows);
-    fflush(stderr);
+    n3k0_logf(N3K0_LOG_INFO, "RVC Persona ready (sr=%d Hz, dim=%d, f0=%s, ep=%s, idx=%d)",
+              r->rvc_sr, r->vec_dim, r->has_fcpe ? "fcpe" : (r->has_swiftf0 ? "swiftf0" : "viterbi"),
+              n3k0_ort_ep_name(r->rvc_ep_active), r->idx_rows);
     pthread_mutex_unlock(&r->state_lock);
     return 1;
 
 fail:
     if (st && api) {
-        fprintf(stderr, "WARN RVC Persona load failed: %s\n", api->GetErrorMessage(st));
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "RVC Persona load failed: %s", api->GetErrorMessage(st));
         api->ReleaseStatus(st);
     }
     int used_gpu = (ep_vec != N3K0_EP_ACTIVE_CPU || ep_rvc != N3K0_EP_ACTIVE_CPU);
@@ -1571,8 +1547,7 @@ fail:
         return 0;
     }
     if (allow_cpu_fallback && used_gpu && ep_pref != N3K0_EP_CPU) {
-        fprintf(stderr, "WARN RVC GPU session failed — retrying on CPU\n");
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "RVC GPU session failed — retrying on CPU");
         return rvc_load_sync_impl(r, voice_path, vec_path, fcpe_path, index_path, voice2_path, N3K0_EP_CPU, 0,
                                   check_gen, expected_gen);
     }
@@ -1934,8 +1909,7 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
         }
         if (st) { api->ReleaseStatus(st); st = NULL; }
         if (!got_neural_f0 && ++r->fcpe_fail_cnt >= 5) {
-            fprintf(stderr, "WARN FCPE failed repeatedly — switching to SwiftF0/Viterbi fallback\n");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "FCPE failed repeatedly — switching to SwiftF0/Viterbi fallback");
             r->has_fcpe = 0;
             if (!r->has_swiftf0) rvc_try_load_swiftf0(r);
         }
@@ -2242,16 +2216,14 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
                 }
                 free(y2_conv);
             } else {
-                fprintf(stderr, "WARN RVC morph voice2 output invalid (%s) — disabling morph voice\n",
-                        s_d2 ? api->GetErrorMessage(s_d2) : "unexpected shape");
-                fflush(stderr);
+                n3k0_logf(N3K0_LOG_WARN, "RVC morph voice2 output invalid (%s) — disabling morph voice",
+                          s_d2 ? api->GetErrorMessage(s_d2) : "unexpected shape");
                 r->has_rvc2 = 0;
             }
             rvc_consume_st(api, s_d2);
         } else {
-            fprintf(stderr, "WARN RVC morph voice2 inference failed (%s) — disabling morph voice\n",
-                    s2 ? api->GetErrorMessage(s2) : "no output");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "RVC morph voice2 inference failed (%s) — disabling morph voice",
+                      s2 ? api->GetErrorMessage(s2) : "no output");
             r->has_rvc2 = 0;
         }
         rvc_consume_st(api, s2);
@@ -2353,9 +2325,8 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
 run_fail:
     free(yraw_conv);
     if (!r->warned_run) {
-        fprintf(stderr, "WARN RVC Persona inference failed: %s\n",
-                (st && api) ? api->GetErrorMessage(st) : "tensor error");
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "RVC Persona inference failed: %s",
+                  (st && api) ? api->GetErrorMessage(st) : "tensor error");
         r->warned_run = 1;
     }
     if (st && api) api->ReleaseStatus(st);
@@ -2399,7 +2370,7 @@ static void *rvc_worker_loop(void *arg) {
         int n16 = r->job_n16;
         int chunk_ms = r->job_chunk_ms;
         RvcCtl ctl = r->job_ctl;
-        uint32_t my_gen = r->reset_gen;
+        uint32_t my_gen = __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE);
         memcpy(local_in, r->job_in16, (size_t)n16 * sizeof(float));
         memcpy(local_f0, r->job_f0, sizeof(local_f0));
         r->job_pending = 0;
@@ -2416,7 +2387,7 @@ static void *rvc_worker_loop(void *arg) {
         rvc_infer_chunk(r, local_in, local_f0, n16, chunk_ms, &ctl, local_out);
 
         pthread_mutex_lock(&r->work_lock);
-        if (my_gen == r->reset_gen && !r->work_stop) {
+        if (my_gen == __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE) && !r->work_stop) {
             if (r->done_cnt >= 2) {
                 r->done_r = (r->done_r + 1) & 1;
                 r->done_cnt--;
@@ -2424,6 +2395,7 @@ static void *rvc_worker_loop(void *arg) {
             int slot = r->done_w & 1;
             memcpy(r->done_out48[slot], local_out, (size_t)chunk48 * sizeof(float));
             r->done_n48[slot] = chunk48;
+            r->done_gen[slot] = my_gen;
             r->done_w = (slot + 1) & 1;
             r->done_cnt++;
             __atomic_store_n(&r->job_ready, 1, __ATOMIC_RELEASE);
@@ -2543,7 +2515,7 @@ static void rvc_request_load_async2(RvcEngine *r, const char *voice, const char 
         return;
     }
     pthread_mutex_lock(&r->work_lock);
-    r->reset_gen++;
+    __atomic_add_fetch(&r->reset_gen, 1u, __ATOMIC_ACQ_REL);
     r->job_pending = 0;
     r->done_r = r->done_w = r->done_cnt = 0;
     __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
@@ -2571,7 +2543,7 @@ static void rvc_unload_async(RvcEngine *r) {
     r->job_pending = 0;
     r->done_r = r->done_w = r->done_cnt = 0;
     __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
-    r->reset_gen++;
+    __atomic_add_fetch(&r->reset_gen, 1u, __ATOMIC_ACQ_REL);
     pthread_mutex_unlock(&r->work_lock);
 
     if (!r->ctrl_started) {
@@ -2650,13 +2622,15 @@ static void rvc_reset_stream(RvcEngine *r) {
     r->excess_chunks = 0;
     r->splice_pos = 0;
     r->splice_len = 0;
-    if (r->use_async && r->work_started) {
-        pthread_mutex_lock(&r->work_lock);
-        r->job_pending = 0;
-        r->done_r = r->done_w = r->done_cnt = 0;
+    if (r->use_async && __atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE)) {
+        /* Wait-free atomic generation bump (zero blocking work_lock on RT audio thread!) */
+        __atomic_add_fetch(&r->reset_gen, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
-        r->reset_gen++;
-        pthread_mutex_unlock(&r->work_lock);
+        if (pthread_mutex_trylock(&r->work_lock) == 0) {
+            r->job_pending = 0;
+            r->done_r = r->done_w = r->done_cnt = 0;
+            pthread_mutex_unlock(&r->work_lock);
+        }
     } else {
         memset(r->sola_tail, 0, sizeof(r->sola_tail));
         r->have_sola = 0;
@@ -2700,20 +2674,24 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
     }
 
     /* Harvest completed async worker chunks (non-blocking trylock on RT thread). */
-    if (r->use_async && r->work_started && __atomic_load_n(&r->job_ready, __ATOMIC_ACQUIRE) &&
+    if (r->use_async && __atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&r->job_ready, __ATOMIC_ACQUIRE) &&
         pthread_mutex_trylock(&r->work_lock) == 0) {
+        uint32_t cur_gen = __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE);
         while (r->done_cnt > 0) {
             int slot = r->done_r & 1;
             int dn = r->done_n48[slot];
-            for (int s = 0; s < dn; s++) {
-                if (r->out_count < RVC_OUT_CAP) {
-                    r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->done_out48[slot][s];
-                    r->out_count++;
+            if (r->done_gen[slot] == cur_gen) {
+                for (int s = 0; s < dn; s++) {
+                    if (r->out_count < RVC_OUT_CAP) {
+                        r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->done_out48[slot][s];
+                        r->out_count++;
+                    }
                 }
+                if (r->prime_wait48 <= 0) r->primed = 1;
             }
             r->done_r = (slot + 1) & 1;
             r->done_cnt--;
-            if (r->prime_wait48 <= 0) r->primed = 1;
         }
         __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&r->work_lock);
@@ -2770,20 +2748,23 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                     wf0[f] = r->f0_ring[ri];
                 }
 
-                if (r->use_async && r->work_started) {
+                if (r->use_async && __atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE)) {
                     if (pthread_mutex_trylock(&r->work_lock) == 0) {
+                        uint32_t cur_gen = __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE);
                         while (r->done_cnt > 0) {
                             int slot = r->done_r & 1;
                             int dn = r->done_n48[slot];
-                            for (int s = 0; s < dn; s++) {
-                                if (r->out_count < RVC_OUT_CAP) {
-                                    r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->done_out48[slot][s];
-                                    r->out_count++;
+                            if (r->done_gen[slot] == cur_gen) {
+                                for (int s = 0; s < dn; s++) {
+                                    if (r->out_count < RVC_OUT_CAP) {
+                                        r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->done_out48[slot][s];
+                                        r->out_count++;
+                                    }
                                 }
+                                if (r->prime_wait48 <= 0) r->primed = 1;
                             }
                             r->done_r = (slot + 1) & 1;
                             r->done_cnt--;
-                            if (r->prime_wait48 <= 0) r->primed = 1;
                         }
                         __atomic_store_n(&r->job_ready, 0, __ATOMIC_RELEASE);
                         if (!r->job_pending) {

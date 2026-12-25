@@ -41,6 +41,7 @@ export component ScrollPane inherits Rectangle {
     flick := Flickable {
         width: 100%;
         height: 100%;
+        content-width: self.width;
         content-height: max(self.height, body.preferred-height + 8px);
 
         TouchArea {
@@ -50,6 +51,7 @@ export component ScrollPane inherits Rectangle {
         }
 
         body := VerticalLayout {
+            width: parent.width;
             padding: root.content-pad;
             padding-right: root.content-pad + root.content-pad-right;
             padding-bottom: root.content-pad + root.content-pad-bottom;
@@ -195,6 +197,8 @@ export component StudioButton inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.a11y-label != "" ? root.a11y-label : root.text;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
 }
 
 export component ChipButton inherits Rectangle {
@@ -266,6 +270,8 @@ export component ChipButton inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.a11y-label != "" ? root.a11y-label : root.text;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
 }
 
 export component LinkButton inherits Rectangle {
@@ -313,6 +319,7 @@ export component LinkButton inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.text;
+    accessible-enabled: root.enabled;
 }
 
 export component ToggleSwitch inherits Rectangle {
@@ -369,9 +376,10 @@ export component ToggleSwitch inherits Rectangle {
         }
     }
 
-    accessible-role: checkbox;
+    accessible-role: switch;
     accessible-label: root.a11y-label;
     accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
 }
 
 export component ToggleRow inherits Rectangle {
@@ -581,7 +589,8 @@ export component StudioSlider inherits Rectangle {
             if abs(ev.delta-y / 1px) < 0.01 && abs(ev.delta-x / 1px) < 0.01 {
                 return reject;
             }
-            let dir = (ev.delta-y > 0px || ev.delta-x > 0px) ? 1.0 : -1.0;
+            let dom = abs(ev.delta-y / 1px) >= abs(ev.delta-x / 1px) ? ev.delta-y : ev.delta-x;
+            let dir = dom > 0px ? 1.0 : -1.0;
             let st = ev.modifiers.shift ? root.step * 0.25 : root.step;
             root.apply-stepped(root.value + dir * st, ev.modifiers.shift);
             return accept;
@@ -625,6 +634,7 @@ export component StudioSlider inherits Rectangle {
     accessible-value-minimum: root.minimum;
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step;
+    accessible-enabled: root.enabled;
 }
 
 export component ParamRow inherits HorizontalLayout {
@@ -772,6 +782,7 @@ export component ParamRow inherits HorizontalLayout {
         }
 
         val-ti := TextInput {
+            accessible-label: root.label;
             visible: root.editing;
             enabled: root.editing && root.enabled && (root.in-modal || !FocusBus.modal-open);
             read-only: !root.enabled;
@@ -890,6 +901,10 @@ export component SegmentedControl inherits Rectangle {
             horizontal-stretch: 1;
             border-radius: 7px;
             background: root.selected != idx && seg-ta.has-hover ? Theme.card-2 : transparent;
+            accessible-role: tab;
+            accessible-label: item;
+            accessible-checked: root.selected == idx;
+            accessible-enabled: root.enabled;
             Text {
                 text: item;
                 font-size: root.font-size;
@@ -913,6 +928,8 @@ export component SegmentedControl inherits Rectangle {
 
     accessible-role: tab-list;
     accessible-label: root.a11y-label;
+    accessible-value: (root.selected >= 0 && root.selected < root.options.length) ? root.options[root.selected] : "";
+    accessible-enabled: root.enabled;
 }
 
 // Theme-native Dropdown ComboBox with thin vector chevron, upward-flip support, scrollbar & keyboard nav
@@ -1154,6 +1171,7 @@ export component StudioCombo inherits Rectangle {
     accessible-role: combobox;
     accessible-label: root.a11y-label != "" ? root.a11y-label : root.placeholder;
     accessible-value: root.current-text;
+    accessible-enabled: root.enabled;
 }
 
 export component StudioSpinBox inherits Rectangle {
@@ -1356,6 +1374,7 @@ export component StudioSpinBox inherits Rectangle {
     accessible-value-minimum: root.minimum;
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step;
+    accessible-enabled: root.enabled;
 }
 
 export component ThinBar inherits Rectangle {
@@ -1465,6 +1484,7 @@ export component PresetCard inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.name + " preset";
+    accessible-checked: root.selected;
 }
 
 export component BadgePill inherits Rectangle {
@@ -1679,8 +1699,11 @@ export component PersonaVoiceCard inherits Rectangle {
     in property <bool> selected: false;
     callback clicked();
 
+    min-width: 0px;
+    preferred-width: 0px;
     height: 50px;
     border-radius: 9px;
+    clip: true;
     border-width: (root.selected || fs.has-focus) ? 1.5px : 1px;
     border-color: fs.has-focus ? Theme.pink-hi
         : root.selected ? Theme.pink
@@ -1739,6 +1762,7 @@ export component PersonaVoiceCard inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.name + " persona voice";
+    accessible-checked: root.selected;
 }
 
 export component ModalBackdrop inherits Rectangle {

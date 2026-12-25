@@ -48,7 +48,20 @@ jobs:
           use-cache: "false"
           include-licenses: "true"
 
-      - name: Build native Linux x86_64 binaries & stage release tarball (with FlashSR + GTCRN + SwiftF0 + ORT)
+      - name: Build native Linux x86_64 binaries
+        run: |
+          set -euo pipefail
+          N3K0_MARCH_V2=1 ./build.sh
+          ldd n3k0-voice-changer
+          ldd n3k0vc-ctl
+
+      - name: Verify Linux CLAP symbol isolation
+        uses: ./.github/actions/verify-clap-dlls
+        with:
+          platform: linux
+          clap-path: N3K0VoiceChanger.clap
+
+      - name: Stage Linux release tarball (with FlashSR + GTCRN + SwiftF0 + ORT)
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
           REF_TYPE: ${{ github.ref_type }}
@@ -65,10 +78,6 @@ jobs:
           VER="${TAG#v}"
           if [[ -z "$VER" ]]; then VER="dev"; fi
           VER="${VER//\//-}"
-
-          N3K0_MARCH_V2=1 ./build.sh
-          ldd n3k0-voice-changer
-          ldd n3k0vc-ctl
 
           STAGE="n3k0-voice-changer-${VER}"
           rm -rf "$STAGE"
@@ -99,12 +108,6 @@ jobs:
           ls -lh "n3k0-voice-changer-linux.tar.gz"
           sha256sum "n3k0-voice-changer-linux.tar.gz" | tee "n3k0-voice-changer-linux.tar.gz.sha256"
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
-
-      - name: Verify Linux CLAP symbol isolation
-        uses: ./.github/actions/verify-clap-dlls
-        with:
-          platform: linux
-          clap-path: N3K0VoiceChanger.clap
 
       - name: Smoke test Linux tarball (extract, native GUI headless render, CLI, GTCRN + FlashSR offline)
         run: |

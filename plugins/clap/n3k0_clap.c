@@ -233,10 +233,12 @@ static const ParamSpec kParams[P_COUNT] = {
 
 /* ------------------------------------------------------------------ */
 /* Zero-allocation 16-tap Blackman-windowed sinc I/O resampler        */
+/* Precomputes a 256-phase LUT in plug_activate (zero trig on RT!).   */
 /* Used only when host_sr != 48 kHz (48 kHz runs with 0 overhead!).   */
 /* ------------------------------------------------------------------ */
 #define CLAP_SINC_TAPS 16
 #define CLAP_SINC_MASK (CLAP_SINC_TAPS - 1)
+#define CLAP_SINC_PHASES 256
 #define CLAP_SINC_DELAY 7.5
 #define CLAP_OUT_FIFO_CAP 4096
 #define CLAP_OUT_FIFO_MASK (CLAP_OUT_FIFO_CAP - 1)
@@ -247,6 +249,7 @@ typedef struct {
     double phase;
     double step; /* in_sr / out_sr */
     double fc;   /* anti-aliasing cutoff in cycles per input sample */
+    float lut[CLAP_SINC_PHASES + 1][CLAP_SINC_TAPS];
 } ClapSincResamp;
 
 static void clap_resamp_init(ClapSincResamp *r, double in_sr, double out_sr) {
@@ -254,24 +257,49 @@ static void clap_resamp_init(ClapSincResamp *r, double in_sr, double out_sr) {
     r->step = in_sr / out_sr;
     double ratio = out_sr / in_sr;
     r->fc = 0.45 * (ratio < 1.0 ? ratio : 1.0);
+    const double two_pi_fc = 2.0 * M_PI * r->fc;
+    for (int ph = 0; ph <= CLAP_SINC_PHASES; ph++) {
+        double frac = (double)ph / (double)CLAP_SINC_PHASES;
+        double wsum = 0.0;
+        double tmp[CLAP_SINC_TAPS];
+        for (int k = 0; k < CLAP_SINC_TAPS; k++) {
+            double d = 7.0 + frac - (double)k;
+            double u = (d + 8.0) * (1.0 / 16.0);
+            double win = 0.42 - 0.50 * cos(2.0 * M_PI * u) + 0.08 * cos(4.0 * M_PI * u);
+            double h = (fabs(d) < 1e-7) ? (2.0 * r->fc) : (sin(two_pi_fc * d) / (M_PI * d));
+            tmp[k] = h * win;
+            wsum += tmp[k];
+        }
+        double inv = (wsum > 1e-9) ? (1.0 / wsum) : 0.0;
+        for (int k = 0; k < CLAP_SINC_TAPS; k++) {
+            r->lut[ph][k] = (float)(tmp[k] * inv);
+        }
+    }
+}
+
+static inline void clap_resamp_reset(ClapSincResamp *r) {
+    memset(r->hist, 0, sizeof(r->hist));
+    r->wpos = 0u;
+    r->phase = 0.0;
 }
 
 static inline float clap_resamp_eval(const ClapSincResamp *r) {
-    double acc = 0.0;
-    double wsum = 0.0;
-    const double two_pi_fc = 2.0 * M_PI * r->fc;
+    double scaled = r->phase * (double)CLAP_SINC_PHASES;
+    int idx = (int)scaled;
+    if (idx < 0) idx = 0;
+    if (idx >= CLAP_SINC_PHASES) idx = CLAP_SINC_PHASES - 1;
+    float alpha = (float)(scaled - (double)idx);
+    const float *c0 = r->lut[idx];
+    const float *c1 = r->lut[idx + 1];
+    float acc0 = 0.0f;
+    float acc1 = 0.0f;
+    unsigned base = r->wpos - (unsigned)CLAP_SINC_TAPS;
     for (int k = 0; k < CLAP_SINC_TAPS; k++) {
-        /* Tap k holds x[n - 15 + k]; evaluate at (n - 8) + phase */
-        double d = 7.0 + r->phase - (double)k;
-        double u = (d + 8.0) * (1.0 / 16.0);
-        double win = 0.42 - 0.50 * cos(2.0 * M_PI * u) + 0.08 * cos(4.0 * M_PI * u);
-        double h = (fabs(d) < 1e-7) ? (2.0 * r->fc) : (sin(two_pi_fc * d) / (M_PI * d));
-        double w = h * win;
-        float s = r->hist[(r->wpos - (unsigned)CLAP_SINC_TAPS + (unsigned)k) & CLAP_SINC_MASK];
-        acc += w * (double)s;
-        wsum += w;
+        float s = r->hist[(base + (unsigned)k) & CLAP_SINC_MASK];
+        acc0 += c0[k] * s;
+        acc1 += c1[k] * s;
     }
-    return (wsum > 1e-9) ? (float)(acc / wsum) : 0.0f;
+    return acc0 + alpha * (acc1 - acc0);
 }
 
 typedef struct {
@@ -326,13 +354,18 @@ static uint32_t clap_calc_host_latency(const N3k0ClapInst *inst) {
     return total > 1.0 ? (uint32_t)llround(total) : 256u;
 }
 
-static void clap_reset_io_buffers(N3k0ClapInst *inst) {
+static void clap_reset_io_buffers(N3k0ClapInst *inst, int reinit_lut) {
     inst->fill = 0;
     memset(inst->in_fifo, 0, sizeof(inst->in_fifo));
     memset(inst->out_fifo, 0, sizeof(inst->out_fifo));
     if (inst->resamp_active) {
-        clap_resamp_init(&inst->rs_in, inst->host_sr, 48000.0);
-        clap_resamp_init(&inst->rs_out, 48000.0, inst->host_sr);
+        if (reinit_lut) {
+            clap_resamp_init(&inst->rs_in, inst->host_sr, 48000.0);
+            clap_resamp_init(&inst->rs_out, 48000.0, inst->host_sr);
+        } else {
+            clap_resamp_reset(&inst->rs_in);
+            clap_resamp_reset(&inst->rs_out);
+        }
         memset(inst->rs_out_fifo, 0, sizeof(inst->rs_out_fifo));
         inst->rs_out_rpos = 0u;
         inst->rs_out_wpos = inst->rs_prefill_host;
@@ -551,7 +584,7 @@ static bool plug_activate(const clap_plugin_t *p, double sr, uint32_t min_f, uin
     }
     __atomic_store_n(&inst->pvals_dirty_mask, 0u, __ATOMIC_RELEASE);
     n3k0_dsp_reset(inst->dsp);
-    clap_reset_io_buffers(inst);
+    clap_reset_io_buffers(inst, 1);
 
     uint32_t prev_lat = __atomic_load_n(&inst->reported_lat, __ATOMIC_ACQUIRE);
     uint32_t new_lat = clap_calc_host_latency(inst);
@@ -596,7 +629,7 @@ static void plug_reset(const clap_plugin_t *p) {
         n3k0_dsp_reset(inst->dsp);
         clap_check_latency_change_rt(inst);
     }
-    clap_reset_io_buffers(inst);
+    clap_reset_io_buffers(inst, 0);
 }
 
 static void clap_zero_outputs(const clap_process_t *proc) {

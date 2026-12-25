@@ -8,10 +8,12 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <unistd.h>
 #else
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <windows.h>
 #endif
 
 #include <math.h>
@@ -259,10 +261,20 @@ int n3k0_host_poll_telemetry(N3k0Host *h, N3k0FullTelemetry *out) {
     return 0;
 }
 
-void n3k0_host_get_abi_layout(size_t *out_tel_size, size_t *out_off_size, int *out_param_count) {
-    if (out_tel_size) *out_tel_size = sizeof(N3k0FullTelemetry);
-    if (out_off_size) *out_off_size = sizeof(N3k0OfflineStats);
-    if (out_param_count) *out_param_count = (int)N3K0_PARAM_COUNT;
+void n3k0_host_get_abi_layout(N3k0AbiLayout *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->tel_size = sizeof(N3k0FullTelemetry);
+    out->off_size = sizeof(N3k0OfflineStats);
+    out->cfg_size = sizeof(N3k0HostConfig);
+    out->kv_size = sizeof(N3k0ParamKv);
+    out->sched_size = sizeof(N3k0ScheduledParam);
+    out->param_count = (int)N3K0_PARAM_COUNT;
+    out->off_tel_in_db = offsetof(N3k0FullTelemetry, in_db);
+    out->off_tel_rvc_state = offsetof(N3k0FullTelemetry, rvc_state);
+    out->off_tel_spec_post = offsetof(N3k0FullTelemetry, spec_post);
+    out->off_off_final_lat = offsetof(N3k0OfflineStats, final_latency_samples);
+    out->off_off_rvc_sr = offsetof(N3k0OfflineStats, rvc_sr);
 }
 
 void n3k0_host_set_ort_lib_hint(const char *path) {
@@ -272,16 +284,6 @@ void n3k0_host_set_ort_lib_hint(const char *path) {
 /* ------------------------------------------------------------------ */
 /* Native Platform Enumeration, Linux Graph Control & Sample Player   */
 /* ------------------------------------------------------------------ */
-int n3k0_host_list_win_devices(char *json_buf, size_t buf_cap) {
-#ifdef _WIN32
-    return n3k0_win_list_devices_json(json_buf, buf_cap);
-#else
-    (void)json_buf;
-    (void)buf_cap;
-    return -1;
-#endif
-}
-
 int n3k0_host_list_linux_devices(char *json_buf, size_t buf_cap) {
 #ifndef _WIN32
     return n3k0_la_list_devices_json(json_buf, buf_cap);
@@ -421,12 +423,17 @@ int n3k0_host_process_offline_ex(
     opts.rvc_fcpe = rvc_fcpe;
     opts.rvc_index = rvc_index;
 
+    n3k0_log_set_thread_suppress(1);
     N3k0Engine *e = n3k0_engine_create(&opts);
-    if (!e) return -2;
+    if (!e) {
+        n3k0_log_set_thread_suppress(0);
+        return -2;
+    }
 
     unsigned total_lat = n3k0_engine_calc_initial_offline_latency(e);
     if (n_samples > SIZE_MAX - (size_t)total_lat - (size_t)BLOCK_SIZE) {
         n3k0_engine_destroy(e);
+        n3k0_log_set_thread_suppress(0);
         return -1;
     }
     if (out_stats) {
@@ -481,6 +488,7 @@ int n3k0_host_process_offline_ex(
     }
 
     n3k0_engine_destroy(e);
+    n3k0_log_set_thread_suppress(0);
     return cancelled ? -4 : 0;
 }
 
@@ -501,11 +509,10 @@ int n3k0_host_process_offline_f32(
     return rc;
 }
 
-/* Cross-platform in-process GTCRN async-load mid-stream transition regression test */
-int n3k0_host_test_gtcrn_async_zero_gap(int *out_max_zero_run, int *out_active) {
-    if (out_max_zero_run) *out_max_zero_run = 0;
-    if (out_active) *out_active = 0;
-
+/* Cross-platform in-process GTCRN async-load mid-stream transition regression test.
+ * Runs BOTH deterministic offline sync transition AND live async (worker + primer +
+ * rapid OFF->ON toggle) passes to verify zero silence gap and SPSC/primer safety. */
+static int run_gtcrn_transition_pass(int is_offline, int *out_max_zero_run, int *out_active) {
     Params p = n3k0_params_default();
     p.denoise = 0.85;
     p.denoise_mode = 1;
@@ -521,12 +528,23 @@ int n3k0_host_test_gtcrn_async_zero_gap(int *out_max_zero_run, int *out_active) 
     N3k0EngineInitOpts opts;
     memset(&opts, 0, sizeof(opts));
     opts.initial_params = p;
-    opts.is_offline = 1;
+    opts.is_offline = is_offline ? 1 : 0;
     opts.h12_init = NAN;
     opts.conf_init = NAN;
 
     N3k0Engine *e = n3k0_engine_create(&opts);
     if (!e) return -2;
+
+    if (!is_offline) {
+        /* Wait up to 3 s for background ORT GTCRN session load to settle */
+        for (int w = 0; w < 300 && !n3k0_engine_gtcrn_is_available(e); w++) {
+#ifdef _WIN32
+            Sleep(10);
+#else
+            usleep(10000);
+#endif
+        }
+    }
     if (!n3k0_engine_gtcrn_is_available(e)) {
         n3k0_engine_destroy(e);
         return 1;
@@ -537,16 +555,30 @@ int n3k0_host_test_gtcrn_async_zero_gap(int *out_max_zero_run, int *out_active) 
     int max_zero = 0, cur_zero = 0;
     const double sr = (double)SAMPLE_RATE;
     size_t sample_idx = 0;
+    const int n_blocks = is_offline ? 180 : 240;
 
-    for (int blk = 0; blk < 180; blk++) {
+    for (int blk = 0; blk < n_blocks; blk++) {
         if (blk == 60) {
             n3k0_engine_test_set_gtcrn_available(e, 1);
+        }
+        if (!is_offline) {
+            /* Exercise rapid OFF->ON mid-stream toggle (tests prime SPSC guard + dirty_state) */
+            if (blk == 135) n3k0_engine_set_param_key(e, "denoise_mode", 0.0);
+            if (blk == 145) n3k0_engine_set_param_key(e, "denoise_mode", 1.0);
         }
         for (int i = 0; i < BLOCK_SIZE; i++) {
             double t = (double)(sample_idx++) / sr;
             in[i] = (float)(0.25 * sin(2.0 * M_PI * 220.0 * t) + 0.12 * sin(2.0 * M_PI * 440.0 * t));
         }
         n3k0_engine_process(e, in, out);
+        if (!is_offline) {
+            /* Pace near real-time (5.33 ms/block) so async primer & worker run concurrently */
+#ifdef _WIN32
+            Sleep(4);
+#else
+            usleep(4000);
+#endif
+        }
         if (blk >= 45) {
             for (int i = 0; i < BLOCK_SIZE; i++) {
                 if (fabsf(out[i]) < 1e-6f) {
@@ -563,5 +595,27 @@ int n3k0_host_test_gtcrn_async_zero_gap(int *out_max_zero_run, int *out_active) 
     n3k0_engine_destroy(e);
     if (out_max_zero_run) *out_max_zero_run = max_zero;
     if (out_active) *out_active = active;
+    return 0;
+}
+
+int n3k0_host_test_gtcrn_async_zero_gap(int *out_max_zero_run, int *out_active) {
+    if (out_max_zero_run) *out_max_zero_run = 0;
+    if (out_active) *out_active = 0;
+
+    n3k0_log_set_thread_suppress(1);
+    int z_sync = 0, a_sync = 0;
+    int rc = run_gtcrn_transition_pass(1, &z_sync, &a_sync);
+    if (rc != 0) {
+        n3k0_log_set_thread_suppress(0);
+        return rc;
+    }
+
+    int z_async = 0, a_async = 0;
+    rc = run_gtcrn_transition_pass(0, &z_async, &a_async);
+    n3k0_log_set_thread_suppress(0);
+    if (rc != 0) return rc;
+
+    if (out_max_zero_run) *out_max_zero_run = z_sync > z_async ? z_sync : z_async;
+    if (out_active) *out_active = (a_sync && a_async) ? 1 : 0;
     return 0;
 }

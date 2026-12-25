@@ -89,6 +89,7 @@ export component MiniHudWindow inherits Window {
 
                 ChipButton {
                     text: "Mute";
+                    a11y-label: "Toggle mute";
                     checked: root.muted;
                     danger-when-checked: true;
                     min-h: 25px;
@@ -97,6 +98,7 @@ export component MiniHudWindow inherits Window {
                 }
                 ChipButton {
                     text: "A/B";
+                    a11y-label: "Toggle A/B bypass";
                     checked: root.bypassed;
                     amber-when-checked: true;
                     min-h: 25px;
@@ -105,6 +107,7 @@ export component MiniHudWindow inherits Window {
                 }
                 ChipButton {
                     text: "Mon";
+                    a11y-label: "Toggle headphone monitor";
                     checked: root.monitor-on;
                     min-h: 25px;
                     h-pad: 7px;
@@ -112,6 +115,7 @@ export component MiniHudWindow inherits Window {
                 }
                 ChipButton {
                     text: "1";
+                    a11y-label: "Light preset";
                     checked: root.preset-name == "Light";
                     min-h: 25px;
                     h-pad: 7px;
@@ -119,6 +123,7 @@ export component MiniHudWindow inherits Window {
                 }
                 ChipButton {
                     text: "2";
+                    a11y-label: "Medium preset";
                     checked: root.preset-name == "Medium";
                     min-h: 25px;
                     h-pad: 7px;
@@ -126,6 +131,7 @@ export component MiniHudWindow inherits Window {
                 }
                 ChipButton {
                     text: "3";
+                    a11y-label: "Strong preset";
                     checked: root.preset-name == "Strong";
                     min-h: 25px;
                     h-pad: 7px;

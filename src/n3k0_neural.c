@@ -119,6 +119,11 @@ int n3k0_neural_np_load_sync(N3k0NeuralCtx *ctx) {
     return np_load(&ctx->np);
 }
 
+void n3k0_neural_np_start_load_async(N3k0NeuralCtx *ctx) {
+    if (!ctx) return;
+    np_start_load_async(&ctx->np);
+}
+
 int n3k0_neural_np_is_available(const N3k0NeuralCtx *ctx) {
     if (!ctx) return 0;
     return __atomic_load_n(&ctx->np.available, __ATOMIC_ACQUIRE);

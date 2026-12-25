@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::{json, Value};
-use slint::{ComponentHandle, PhysicalPosition, SharedString};
+use slint::{ComponentHandle, SharedString};
 
 use crate::audio_sys::{
     active_virtual_mic_target, default_device_fresh, find_vbcable_sink, is_own_virtual_mic,
@@ -60,45 +60,19 @@ impl StudioController {
             );
             return;
         }
-        let prev_f0 = if self.calib.active {
-            self.calib.prev_f0
-        } else {
-            self.cfg.f0_est
-        };
-        let prev_timbre = if self.calib.active {
-            self.calib.prev_timbre
-        } else {
-            self.cfg.timbre_est
-        };
-        let prev_h12 = if self.calib.active {
-            self.calib.prev_h12
-        } else {
-            self.cfg.h12_est
-        };
-        let prev_conf = if self.calib.active {
-            self.calib.prev_conf
-        } else {
-            self.cfg.profile_conf
-        };
         let cur_epoch = self.last_tel.relearn_epoch;
 
         if let Some(ref host) = self.engine {
             host.relearn();
         }
-        self.calib = CalibState {
-            active: true,
-            phase: 0,
-            quiet_started: Instant::now(),
-            opened_at: Instant::now(),
-            awaiting_relearn_epoch: cur_epoch,
-            relearn_seen: self.demo_mode,
-            noise_db: self.last_tel.noise_db,
-            prev_f0,
-            prev_timbre,
-            prev_h12,
-            prev_conf,
-            ..Default::default()
-        };
+        self.calib = CalibState::begin_with_opts(
+            &self.cfg,
+            Some(&self.calib),
+            cur_epoch,
+            self.last_tel.noise_db,
+            self.demo_mode,
+            Instant::now(),
+        );
         let ms = win.global::<ModalState>();
         ms.set_cal_phase_title(
             "Phase 1 of 2 — Room Noise Floor Check (stay quiet for 2 seconds…)".into(),
@@ -117,6 +91,7 @@ impl StudioController {
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
         self.dirty.set(DirtyFlags::CHART_CALIB);
         self.sync_dirty(win);
+        self.wake_ui();
     }
 
     pub fn open_setup_wizard(&mut self, win: &MainWindow) {
@@ -149,7 +124,18 @@ impl StudioController {
         };
         self.wiz_room_choice = rc;
         ms.set_wiz_room_choice(rc);
-        self.refresh_wizard_vmic(win);
+        if IS_WIN && self.worker.is_some() && !self.demo_mode {
+            // Paint immediately from cached state while `refresh_devices_async(win, true)` runs off-thread
+            if self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
+                self.refresh_wizard_vmic(win);
+            } else {
+                let present = !self.vbcable_missing;
+                let vm = self.vmic_display.clone();
+                self.apply_wizard_vmic_ui(win, present, &vm);
+            }
+        } else {
+            self.refresh_wizard_vmic(win);
+        }
         self.set_active_modal(win, ActiveModal::Wizard);
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
     }
@@ -443,10 +429,7 @@ impl StudioController {
         } else if self.hud_win.is_some() {
             let clamped = super::clamp_pos_to_monitors(win, self.hud_pos, 462, 76);
             self.hud_pos = clamped;
-            if let Some(ref hud) = self.hud_win {
-                hud.window()
-                    .set_position(PhysicalPosition::new(clamped.0, clamped.1));
-            }
+            self.pending_win.queue_reposition_hud(clamped.0, clamped.1);
             self.apply_hud_clickthrough();
         }
 
@@ -529,7 +512,6 @@ impl StudioController {
             ms.set_accent_preview_color(col.to_slint());
         }
         self.set_active_modal(win, ActiveModal::Accent);
-        self.pending_win.queue_focus(FocusOp::FocusShortcuts);
         self.dirty.set(DirtyFlags::CHART_ACCENT);
         self.sync_dirty(win);
     }

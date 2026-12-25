@@ -846,22 +846,31 @@ mod tests {
 
     #[test]
     fn test_stage3_ffi_abi_layout_and_param_id_ssot() {
-        let (c_tel_sz, c_off_sz, c_param_cnt) = crate::engine_ffi::c11_abi_layout();
+        let c_lay = crate::engine_ffi::c11_abi_layout();
+        let r_lay = crate::engine_ffi::rust_abi_layout();
+        assert_eq!(c_lay.tel_size, r_lay.tel_size, "FullTelemetry size mismatch");
+        assert_eq!(c_lay.off_size, r_lay.off_size, "OfflineStats size mismatch");
+        assert_eq!(c_lay.cfg_size, r_lay.cfg_size, "N3k0HostConfig size mismatch");
+        assert_eq!(c_lay.kv_size, r_lay.kv_size, "N3k0ParamKv size mismatch");
+        assert_eq!(c_lay.sched_size, r_lay.sched_size, "N3k0ScheduledParam size mismatch");
         assert_eq!(
-            c_tel_sz,
-            std::mem::size_of::<crate::engine_ffi::FullTelemetry>(),
-            "FullTelemetry Rust/C11 ABI size mismatch"
-        );
-        assert_eq!(
-            c_off_sz,
-            std::mem::size_of::<crate::engine_ffi::OfflineStats>(),
-            "OfflineStats Rust/C11 ABI size mismatch"
-        );
-        assert_eq!(
-            c_param_cnt,
-            crate::engine_ffi::ParamId::COUNT,
+            c_lay.param_count, r_lay.param_count,
             "ParamId count mismatch between Rust and src/n3k0_params.h"
         );
+        assert_eq!(c_lay.off_tel_in_db, r_lay.off_tel_in_db, "FullTelemetry::in_db offset mismatch");
+        assert_eq!(
+            c_lay.off_tel_rvc_state, r_lay.off_tel_rvc_state,
+            "FullTelemetry::rvc_state offset mismatch"
+        );
+        assert_eq!(
+            c_lay.off_tel_spec_post, r_lay.off_tel_spec_post,
+            "FullTelemetry::spec_post offset mismatch"
+        );
+        assert_eq!(
+            c_lay.off_off_final_lat, r_lay.off_off_final_lat,
+            "OfflineStats::final_latency_samples offset mismatch"
+        );
+        assert_eq!(c_lay.off_off_rvc_sr, r_lay.off_off_rvc_sr, "OfflineStats::rvc_sr offset mismatch");
         for meta in crate::config::PARAMS {
             assert!(
                 crate::engine_ffi::ParamId::from_key(meta.key).is_some(),

@@ -13,6 +13,13 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Validate platform input
+      if: inputs.platform != 'linux' && inputs.platform != 'windows'
+      shell: bash
+      run: |
+        echo "ERROR: unsupported platform '${{ inputs.platform }}' (expected 'linux' or 'windows')" >&2
+        exit 1
+
     - name: Verify Linux CLAP symbol isolation (clap_entry ONLY)
       if: inputs.platform == 'linux'
       shell: bash
@@ -25,7 +32,7 @@ runs:
         echo "$syms"
         test "$syms" = "clap_entry"
 
-    - name: Verify Windows CLAP standalone system-DLL-only imports
+    - name: Verify Windows CLAP standalone system-DLL imports & clap_entry-only exports
       if: inputs.platform == 'windows'
       shell: msys2 {0}
       env:
@@ -40,3 +47,7 @@ runs:
           echo "ERROR: $CLAP_PATH has non-system runtime DLL dependencies: $bad_dlls" >&2
           exit 1
         fi
+        clap_exports="$(objdump -p "$CLAP_PATH" | awk '/\[Ordinal\/Name Pointer\] Table/{f=1; next} f && /^$/{f=0} f && /\[[[:space:]]*[0-9]+\]/{print $NF}')"
+        echo "Windows CLAP exported symbols:"
+        echo "$clap_exports"
+        test "$clap_exports" = "clap_entry"

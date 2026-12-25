@@ -628,6 +628,11 @@ static int gtcrn_prime_async_poll(GtcrnDenoiser *g, const float *ring4096, uint6
         return 1;
     }
     if (!g->prime_pending) {
+        /* Never overwrite worker input buffers while a previous hop is still in flight (rapid OFF->ON race guard). */
+        if (__atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE) !=
+            __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED)) {
+            return 0;
+        }
         memcpy(g->prime_ring, ring4096, sizeof(g->prime_ring));
         g->prime_ring_pos = ring_pos;
         g->job_is_prime = 1;
@@ -637,23 +642,41 @@ static int gtcrn_prime_async_poll(GtcrnDenoiser *g, const float *ring4096, uint6
         __atomic_store_n(&g->job_seq, seq, __ATOMIC_RELEASE);
         gtcrn_wake_worker(g);
         g->prime_pending = 1;
+        g->dirty_state = 1; /* ensures toggling GTCRN off mid-prime resets prime_pending cleanly */
         return 0;
     }
     if (__atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE) != g->expected_seq) {
         return 0; /* worker still priming; keep playing outgoing Bark/dry smoothly */
     }
+    /* Exact timestamp alignment:
+     * Worker primed frames [-3, -2] ending at P - 768 (P = g->prime_ring_pos), so done_out[0..767]
+     * covers [P - 2328 .. P - 1561]. At current block start Q = ring_pos = P + 256*K:
+     *   - K == 0: done_out[256..767] starts at P - 2072 = Q - GT_LAT_PIPE; in48_fill = 0.
+     *   - K == 1 (normal 0.6ms prime inside 5.33ms block): done_out[512..767] starts at
+     *             P - 1816 = (P + 256) - 2072 = Q - GT_LAT_PIPE; in48_fill = 256 holding [P .. P+255].
+     *   - Pre-submitted hop is ALWAYS [P - 768 .. P - 1], continuing worker state with ZERO skipped samples!
+     *   - If K > 1 (worker delayed >2 blocks), re-launch a fresh prime at current ring_pos. */
+    uint64_t p0 = g->prime_ring_pos;
+    if (ring_pos < p0 || (ring_pos - p0) > 256u) {
+        g->prime_pending = 0;
+        return gtcrn_prime_async_poll(g, ring4096, ring_pos);
+    }
+    uint32_t delta = (uint32_t)(ring_pos - p0); /* 0 or 256 */
     memcpy(g->out48_buf, g->done_out, sizeof(g->out48_buf));
     memcpy(g->rt_dry_ring, ring4096, sizeof(g->rt_dry_ring));
     g->rt_dry_pos = ring_pos;
-    g->in48_fill = 0;
-    g->out48_pos = 256;
+    for (uint32_t i = 0; i < delta; i++) {
+        g->in48_buf[i] = ring4096[(p0 + (uint64_t)i) & 4095u];
+    }
+    g->in48_fill = (int)delta;
+    g->out48_pos = 256 + (int)delta;
     g->out48_ready = 1;
     g->miss_fade = 1.0;
     g->prime_pending = 0;
-    /* Pre-submit the 768-sample hop immediately preceding current ring_pos so next hop is already in flight! */
+    /* Pre-submit exact next hop [P - 768 .. P - 1] so recurrent cache & waveform stay sample-continuous! */
     for (int i = 0; i < GT_HOP48; i++) {
         uint64_t back = (uint64_t)(GT_HOP48 - i);
-        g->job_in[i] = (back <= ring_pos) ? ring4096[(ring_pos - back) & 4095u] : 0.0f;
+        g->job_in[i] = (back <= p0) ? ring4096[(p0 - back) & 4095u] : 0.0f;
     }
     g->job_is_prime = 0;
     uint32_t next_seq = __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED) + 1u;
@@ -694,18 +717,21 @@ static void gtcrn_process(GtcrnDenoiser *g, float *buf, int n, double strength) 
     if (g->in48_fill >= GT_HOP48) {
         if (piped) {
             /* Wait-free SPSC harvest + submit (<0.01 ms on RT audio thread, zero mutex!) */
-            if (g->expected_seq != 0u &&
-                __atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE) == g->expected_seq) {
+            uint32_t dseq = __atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE);
+            if (g->expected_seq != 0u && dseq == g->expected_seq) {
                 memcpy(g->out48_buf, g->done_out, sizeof(g->out48_buf));
                 uint32_t ab = __atomic_load_n(&g->done_att_bits, __ATOMIC_ACQUIRE);
                 float att_f = 0.0f;
                 memcpy(&att_f, &ab, sizeof(att_f));
                 g->last_att_db = (double)att_f;
                 g->out48_ready = 1;
-            } else if (g->expected_seq != 0u) {
-                g->out48_ready = 0; /* worker late -> smooth miss_fade to time-aligned dry */
+            } else {
+                /* Worker late -> smoothly fade to time-aligned dry and discard stale hop so it is
+                 * NEVER harvested 16 ms out of sync on the next hop! */
+                g->out48_ready = 0;
+                g->expected_seq = 0u;
             }
-            if (__atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE) == __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED)) {
+            if (dseq == __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED)) {
                 memcpy(g->job_in, g->in48_buf, sizeof(g->job_in));
                 g->job_is_prime = 0;
                 uint32_t seq = __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED) + 1u;

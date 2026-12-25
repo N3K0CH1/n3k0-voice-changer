@@ -177,7 +177,12 @@ impl VrchatOscListener {
                             }
                             break;
                         }
-                        if stop_bg.load(Ordering::Relaxed) || (pfds[1].revents & libc::POLLIN) != 0
+                        if stop_bg.load(Ordering::Relaxed)
+                            || (pfds[1].revents
+                                & (libc::POLLIN | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL))
+                                != 0
+                            || (pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL))
+                                != 0
                         {
                             break;
                         }

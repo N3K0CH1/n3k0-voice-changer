@@ -2854,7 +2854,6 @@ name = "n3k0vc-ctl"
 version = "4.2.3"
 dependencies = [
  "n3k0-ipc",
- "serde_json",
 ]
 
 [[package]]

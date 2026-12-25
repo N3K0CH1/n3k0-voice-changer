@@ -120,6 +120,18 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
+        win.on_set_monitor_explicit(move |on| {
+            if let Some(win) = w.upgrade() {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
+                c.borrow_mut().set_monitor(&win, on);
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
         win.on_toggle_bypass(move || {
             if let Some(win) = w.upgrade() {
                 if win.global::<FocusBus>().get_text_input_count() > 0 {

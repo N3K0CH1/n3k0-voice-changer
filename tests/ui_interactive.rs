@@ -18,8 +18,8 @@ use n3k0_studio::app::{
 use n3k0_studio::audio_sys::{EchoCancel, VirtualMic};
 use n3k0_studio::config::{AppConfig, AppPaths};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, Model, PhysicalSize, SharedString};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
 
 struct InteractiveTestPlatform {
     window: Rc<MinimalSoftwareWindow>,
@@ -36,6 +36,20 @@ impl slint::platform::Platform for InteractiveTestPlatform {
 fn press_key(sw_win: &MinimalSoftwareWindow, text: SharedString) {
     sw_win.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
     sw_win.dispatch_event(WindowEvent::KeyReleased { text });
+    slint::platform::update_timers_and_animations();
+}
+
+fn click_at(sw_win: &MinimalSoftwareWindow, x: f32, y: f32) {
+    let pos = LogicalPosition::new(x, y);
+    sw_win.dispatch_event(WindowEvent::PointerMoved { position: pos });
+    sw_win.dispatch_event(WindowEvent::PointerPressed {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    sw_win.dispatch_event(WindowEvent::PointerReleased {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
     slint::platform::update_timers_and_animations();
 }
 
@@ -178,14 +192,18 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     win.invoke_redo_clicked();
     assert!((win.global::<StageState>().get_formant().value - 1.31).abs() < 0.005);
 
-    // ---- 3. Custom preset save, selection & deletion + Escape on auto-focused modal TextInputs
+    // ---- 3. Custom preset save, selection & deletion + visual render & Escape on modal TextInputs
     win.global::<ShellState>().set_active_modal("save_preset".into());
     slint::platform::update_timers_and_animations();
+    assert!(win.global::<FocusBus>().get_modal_open());
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "save_preset_modal");
     press_key(&sw_win, Key::Escape.into());
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
+    assert!(!win.global::<FocusBus>().get_modal_open());
 
     win.global::<ShellState>().set_active_modal("share".into());
     slint::platform::update_timers_and_animations();
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "share_preset_modal");
     press_key(&sw_win, Key::Escape.into());
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
 
@@ -243,6 +261,12 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     win.invoke_pick_accent_clicked(0);
     slint::platform::update_timers_and_animations();
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "accent");
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "accent_picker_modal");
+    // Auto-focused hex TextInput must dismiss cleanly via Escape
+    press_key(&sw_win, Key::Escape.into());
+    assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
+    win.invoke_pick_accent_clicked(0);
+    slint::platform::update_timers_and_animations();
     win.invoke_accent_hex_edited("#ec4899".into());
     win.invoke_accent_apply();
     slint::platform::update_timers_and_animations();
@@ -252,6 +276,28 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
         // "custom" is the last entry in THEME_CHOICES
         (win.global::<SystemState>().get_theme_labels().row_count() as i32) - 1
     );
+
+    // ---- 5b. Real pointer hit-testing on sidebar rail + Tab keyboard navigation
+    win.invoke_switch_workspace(0);
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "before_rail_click");
+    // Sidebar rail is x=0..82 below 54px top bar: Stage item ~y=64..118, Studio item ~y=124..178
+    click_at(&sw_win, 41.0, 150.0);
+    assert_eq!(
+        win.global::<ShellState>().get_active_workspace(),
+        1,
+        "pointer click on Studio rail item must switch active_workspace to 1"
+    );
+    click_at(&sw_win, 41.0, 90.0);
+    assert_eq!(
+        win.global::<ShellState>().get_active_workspace(),
+        0,
+        "pointer click on Stage rail item must switch active_workspace back to 0"
+    );
+    // Exercise Tab focus traversal without trapping or panicking
+    for _ in 0..8 {
+        press_key(&sw_win, Key::Tab.into());
+    }
+    win.invoke_focus_shortcuts();
 
     // ---- 6. Crisp software rendering across all 6 workspaces, themes & Compact + Calib modal
     let views: &[(i32, i32, bool, &str)] = &[

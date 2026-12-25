@@ -277,6 +277,46 @@ impl std::fmt::Display for ControlCommand {
     }
 }
 
+/// Typed `/status` payload shared between GUI, IPC, and local HTTP API.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusSnapshot {
+    pub version: String,
+    pub state: String,
+    pub live: bool,
+    pub mode: String,
+    pub preset: String,
+    pub bypass: bool,
+    pub muted: bool,
+    pub monitor: bool,
+    pub flashsr: bool,
+    pub persona: bool,
+    pub f0_in: f64,
+    pub f0_out: f64,
+    pub lat_ms: f64,
+    pub connected_apps: Vec<String>,
+}
+
+impl StatusSnapshot {
+    pub fn to_json_value(&self) -> Value {
+        json!({
+            "version": self.version,
+            "state": self.state,
+            "live": self.live,
+            "mode": self.mode,
+            "preset": self.preset,
+            "bypass": self.bypass,
+            "muted": self.muted,
+            "monitor": self.monitor,
+            "flashsr": self.flashsr,
+            "persona": self.persona,
+            "f0_in": self.f0_in,
+            "f0_out": self.f0_out,
+            "lat_ms": self.lat_ms,
+            "connected_apps": self.connected_apps,
+        })
+    }
+}
+
 /// Canonical JSON reply structure shared between IPC and HTTP API endpoints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandReply {
@@ -499,7 +539,12 @@ impl LocalIpcServer {
                             }
                             break;
                         }
-                        if stop_bg.load(Ordering::Relaxed) || (pfds[1].revents & libc::POLLIN) != 0
+                        if stop_bg.load(Ordering::Relaxed)
+                            || (pfds[1].revents
+                                & (libc::POLLIN | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL))
+                                != 0
+                            || (pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL))
+                                != 0
                         {
                             break;
                         }
@@ -715,7 +760,7 @@ fn process_ipc_line(
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed == "status" {
+    if trimmed.eq_ignore_ascii_case("status") {
         let mut s = status_provider().to_string();
         s.push('\n');
         return Some(s);
@@ -1292,6 +1337,31 @@ mod tests {
         let status_resp = send_ipc_command_to(&ep, "status", 1200).expect("status reply");
         let v: Value = serde_json::from_str(&status_resp).unwrap();
         assert_eq!(v["live"], json!(true));
+
+        let status_upper = send_ipc_command_to(&ep, "STATUS", 1200).expect("STATUS reply");
+        let vu: Value = serde_json::from_str(&status_upper).unwrap();
+        assert_eq!(vu["live"], json!(true));
+
+        let snap = StatusSnapshot {
+            version: "4.3.0".into(),
+            state: "live".into(),
+            live: true,
+            mode: "Feminine".into(),
+            preset: "Medium".into(),
+            bypass: false,
+            muted: false,
+            monitor: true,
+            flashsr: false,
+            persona: false,
+            f0_in: 120.0,
+            f0_out: 205.0,
+            lat_ms: 84.0,
+            connected_apps: vec!["Discord".into()],
+        }
+        .to_json_value();
+        assert_eq!(snap["live"], json!(true));
+        assert_eq!(snap["mode"], json!("Feminine"));
+        assert_eq!(snap["connected_apps"], json!(["Discord"]));
 
         // Embedded CR/LF must be stripped so two commands cannot be smuggled in one send
         let preset_resp =

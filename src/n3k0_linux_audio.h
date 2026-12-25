@@ -25,7 +25,7 @@ void n3k0_la_push_out(LinuxAudio *la, const float *out_src, int mon_on, float mo
 double n3k0_la_io_lat_samples(const LinuxAudio *la);
 uint32_t n3k0_la_xruns(const LinuxAudio *la);
 void n3k0_la_wake(LinuxAudio *la);
-void n3k0_la_wake_signal_safe(LinuxAudio *la);
+int n3k0_la_wake_fd(const LinuxAudio *la);
 void n3k0_la_close(LinuxAudio *la);
 void n3k0_la_boost_dsp_thread(void);
 void n3k0_la_sanitize_virtual_prefix(char *out, size_t cap);

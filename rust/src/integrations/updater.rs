@@ -4,9 +4,9 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -117,6 +117,7 @@ pub fn valid_base_file(path: &Path) -> bool {
 pub struct BaseModelDownloader {
     cancel_flag: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    done: Arc<(Mutex<bool>, Condvar)>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -129,8 +130,10 @@ impl BaseModelDownloader {
     ) -> Self {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let running = Arc::new(AtomicBool::new(true));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
         let c_bg = cancel_flag.clone();
         let r_bg = running.clone();
+        let done_bg = done.clone();
         let on_done_bg = on_done.clone();
 
         let th = match thread::Builder::new()
@@ -142,10 +145,18 @@ impl BaseModelDownloader {
                     Ok(msg) => on_done_bg(true, msg),
                     Err(msg) => on_done_bg(false, msg),
                 }
+                let (lk, cv) = &*done_bg;
+                if let Ok(mut g) = lk.lock() {
+                    *g = true;
+                    cv.notify_all();
+                }
             }) {
             Ok(h) => Some(h),
             Err(e) => {
                 running.store(false, Ordering::SeqCst);
+                if let Ok(mut g) = done.0.lock() {
+                    *g = true;
+                }
                 on_done(false, format!("Could not start download worker thread: {e}"));
                 None
             }
@@ -154,6 +165,7 @@ impl BaseModelDownloader {
         Self {
             cancel_flag,
             running,
+            done,
             thread: th,
         }
     }
@@ -167,8 +179,37 @@ impl BaseModelDownloader {
     }
 
     pub fn join(&mut self) {
+        self.join_timeout(Duration::from_millis(1500));
+    }
+
+    /// Cancels and waits up to `timeout` for the background thread to exit cleanly,
+    /// detaching instead of hanging app shutdown if a socket is stalled.
+    pub fn join_timeout(&mut self, timeout: Duration) {
         self.cancel();
-        if let Some(th) = self.thread.take() {
+        let Some(th) = self.thread.take() else {
+            return;
+        };
+        let (lk, cv) = &*self.done;
+        let deadline = Instant::now() + timeout;
+        let finished = if let Ok(mut g) = lk.lock() {
+            while !*g {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                match cv.wait_timeout(g, rem) {
+                    Ok((ng, _)) => g = ng,
+                    Err(e) => {
+                        g = e.into_inner().0;
+                        break;
+                    }
+                }
+            }
+            *g
+        } else {
+            false
+        };
+        if finished {
             let _ = th.join();
         }
     }

@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use slint::ComponentHandle;
 
@@ -11,7 +12,7 @@ use crate::audio_sys::open_folder_in_os;
 use crate::config::parse_param_text;
 use crate::integrations::{valid_base_file, BaseModelDownloader};
 
-use super::super::core::ConfigUndoSnap;
+use super::super::core::{apply_rvc_param_change, ConfigUndoSnap};
 use super::super::state::{DirtyFlags, StudioController, ToastTone, UiEvent};
 use super::super::{FocusBus, MainWindow, ModalState, PersonaState};
 
@@ -403,39 +404,15 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
 }
 
 fn apply_rvc_param(s: &mut StudioController, win: &MainWindow, key: &str, v: f64) {
-    let before = ConfigUndoSnap::capture(&s.cfg);
-    match key {
-        "rvc_pitch_st" => {
-            s.cfg.rvc_pitch_st = v.clamp(-24.0, 24.0);
-            s.send_param("rvc_pitch_st", s.cfg.rvc_pitch_st);
-        }
-        "rvc_target_hz" => {
-            s.cfg.rvc_target_hz = v.clamp(80.0, 320.0);
-            s.send_param("target_hz", s.cfg.effective_engine_target_hz());
-            s.dirty.set(DirtyFlags::CHART_PITCH);
-        }
-        "rvc_protect" => {
-            s.cfg.rvc_protect = v.clamp(0.0, 0.5);
-            s.send_param("rvc_protect", s.cfg.rvc_protect);
-        }
-        "rvc_index_rate" => {
-            s.cfg.rvc_index_rate = v.clamp(0.0, 1.0);
-            s.send_param("rvc_index_rate", s.cfg.rvc_index_rate);
-        }
-        "rvc_rms_mix" => {
-            s.cfg.rvc_rms_mix = v.clamp(0.0, 1.0);
-            s.send_param("rvc_rms_mix", s.cfg.rvc_rms_mix);
-        }
-        "rvc_morph" => {
-            s.cfg.rvc_morph = v.clamp(0.0, 1.0);
-            s.send_param("rvc_morph", s.cfg.rvc_morph);
-        }
-        _ => return,
-    }
-    let after = ConfigUndoSnap::capture(&s.cfg);
-    s.push_undo_snapshot(before, after, win);
+    let Some((engine_key, engine_val, dirty_bits)) =
+        apply_rvc_param_change(&mut s.cfg, &mut s.undo, key, v, Instant::now())
+    else {
+        return;
+    };
+    s.sync_undo_buttons(win);
+    s.send_param(engine_key, engine_val);
     s.save_current_persona_profile();
-    s.dirty.set(DirtyFlags::PARAMS);
+    s.dirty.set(dirty_bits);
     s.sync_dirty(win);
     s.mark_dirty();
 }

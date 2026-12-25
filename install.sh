@@ -25,9 +25,24 @@ fi
 EXEC_DIR="$(printf '%s' "$DIR" | sed 's/%/%%/g; s/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g; s/\\/\\\\/g')"
 EXEC_LINE="\"${EXEC_DIR}/launch.sh\""
 if [[ -f "$DIR/assets/n3k0-voice-changer.desktop.in" ]]; then
-  awk -v ex="$EXEC_LINE" -v ic="n3k0-voice-changer" -v wm="n3k0-voice-changer" \
-    '{gsub(/@EXEC@/, ex); gsub(/@ICON@/, ic); gsub(/@WMCLASS@/, wm); print}' \
-    "$DIR/assets/n3k0-voice-changer.desktop.in" > "$APPS/n3k0-voice-changer.desktop"
+  N3K0_EXEC="$EXEC_LINE" N3K0_ICON="n3k0-voice-changer" N3K0_WMCLASS="n3k0-voice-changer" \
+    awk '
+      function rep(s, pat, val,    out, pos, plen) {
+        out = ""; plen = length(pat)
+        while ((pos = index(s, pat)) > 0) {
+          out = out substr(s, 1, pos - 1) val
+          s = substr(s, pos + plen)
+        }
+        return out s
+      }
+      {
+        line = $0
+        line = rep(line, "@EXEC@", ENVIRON["N3K0_EXEC"])
+        line = rep(line, "@ICON@", ENVIRON["N3K0_ICON"])
+        line = rep(line, "@WMCLASS@", ENVIRON["N3K0_WMCLASS"])
+        print line
+      }
+    ' "$DIR/assets/n3k0-voice-changer.desktop.in" > "$APPS/n3k0-voice-changer.desktop"
 else
   cat > "$APPS/n3k0-voice-changer.desktop" <<EOF
 [Desktop Entry]

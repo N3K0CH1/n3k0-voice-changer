@@ -59,12 +59,8 @@ void n3k0_la_wake(LinuxAudio *la) {
     linux_audio_wake(la);
 }
 
-void n3k0_la_wake_signal_safe(LinuxAudio *la) {
-    if (la && la->wake_fd >= 0) {
-        uint64_t one = 1;
-        ssize_t r = write(la->wake_fd, &one, sizeof(one));
-        (void)r;
-    }
+int n3k0_la_wake_fd(const LinuxAudio *la) {
+    return la ? la->wake_fd : -1;
 }
 
 void n3k0_la_close(LinuxAudio *la) {

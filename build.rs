@@ -166,6 +166,11 @@ fn main() {
 
     // 1. Compile battle-tested modular C11 in-process engine library from canonical `scripts/c_sources.env`
     let src_manifest = parse_c_sources_env(&manifest_dir.join("scripts/c_sources.env"));
+    for srcs in src_manifest.values() {
+        for rel in srcs {
+            println!("cargo:rerun-if-changed={rel}");
+        }
+    }
     let mut c_build = cc::Build::new();
     for key in [
         "N3K0_DSP_CORE_SRCS",
@@ -252,10 +257,14 @@ fn main() {
 
     if let Some((cflags, libs)) = win_aec_flags {
         let mut cpp_build = cc::Build::new();
+        cpp_build.cpp(true).cpp_link_stdlib(None);
+        for rel in src_manifest
+            .get("N3K0_WIN_AEC_SRCS")
+            .unwrap_or_else(|| panic!("missing N3K0_WIN_AEC_SRCS in scripts/c_sources.env"))
+        {
+            cpp_build.file(manifest_dir.join(rel));
+        }
         cpp_build
-            .cpp(true)
-            .cpp_link_stdlib(None)
-            .file(manifest_dir.join("src/aec_win.cpp"))
             .include(&manifest_dir)
             .opt_level(3)
             .flag_if_supported("-std=c++17");

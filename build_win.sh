@@ -13,6 +13,10 @@ trap 'rm -rf "$OBJ_DIR" voicechanger_engine.exe.tmp N3K0VoiceChanger.clap.tmp N3
 source scripts/c_sources.env
 
 N3K0_VER="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
+if [[ -z "$N3K0_VER" ]]; then
+  echo "ERROR: failed to extract version from Cargo.toml" >&2
+  exit 1
+fi
 USE_AEC=0
 AEC_OBJS=()
 AEC_LIBS_ARR=()
@@ -22,8 +26,12 @@ if pkg-config --print-errors --exists webrtc-audio-processing-1; then
   aec_libs="$(pkg-config --libs webrtc-audio-processing-1)"
   read -r -a AEC_CFLAGS_ARR <<< "$aec_cflags"
   read -r -a AEC_LIBS_ARR <<< "$aec_libs"
-  g++ -O3 -ftree-vectorize -std=c++17 -Wall -Wextra -I. -c src/aec_win.cpp "${AEC_CFLAGS_ARR[@]}" -o "$OBJ_DIR/aec_win.o"
-  AEC_OBJS=("$OBJ_DIR/aec_win.o")
+  # shellcheck disable=SC2086
+  for aec_src in $N3K0_WIN_AEC_SRCS; do
+    aec_obj="$OBJ_DIR/$(basename "$aec_src" .cpp).o"
+    g++ -O3 -ftree-vectorize -std=c++17 -Wall -Wextra -I. -c "$aec_src" "${AEC_CFLAGS_ARR[@]}" -o "$aec_obj"
+    AEC_OBJS+=("$aec_obj")
+  done
   USE_AEC=1
 else
   echo "webrtc-audio-processing-1 not found; building without Windows AEC" >&2

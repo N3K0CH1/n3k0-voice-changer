@@ -279,6 +279,22 @@ impl ParamId {
     }
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AbiLayout {
+    pub tel_size: usize,
+    pub off_size: usize,
+    pub cfg_size: usize,
+    pub kv_size: usize,
+    pub sched_size: usize,
+    pub param_count: c_int,
+    pub off_tel_in_db: usize,
+    pub off_tel_rvc_state: usize,
+    pub off_tel_spec_post: usize,
+    pub off_off_final_lat: usize,
+    pub off_off_rvc_sr: usize,
+}
+
 extern "C" {
     fn n3k0_host_start(
         cfg: *const N3k0HostConfigRaw,
@@ -293,11 +309,7 @@ extern "C" {
         items: *const ParamKvRaw,
         count: c_int,
     ) -> c_int;
-    fn n3k0_host_get_abi_layout(
-        out_tel_size: *mut usize,
-        out_off_size: *mut usize,
-        out_param_count: *mut c_int,
-    );
+    fn n3k0_host_get_abi_layout(out: *mut AbiLayout);
     fn n3k0_host_relearn(h: *mut N3k0HostOpaque);
     fn n3k0_host_record_start(
         h: *mut N3k0HostOpaque,
@@ -315,7 +327,6 @@ extern "C" {
     );
     fn n3k0_host_rvc_unload(h: *mut N3k0HostOpaque);
     fn n3k0_host_poll_telemetry(h: *mut N3k0HostOpaque, out: *mut FullTelemetry) -> c_int;
-    fn n3k0_host_list_win_devices(json_buf: *mut c_char, buf_cap: usize) -> c_int;
     fn n3k0_host_list_linux_devices(json_buf: *mut c_char, buf_cap: usize) -> c_int;
     fn n3k0_linux_graph_snapshot(json_buf: *mut c_char, buf_cap: usize) -> c_int;
     fn n3k0_linux_graph_event_seq() -> u64;
@@ -682,16 +693,6 @@ impl Drop for EngineHost {
     }
 }
 
-pub fn list_win_devices_json() -> Option<String> {
-    let mut buf = vec![0u8; 65536];
-    let rc = unsafe { n3k0_host_list_win_devices(buf.as_mut_ptr() as *mut c_char, buf.len()) };
-    if rc != 0 {
-        return None;
-    }
-    let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    Some(String::from_utf8_lossy(&buf[..nul]).into_owned())
-}
-
 pub fn list_linux_devices_json() -> Option<String> {
     let mut buf = vec![0u8; 131072];
     let rc = unsafe { n3k0_host_list_linux_devices(buf.as_mut_ptr() as *mut c_char, buf.len()) };
@@ -916,14 +917,28 @@ pub fn process_offline_f32_cancellable(
     Ok((out, st.initial_latency_samples))
 }
 
-pub fn c11_abi_layout() -> (usize, usize, usize) {
-    let mut tel_sz: usize = 0;
-    let mut off_sz: usize = 0;
-    let mut param_cnt: c_int = 0;
+pub fn c11_abi_layout() -> AbiLayout {
+    let mut layout = AbiLayout::default();
     unsafe {
-        n3k0_host_get_abi_layout(&mut tel_sz, &mut off_sz, &mut param_cnt);
+        n3k0_host_get_abi_layout(&mut layout);
     }
-    (tel_sz, off_sz, param_cnt as usize)
+    layout
+}
+
+pub fn rust_abi_layout() -> AbiLayout {
+    AbiLayout {
+        tel_size: std::mem::size_of::<FullTelemetry>(),
+        off_size: std::mem::size_of::<OfflineStats>(),
+        cfg_size: std::mem::size_of::<N3k0HostConfigRaw>(),
+        kv_size: std::mem::size_of::<ParamKvRaw>(),
+        sched_size: std::mem::size_of::<N3k0ScheduledParamRaw>(),
+        param_count: ParamId::COUNT as c_int,
+        off_tel_in_db: std::mem::offset_of!(FullTelemetry, in_db),
+        off_tel_rvc_state: std::mem::offset_of!(FullTelemetry, rvc_state),
+        off_tel_spec_post: std::mem::offset_of!(FullTelemetry, spec_post),
+        off_off_final_lat: std::mem::offset_of!(OfflineStats, final_latency_samples),
+        off_off_rvc_sr: std::mem::offset_of!(OfflineStats, rvc_sr),
+    }
 }
 
 /// Runs the in-process GTCRN async-load transition regression hook.

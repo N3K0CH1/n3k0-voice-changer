@@ -5,7 +5,7 @@ use std::fs;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use n3k0_ipc::{ControlCommand, ModeArg};
 use serde_json::json;
@@ -873,9 +873,23 @@ impl StudioController {
                 return (false, "controller unavailable".into());
             }
             wake_cmd();
-            reply_rx
-                .recv_timeout(Duration::from_millis(800))
-                .unwrap_or((false, "timeout".into()))
+            let deadline = Instant::now() + Duration::from_millis(800);
+            loop {
+                if shutting_down.load(Ordering::Acquire) {
+                    return (false, "shutting down".into());
+                }
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return (false, "timeout".into());
+                }
+                match reply_rx.recv_timeout(rem.min(Duration::from_millis(25))) {
+                    Ok(res) => return res,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return (false, "shutting down".into());
+                    }
+                }
+            }
         });
 
         if let Ok(ipc) = LocalIpcServer::start(status_provider.clone(), cmd_dispatcher.clone()) {

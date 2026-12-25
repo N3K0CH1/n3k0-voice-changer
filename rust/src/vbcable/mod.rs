@@ -10,8 +10,9 @@ pub mod zip;
 
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use n3k0_ipc::hex_lower;
 use sha2::{Digest, Sha256};
@@ -491,6 +492,7 @@ mod win_installer {
 pub struct VbCableInstaller {
     cancel_flag: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    done: Arc<(Mutex<bool>, Condvar)>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -501,8 +503,10 @@ impl VbCableInstaller {
     ) -> Self {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let running = Arc::new(AtomicBool::new(true));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
         let c_bg = cancel_flag.clone();
         let r_bg = running.clone();
+        let done_bg = done.clone();
         let on_done_bg = on_done.clone();
 
         let th = match thread::Builder::new()
@@ -522,10 +526,18 @@ impl VbCableInstaller {
                 };
                 r_bg.store(false, Ordering::SeqCst);
                 on_done_bg(outcome);
+                let (lk, cv) = &*done_bg;
+                if let Ok(mut g) = lk.lock() {
+                    *g = true;
+                    cv.notify_all();
+                }
             }) {
             Ok(h) => Some(h),
             Err(e) => {
                 running.store(false, Ordering::SeqCst);
+                if let Ok(mut g) = done.0.lock() {
+                    *g = true;
+                }
                 on_done(VbCableSetupOutcome {
                     kind: VbCableOutcomeKind::Failed,
                     message: format!("Could not start VB-Cable setup worker thread: {e}"),
@@ -539,6 +551,7 @@ impl VbCableInstaller {
         Self {
             cancel_flag,
             running,
+            done,
             thread: th,
         }
     }
@@ -552,8 +565,37 @@ impl VbCableInstaller {
     }
 
     pub fn join(&mut self) {
+        self.join_timeout(Duration::from_millis(1500));
+    }
+
+    /// Cancels and waits up to `timeout` for the background installer thread to finish,
+    /// detaching cleanly if an elevated UAC dialog or download socket is still open.
+    pub fn join_timeout(&mut self, timeout: Duration) {
         self.cancel();
-        if let Some(th) = self.thread.take() {
+        let Some(th) = self.thread.take() else {
+            return;
+        };
+        let (lk, cv) = &*self.done;
+        let deadline = Instant::now() + timeout;
+        let finished = if let Ok(mut g) = lk.lock() {
+            while !*g {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                match cv.wait_timeout(g, rem) {
+                    Ok((ng, _)) => g = ng,
+                    Err(e) => {
+                        g = e.into_inner().0;
+                        break;
+                    }
+                }
+            }
+            *g
+        } else {
+            false
+        };
+        if finished {
             let _ = th.join();
         }
     }

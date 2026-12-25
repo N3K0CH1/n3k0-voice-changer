@@ -32,6 +32,7 @@ runs:
       id: rustc-ver
       shell: msys2 {0}
       run: |
+        set -euo pipefail
         export PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi '/\.cargo/bin$' | paste -sd: -)"
         unset RUSTUP_HOME RUSTUP_TOOLCHAIN
         echo "ver=$(rustc -V | tr -cs 'A-Za-z0-9._-' '_' | sed 's/_$//')" >> "$GITHUB_OUTPUT"

@@ -25,6 +25,13 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Validate platform input
+      if: inputs.platform != 'linux' && inputs.platform != 'windows'
+      shell: bash
+      run: |
+        echo "ERROR: unsupported platform '${{ inputs.platform }}' (expected 'linux' or 'windows')" >&2
+        exit 1
+
     - name: Cache ONNX Runtime (Linux x64 v1.32.0)
       if: inputs.platform == 'linux' && inputs.use-cache == 'true'
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0

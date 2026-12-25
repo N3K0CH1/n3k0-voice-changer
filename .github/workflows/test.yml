@@ -49,8 +49,11 @@ jobs:
           for tu in $N3K0_DSP_CORE_SRCS $N3K0_NEURAL_SRCS $N3K0_LINUX_SRCS $N3K0_SESSION_SRCS $N3K0_API_SRCS $N3K0_CLI_SRCS; do
             gcc -fsyntax-only -std=gnu11 -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -I. -isystem third_party "$tu"
           done
+          for tu in $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS; do
+            gcc -fsyntax-only -std=gnu11 -O3 -fPIC -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -I. -isystem third_party "$tu"
+          done
           cmake -B build_cmake && cmake --build build_cmake -j
-          cp build_cmake/N3K0VoiceChanger.clap N3K0VoiceChanger.clap
+          cp build_cmake/N3K0VoiceChanger.clap N3K0VoiceChanger.clap.cmake
           rm -rf build_cmake
           N3K0_ENGINE_ONLY=1 ./build.sh
           cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -63,7 +66,13 @@ jobs:
           ! grep -q '"glib"' Cargo.lock
           for s in build.sh build_win.sh install.sh install-linux.sh launch.sh packaging/appimage/build_appimage.sh; do bash -n "$s"; done
 
-      - name: Verify Linux CLAP symbol isolation
+      - name: Verify CMake Linux CLAP symbol isolation
+        uses: ./.github/actions/verify-clap-dlls
+        with:
+          platform: linux
+          clap-path: N3K0VoiceChanger.clap.cmake
+
+      - name: Verify build.sh Linux CLAP symbol isolation
         uses: ./.github/actions/verify-clap-dlls
         with:
           platform: linux
@@ -75,6 +84,7 @@ jobs:
           N3K0_REQUIRE_ENGINE: "1"
         run: |
           set -euo pipefail
+          rm -f N3K0VoiceChanger.clap.cmake
           cargo test --locked --workspace
 
   test-windows:
@@ -113,6 +123,9 @@ jobs:
           for tu in $N3K0_DSP_CORE_SRCS $N3K0_NEURAL_SRCS src/n3k0_win_audio.c $N3K0_SESSION_SRCS $N3K0_API_SRCS $N3K0_CLI_SRCS; do
             gcc -fsyntax-only -std=gnu11 -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -I. -isystem third_party "$tu"
           done
+          for tu in $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS; do
+            gcc -fsyntax-only -std=gnu11 -O3 -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -I. -isystem third_party "$tu"
+          done
           cmake -G Ninja -B build_cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build_cmake
           cp build_cmake/N3K0VoiceChanger.clap N3K0VoiceChanger.clap.cmake
           rm -rf build_cmake
@@ -124,7 +137,7 @@ jobs:
           fi
           cargo build --locked --workspace --bins
 
-      - name: Verify CMake & build_win.sh Windows CLAP DLL isolation
+      - name: Verify CMake Windows CLAP DLL & export isolation
         uses: ./.github/actions/verify-clap-dlls
         with:
           platform: windows

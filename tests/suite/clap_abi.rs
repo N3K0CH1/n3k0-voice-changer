@@ -369,6 +369,29 @@ impl Drop for DynLib {
     }
 }
 
+fn parse_c_sources_env(root: &std::path::Path) -> std::collections::BTreeMap<String, Vec<String>> {
+    let txt = std::fs::read_to_string(root.join("scripts/c_sources.env"))
+        .expect("read scripts/c_sources.env");
+    let mut map = std::collections::BTreeMap::new();
+    for line in txt.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=') {
+            map.insert(
+                k.trim().to_string(),
+                v.trim()
+                    .trim_matches('"')
+                    .split_whitespace()
+                    .map(ToString::to_string)
+                    .collect(),
+            );
+        }
+    }
+    map
+}
+
 fn locate_or_build_clap(td: &TempDir) -> Option<PathBuf> {
     let root = repo_root();
     let built = root.join("N3K0VoiceChanger.clap");
@@ -378,28 +401,34 @@ fn locate_or_build_clap(td: &TempDir) -> Option<PathBuf> {
     #[cfg(unix)]
     {
         let out_so = td.path().join("N3K0VoiceChanger.clap");
-        let status = std::process::Command::new("gcc")
-            .args([
-                "-O2",
-                "-std=gnu11",
-                "-fPIC",
-                "-shared",
-                "-fvisibility=hidden",
-                "-DN3K0_DSP_PURE_ONLY=1",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-I",
-            ])
-            .arg(&root)
-            .arg("-isystem")
-            .arg(root.join("third_party"))
-            .arg(root.join("src").join("n3k0_dsp_core.c"))
-            .arg(root.join("src").join("n3k0_dsp.c"))
-            .arg(root.join("plugins").join("clap").join("n3k0_clap.c"))
-            .args(["-lm", "-lpthread", "-o"])
-            .arg(&out_so)
-            .output();
+        let ver = read_cargo_version();
+        let manifest = parse_c_sources_env(&root);
+        let mut cmd = std::process::Command::new("gcc");
+        cmd.args([
+            "-O2",
+            "-std=gnu11",
+            "-fPIC",
+            "-shared",
+            "-fvisibility=hidden",
+            "-DN3K0_DSP_PURE_ONLY=1",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+        ])
+        .arg(&root)
+        .arg("-isystem")
+        .arg(root.join("third_party"))
+        .arg(format!("-DN3K0_VERSION=\"{ver}\""));
+        for key in ["N3K0_CLAP_LIB_SRCS", "N3K0_CLAP_PLUGIN_SRCS"] {
+            for rel in manifest
+                .get(key)
+                .unwrap_or_else(|| panic!("missing {key} in scripts/c_sources.env"))
+            {
+                cmd.arg(root.join(rel));
+            }
+        }
+        let status = cmd.args(["-lm", "-lpthread", "-o"]).arg(&out_so).output();
         if let Ok(out) = status {
             assert!(
                 out.status.success(),
@@ -413,10 +442,25 @@ fn locate_or_build_clap(td: &TempDir) -> Option<PathBuf> {
     None
 }
 
+fn goertzel_power(samples: &[f32], sr: f64, freq_hz: f64) -> f64 {
+    let w = 2.0 * std::f64::consts::PI * freq_hz / sr;
+    let coeff = 2.0 * w.cos();
+    let (mut s1, mut s2) = (0.0f64, 0.0f64);
+    for &x in samples {
+        let s0 = (x as f64) + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(1e-18)
+}
+
 #[test]
 fn clap_plugin_abi_full_lifecycle() {
     let td = TempDir::new("clap-abi");
     let Some(clap_path) = locate_or_build_clap(&td) else {
+        if std::env::var("N3K0_REQUIRE_ENGINE").ok().as_deref() == Some("1") {
+            panic!("N3K0_REQUIRE_ENGINE=1 is set, but N3K0VoiceChanger.clap is missing and could not be built");
+        }
         eprintln!("SKIP N3K0VoiceChanger.clap not built and gcc unavailable");
         return;
     };
@@ -481,12 +525,35 @@ fn clap_plugin_abi_full_lifecycle() {
         assert!(!(p.activate.unwrap())(p_ptr, 8000.0, 64, 1024));
         assert!(!(p.activate.unwrap())(p_ptr, 768000.0, 64, 1024));
 
-        // Verify universal DAW sample rates (44.1 kHz & 96 kHz) activate, report scaled latency,
-        // and produce clean non-silent finite audio through the built-in sinc I/O resampler.
+        // Verify universal DAW sample rates (44.1 / 48 / 88.2 / 96 kHz):
+        // monotonic proportional latency, odd block sizes, RT reset(), zero-gap continuity,
+        // and 220 Hz sine spectral preservation through the precomputed Blackman-sinc LUT resampler!
         let id_lat_early = CString::new("clap.latency").unwrap();
+        let id_par_early = CString::new("clap.params").unwrap();
         let lat_early =
             &*((p.get_extension.unwrap())(p_ptr, id_lat_early.as_ptr()) as *const ClapPluginLatency);
-        for &sr_hz in &[44100.0_f64, 96000.0_f64] {
+        let par_early =
+            &*((p.get_extension.unwrap())(p_ptr, id_par_early.as_ptr()) as *const ClapPluginParams);
+        // Configure Pitch=Off (param 1=0.0) & Formant=1.0 (param 2=1.0) BEFORE the rate loop so
+        // every sample rate reports apples-to-apples latency and 220 Hz passes unshifted through
+        // the full 48 kHz Pure-DSP engine + I/O Blackman-sinc LUT resampler.
+        let mut cfg_ev = EvList {
+            items: [empty_param_ev(); 4],
+            count: 2,
+        };
+        cfg_ev.items[0].param_id = 1;
+        cfg_ev.items[0].value = 0.0;
+        cfg_ev.items[1].param_id = 2;
+        cfg_ev.items[1].value = 1.0;
+        let cfg_in = ClapInputEvents {
+            ctx: &mut cfg_ev as *mut EvList as *mut c_void,
+            size: Some(ev_size),
+            get: Some(ev_get),
+        };
+        (par_early.flush.unwrap())(p_ptr, &cfg_in, ptr::null());
+
+        let mut reported_lats: Vec<(f64, u32)> = Vec::new();
+        for &sr_hz in &[44100.0_f64, 48000.0_f64, 88200.0_f64, 96000.0_f64] {
             assert!(
                 (p.activate.unwrap())(p_ptr, sr_hz, 64, 1024),
                 "CLAP plugin must activate cleanly at {sr_hz} Hz"
@@ -496,6 +563,8 @@ fn clap_plugin_abi_full_lifecycle() {
                 sr_lat > 256,
                 "CLAP latency at {sr_hz} Hz must exceed 256 samples (got {sr_lat})"
             );
+            reported_lats.push((sr_hz, sr_lat));
+
             assert!((p.start_processing.unwrap())(p_ptr));
             let mut r_in_l = [0.0f32; 512];
             let mut r_in_r = [0.0f32; 512];
@@ -517,8 +586,70 @@ fn clap_plugin_abi_full_lifecycle() {
                 latency: 0,
                 constant_mask: 0,
             };
-            let mut peak = 0.0f32;
+            let block_sizes: [u32; 5] = [512, 137, 333, 77, 512];
+            let mut collected: Vec<f32> = Vec::new();
             let mut ph = 0.0f64;
+            let total_blocks = if sr_hz > 60000.0 { 110 } else { 64 };
+            for blk in 0..total_blocks {
+                let nf = block_sizes[blk % block_sizes.len()];
+                for i in 0..(nf as usize) {
+                    let s = (0.3 * (2.0 * std::f64::consts::PI * 220.0 * ph / sr_hz).sin()) as f32;
+                    r_in_l[i] = s;
+                    r_in_r[i] = s;
+                    ph += 1.0;
+                }
+                let pr = ClapProcess {
+                    steady_time: 0,
+                    frames_count: nf,
+                    transport: ptr::null(),
+                    audio_inputs: &r_ib,
+                    audio_outputs: &mut r_ob,
+                    audio_inputs_count: 1,
+                    audio_outputs_count: 1,
+                    in_events: ptr::null(),
+                    out_events: ptr::null(),
+                };
+                assert_eq!((p.process.unwrap())(p_ptr, &pr), 1);
+                for &v in r_out_l[..nf as usize]
+                    .iter()
+                    .chain(r_out_r[..nf as usize].iter())
+                {
+                    assert!(v.is_finite(), "non-finite output at {sr_hz} Hz");
+                }
+                collected.extend_from_slice(&r_out_l[..nf as usize]);
+            }
+            let steady_start = (sr_lat as usize + (sr_hz * 0.15) as usize).min(collected.len() / 2);
+            let steady = &collected[steady_start..];
+            let peak = steady.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+            assert!(
+                peak > 0.02,
+                "expected active resampled audio at {sr_hz} Hz, got peak={peak}"
+            );
+            let mut max_zero = 0usize;
+            let mut cur_zero = 0usize;
+            for &v in steady {
+                if v.abs() < 1e-6 {
+                    cur_zero += 1;
+                    max_zero = max_zero.max(cur_zero);
+                } else {
+                    cur_zero = 0;
+                }
+            }
+            assert!(
+                max_zero < 64,
+                "silence dropout detected at {sr_hz} Hz (max_zero_run={max_zero})"
+            );
+            let p220 = goertzel_power(steady, sr_hz, 220.0);
+            let p600 = goertzel_power(steady, sr_hz, 600.0);
+            let snr_db = 10.0 * (p220 / p600).log10();
+            assert!(
+                snr_db > 15.0,
+                "220 Hz sine not cleanly preserved at {sr_hz} Hz (SNR={snr_db:.1} dB)"
+            );
+
+            // RT reset() at non-48 kHz must clear resampler state cleanly without trig/allocs
+            (p.reset.unwrap())(p_ptr);
+            let mut post_reset_peak = 0.0f32;
             for _ in 0..32 {
                 for i in 0..512 {
                     let s = (0.3 * (2.0 * std::f64::consts::PI * 220.0 * ph / sr_hz).sin()) as f32;
@@ -538,18 +669,52 @@ fn clap_plugin_abi_full_lifecycle() {
                     out_events: ptr::null(),
                 };
                 assert_eq!((p.process.unwrap())(p_ptr, &pr), 1);
-                for &v in r_out_l.iter().chain(r_out_r.iter()) {
-                    assert!(v.is_finite(), "non-finite output at {sr_hz} Hz");
-                    peak = peak.max(v.abs());
+                for &v in r_out_l.iter() {
+                    assert!(v.is_finite());
+                    post_reset_peak = post_reset_peak.max(v.abs());
                 }
             }
             assert!(
-                peak > 0.02,
-                "expected active resampled audio at {sr_hz} Hz, got peak={peak}"
+                post_reset_peak > 0.02,
+                "post-reset audio silent at {sr_hz} Hz (peak={post_reset_peak})"
             );
+
             (p.stop_processing.unwrap())(p_ptr);
             (p.deactivate.unwrap())(p_ptr);
         }
+        // Assert monotonic latency scaling across 44.1 < 48 < 88.2 < 96 kHz
+        for w in reported_lats.windows(2) {
+            assert!(
+                w[0].1 < w[1].1,
+                "CLAP latency must increase monotonically with sample rate: {:?} vs {:?}",
+                w[0],
+                w[1]
+            );
+        }
+        let lat_48 = reported_lats[1].1 as f64;
+        for &(sr_hz, sr_lat) in &reported_lats {
+            let expected = lat_48 * (sr_hz / 48000.0);
+            let ratio = (sr_lat as f64) / expected;
+            assert!(
+                (0.85..=1.20).contains(&ratio),
+                "CLAP latency at {sr_hz} Hz ({sr_lat}) out of proportional range vs 48 kHz ({lat_48})"
+            );
+        }
+        // Restore default pitch_mode (Auto=2) & formant (1.19) before 48 kHz lifecycle checks
+        let mut restore_ev = EvList {
+            items: [empty_param_ev(); 4],
+            count: 2,
+        };
+        restore_ev.items[0].param_id = 1;
+        restore_ev.items[0].value = 2.0;
+        restore_ev.items[1].param_id = 2;
+        restore_ev.items[1].value = 1.19;
+        let restore_in = ClapInputEvents {
+            ctx: &mut restore_ev as *mut EvList as *mut c_void,
+            size: Some(ev_size),
+            get: Some(ev_get),
+        };
+        (par_early.flush.unwrap())(p_ptr, &restore_in, ptr::null());
         hstate.lat_changed = 0;
         assert!((p.activate.unwrap())(p_ptr, 48000.0, 64, 1024));
 

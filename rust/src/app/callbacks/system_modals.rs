@@ -361,8 +361,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_wiz_recheck_vmic(move || {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
-                s.refresh_wizard_vmic(&win);
-                s.refresh_devices_async(&win, true);
+                if crate::config::IS_WIN && s.worker.is_some() && !s.demo_mode {
+                    s.refresh_devices_async(&win, true);
+                } else {
+                    s.refresh_wizard_vmic(&win);
+                    s.refresh_devices_async(&win, true);
+                }
             }
         });
     }
@@ -507,18 +511,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 run_ctrl(&win, &c, |s| {
                     let measured = s.calib.f0 > 50.0 || s.calib.vtl > 400.0;
                     if measured {
-                        if s.calib.f0 > 50.0 {
-                            s.cfg.f0_est = s.calib.f0;
-                        }
-                        if s.calib.vtl > 400.0 {
-                            s.cfg.timbre_est = s.calib.vtl;
-                        }
-                        if s.calib.h12 != 0.0 {
-                            s.cfg.h12_est = Some(s.calib.h12);
-                        }
-                        if s.calib.conf > 0.0 {
-                            s.cfg.profile_conf = s.calib.conf;
-                        }
+                        s.calib.commit_measured_profile(&mut s.cfg);
                         s.calib.active = false;
                         s.set_active_modal(&win, ActiveModal::None);
                         s.pending_win.queue_focus(FocusOp::FocusShortcuts);

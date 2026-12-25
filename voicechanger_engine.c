@@ -247,6 +247,12 @@ static void *stdin_thread(void *arg) {
     }
     return NULL;
 #else
+    /* Mask SIGINT/SIGTERM on the stdin worker so signals always deliver on the main thread */
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGINT);
+    sigaddset(&mask, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &mask, NULL);
     char buf[4096];
     size_t len = 0;
     int discard = 0;
@@ -562,6 +568,13 @@ int main(int argc, char **argv) {
     int rc = n3k0_session_run(sess);
     n3k0_session_request_stop(sess);
     if (th_in_ok) pthread_join(th_in, NULL);
+#ifdef _WIN32
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+#else
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+#endif
     __atomic_store_n(&g_cli_sig_sess, NULL, __ATOMIC_RELEASE);
     n3k0_session_destroy(sess);
     if (f0dump) fclose(f0dump);

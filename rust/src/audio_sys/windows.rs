@@ -773,7 +773,11 @@ pub fn snapshot_win_defaults() -> WinDefaultSnapshot {
 pub fn restore_win_defaults_if_hijacked(snap: &WinDefaultSnapshot) -> (bool, bool) {
     #[cfg(target_os = "windows")]
     {
-        win_com::restore_defaults_if_hijacked(snap)
+        let res = win_com::restore_defaults_if_hijacked(snap);
+        if res.0 || res.1 {
+            invalidate_win_dev_cache();
+        }
+        res
     }
     #[cfg(not(target_os = "windows"))]
     {

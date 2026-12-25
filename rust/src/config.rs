@@ -310,14 +310,14 @@ pub const DEFAULT_VIRTUAL_MIC: &str = "N3K0_VoiceChanger_Mic";
 pub const DEFAULT_ECHO_MIC: &str = "N3K0_VoiceChanger_AEC";
 
 pub fn virtual_prefix() -> String {
-    let raw: String = env::var("N3K0_VIRTUAL_PREFIX")
+    env::var("N3K0_VIRTUAL_PREFIX")
         .unwrap_or_default()
         .trim()
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .skip_while(|&c| c == '-')
         .take(48)
-        .collect();
-    raw.trim_start_matches('-').to_string()
+        .collect()
 }
 
 pub fn virtual_sink() -> String {

@@ -11,4 +11,3 @@ path = "src/main.rs"
 
 [dependencies]
 n3k0-ipc = { path = "../n3k0-ipc" }
-serde_json = "1"
