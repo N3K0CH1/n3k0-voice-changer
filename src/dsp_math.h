@@ -198,7 +198,7 @@ static void n3k0_rfft_inv(const N3k0RFFT *p, const double *in_re, const double *
 
 /* Even-symmetric real-to-real transform via rfft (used for cepstrum <-> log-spectrum):
  * Given half-spectrum H[0..N/2] (real & even), computes real sequence c[0..N-1] = IDFT(H). */
-static void n3k0_rfft_even_inv(const N3k0RFFT *p, const double *half_spec, double *out_real,
+static inline void n3k0_rfft_even_inv(const N3k0RFFT *p, const double *half_spec, double *out_real,
                                double *tmp_re, double *tmp_im) {
     double z_im[N3K0_FFT_MAX / 2 + 1];
     memset(z_im, 0, sizeof(double) * (size_t)p->nb);
@@ -311,20 +311,20 @@ typedef struct {
     double cur_fc;
 } DeEsser;
 
-static void deesser_init(DeEsser *d, double sr) {
+static inline void deesser_init(DeEsser *d, double sr) {
     memset(d, 0, sizeof(*d));
     d->cur_fc = 7200.0;
     svf_set_bandpass(&d->sc_bp, 7200.0, 1.4, sr);
     svf_set_bell(&d->dyn_eq, 7200.0, 1.5, 0.0, sr);
 }
 
-static void deesser_reset(DeEsser *d) {
+static inline void deesser_reset(DeEsser *d) {
     svf_reset(&d->sc_bp);
     svf_reset(&d->dyn_eq);
     d->sib_env = d->full_env = d->gr_db = 0.0;
 }
 
-static void deesser_block(DeEsser *d, double *buf, int n, double sib_db, double formant, int voice_mode, double sr) {
+static inline void deesser_block(DeEsser *d, double *buf, int n, double sib_db, double formant, int voice_mode, double sr) {
     /* Track shifted sibilant center (~7.2 kHz fem, ~6.4 kHz masc, scaled mildly with formant) */
     double base_fc = (voice_mode == 1) ? 6400.0 : 7200.0;
     double fc = base_fc * (0.5 + 0.5 * (formant < 0.75 ? 0.75 : (formant > 1.35 ? 1.35 : formant)));
@@ -383,7 +383,7 @@ typedef struct {
     SvfFilter hpf;   /* 38 Hz 2nd-order RLB HPF */
 } KWeight;
 
-static void kw_init(KWeight *k, double sr) {
+static inline void kw_init(KWeight *k, double sr) {
     memset(k, 0, sizeof(*k));
     svf_set_highshelf(&k->shelf, 1681.97, 0.7071, 4.0, sr);
     svf_set_highpass(&k->hpf, 38.135, 0.5003, sr);
@@ -404,7 +404,7 @@ typedef struct {
     double gr_db;
 } PeakLimiter;
 
-static void lim_init(PeakLimiter *l) {
+static inline void lim_init(PeakLimiter *l) {
     memset(l, 0, sizeof(*l));
     l->env = 1.0;
 }
@@ -451,7 +451,7 @@ typedef struct {
     float post_db[N3K0_SPEC_BANDS];
 } N3k0Spec;
 
-static void n3k0_spec_init(N3k0Spec *sp) {
+static inline void n3k0_spec_init(N3k0Spec *sp) {
     for (int i = 0; i < N3K0_SPEC_BANDS; i++) {
         sp->pre_db[i] = -90.0f;
         sp->post_db[i] = -90.0f;
@@ -459,7 +459,7 @@ static void n3k0_spec_init(N3k0Spec *sp) {
 }
 
 /* Update 32 log-spaced bands (80 Hz .. 20 kHz) from a power spectrum of length nb */
-static void n3k0_spec_update_band(float *dst_db, const double *pow_spec, int nb, double sr) {
+static inline void n3k0_spec_update_band(float *dst_db, const double *pow_spec, int nb, double sr) {
     const double f_lo = 80.0, f_hi = 20000.0;
     const double ratio = pow(f_hi / f_lo, 1.0 / (double)N3K0_SPEC_BANDS);
     const double bin_hz = sr / (double)((nb - 1) * 2);

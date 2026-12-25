@@ -86,18 +86,30 @@ fn main() {
     // Watch C/C++ engine, third-party headers, and Slint UI files
     for rel in [
         "voicechanger_engine.c",
-        "neural_polish.h",
-        "aec_win.h",
-        "aec_win.cpp",
         "third_party/miniaudio.h",
         "third_party/ort/onnxruntime_c_api.h",
         "third_party/ort/onnxruntime_error_code.h",
         "third_party/ort/onnxruntime_ep_c_api.h",
         "third_party/ort/onnxruntime_ep_device_ep_metadata_keys.h",
+        "src/n3k0_params.h",
+        "src/n3k0_log.h",
         "src/n3k0_dsp.h",
+        "src/n3k0_neural.h",
+        "src/n3k0_neural.c",
+        "src/n3k0_engine_internal.h",
+        "src/n3k0_dsp_core.c",
         "src/n3k0_session.h",
+        "src/n3k0_session.c",
+        "src/n3k0_linux_audio.h",
+        "src/n3k0_linux_audio.c",
+        "src/n3k0_win_audio.h",
+        "src/n3k0_win_audio.c",
+        "src/n3k0_miniaudio.c",
         "src/n3k0_engine_api.h",
         "src/n3k0_engine_api.c",
+        "src/neural_polish.h",
+        "src/aec_win.h",
+        "src/aec_win.cpp",
         "src/dsp_math.h",
         "src/psola.h",
         "src/cepstral.h",
@@ -129,9 +141,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_ALLOW_CROSS");
 
-    // 1. Compile battle-tested C11 in-process engine library
+    // 1. Compile battle-tested modular C11 in-process engine library
     let mut c_build = cc::Build::new();
     c_build
+        .file(manifest_dir.join("src/n3k0_dsp_core.c"))
+        .file(manifest_dir.join("src/n3k0_neural.c"))
+        .file(manifest_dir.join("src/n3k0_session.c"))
         .file(manifest_dir.join("src/n3k0_engine_api.c"))
         .include(&manifest_dir)
         .opt_level(3)
@@ -140,6 +155,13 @@ fn main() {
         .flag_if_supported("-Wall")
         .flag_if_supported("-Wextra")
         .flag_if_supported("-Wno-unused-parameter");
+    if target_os == "windows" {
+        c_build
+            .file(manifest_dir.join("src/n3k0_miniaudio.c"))
+            .file(manifest_dir.join("src/n3k0_win_audio.c"));
+    } else {
+        c_build.file(manifest_dir.join("src/n3k0_linux_audio.c"));
+    }
     if env::var("N3K0_MARCH_V2").unwrap_or_default() == "1" && target_arch == "x86_64" {
         c_build.flag_if_supported("-march=x86-64-v2");
     }
@@ -196,7 +218,7 @@ fn main() {
         cpp_build
             .cpp(true)
             .cpp_link_stdlib(None)
-            .file(manifest_dir.join("aec_win.cpp"))
+            .file(manifest_dir.join("src/aec_win.cpp"))
             .include(&manifest_dir)
             .opt_level(3)
             .flag_if_supported("-std=c++17");

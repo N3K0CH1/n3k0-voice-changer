@@ -843,4 +843,31 @@ mod tests {
         );
         let _ = std::fs::remove_file(&sock_path);
     }
+
+    #[test]
+    fn test_stage3_ffi_abi_layout_and_param_id_ssot() {
+        let (c_tel_sz, c_off_sz, c_param_cnt) = crate::engine_ffi::c11_abi_layout();
+        assert_eq!(
+            c_tel_sz,
+            std::mem::size_of::<crate::engine_ffi::FullTelemetry>(),
+            "FullTelemetry Rust/C11 ABI size mismatch"
+        );
+        assert_eq!(
+            c_off_sz,
+            std::mem::size_of::<crate::engine_ffi::OfflineStats>(),
+            "OfflineStats Rust/C11 ABI size mismatch"
+        );
+        assert_eq!(
+            c_param_cnt,
+            crate::engine_ffi::ParamId::COUNT,
+            "ParamId count mismatch between Rust and src/n3k0_params.h"
+        );
+        for meta in crate::config::PARAMS {
+            assert!(
+                crate::engine_ffi::ParamId::from_key(meta.key).is_some(),
+                "config::PARAMS key {:?} missing from ParamId SSOT",
+                meta.key
+            );
+        }
+    }
 }

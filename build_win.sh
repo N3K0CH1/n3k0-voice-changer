@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Builds Windows x64 binaries under MSYS2 UCRT64:
-#   - voicechanger_engine.exe (standalone C11 CLI / DSP tests)
-#   - N3K0VoiceChanger.clap   (native CLAP 1.2 audio plugin)
-#   - n3k0-voice-changer.exe & n3k0vc-ctl.exe (native Rust + Slint studio + in-process C11/AEC3)
+#   - voicechanger_engine.exe (standalone modular C11 CLI / DSP tests)
+#   - N3K0VoiceChanger.clap   (Pure-DSP CLAP 1.2 audio plugin, universal SR)
+#   - N3K0VoiceChanger.exe & n3k0vc-ctl.exe (native Rust + Slint studio + in-process C11/AEC3)
 # Set N3K0_ENGINE_ONLY=1 to skip the Cargo build.
 set -euo pipefail
 cd "$(dirname "$0")"
-trap 'rm -f voicechanger_engine.o aec_win.o voicechanger_engine.exe.tmp N3K0VoiceChanger.clap.tmp' EXIT
+OBJ_DIR="$(mktemp -d)"
+trap 'rm -rf "$OBJ_DIR" voicechanger_engine.exe.tmp N3K0VoiceChanger.clap.tmp N3K0VoiceChanger.exe.tmp n3k0vc-ctl.exe.tmp' EXIT
 
+N3K0_VER="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
 USE_AEC=0
 AEC_OBJS=()
 AEC_LIBS_ARR=()
@@ -17,8 +19,8 @@ if pkg-config --print-errors --exists webrtc-audio-processing-1; then
   aec_libs="$(pkg-config --libs webrtc-audio-processing-1)"
   read -r -a AEC_CFLAGS_ARR <<< "$aec_cflags"
   read -r -a AEC_LIBS_ARR <<< "$aec_libs"
-  g++ -O3 -ftree-vectorize -std=c++17 -Wall -Wextra -c aec_win.cpp "${AEC_CFLAGS_ARR[@]}" -o aec_win.o
-  AEC_OBJS=(aec_win.o)
+  g++ -O3 -ftree-vectorize -std=c++17 -Wall -Wextra -I. -c src/aec_win.cpp "${AEC_CFLAGS_ARR[@]}" -o "$OBJ_DIR/aec_win.o"
+  AEC_OBJS=("$OBJ_DIR/aec_win.o")
   USE_AEC=1
 else
   echo "webrtc-audio-processing-1 not found; building without Windows AEC" >&2
@@ -32,26 +34,30 @@ if [[ "$USE_AEC" == "1" ]]; then
   WIN_FLAGS+=(-DN3K0_HAVE_AEC=1)
 fi
 
-gcc -O3 -ftree-vectorize -Wall -Wextra \
-  "${WIN_FLAGS[@]}" \
-  -isystem third_party \
-  -c voicechanger_engine.c -o voicechanger_engine.o
+ENG_OBJS=()
+for src in src/n3k0_miniaudio.c src/n3k0_dsp_core.c src/n3k0_neural.c src/n3k0_win_audio.c src/n3k0_session.c voicechanger_engine.c; do
+  obj="$OBJ_DIR/$(basename "$src" .c).o"
+  gcc -O3 -std=gnu11 -ftree-vectorize -Wall -Wextra "${WIN_FLAGS[@]}" -I. -isystem third_party -c "$src" -o "$obj"
+  ENG_OBJS+=("$obj")
+done
 
 if [[ "$USE_AEC" == "1" ]]; then
-  g++ -O3 voicechanger_engine.o "${AEC_OBJS[@]}" \
+  g++ -O3 "${ENG_OBJS[@]}" "${AEC_OBJS[@]}" \
     "${AEC_LIBS_ARR[@]}" \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe.tmp
 else
-  gcc -O3 voicechanger_engine.o \
+  gcc -O3 "${ENG_OBJS[@]}" \
     -lole32 -lwinmm -lksuser -lshell32 -luuid -lm -lpthread \
     -o voicechanger_engine.exe.tmp
 fi
 mv -f voicechanger_engine.exe.tmp voicechanger_engine.exe
 echo "Built $(pwd)/voicechanger_engine.exe (AEC=$USE_AEC)"
 
-gcc -O3 -shared -Wall -Wextra -DWIN32_LEAN_AND_MEAN -isystem third_party \
-  src/n3k0_dsp.c plugins/clap/n3k0_clap.c \
+gcc -O3 -std=gnu11 -shared -fvisibility=hidden -Wall -Wextra \
+  -DWIN32_LEAN_AND_MEAN -DN3K0_DSP_PURE_ONLY=1 -DN3K0_VERSION="\"${N3K0_VER}\"" \
+  -I. -isystem third_party \
+  src/n3k0_dsp_core.c src/n3k0_dsp.c plugins/clap/n3k0_clap.c \
   -static-libgcc -Wl,-Bstatic -l:libwinpthread.a -Wl,-Bdynamic -lm \
   -o N3K0VoiceChanger.clap.tmp
 mv -f N3K0VoiceChanger.clap.tmp N3K0VoiceChanger.clap

@@ -56,9 +56,8 @@ typedef struct {
     uint8_t voiced;
 } PsMark;
 
-static FILE *g_f0dump; /* offline diagnostics: committed pitch track */
-
 typedef struct {
+    FILE *f0dump;          /* optional offline diagnostics: committed pitch track */
     float x[PS_RING];      /* full-band input (aligned with HNM delay = PS_HNM_HALF) */
     float x_lo[PS_RING];   /* 0..5.2 kHz harmonic band (for HNM voiced grains) */
     float x_hi[PS_RING];   /* 5.2..24 kHz exact complementary aperiodic residual */
@@ -348,7 +347,7 @@ static void ps_frame(Psola *s) {
         else s->voiced_streak = 0;
         s->frames++;
         if (f > 0.0f) s->voiced_frames++;
-        if (g_f0dump) fprintf(g_f0dump, "%.5f %.2f\n", ps_center(k - s->lag) / SAMPLE_RATE, f);
+        if (s->f0dump) fprintf(s->f0dump, "%.5f %.2f\n", ps_center(k - s->lag) / SAMPLE_RATE, f);
     }
 }
 

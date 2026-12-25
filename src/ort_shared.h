@@ -23,6 +23,7 @@
 #include <pthread.h>
 
 #include <ort/onnxruntime_c_api.h>
+#include "n3k0_log.h"
 
 enum {
     N3K0_EP_AUTO = 0,
@@ -52,14 +53,12 @@ static OrtMemoryInfo *g_n3k0_ort_mem = NULL;
 static int g_n3k0_ort_refs = 0;
 static char g_n3k0_ort_lib_hint[2048] = "";
 
-#ifdef N3K0_ENGINE_NO_MAIN
-static void n3k0_ort_set_lib_hint(const char *path) {
+static void n3k0_ort_set_lib_hint_impl(const char *path) {
     pthread_mutex_lock(&g_n3k0_ort_lock);
     if (path && path[0]) snprintf(g_n3k0_ort_lib_hint, sizeof(g_n3k0_ort_lib_hint), "%s", path);
     else g_n3k0_ort_lib_hint[0] = '\0';
     pthread_mutex_unlock(&g_n3k0_ort_lock);
 }
-#endif
 
 static const char *n3k0_ort_ep_name(int ep_active) {
     switch (ep_active) {
@@ -252,9 +251,8 @@ static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryI
     }
     if (!lib) lib = n3k0_load_dll_w(L"onnxruntime.dll");
     if (!lib) {
-        fprintf(stderr, "WARN ONNX Runtime unavailable: failed to load onnxruntime.dll (err=%lu)\n",
-                (unsigned long)GetLastError());
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "ONNX Runtime unavailable: failed to load onnxruntime.dll (err=%lu)",
+                  (unsigned long)GetLastError());
         pthread_mutex_unlock(&g_n3k0_ort_lock);
         return 0;
     }
@@ -288,24 +286,21 @@ static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryI
     if (!lib) lib = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
     if (!lib) {
         const char *de = dlerror();
-        fprintf(stderr, "WARN ONNX Runtime unavailable: failed to load libonnxruntime.so (%s)\n",
-                de ? de : "not found");
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "ONNX Runtime unavailable: failed to load libonnxruntime.so (%s)",
+                  de ? de : "not found");
         pthread_mutex_unlock(&g_n3k0_ort_lock);
         return 0;
     }
     n3k0_fn_OrtGetApiBase get_base = (n3k0_fn_OrtGetApiBase)dlsym(lib, "OrtGetApiBase");
 #endif
     if (!get_base) {
-        fprintf(stderr, "WARN ONNX Runtime unavailable: OrtGetApiBase missing\n");
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "ONNX Runtime unavailable: OrtGetApiBase missing");
         goto fail;
     }
     const OrtApiBase *base = get_base();
     api = base ? base->GetApi(20) : NULL;
     if (!api) {
-        fprintf(stderr, "WARN ONNX Runtime unavailable: incompatible API version (need >= 20)\n");
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "ONNX Runtime unavailable: incompatible API version (need >= 20)");
         goto fail;
     }
     st = api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "n3k0_ort", &env);
@@ -327,8 +322,7 @@ static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryI
 
 fail:
     if (st && api) {
-        fprintf(stderr, "WARN ONNX Runtime init failed: %s\n", api->GetErrorMessage(st));
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "ONNX Runtime init failed: %s", api->GetErrorMessage(st));
         api->ReleaseStatus(st);
     }
     if (api) {

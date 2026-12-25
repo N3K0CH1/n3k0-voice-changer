@@ -17,7 +17,7 @@
 #ifndef N3K0_LINUX_AUDIO_H
 #define N3K0_LINUX_AUDIO_H
 
-#if !defined(_WIN32) && !defined(N3K0_ENGINE_AS_LIB)
+#ifndef _WIN32
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -36,6 +36,7 @@
 #include <unistd.h>
 
 #include "rt_ring.h"
+#include "n3k0_log.h"
 
 static inline int64_t la_now_ms(void) {
     struct timespec ts;
@@ -1034,14 +1035,13 @@ static int linux_audio_open(LinuxAudio *la, const char *in_dev, const char *out_
         int pw_rc = la_open_pipewire(la, in_dev, out_dev);
         if (pw_rc == 0) {
             la_start_mon_ctrl(la);
-            fprintf(stderr, "INFO Linux audio backend: native PipeWire (RTKit SCHED_FIFO/RR)\n");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_INFO, "Linux audio backend: native PipeWire (RTKit SCHED_FIFO/RR)");
             return 0;
         }
         if (pw_rc == 2 || pw_rc == 3) {
             /* PipeWire daemon is alive, requested device missing -> do not mask error */
-            fprintf(stderr, "ERROR cannot open %s '%s'%s%s\n", pw_rc == 2 ? "microphone" : "virtual output",
-                    pw_rc == 2 ? in_dev : out_dev, la->err_msg[0] ? ": " : "", la->err_msg);
+            n3k0_logf(N3K0_LOG_ERROR, "cannot open %s '%s'%s%s", pw_rc == 2 ? "microphone" : "virtual output",
+                      pw_rc == 2 ? in_dev : out_dev, la->err_msg[0] ? ": " : "", la->err_msg);
             close(la->wake_fd);
             la->wake_fd = -1;
             return pw_rc;
@@ -1060,12 +1060,11 @@ static int linux_audio_open(LinuxAudio *la, const char *in_dev, const char *out_
     int pa_rc = la_open_pulse_async(la, in_dev, out_dev);
     if (pa_rc == 0) {
         la_start_mon_ctrl(la);
-        fprintf(stderr, "INFO Linux audio backend: PulseAudio async (bounded self-healing ring)\n");
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_INFO, "Linux audio backend: PulseAudio async (bounded self-healing ring)");
         return 0;
     }
-    fprintf(stderr, "ERROR cannot open %s '%s'%s%s\n", pa_rc == 2 ? "microphone" : (pa_rc == 3 ? "virtual output" : "audio"),
-            pa_rc == 2 ? in_dev : out_dev, la->err_msg[0] ? ": " : "", la->err_msg);
+    n3k0_logf(N3K0_LOG_ERROR, "cannot open %s '%s'%s%s", pa_rc == 2 ? "microphone" : (pa_rc == 3 ? "virtual output" : "audio"),
+              pa_rc == 2 ? in_dev : out_dev, la->err_msg[0] ? ": " : "", la->err_msg);
     close(la->wake_fd);
     la->wake_fd = -1;
     return pa_rc;
@@ -1241,8 +1240,7 @@ static void la_mon_ctrl_step(LinuxAudio *la) {
             la->mon_open_fails = 0;
         } else {
             if (++la->mon_open_fails == 1) {
-                fprintf(stderr, "WARN monitor device unavailable: %s\n", la->mon_dev);
-                fflush(stderr);
+                n3k0_logf(N3K0_LOG_WARN, "monitor device unavailable: %s", la->mon_dev);
             }
             la->mon_retry_ms = now + 500LL;
         }
@@ -1346,7 +1344,7 @@ static void linux_audio_close(LinuxAudio *la) {
     la->backend = LA_NONE;
 }
 
-#ifdef N3K0_ENGINE_NO_MAIN
+/* Persistent native libpulse control & graph introspection + sample player */
 /* ------------------------------------------------------------------ */
 /* Native Linux Device Enumeration via libpulse.so.0 (Zero Fork!)     */
 /* Emits JSON: {"sources":[[n,d],...],"sinks":[[n,d],...],            */
@@ -2196,7 +2194,5 @@ static int la_sample_play_f32(const float *pcm, size_t n_samples, const char *de
     pthread_mutex_unlock(&g_linux_sp.lock);
     return -1;
 }
-#endif /* N3K0_ENGINE_NO_MAIN */
-
-#endif /* !_WIN32 && !N3K0_ENGINE_AS_LIB */
+#endif /* !_WIN32 */
 #endif /* N3K0_LINUX_AUDIO_H */

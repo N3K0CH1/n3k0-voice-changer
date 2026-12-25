@@ -169,6 +169,116 @@ pub struct OfflineStats {
     pub rvc_sr: c_int,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ParamKvRaw {
+    pub id: c_int,
+    pub val: c_double,
+}
+
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamId {
+    VoiceMode = 0,
+    Formant,
+    PitchMode,
+    PitchSt,
+    TargetHz,
+    MaxSt,
+    Body,
+    EqPres,
+    EqSib,
+    EqAir,
+    InputGain,
+    Makeup,
+    Gate,
+    Comp,
+    Wet,
+    MonGain,
+    Bypass,
+    Mute,
+    MonEnable,
+    AutoFormant,
+    AutoGate,
+    AutoLevel,
+    Intonation,
+    Warp,
+    Light,
+    Breath,
+    Fric,
+    NeuralPolish,
+    Denoise,
+    DenoiseMode,
+    Hnm,
+    Spectrum,
+    AutoCep,
+    RvcEnable,
+    RvcPitchSt,
+    RvcProtect,
+    RvcIndexRate,
+    RvcRmsMix,
+    RvcChunkMs,
+    RvcEp,
+    RvcSid,
+    RvcAutoPitch,
+    RvcMorph,
+    Relearn,
+}
+
+impl ParamId {
+    pub const COUNT: usize = 44;
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "voice_mode" => Self::VoiceMode,
+            "formant" => Self::Formant,
+            "pitch_mode" => Self::PitchMode,
+            "pitch_st" => Self::PitchSt,
+            "target_hz" => Self::TargetHz,
+            "max_st" => Self::MaxSt,
+            "body" => Self::Body,
+            "eq_pres" => Self::EqPres,
+            "eq_sib" => Self::EqSib,
+            "eq_air" => Self::EqAir,
+            "input_gain" => Self::InputGain,
+            "makeup" => Self::Makeup,
+            "gate" => Self::Gate,
+            "comp" => Self::Comp,
+            "wet" => Self::Wet,
+            "mon_gain" => Self::MonGain,
+            "bypass" => Self::Bypass,
+            "mute" => Self::Mute,
+            "mon_enable" => Self::MonEnable,
+            "auto_formant" => Self::AutoFormant,
+            "auto_gate" => Self::AutoGate,
+            "auto_level" => Self::AutoLevel,
+            "intonation" => Self::Intonation,
+            "warp" => Self::Warp,
+            "light" => Self::Light,
+            "breath" => Self::Breath,
+            "fric" => Self::Fric,
+            "neural_polish" => Self::NeuralPolish,
+            "denoise" => Self::Denoise,
+            "denoise_mode" => Self::DenoiseMode,
+            "hnm" => Self::Hnm,
+            "spectrum" => Self::Spectrum,
+            "auto_cep" => Self::AutoCep,
+            "rvc_enable" => Self::RvcEnable,
+            "rvc_pitch_st" => Self::RvcPitchSt,
+            "rvc_protect" => Self::RvcProtect,
+            "rvc_index_rate" => Self::RvcIndexRate,
+            "rvc_rms_mix" => Self::RvcRmsMix,
+            "rvc_chunk_ms" => Self::RvcChunkMs,
+            "rvc_ep" => Self::RvcEp,
+            "rvc_sid" => Self::RvcSid,
+            "rvc_auto_pitch" => Self::RvcAutoPitch,
+            "rvc_morph" => Self::RvcMorph,
+            "relearn" => Self::Relearn,
+            _ => return None,
+        })
+    }
+}
+
 extern "C" {
     fn n3k0_host_start(
         cfg: *const N3k0HostConfigRaw,
@@ -177,13 +287,17 @@ extern "C" {
     ) -> *mut N3k0HostOpaque;
     fn n3k0_host_stop(h: *mut N3k0HostOpaque);
     fn n3k0_host_is_alive(h: *const N3k0HostOpaque) -> c_int;
-    fn n3k0_host_set_param(h: *mut N3k0HostOpaque, key: *const c_char, val: c_double) -> c_int;
-    fn n3k0_host_set_params_batch(
+    fn n3k0_host_set_param_id(h: *mut N3k0HostOpaque, param_id: c_int, val: c_double) -> c_int;
+    fn n3k0_host_set_params_id_batch(
         h: *mut N3k0HostOpaque,
-        keys: *const *const c_char,
-        vals: *const c_double,
+        items: *const ParamKvRaw,
         count: c_int,
     ) -> c_int;
+    fn n3k0_host_get_abi_layout(
+        out_tel_size: *mut usize,
+        out_off_size: *mut usize,
+        out_param_count: *mut c_int,
+    );
     fn n3k0_host_relearn(h: *mut N3k0HostOpaque);
     fn n3k0_host_record_start(
         h: *mut N3k0HostOpaque,
@@ -409,7 +523,7 @@ impl EngineHost {
         unsafe { n3k0_host_is_alive(g.raw) != 0 }
     }
 
-    pub fn set_param(&self, key: &str, val: f64) {
+    pub fn set_param_id(&self, id: ParamId, val: f64) {
         if !val.is_finite() {
             return;
         }
@@ -417,9 +531,14 @@ impl EngineHost {
         if g.raw.is_null() {
             return;
         }
-        let ck = to_cstring(key);
         unsafe {
-            n3k0_host_set_param(g.raw, ck.as_ptr(), val);
+            n3k0_host_set_param_id(g.raw, id as c_int, val);
+        }
+    }
+
+    pub fn set_param(&self, key: &str, val: f64) {
+        if let Some(id) = ParamId::from_key(key) {
+            self.set_param_id(id, val);
         }
     }
 
@@ -431,25 +550,22 @@ impl EngineHost {
         if g.raw.is_null() {
             return;
         }
-        let c_keys: Vec<CString> = pairs
+        let items: Vec<ParamKvRaw> = pairs
             .iter()
-            .filter(|(_, v)| v.is_finite())
-            .map(|(k, _)| to_cstring(k))
+            .filter_map(|(k, v)| {
+                if v.is_finite() {
+                    ParamId::from_key(k).map(|id| ParamKvRaw {
+                        id: id as c_int,
+                        val: *v,
+                    })
+                } else {
+                    None
+                }
+            })
             .collect();
-        let key_ptrs: Vec<*const c_char> = c_keys.iter().map(|s| s.as_ptr()).collect();
-        let vals: Vec<c_double> = pairs
-            .iter()
-            .filter(|(_, v)| v.is_finite())
-            .map(|(_, v)| *v)
-            .collect();
-        if !key_ptrs.is_empty() {
+        if !items.is_empty() {
             unsafe {
-                n3k0_host_set_params_batch(
-                    g.raw,
-                    key_ptrs.as_ptr(),
-                    vals.as_ptr(),
-                    key_ptrs.len() as c_int,
-                );
+                n3k0_host_set_params_id_batch(g.raw, items.as_ptr(), items.len() as c_int);
             }
         }
     }
@@ -798,6 +914,16 @@ pub fn process_offline_f32_cancellable(
 ) -> Result<(Vec<f32>, u32), String> {
     let (out, st) = process_offline_f32_ex(req, &[], true, Some(cancel_flag))?;
     Ok((out, st.initial_latency_samples))
+}
+
+pub fn c11_abi_layout() -> (usize, usize, usize) {
+    let mut tel_sz: usize = 0;
+    let mut off_sz: usize = 0;
+    let mut param_cnt: c_int = 0;
+    unsafe {
+        n3k0_host_get_abi_layout(&mut tel_sz, &mut off_sz, &mut param_cnt);
+    }
+    (tel_sz, off_sz, param_cnt as usize)
 }
 
 /// Runs the in-process GTCRN async-load transition regression hook.

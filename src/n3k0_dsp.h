@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+#include "n3k0_params.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -31,11 +33,13 @@ N3k0Dsp *n3k0_dsp_create(int low_latency);
 void n3k0_dsp_destroy(N3k0Dsp *d);
 void n3k0_dsp_reset(N3k0Dsp *d);
 /* Thread-safety contract:
- * - Use `n3k0_dsp_set_param` for non-RT callers (or while inactive), OR `n3k0_dsp_set_param_rt`
- *   exclusively on the audio thread during active processing. Do not mix both while processing
- *   is active, as a non-RT publish snapshots the full parameter block. */
+ * - Use `n3k0_dsp_set_param[_id]` for non-RT callers (or while inactive), OR
+ *   `n3k0_dsp_set_param[_id]_rt` exclusively on the audio thread during active processing.
+ *   Do not mix both while processing is active, as a non-RT publish snapshots the full parameter block. */
 int n3k0_dsp_set_param(N3k0Dsp *d, const char *key, double value);
 int n3k0_dsp_set_param_rt(N3k0Dsp *d, const char *key, double value);
+int n3k0_dsp_set_param_id(N3k0Dsp *d, int param_id, double value);
+int n3k0_dsp_set_param_id_rt(N3k0Dsp *d, int param_id, double value);
 void n3k0_dsp_process_block(N3k0Dsp *d, const float *in_mono_256, float *out_mono_256);
 unsigned n3k0_dsp_get_latency_samples(const N3k0Dsp *d);
 void n3k0_dsp_get_telemetry(N3k0Dsp *d, N3k0Telemetry *out);

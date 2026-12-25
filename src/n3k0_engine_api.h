@@ -1,14 +1,17 @@
 /* ------------------------------------------------------------------ */
-/* N3K0 In-Process Engine Host API (v4.1)                              */
+/* N3K0 In-Process Engine Host API (v4.2 / Modular C11)                */
 /* Exposes the battle-tested C11 live/offline audio & DSP engine,      */
-/* wait-free seqlock telemetry, native device enumeration, in-memory   */
-/* monitor-targeted sample playback, and parallel offline test API.    */
+/* typed parameter IDs, wait-free seqlock telemetry, native device     */
+/* enumeration, monitor-targeted sample playback, and parallel offline */
+/* DSP processing.                                                     */
 /* ------------------------------------------------------------------ */
 #ifndef N3K0_ENGINE_API_H
 #define N3K0_ENGINE_API_H
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include "n3k0_params.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -133,6 +136,8 @@ void n3k0_host_stop(N3k0Host *h);
 int n3k0_host_is_alive(const N3k0Host *h);
 int n3k0_host_set_param(N3k0Host *h, const char *key, double val);
 int n3k0_host_set_params_batch(N3k0Host *h, const char *const *keys, const double *vals, int count);
+int n3k0_host_set_param_id(N3k0Host *h, int param_id, double val);
+int n3k0_host_set_params_id_batch(N3k0Host *h, const N3k0ParamKv *items, int count);
 void n3k0_host_relearn(N3k0Host *h);
 void n3k0_host_record_start(N3k0Host *h, const char *wet_path, const char *dry_path);
 void n3k0_host_record_stop(N3k0Host *h);
@@ -140,6 +145,9 @@ void n3k0_host_rvc_load(N3k0Host *h, const char *voice, const char *voice2,
                         const char *vec, const char *fcpe, const char *index);
 void n3k0_host_rvc_unload(N3k0Host *h);
 int n3k0_host_poll_telemetry(N3k0Host *h, N3k0FullTelemetry *out);
+
+/* FFI ABI layout verification helper (used by Rust FFI struct-size/count assertion tests) */
+void n3k0_host_get_abi_layout(size_t *out_tel_size, size_t *out_off_size, int *out_param_count);
 
 /* Native zero-fork device enumeration & persistent Linux PulseAudio/PipeWire control */
 int n3k0_host_list_win_devices(char *json_buf, size_t buf_cap);

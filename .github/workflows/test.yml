@@ -57,9 +57,11 @@ jobs:
       - name: Strict C11, CMake, CLAP, Rust clippy & workspace debug build
         run: |
           set -euo pipefail
-          gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party voicechanger_engine.c
-          gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party -I . src/n3k0_engine_api.c
-          gcc -O3 -fPIC -shared -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -ldl -lm -lpthread -o N3K0VoiceChanger.clap
+          for tu in src/n3k0_dsp_core.c src/n3k0_neural.c src/n3k0_linux_audio.c src/n3k0_session.c src/n3k0_engine_api.c voicechanger_engine.c; do
+            gcc -fsyntax-only -std=gnu11 -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -I. -isystem third_party "$tu"
+          done
+          gcc -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -I. -isystem third_party src/n3k0_dsp_core.c src/n3k0_dsp.c plugins/clap/n3k0_clap.c -lm -lpthread -o N3K0VoiceChanger.clap
+          test "$(nm -D --defined-only N3K0VoiceChanger.clap | awk '{print $3}')" = "clap_entry"
           cmake -B build_cmake && cmake --build build_cmake -j && rm -rf build_cmake
           N3K0_ENGINE_ONLY=1 ./build.sh
           cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -182,9 +184,10 @@ jobs:
           rustc -vV
           rustc -vV | grep -q "host: x86_64-pc-windows-gnu"
           rustc --print cfg | grep -q 'target_env="gnu"'
-          gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -isystem third_party voicechanger_engine.c
-          gcc -fsyntax-only -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -isystem third_party -I . src/n3k0_engine_api.c
-          gcc -O3 -shared -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -isystem third_party src/n3k0_dsp.c plugins/clap/n3k0_clap.c -static-libgcc -Wl,-Bstatic -l:libwinpthread.a -Wl,-Bdynamic -lm -o N3K0VoiceChanger.clap
+          for tu in src/n3k0_dsp_core.c src/n3k0_neural.c src/n3k0_win_audio.c src/n3k0_session.c src/n3k0_engine_api.c voicechanger_engine.c; do
+            gcc -fsyntax-only -std=gnu11 -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -I. -isystem third_party "$tu"
+          done
+          gcc -O3 -std=gnu11 -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -I. -isystem third_party src/n3k0_dsp_core.c src/n3k0_dsp.c plugins/clap/n3k0_clap.c -static-libgcc -Wl,-Bstatic -l:libwinpthread.a -Wl,-Bdynamic -lm -o N3K0VoiceChanger.clap
           cmake -G Ninja -B build_cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build_cmake
           clap_dlls="$(objdump -p build_cmake/N3K0VoiceChanger.clap | awk '/DLL Name:/ {print $3}')"
           echo "CMake CLAP DLL imports:"

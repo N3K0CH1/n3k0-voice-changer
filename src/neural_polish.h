@@ -33,7 +33,8 @@
 #endif
 #include <pthread.h>
 
-#include "src/ort_shared.h"
+#include "ort_shared.h"
+#include "n3k0_log.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -244,9 +245,8 @@ static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out,
     }
     if (st || !out_t) {
         if (!np->warned_run_err) {
-            fprintf(stderr, "WARN Neural Polish inference failed: %s\n",
-                    (st && np->api) ? np->api->GetErrorMessage(st) : "null output tensor");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "Neural Polish inference failed: %s",
+                      (st && np->api) ? np->api->GetErrorMessage(st) : "null output tensor");
             np->warned_run_err = 1;
         }
         if (st) np->api->ReleaseStatus(st);
@@ -288,9 +288,8 @@ static void np_infer_into(NeuralPolish *np, const float *in_win, float *dst_out,
         np->have_tail = 1;
     } else {
         if (!np->warned_run_err) {
-            fprintf(stderr, "WARN Neural Polish output tensor mismatch (got %zu elems, need >= %d)\n",
-                    out_n, NP_PAD48 + NP_HOP48 + NP_XF);
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "Neural Polish output tensor mismatch (got %lu elems, need >= %d)",
+                      (unsigned long)out_n, NP_PAD48 + NP_HOP48 + NP_XF);
             np->warned_run_err = 1;
         }
         if (st) np->api->ReleaseStatus(st);
@@ -370,8 +369,7 @@ static int np_load(NeuralPolish *np) {
     }
     if (!model_path[0]) {
         if (!np->warned_missing) {
-            fprintf(stderr, "WARN Neural Polish unavailable: assets/models/flashsr.onnx not found (using pure DSP)\n");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "Neural Polish unavailable: assets/models/flashsr.onnx not found (using pure DSP)");
             np->warned_missing = 1;
         }
         __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
@@ -381,8 +379,7 @@ static int np_load(NeuralPolish *np) {
     char model_path[1280] = {0};
     if (n3k0_find_asset("assets/models/flashsr.onnx", model_path, sizeof(model_path)) != 0) {
         if (!np->warned_missing) {
-            fprintf(stderr, "WARN Neural Polish unavailable: assets/models/flashsr.onnx not found (using pure DSP)\n");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "Neural Polish unavailable: assets/models/flashsr.onnx not found (using pure DSP)");
             np->warned_missing = 1;
         }
         __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
@@ -441,17 +438,15 @@ static int np_load(NeuralPolish *np) {
 #ifdef _WIN32
     char utf8_path[3840];
     int un = WideCharToMultiByte(CP_UTF8, 0, model_path, -1, utf8_path, (int)sizeof(utf8_path), NULL, NULL);
-    fprintf(stderr, "INFO Neural Polish ready (FlashSR: %s)\n", un > 0 ? utf8_path : "flashsr.onnx");
+    n3k0_logf(N3K0_LOG_INFO, "Neural Polish ready (FlashSR: %s)", un > 0 ? utf8_path : "flashsr.onnx");
 #else
-    fprintf(stderr, "INFO Neural Polish ready (FlashSR: %s)\n", model_path);
+    n3k0_logf(N3K0_LOG_INFO, "Neural Polish ready (FlashSR: %s)", model_path);
 #endif
-    fflush(stderr);
     return 1;
 
 fail:
     if (st && np->api) {
-        fprintf(stderr, "WARN Neural Polish init failed: %s (using pure DSP)\n", np->api->GetErrorMessage(st));
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "Neural Polish init failed: %s (using pure DSP)", np->api->GetErrorMessage(st));
         np->api->ReleaseStatus(st);
     }
     if (np->api) {
@@ -536,8 +531,7 @@ static void np_start_load_async(NeuralPolish *np) {
         } else {
             np->loading = 0;
             __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
-            fprintf(stderr, "WARN Neural Polish unavailable: loader thread failed (using pure DSP)\n");
-            fflush(stderr);
+            n3k0_logf(N3K0_LOG_WARN, "Neural Polish unavailable: loader thread failed (using pure DSP)");
         }
     }
     pthread_mutex_unlock(&np->load_lock);

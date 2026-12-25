@@ -28,6 +28,7 @@
 #endif
 #include "dsp_math.h"
 #include "ort_shared.h"
+#include "n3k0_log.h"
 
 #define GT_N 512
 #define GT_HOP16 256
@@ -369,8 +370,7 @@ static int gtcrn_load_session(GtcrnDenoiser *g) {
         if (wouts[k]) g->api->ReleaseValue(wouts[k]);
     }
     if (!wok) {
-        fprintf(stderr, "WARN GTCRN warmup/shape validation failed; falling back to Bark DSP\n");
-        fflush(stderr);
+        n3k0_logf(N3K0_LOG_WARN, "GTCRN warmup/shape validation failed; falling back to Bark DSP");
         g->api->ReleaseSession(g->sess);
         g->api->ReleaseSessionOptions(g->opts);
         g->sess = NULL;
@@ -383,9 +383,8 @@ static int gtcrn_load_session(GtcrnDenoiser *g) {
     gtcrn_start_worker_if_pipe(g);
     __atomic_store_n(&g->available, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g->init_tried, 1, __ATOMIC_RELEASE);
-    fprintf(stderr, "INFO Neural Denoiser ready (GTCRN, 16ms hop, 48kHz HF-preserving%s)\n",
-            __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE) ? ", async-pipelined" : "");
-    fflush(stderr);
+    n3k0_logf(N3K0_LOG_INFO, "Neural Denoiser ready (GTCRN, 16ms hop, 48kHz HF-preserving%s)",
+              __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE) ? ", async-pipelined" : "");
     return 0;
 }
 

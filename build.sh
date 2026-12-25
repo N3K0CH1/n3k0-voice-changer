@@ -27,31 +27,33 @@ if [[ -d "/home/linuxbrew/.linuxbrew/lib/pkgconfig" ]]; then
 fi
 
 CC="${CC:-gcc}"
+N3K0_VER="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
 ARCH_FLAGS=()
 if [[ "${N3K0_MARCH_V2:-0}" == "1" && "$(uname -m)" == "x86_64" ]]; then
   ARCH_FLAGS=(-march=x86-64-v2)
 fi
 trap 'rm -f voicechanger_engine.tmp N3K0VoiceChanger.clap.tmp n3k0-voice-changer.tmp n3k0vc-ctl.tmp' EXIT
 
-# 1. Standalone C11 DSP engine (CLI --offline / DSP benchmarks & tests)
+# 1. Standalone modular C11 DSP engine (CLI --offline / DSP benchmarks & tests)
 # shellcheck disable=SC2086
-"$CC" -O3 -ftree-vectorize "${ARCH_FLAGS[@]}" -Wall -Wextra -isystem third_party ${CFLAGS:-} \
-  voicechanger_engine.c \
+"$CC" -O3 -std=gnu11 -ftree-vectorize "${ARCH_FLAGS[@]}" -Wall -Wextra -I. -isystem third_party ${CFLAGS:-} \
+  src/n3k0_dsp_core.c src/n3k0_neural.c src/n3k0_linux_audio.c src/n3k0_session.c voicechanger_engine.c \
   ${LDFLAGS:-} -ldl -lm -lpthread \
   -o voicechanger_engine.tmp
 mv -f voicechanger_engine.tmp voicechanger_engine
 echo "Built $(pwd)/voicechanger_engine"
 
-# 2. CLAP 1.2 audio plugin
+# 2. Pure-DSP CLAP 1.2 audio plugin (hidden visibility -> exports clap_entry ONLY; universal SR)
 # shellcheck disable=SC2086
-"$CC" -O3 -fPIC -shared "${ARCH_FLAGS[@]}" -Wall -Wextra -isystem third_party ${CFLAGS:-} \
-  src/n3k0_dsp.c plugins/clap/n3k0_clap.c \
-  ${LDFLAGS:-} -ldl -lm -lpthread \
+"$CC" -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 \
+  -DN3K0_VERSION="\"${N3K0_VER}\"" "${ARCH_FLAGS[@]}" -Wall -Wextra -I. -isystem third_party ${CFLAGS:-} \
+  src/n3k0_dsp_core.c src/n3k0_dsp.c plugins/clap/n3k0_clap.c \
+  ${LDFLAGS:-} -lm -lpthread \
   -o N3K0VoiceChanger.clap.tmp
 mv -f N3K0VoiceChanger.clap.tmp N3K0VoiceChanger.clap
 echo "Built $(pwd)/N3K0VoiceChanger.clap"
 
-# 3. Native Rust + Slint Studio app & CLI controller (links C11 engine directly in-process)
+# 3. Native Rust + Slint Studio app & CLI controller (links modular C11 engine directly in-process)
 if [[ "${N3K0_ENGINE_ONLY:-0}" != "1" ]]; then
   if ! command -v cargo >/dev/null 2>&1; then
     echo "cargo not found on PATH; skipping native Rust+Slint studio build (install rustup or set N3K0_ENGINE_ONLY=1)." >&2
