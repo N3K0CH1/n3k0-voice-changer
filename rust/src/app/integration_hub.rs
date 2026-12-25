@@ -28,7 +28,7 @@ use super::core::{
     PresetLookup,
 };
 use super::state::{DirtyFlags, FocusOp, StudioController, ToastTone, UiEvent};
-use super::MainWindow;
+use super::{LabState, MainWindow, PersonaState, ShellState, StudioState, SystemState};
 
 #[cfg(unix)]
 pub static SIG_STOP_REQUESTED: std::sync::atomic::AtomicBool =
@@ -45,7 +45,7 @@ impl StudioController {
         if external && self.coach.forced_bypass {
             self.coach.forced_bypass = false;
         }
-        win.set_bypassed(on);
+        win.global::<ShellState>().set_bypassed(on);
         self.sync_signal_chain_idle();
         self.dirty
             .set(DirtyFlags::STATUS | DirtyFlags::COACH | DirtyFlags::HUD | DirtyFlags::TRAY);
@@ -56,7 +56,7 @@ impl StudioController {
     pub fn set_mute(&mut self, win: &MainWindow, on: bool) {
         self.muted = on;
         self.send_param("mute", if on { 1.0 } else { 0.0 });
-        win.set_muted(on);
+        win.global::<ShellState>().set_muted(on);
         if on {
             self.out_meter.reset();
         }
@@ -70,7 +70,7 @@ impl StudioController {
     pub fn set_monitor(&mut self, win: &MainWindow, on: bool) {
         self.cfg.mon_enable = on;
         self.send_param("mon_enable", if on { 1.0 } else { 0.0 });
-        win.set_monitor_on(on);
+        win.global::<ShellState>().set_monitor_on(on);
         self.dirty.set(DirtyFlags::HUD | DirtyFlags::TRAY);
         self.sync_dirty(win);
         self.refresh_status_snapshot();
@@ -82,7 +82,7 @@ impl StudioController {
         let w = idx.clamp(0, 5);
         if (w == 1 || w == 3) && self.cfg.simple_mode {
             self.cfg.simple_mode = false;
-            win.set_simple_mode(false);
+            win.global::<ShellState>().set_simple_mode(false);
         }
         if w != 0 && self.cfg.compact_mode {
             self.toggle_compact(win);
@@ -91,7 +91,7 @@ impl StudioController {
             self.finish_coach_session(win);
         }
         self.cfg.last_workspace = w;
-        win.set_active_workspace(w);
+        win.global::<ShellState>().set_active_workspace(w);
         self.send_param("spectrum", if w == 1 { 1.0 } else { 0.0 });
         if w == 2 {
             self.refresh_rvc_models(win);
@@ -108,7 +108,8 @@ impl StudioController {
     pub fn toggle_compact(&mut self, win: &MainWindow) {
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
         self.cfg.compact_mode = !self.cfg.compact_mode;
-        win.set_compact_mode(self.cfg.compact_mode);
+        win.global::<ShellState>()
+            .set_compact_mode(self.cfg.compact_mode);
         let sf = win.window().scale_factor().max(1.0);
         let sz = win.window().size();
         let cur_w_log = (sz.width as f32 / sf).round();
@@ -121,7 +122,7 @@ impl StudioController {
             }
             if self.cfg.last_workspace != 0 {
                 self.cfg.last_workspace = 0;
-                win.set_active_workspace(0);
+                win.global::<ShellState>().set_active_workspace(0);
                 self.send_param("spectrum", 0.0);
             }
             if cur_w_log > 600.0 {
@@ -142,7 +143,8 @@ impl StudioController {
 
     pub fn toggle_simple(&mut self, win: &MainWindow) {
         self.cfg.simple_mode = !self.cfg.simple_mode;
-        win.set_simple_mode(self.cfg.simple_mode);
+        win.global::<ShellState>()
+            .set_simple_mode(self.cfg.simple_mode);
         if self.cfg.simple_mode && (self.cfg.last_workspace == 1 || self.cfg.last_workspace == 3) {
             self.switch_workspace(win, 0);
         }
@@ -175,7 +177,7 @@ impl StudioController {
             }
             self.hud_clickthrough_dirty = false;
             self.cfg.hud_visible = false;
-            win.set_hud_visible(false);
+            win.global::<ShellState>().set_hud_visible(false);
             self.dirty.set(DirtyFlags::TRAY);
             self.sync_dirty(win);
             self.mark_dirty();
@@ -184,7 +186,7 @@ impl StudioController {
         self.pending_win.queue_create_hud();
         self.hud_clickthrough_dirty = self.cfg.hud_clickthrough;
         self.cfg.hud_visible = true;
-        win.set_hud_visible(true);
+        win.global::<ShellState>().set_hud_visible(true);
         self.dirty.set(DirtyFlags::TRAY);
         self.sync_dirty(win);
         self.mark_dirty();
@@ -307,7 +309,7 @@ impl StudioController {
                 self.push_undo_snapshot(before, after, win);
                 if want {
                     self.np_warned = false;
-                    win.set_neural_polish_sub(
+                    win.global::<StudioState>().set_neural_polish_sub(
                         "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into(),
                     );
                 }
@@ -387,7 +389,7 @@ impl StudioController {
             ControlCommand::Workspace(widx) => {
                 if (widx == 1 || widx == 3) && self.cfg.simple_mode {
                     self.cfg.simple_mode = false;
-                    win.set_simple_mode(false);
+                    win.global::<ShellState>().set_simple_mode(false);
                 }
                 self.switch_workspace(win, widx as i32);
                 (true, String::new())
@@ -546,8 +548,9 @@ impl StudioController {
             },
             UiEvent::RvcDlProgress { dl_gen, pct, msg } => {
                 if self.rvc_dl_gen == dl_gen {
-                    win.set_rvc_dl_progress(pct as f32 / 100.0);
-                    win.set_rvc_base_text(SharedString::from(msg));
+                    let per = win.global::<PersonaState>();
+                    per.set_dl_progress(pct as f32 / 100.0);
+                    per.set_base_text(SharedString::from(msg));
                 }
             }
             UiEvent::RvcDlDone { dl_gen, ok, msg } => {
@@ -568,26 +571,28 @@ impl StudioController {
                 msg,
             } => {
                 if self.vbcable_setup_gen == setup_gen {
-                    win.set_vbcable_progress(pct as f32 / 100.0);
-                    win.set_vbcable_status(SharedString::from(msg));
+                    let sys = win.global::<SystemState>();
+                    sys.set_vbcable_progress(pct as f32 / 100.0);
+                    sys.set_vbcable_status(SharedString::from(msg));
                 }
             }
             UiEvent::VbCableSetupDone { setup_gen, outcome } => {
                 if self.vbcable_setup_gen == setup_gen {
                     self.vbcable_installer = None;
                     self.vbcable_last_outcome = Some(outcome.kind);
-                    win.set_vbcable_busy(false);
-                    win.set_vbcable_progress(match outcome.kind {
+                    let sys = win.global::<SystemState>();
+                    sys.set_vbcable_busy(false);
+                    sys.set_vbcable_progress(match outcome.kind {
                         VbCableOutcomeKind::InstalledReady
                         | VbCableOutcomeKind::InstalledNeedsReboot => 1.0,
                         _ => 0.0,
                     });
-                    win.set_vbcable_status(SharedString::from(outcome.message.as_str()));
+                    sys.set_vbcable_status(SharedString::from(outcome.message.as_str()));
                     match outcome.kind {
                         VbCableOutcomeKind::InstalledReady => {
                             self.vbcable_needs_reboot = false;
                             self.vbcable_missing = false;
-                            win.set_vbcable_missing(false);
+                            sys.set_vbcable_missing(false);
                             if self.engine.is_none() && self.engine_state == EngineState::Error {
                                 self.engine_state = EngineState::Stopped;
                                 self.dirty.set(
@@ -623,14 +628,16 @@ impl StudioController {
             }
             UiEvent::UpdateCheckDone(res) => {
                 self.update_check_in_flight.store(false, Ordering::Release);
+                let sys = win.global::<SystemState>();
                 match res {
                     Ok(upd) if upd.is_newer => {
-                        win.set_update_text(SharedString::from(format!(
+                        sys.set_update_text(SharedString::from(format!(
                             "Update available: v{} (installed v{VERSION})",
                             upd.latest_tag
                         )));
                         self.set_update_url(win, upd.html_url);
-                        win.set_version_label(SharedString::from(format!("↑ v{}", upd.latest_tag)));
+                        win.global::<ShellState>()
+                            .set_version_label(SharedString::from(format!("↑ v{}", upd.latest_tag)));
                         self.push_toast(
                             win,
                             &format!(
@@ -642,7 +649,7 @@ impl StudioController {
                         );
                     }
                     Ok(_) => {
-                        win.set_update_text(SharedString::from(format!("Up to date (v{VERSION})")));
+                        sys.set_update_text(SharedString::from(format!("Up to date (v{VERSION})")));
                         self.push_toast(
                             win,
                             &format!("You are on the latest version (v{VERSION})"),
@@ -651,7 +658,7 @@ impl StudioController {
                         );
                     }
                     Err(_) => {
-                        win.set_update_text(SharedString::from(format!(
+                        sys.set_update_text(SharedString::from(format!(
                             "Installed: v{VERSION} (could not check — offline or rate-limited)"
                         )));
                         self.push_toast(
@@ -665,7 +672,8 @@ impl StudioController {
             }
             UiEvent::OfflineAuditionDone { wet_out, dry_path } => {
                 self.lab_busy = false;
-                win.set_lab_busy_processing(false);
+                let lab = win.global::<LabState>();
+                lab.set_busy_processing(false);
                 if self.recording_active {
                     return;
                 }
@@ -678,7 +686,7 @@ impl StudioController {
                 {
                     self.set_selected_take_idx(win, 0);
                 }
-                win.set_lab_status_text(SharedString::from(format!(
+                lab.set_status_text(SharedString::from(format!(
                     "Audition ready: {}",
                     wet_out.file_name().and_then(|n| n.to_str()).unwrap_or("")
                 )));
@@ -686,7 +694,8 @@ impl StudioController {
             }
             UiEvent::OfflineFileDone { wet, dry } => {
                 self.lab_busy = false;
-                win.set_lab_busy_processing(false);
+                let lab = win.global::<LabState>();
+                lab.set_busy_processing(false);
                 if self.recording_active {
                     return;
                 }
@@ -699,7 +708,7 @@ impl StudioController {
                 {
                     self.set_selected_take_idx(win, 0);
                 }
-                win.set_lab_status_text(SharedString::from(format!(
+                lab.set_status_text(SharedString::from(format!(
                     "Offline render complete: {}",
                     wet.file_name().and_then(|n| n.to_str()).unwrap_or("")
                 )));
@@ -713,11 +722,12 @@ impl StudioController {
             }
             UiEvent::OfflineFailed(err) => {
                 self.lab_busy = false;
-                win.set_lab_busy_processing(false);
+                let lab = win.global::<LabState>();
+                lab.set_busy_processing(false);
                 if err == "cancelled" || err == "Offline DSP cancelled" {
-                    win.set_lab_status_text("".into());
+                    lab.set_status_text("".into());
                 } else {
-                    win.set_lab_status_text(SharedString::from(format!(
+                    lab.set_status_text(SharedString::from(format!(
                         "Processing failed: {err}"
                     )));
                     self.push_toast(
@@ -786,7 +796,7 @@ impl StudioController {
             },
             UiEvent::AsyncImportBackup(src) => self.import_backup_file(win, &src),
             UiEvent::FileDropped(path) => self.handle_dropped_file(win, path),
-            UiEvent::FileHover(hovered) => win.set_drop_hover(hovered),
+            UiEvent::FileHover(hovered) => win.global::<ShellState>().set_drop_hover(hovered),
             UiEvent::WindowOccluded(occ) => {
                 self.window_occluded = occ;
                 if !occ {
@@ -897,7 +907,7 @@ impl StudioController {
             self.start_hotkeys();
             if self.hotkeys.is_none() {
                 self.cfg.global_hotkeys = false;
-                win.set_global_hotkeys(false);
+                win.global::<SystemState>().set_global_hotkeys(false);
             }
         }
         self.refresh_status_snapshot();
@@ -906,12 +916,13 @@ impl StudioController {
     pub fn toggle_api(&mut self, win: &MainWindow, on: bool, port: u16) {
         self.cfg.ws_enable = on;
         self.cfg.ws_port = port;
+        let sys = win.global::<SystemState>();
         if let Some(ref mut api) = self.api_server {
             if on {
                 if api.start(port) {
                     let bound = api.port();
                     self.cfg.ws_port = bound;
-                    win.set_api_port(bound as i32);
+                    sys.set_api_port(bound as i32);
                     self.refresh_status_snapshot();
                     self.push_toast(
                         win,
@@ -923,7 +934,7 @@ impl StudioController {
                     let keep = api.port();
                     self.cfg.ws_enable = true;
                     self.cfg.ws_port = keep;
-                    win.set_api_port(keep as i32);
+                    sys.set_api_port(keep as i32);
                     self.push_toast(
                         win,
                         &format!("Port {port} busy — keeping active port {keep}"),
@@ -932,7 +943,7 @@ impl StudioController {
                     );
                 } else {
                     self.cfg.ws_enable = false;
-                    win.set_api_enable(false);
+                    sys.set_api_enable(false);
                     self.push_toast(
                         win,
                         &format!("Could not bind port {port}"),
@@ -950,12 +961,13 @@ impl StudioController {
     pub fn toggle_osc(&mut self, win: &MainWindow, on: bool, port: u16) {
         self.cfg.osc_enable = on;
         self.cfg.osc_port = port;
+        let sys = win.global::<SystemState>();
         if let Some(ref mut osc) = self.osc_listener {
             if on {
                 if osc.start(port) {
                     let bound = osc.port();
                     self.cfg.osc_port = bound;
-                    win.set_osc_port(bound as i32);
+                    sys.set_osc_port(bound as i32);
                     self.push_toast(
                         win,
                         &format!("VRChat OSC listening on UDP 127.0.0.1:{bound}"),
@@ -966,7 +978,7 @@ impl StudioController {
                     let keep = osc.port();
                     self.cfg.osc_enable = true;
                     self.cfg.osc_port = keep;
-                    win.set_osc_port(keep as i32);
+                    sys.set_osc_port(keep as i32);
                     self.push_toast(
                         win,
                         &format!("OSC port {port} busy — keeping active port {keep}"),
@@ -975,7 +987,7 @@ impl StudioController {
                     );
                 } else {
                     self.cfg.osc_enable = false;
-                    win.set_osc_enable(false);
+                    sys.set_osc_enable(false);
                     self.push_toast(
                         win,
                         &format!("Could not bind OSC UDP port {port}"),

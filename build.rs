@@ -68,6 +68,27 @@ END
     )
 }
 
+fn parse_c_sources_env(path: &std::path::Path) -> std::collections::BTreeMap<String, Vec<String>> {
+    let txt = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    let mut map = std::collections::BTreeMap::new();
+    for line in txt.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let unquoted = v.trim().trim_matches('"');
+            let items: Vec<String> = unquoted
+                .split_whitespace()
+                .map(ToString::to_string)
+                .collect();
+            map.insert(k.trim().to_string(), items);
+        }
+    }
+    map
+}
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -83,8 +104,9 @@ fn main() {
         );
     }
 
-    // Watch C/C++ engine, third-party headers, and Slint UI files
+    // Watch C/C++ engine manifest, headers, and Slint UI files
     for rel in [
+        "scripts/c_sources.env",
         "voicechanger_engine.c",
         "third_party/miniaudio.h",
         "third_party/ort/onnxruntime_c_api.h",
@@ -123,6 +145,7 @@ fn main() {
         "src/linux_audio.h",
         "ui/main.slint",
         "ui/theme.slint",
+        "ui/state.slint",
         "ui/components.slint",
         "ui/stage.slint",
         "ui/studio.slint",
@@ -141,13 +164,34 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_ALLOW_CROSS");
 
-    // 1. Compile battle-tested modular C11 in-process engine library
+    // 1. Compile battle-tested modular C11 in-process engine library from canonical `scripts/c_sources.env`
+    let src_manifest = parse_c_sources_env(&manifest_dir.join("scripts/c_sources.env"));
     let mut c_build = cc::Build::new();
+    for key in [
+        "N3K0_DSP_CORE_SRCS",
+        "N3K0_NEURAL_SRCS",
+        "N3K0_SESSION_SRCS",
+        "N3K0_API_SRCS",
+    ] {
+        for rel in src_manifest
+            .get(key)
+            .unwrap_or_else(|| panic!("missing {key} in scripts/c_sources.env"))
+        {
+            c_build.file(manifest_dir.join(rel));
+        }
+    }
+    let plat_key = if target_os == "windows" {
+        "N3K0_WIN_SRCS"
+    } else {
+        "N3K0_LINUX_SRCS"
+    };
+    for rel in src_manifest
+        .get(plat_key)
+        .unwrap_or_else(|| panic!("missing {plat_key} in scripts/c_sources.env"))
+    {
+        c_build.file(manifest_dir.join(rel));
+    }
     c_build
-        .file(manifest_dir.join("src/n3k0_dsp_core.c"))
-        .file(manifest_dir.join("src/n3k0_neural.c"))
-        .file(manifest_dir.join("src/n3k0_session.c"))
-        .file(manifest_dir.join("src/n3k0_engine_api.c"))
         .include(&manifest_dir)
         .opt_level(3)
         .flag_if_supported("-std=gnu11")
@@ -155,13 +199,6 @@ fn main() {
         .flag_if_supported("-Wall")
         .flag_if_supported("-Wextra")
         .flag_if_supported("-Wno-unused-parameter");
-    if target_os == "windows" {
-        c_build
-            .file(manifest_dir.join("src/n3k0_miniaudio.c"))
-            .file(manifest_dir.join("src/n3k0_win_audio.c"));
-    } else {
-        c_build.file(manifest_dir.join("src/n3k0_linux_audio.c"));
-    }
     if env::var("N3K0_MARCH_V2").unwrap_or_default() == "1" && target_arch == "x86_64" {
         c_build.flag_if_supported("-march=x86-64-v2");
     }

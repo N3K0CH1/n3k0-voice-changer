@@ -4,14 +4,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::config::{PersonaProfile, RVC_FCPE_FILENAME, RVC_VEC_FILENAME};
 use crate::integrations::valid_base_file;
 
 use super::engine_worker::WorkerJob;
 use super::state::{DirtyFlags, StudioController, ToastTone, EP_NAMES};
-use super::{MainWindow, PersonaCardRow};
+use super::ui_sync::slider_param_custom;
+use super::{MainWindow, ModalState, PersonaCardRow, PersonaState, ShellState};
 
 impl StudioController {
     pub fn rvc_base_paths(&self) -> (PathBuf, PathBuf) {
@@ -29,34 +30,35 @@ impl StudioController {
         let has_fcpe = valid_base_file(&fcpe);
         let has_swiftf0 = self.paths.assets_dir.join("models/swiftf0.onnx").exists();
 
+        let per = win.global::<PersonaState>();
         if self.rvc_downloader.as_ref().is_none_or(|d| !d.is_running()) {
             if has_vec && has_fcpe {
-                win.set_rvc_base_text(SharedString::from(if has_swiftf0 {
+                per.set_base_text(SharedString::from(if has_swiftf0 {
                     "Base models ready: ContentVec v2 + FCPE + bundled SwiftF0"
                 } else {
                     "Base models ready: ContentVec v2 + FCPE"
                 }));
-                win.set_rvc_base_color(self.pal.green.to_slint());
-                win.set_rvc_dl_btn_text("Re-check".into());
-                win.set_rvc_dl_running(false);
+                per.set_base_color(self.pal.green.to_slint());
+                per.set_dl_btn_text("Re-check".into());
+                per.set_dl_running(false);
             } else if has_vec {
-                win.set_rvc_base_text(SharedString::from(if has_swiftf0 {
+                per.set_base_text(SharedString::from(if has_swiftf0 {
                     "Base models ready: ContentVec v2 + bundled SwiftF0 (optional FCPE available)"
                 } else {
                     "Base models ready: ContentVec v2 (optional FCPE available)"
                 }));
-                win.set_rvc_base_color(self.pal.green.to_slint());
-                win.set_rvc_dl_btn_text("Add optional FCPE".into());
-                win.set_rvc_dl_running(false);
+                per.set_base_color(self.pal.green.to_slint());
+                per.set_dl_btn_text("Add optional FCPE".into());
+                per.set_dl_running(false);
             } else {
-                win.set_rvc_base_text(SharedString::from(if has_swiftf0 {
+                per.set_base_text(SharedString::from(if has_swiftf0 {
                     "ContentVec v2 (~378 MB) required once · SwiftF0 neural pitch is already bundled!"
                 } else {
                     "ContentVec v2 (~378 MB) required once before enabling Persona Mode"
                 }));
-                win.set_rvc_base_color(self.pal.amber.to_slint());
-                win.set_rvc_dl_btn_text("Download ContentVec".into());
-                win.set_rvc_dl_running(false);
+                per.set_base_color(self.pal.amber.to_slint());
+                per.set_dl_btn_text("Download ContentVec".into());
+                per.set_dl_running(false);
             }
         }
 
@@ -97,7 +99,7 @@ impl StudioController {
             .iter()
             .map(|p| SharedString::from(p.file_stem().and_then(|s| s.to_str()).unwrap_or("voice")))
             .collect();
-        win.set_rvc_voice_names(ModelRc::new(VecModel::from(names)));
+        per.set_voice_names(ModelRc::new(VecModel::from(names)));
 
         let card_meta = |p: &Path| -> (String, String) {
             let nm = p
@@ -139,7 +141,7 @@ impl StudioController {
             });
             i += 2;
         }
-        win.set_rvc_voice_card_rows(ModelRc::new(VecModel::from(rows)));
+        per.set_voice_card_rows(ModelRc::new(VecModel::from(rows)));
 
         // If base models or selected voice vanished, safely disarm Persona
         if self.cfg.rvc_enable
@@ -150,8 +152,9 @@ impl StudioController {
             self.cfg.rvc_enable = false;
             self.rvc_loaded_key = None;
             self.rvc_load_req_at = None;
-            win.set_rvc_enable(false);
-            win.set_engine_mode(self.cfg.engine_mode().as_i32());
+            per.set_rvc_enable(false);
+            win.global::<ShellState>()
+                .set_engine_mode(self.cfg.engine_mode().as_i32());
             self.send_param("rvc_enable", 0.0);
             self.send_param("target_hz", self.cfg.effective_engine_target_hz());
             self.sync_pitch_hint(win);
@@ -177,7 +180,7 @@ impl StudioController {
         if vidx >= 0 && self.cfg.rvc_voice_path.is_empty() {
             self.cfg.rvc_voice_path = self.rvc_voices[vidx as usize].to_string_lossy().into_owned();
         }
-        win.set_rvc_voice_idx(vidx);
+        per.set_voice_idx(vidx);
 
         self.rvc_voice2_paths = self
             .rvc_voices
@@ -189,7 +192,7 @@ impl StudioController {
         v2_names.extend(self.rvc_voice2_paths.iter().map(|p| {
             SharedString::from(p.file_stem().and_then(|s| s.to_str()).unwrap_or("voice"))
         }));
-        win.set_rvc_voice2_names(ModelRc::new(VecModel::from(v2_names)));
+        per.set_voice2_names(ModelRc::new(VecModel::from(v2_names)));
 
         if !self.cfg.rvc_voice2_path.is_empty()
             && (self.cfg.rvc_voice2_path == self.cfg.rvc_voice_path
@@ -197,8 +200,7 @@ impl StudioController {
         {
             self.cfg.rvc_voice2_path.clear();
             self.cfg.rvc_morph = 0.0;
-            win.set_rvc_morph_val(0.0);
-            win.set_rvc_morph_txt("0%".into());
+            per.set_morph(slider_param_custom(0.0, "0%".into(), 0.0, 1.0, 0.05, None));
             self.send_param("rvc_morph", 0.0);
             self.mark_dirty();
         }
@@ -212,8 +214,8 @@ impl StudioController {
                 .map(|i| (i + 1) as i32)
                 .unwrap_or(0)
         };
-        win.set_rvc_voice2_idx(v2idx);
-        win.set_rvc_has_voice2(v2idx > 0);
+        per.set_voice2_idx(v2idx);
+        per.set_has_voice2(v2idx > 0);
 
         if !self.cfg.rvc_index_path.is_empty() && !Path::new(&self.cfg.rvc_index_path).is_file() {
             self.cfg.rvc_index_path.clear();
@@ -237,29 +239,30 @@ impl StudioController {
             };
             format!("{nm}{kind}")
         };
-        win.set_rvc_index_label(SharedString::from(idx_lbl));
+        per.set_index_label(SharedString::from(idx_lbl));
         self.sync_rvc_status_ui(win);
     }
 
     pub fn sync_rvc_status_ui(&self, win: &MainWindow) {
         let p = &self.pal;
+        let per = win.global::<PersonaState>();
         let live = self.engine_state.is_live();
         let loaded_in_mem = live && (self.last_tel.rvc_state == 1 || self.last_tel.rvc_state == 2);
         if self.rvc_load_error {
-            win.set_rvc_status_text("Status: load failed — reverted to Pure DSP".into());
-            win.set_rvc_status_color(p.red.to_slint());
-            win.set_rvc_show_unload(loaded_in_mem);
+            per.set_status_text("Status: load failed — reverted to Pure DSP".into());
+            per.set_status_color(p.red.to_slint());
+            per.set_show_unload(loaded_in_mem);
             return;
         }
         if !live || !self.cfg.rvc_enable {
             if loaded_in_mem {
-                win.set_rvc_status_text("Status: standby in memory (using Pure DSP)".into());
-                win.set_rvc_status_color(p.muted.to_slint());
-                win.set_rvc_show_unload(true);
+                per.set_status_text("Status: standby in memory (using Pure DSP)".into());
+                per.set_status_color(p.muted.to_slint());
+                per.set_show_unload(true);
             } else {
-                win.set_rvc_status_text("Status: inactive (using Pure DSP)".into());
-                win.set_rvc_status_color(p.faint.to_slint());
-                win.set_rvc_show_unload(false);
+                per.set_status_text("Status: inactive (using Pure DSP)".into());
+                per.set_status_color(p.faint.to_slint());
+                per.set_show_unload(false);
             }
             return;
         }
@@ -269,13 +272,13 @@ impl StudioController {
             .unwrap_or("CPU");
         match self.last_tel.rvc_state {
             3 => {
-                win.set_rvc_status_text("Status: loading Persona ONNX session…".into());
-                win.set_rvc_status_color(p.amber.to_slint());
-                win.set_rvc_show_unload(false);
+                per.set_status_text("Status: loading Persona ONNX session…".into());
+                per.set_status_color(p.amber.to_slint());
+                per.set_show_unload(false);
             }
             1 => {
                 let rt = self.last_tel.rvc_ms <= self.cfg.rvc_chunk_ms as f64;
-                win.set_rvc_status_text(SharedString::from(format!(
+                per.set_status_text(SharedString::from(format!(
                     "Status: LIVE on {ep_name} ({:.1} ms / {} ms — {})",
                     self.last_tel.rvc_ms,
                     self.cfg.rvc_chunk_ms,
@@ -285,27 +288,27 @@ impl StudioController {
                         "tight — try larger chunk"
                     }
                 )));
-                win.set_rvc_status_color(if rt {
+                per.set_status_color(if rt {
                     p.green.to_slint()
                 } else {
                     p.amber.to_slint()
                 });
-                win.set_rvc_show_unload(true);
+                per.set_show_unload(true);
             }
             2 => {
-                win.set_rvc_status_text("Status: loaded (waiting for audio)".into());
-                win.set_rvc_status_color(p.muted.to_slint());
-                win.set_rvc_show_unload(true);
+                per.set_status_text("Status: loaded (waiting for audio)".into());
+                per.set_status_color(p.muted.to_slint());
+                per.set_show_unload(true);
             }
             -1 => {
-                win.set_rvc_status_text("Status: load failed — reverted to Pure DSP".into());
-                win.set_rvc_status_color(p.red.to_slint());
-                win.set_rvc_show_unload(false);
+                per.set_status_text("Status: load failed — reverted to Pure DSP".into());
+                per.set_status_color(p.red.to_slint());
+                per.set_show_unload(false);
             }
             _ => {
-                win.set_rvc_status_text("Status: armed (starts with engine)".into());
-                win.set_rvc_status_color(p.muted.to_slint());
-                win.set_rvc_show_unload(false);
+                per.set_status_text("Status: armed (starts with engine)".into());
+                per.set_status_color(p.muted.to_slint());
+                per.set_show_unload(false);
             }
         }
     }
@@ -445,7 +448,7 @@ impl StudioController {
             self.cfg.rvc_enable = false;
             self.rvc_loaded_key = None;
             self.rvc_load_req_at = None;
-            win.set_rvc_enable(false);
+            win.global::<PersonaState>().set_rvc_enable(false);
             self.send_param("rvc_enable", 0.0);
             self.send_param("target_hz", self.cfg.effective_engine_target_hz());
             self.dirty.set(
@@ -471,7 +474,7 @@ impl StudioController {
             {
                 let was_enabled = self.cfg.rvc_enable;
                 self.cfg.rvc_enable = false;
-                win.set_rvc_enable(false);
+                win.global::<PersonaState>().set_rvc_enable(false);
                 self.push_toast(
                     win,
                     "Install ContentVec v2 + import an .onnx Persona voice first",
@@ -510,7 +513,8 @@ impl StudioController {
             self.send_param("target_hz", self.cfg.effective_engine_target_hz());
         }
         if self.calib.active {
-            win.set_cal_warn_text(SharedString::from(self.calib_warning_text()));
+            win.global::<ModalState>()
+                .set_cal_warn_text(SharedString::from(self.calib_warning_text()));
         }
         self.dirty.set(
             DirtyFlags::PARAMS

@@ -1,83 +1,17 @@
 // Workspace 2 — Voice Studio (Interactive 4-Band EQ + 32-Band Spectrum, 2D F1xF2 Vowel Cloud, Character & Dynamics)
+// Binds directly to `StudioState`, `StageState`, `PersonaState`.
 import { Theme } from "theme.slint";
-import { Card, LinkButton, ParamRow, ScrollBarThumb, Segmented2, StudioButton, ToggleRow } from "components.slint";
+import { PersonaState, StageState, StudioState } from "state.slint";
+import { Card, NoticeBanner, ParamRow, ResonanceWeightCard, ScrollPane, SegmentedControl, StudioButton, ToggleRow } from "components.slint";
 
 export component StudioWorkspace inherits Rectangle {
     out property <length> eq-w: eq-box.width;
     out property <length> eq-h: eq-box.height;
-    out property <length> vowel-w: vowel-box.width;
-    out property <length> vowel-h: vowel-box.height;
-    out property <length> weight-w: weight-box.width;
-    out property <length> weight-h: weight-box.height;
+    out property <length> vowel-w: res-card.vowel-w;
+    out property <length> vowel-h: res-card.vowel-h;
+    out property <length> weight-w: res-card.weight-w;
+    out property <length> weight-h: res-card.weight-h;
 
-    in property <int> pitch-mode: 2;
-    in property <bool> rvc-active: false;
-    // Visualizers
-    in property <image> eq-canvas-img;
-    in property <image> vowel-space-img;
-    in property <image> vocal-weight-img;
-    in property <int> eq-hover-idx: -1;
-    in property <bool> eq-dragging: false;
-
-    // EQ & Character params + preset defaults
-    in-out property <float> body-val: -3.0;
-    in property <string> body-txt: "-3.0 dB";
-    in property <float> def-body: -3.0;
-    in-out property <float> eq-pres-val: 1.5;
-    in property <string> eq-pres-txt: "+1.5 dB";
-    in property <float> def-eq-pres: 1.5;
-    in-out property <float> eq-sib-val: -0.5;
-    in property <string> eq-sib-txt: "-0.5 dB";
-    in property <float> def-eq-sib: -0.5;
-    in-out property <float> eq-air-val: 1.5;
-    in property <string> eq-air-txt: "+1.5 dB";
-    in property <float> def-eq-air: 1.5;
-
-    in-out property <float> intonation-val: 1.25;
-    in property <string> intonation-txt: "1.25×";
-    in property <float> def-intonation: 1.25;
-    in-out property <float> warp-val: 0.50;
-    in property <string> warp-txt: "50%";
-    in property <float> def-warp: 0.50;
-    in property <string> warp-label: "Female resonance shape";
-    in-out property <float> light-val: 0.50;
-    in property <string> light-txt: "50%";
-    in property <float> def-light: 0.30;
-    in property <string> light-label: "Lighter voice weight";
-    in-out property <float> breath-val: 0.20;
-    in property <string> breath-txt: "20%";
-    in property <float> def-breath: 0.30;
-    in-out property <float> fric-val: 1.08;
-    in property <string> fric-txt: "1.08×";
-    in property <float> def-fric: 1.00;
-    in-out property <float> max-st-val: 8.0;
-    in property <string> max-st-txt: "8.0 st";
-    in property <float> def-max-st: 8.0;
-    in-out property <bool> auto-cep: true;
-    in-out property <float> hnm-val: 1.0;
-    in property <string> hnm-txt: "100%";
-
-    // Cleanup, Dynamics & Polish
-    in-out property <int> denoise-mode: 0; // 0=Bark 5ms, 1=GTCRN 27ms
-    in-out property <float> denoise-val: 0.0;
-    in property <string> denoise-txt: "0%";
-    in-out property <bool> neural-polish: false;
-    in property <string> neural-polish-sub: "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).";
-    in-out property <bool> auto-gate: true;
-    in-out property <float> gate-val: -55.0;
-    in property <string> gate-txt: "-55 dB";
-    in-out property <bool> auto-level: true;
-    in-out property <float> comp-val: 0.35;
-    in property <string> comp-txt: "35%";
-    in property <float> def-comp: 0.28;
-    in-out property <float> input-gain-val: 0.0;
-    in property <string> input-gain-txt: "+0.0 dB";
-    in-out property <float> makeup-val: 0.0;
-    in property <string> makeup-txt: "+0.0 dB";
-    in-out property <float> wet-val: 1.0;
-    in property <string> wet-txt: "100%";
-
-    // Callbacks
     callback eq-pointer-down(float, float, float, float);
     callback eq-pointer-move(float, float, float, float);
     callback eq-pointer-hover(float, float, float, float);
@@ -146,70 +80,29 @@ export component StudioWorkspace inherits Rectangle {
     VerticalLayout {
         spacing: 10px;
 
-        if root.rvc-active: Rectangle {
-            border-radius: 9px;
-            background: Theme.notice-bg;
-            border-width: 1px;
-            border-color: Theme.notice-border;
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 6px;
-                padding-bottom: 6px;
-                spacing: 8px;
-                Text {
-                    horizontal-stretch: 1;
-                    text: "Persona Mode (RVC v2) is active — Studio EQ, resonance, and Pure-DSP character controls are bypassed.";
-                    font-size: 11px;
-                    color: Theme.amber;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                }
-                StudioButton {
-                    text: "Switch to Pure DSP";
-                    primary: true;
-                    min-h: 25px;
-                    h-pad: 10px;
-                    font-size: 11px;
-                    focus-tag: "rvc-banner";
-                    clicked => { root.switch-pure-dsp-clicked(); }
-                }
-                LinkButton {
-                    text: "Open Persona →";
-                    font-size: 11.2px;
-                    focus-tag: "rvc-banner";
-                    clicked => { root.open-persona-clicked(); }
-                }
-            }
+        if PersonaState.rvc-enable: NoticeBanner {
+            text: "Persona Mode (RVC v2) is active — Studio EQ, resonance, and Pure-DSP character controls are bypassed.";
+            primary-label: "Switch to Pure DSP";
+            link-label: "Open Persona →";
+            focus-tag: "rvc-banner";
+            primary-clicked => { root.switch-pure-dsp-clicked(); }
+            link-clicked => { root.open-persona-clicked(); }
         }
 
-        // ============================================================ TOP ROW: EQ Spectrum + Vowel Space
+        // ============================================================ TOP ROW: EQ Spectrum + Shared Resonance & Weight Card
         HorizontalLayout {
             vertical-stretch: 4;
             max-height: 295px;
             spacing: 10px;
 
             Card {
+                title: "Parametric EQ & Live 32-Band Spectrum";
+                subtitle: "drag nodes or double-click to reset to 0 dB";
                 horizontal-stretch: 13;
                 min-width: 0px;
                 preferred-width: 0px;
                 pad: 13px;
                 body-spacing: 6px;
-
-                VerticalLayout {
-                    spacing: 1px;
-                    Text {
-                        text: "Parametric EQ & Live 32-Band Spectrum";
-                        font-size: 13.5px;
-                        font-weight: 700;
-                        color: Theme.text;
-                    }
-                    Text {
-                        text: "drag nodes or double-click to reset to 0 dB";
-                        font-size: 10.5px;
-                        color: Theme.muted;
-                    }
-                }
 
                 eq-box := Rectangle {
                     vertical-stretch: 1;
@@ -224,13 +117,13 @@ export component StudioWorkspace inherits Rectangle {
                     Image {
                         width: 100%;
                         height: 100%;
-                        source: root.eq-canvas-img;
+                        source: StudioState.eq-canvas-img;
                         image-fit: contain;
                     }
 
                     TouchArea {
-                        mouse-cursor: root.eq-dragging ? ns-resize
-                            : (root.eq-hover-idx >= 0 ? grab : default);
+                        mouse-cursor: StudioState.eq-dragging ? ns-resize
+                            : (StudioState.eq-hover-idx >= 0 ? grab : default);
                         changed has-hover => {
                             if !self.has-hover {
                                 root.eq-pointer-exit();
@@ -263,59 +156,13 @@ export component StudioWorkspace inherits Rectangle {
                 }
             }
 
-            Card {
+            res-card := ResonanceWeightCard {
                 horizontal-stretch: 9;
-                min-width: 0px;
-                preferred-width: 0px;
-                pad: 13px;
-                body-spacing: 6px;
-
-                VerticalLayout {
-                    spacing: 1px;
-                    Text {
-                        text: "Resonance & Vocal Weight";
-                        font-size: 13.5px;
-                        font-weight: 700;
-                        color: Theme.text;
-                    }
-                    Text {
-                        text: "real-time F1×F2 vowel cloud + H1*−H2*";
-                        font-size: 10.5px;
-                        color: Theme.muted;
-                    }
-                }
-
-                vowel-box := Rectangle {
-                    vertical-stretch: 1;
-                    min-width: 0px;
-                    preferred-width: 0px;
-                    min-height: 95px;
-                    preferred-height: 155px;
-                    border-radius: 10px;
-                    background: Theme.bg;
-                    clip: true;
-
-                    Image {
-                        width: 100%;
-                        height: 100%;
-                        source: root.vowel-space-img;
-                        image-fit: contain;
-                    }
-                }
-
-                weight-box := Rectangle {
-                    height: 44px;
-                    min-width: 0px;
-                    preferred-width: 0px;
-                    background: transparent;
-                    clip: true;
-                    Image {
-                        width: 100%;
-                        height: 100%;
-                        source: root.vocal-weight-img;
-                        image-fit: contain;
-                    }
-                }
+                title: "Resonance & Vocal Weight";
+                subtitle: "real-time F1×F2 vowel cloud + H1*−H2*";
+                vowel-pref-h: 155px;
+                vowel-space-img: StudioState.vowel-space-img;
+                vocal-weight-img: StudioState.vocal-weight-img;
             }
         }
 
@@ -325,7 +172,6 @@ export component StudioWorkspace inherits Rectangle {
             min-height: 240px;
             spacing: 10px;
 
-            // ---- Tone & Character Shaping (Scrollable with visible themed scrollbar)
             Card {
                 horizontal-stretch: 1;
                 pad: 13px;
@@ -346,312 +192,219 @@ export component StudioWorkspace inherits Rectangle {
                     }
                 }
 
-                Rectangle {
+                ScrollPane {
                     vertical-stretch: 1;
                     min-height: 170px;
-                    background: transparent;
-                    clip: true;
+                    content-spacing: 5px;
+                    background-clicked => { root.commit-inputs(); root.focus-released(); }
 
-                    char-flick := Flickable {
-                        width: 100%;
-                        height: 100%;
-                        content-height: char-col.preferred-height + 8px;
+                    Text { text: "Tone EQ (synced with graph above)"; font-size: 10.6px; color: Theme.faint; }
 
-                        TouchArea {
-                            width: 100%;
-                            height: max(parent.height, char-col.preferred-height + 8px);
-                            clicked => {
-                                root.commit-inputs();
-                                root.focus-released();
-                            }
-                        }
-
-                        char-col := VerticalLayout {
-                            spacing: 5px;
-                            padding-right: 11px;
-                            padding-bottom: 6px;
-
-                            Text { text: "Tone EQ (synced with graph above)"; font-size: 10.6px; color: Theme.faint; }
-
-                            p-body := ParamRow {
-                                label: "Chest / body"; display-value: root.body-txt;
-                                value <=> root.body-val; minimum: -10.0; maximum: 6.0; step: 0.5;
-                                has-origin: true; origin: 0.0; has-default-mark: true; default-val: root.def-body;
-                                wheel-require-mod: true; label-width: 138px;
-                                changed(v) => { root.param-changed("body", v); }
-                                reset => { root.param-reset("body"); }
-                                text-submitted(t) => { root.param-text-submitted("body", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-eq-pres := ParamRow {
-                                label: "Presence"; display-value: root.eq-pres-txt;
-                                value <=> root.eq-pres-val; minimum: -6.0; maximum: 6.0; step: 0.5;
-                                has-origin: true; origin: 0.0; has-default-mark: true; default-val: root.def-eq-pres;
-                                wheel-require-mod: true; label-width: 138px;
-                                changed(v) => { root.param-changed("eq_pres", v); }
-                                reset => { root.param-reset("eq_pres"); }
-                                text-submitted(t) => { root.param-text-submitted("eq_pres", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-eq-sib := ParamRow {
-                                label: "De-Esser / Sibilance"; display-value: root.eq-sib-txt;
-                                value <=> root.eq-sib-val; minimum: -8.0; maximum: 3.0; step: 0.5;
-                                has-origin: true; origin: 0.0; has-default-mark: true; default-val: root.def-eq-sib;
-                                wheel-require-mod: true; label-width: 138px;
-                                changed(v) => { root.param-changed("eq_sib", v); }
-                                reset => { root.param-reset("eq_sib"); }
-                                text-submitted(t) => { root.param-text-submitted("eq_sib", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-eq-air := ParamRow {
-                                label: "Air"; display-value: root.eq-air-txt;
-                                value <=> root.eq-air-val; minimum: -6.0; maximum: 6.0; step: 0.5;
-                                has-origin: true; origin: 0.0; has-default-mark: true; default-val: root.def-eq-air;
-                                wheel-require-mod: true; label-width: 138px;
-                                changed(v) => { root.param-changed("eq_air", v); }
-                                reset => { root.param-reset("eq_air"); }
-                                text-submitted(t) => { root.param-text-submitted("eq_air", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-
-                            Rectangle { height: 4px; background: transparent; }
-                            Text { text: "Voice Character & Pitch Limits"; font-size: 10.6px; color: Theme.faint; }
-
-                            p-intonation := ParamRow {
-                                label: "Livelier melody"; display-value: root.intonation-txt;
-                                value <=> root.intonation-val; minimum: 0.60; maximum: 1.60; step: 0.01;
-                                has-origin: true; origin: 1.0; has-default-mark: true; default-val: root.def-intonation;
-                                wheel-require-mod: true; label-width: 138px;
-                                enabled: root.pitch-mode == 2;
-                                changed(v) => { root.param-changed("intonation", v); }
-                                reset => { root.param-reset("intonation"); }
-                                text-submitted(t) => { root.param-text-submitted("intonation", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-warp := ParamRow {
-                                label: root.warp-label; display-value: root.warp-txt;
-                                value <=> root.warp-val; minimum: 0.0; maximum: 1.5; step: 0.05;
-                                has-default-mark: true; default-val: root.def-warp;
-                                wheel-require-mod: true; label-width: 138px;
-                                changed(v) => { root.param-changed("warp", v); }
-                                reset => { root.param-reset("warp"); }
-                                text-submitted(t) => { root.param-text-submitted("warp", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-light := ParamRow {
-                                label: root.light-label; display-value: root.light-txt;
-                                value <=> root.light-val; minimum: 0.0; maximum: 1.0; step: 0.05;
-                                has-default-mark: true; default-val: root.def-light;
-                                wheel-require-mod: true; label-width: 138px;
-                                changed(v) => { root.param-changed("light", v); }
-                                reset => { root.param-reset("light"); }
-                                text-submitted(t) => { root.param-text-submitted("light", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-breath := ParamRow {
-                                label: "Breathiness"; display-value: root.breath-txt;
-                                value <=> root.breath-val; minimum: 0.0; maximum: 1.0; step: 0.05;
-                                has-default-mark: true; default-val: root.def-breath;
-                                wheel-require-mod: true; label-width: 138px;
-                                changed(v) => { root.param-changed("breath", v); }
-                                reset => { root.param-reset("breath"); }
-                                text-submitted(t) => { root.param-text-submitted("breath", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-fric := ParamRow {
-                                label: "Brighter s-sounds"; display-value: root.fric-txt;
-                                value <=> root.fric-val; minimum: 0.80; maximum: 1.20; step: 0.01;
-                                has-origin: true; origin: 1.0; has-default-mark: true; default-val: root.def-fric;
-                                wheel-require-mod: true; label-width: 138px;
-                                changed(v) => { root.param-changed("fric", v); }
-                                reset => { root.param-reset("fric"); }
-                                text-submitted(t) => { root.param-text-submitted("fric", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-max-st := ParamRow {
-                                label: "Max auto shift"; display-value: root.max-st-txt;
-                                value <=> root.max-st-val; minimum: 0.0; maximum: 12.0; step: 0.5;
-                                has-default-mark: true; default-val: root.def-max-st;
-                                wheel-require-mod: true; label-width: 138px;
-                                enabled: root.pitch-mode == 2;
-                                changed(v) => { root.param-changed("max_st", v); }
-                                reset => { root.param-reset("max_st"); }
-                                text-submitted(t) => { root.param-text-submitted("max_st", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-hnm := ParamRow {
-                                label: "High-band clarity (HNM)"; display-value: root.hnm-txt;
-                                value <=> root.hnm-val; minimum: 0.0; maximum: 1.0; step: 0.05;
-                                wheel-require-mod: true; label-width: 138px;
-                                changed(v) => { root.param-changed("hnm", v); }
-                                reset => { root.param-reset("hnm"); }
-                                text-submitted(t) => { root.param-text-submitted("hnm", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            ToggleRow {
-                                title: "Auto cepstral bypass (near-zero shift)";
-                                subtitle: "Zero-PSOLA bypass when pitch shift ≈ 0 (−50 ms latency).";
-                                checked <=> root.auto-cep;
-                                toggled(v) => { root.flag-toggled("auto_cep", v); }
-                            }
-                        }
+                    p-body := ParamRow {
+                        label: "Chest / body"; param: StudioState.body;
+                        wheel-require-mod: true; label-width: 138px;
+                        changed(v) => { root.param-changed("body", v); }
+                        reset => { root.param-reset("body"); }
+                        text-submitted(t) => { root.param-text-submitted("body", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-eq-pres := ParamRow {
+                        label: "Presence"; param: StudioState.eq-pres;
+                        wheel-require-mod: true; label-width: 138px;
+                        changed(v) => { root.param-changed("eq_pres", v); }
+                        reset => { root.param-reset("eq_pres"); }
+                        text-submitted(t) => { root.param-text-submitted("eq_pres", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-eq-sib := ParamRow {
+                        label: "De-Esser / Sibilance"; param: StudioState.eq-sib;
+                        wheel-require-mod: true; label-width: 138px;
+                        changed(v) => { root.param-changed("eq_sib", v); }
+                        reset => { root.param-reset("eq_sib"); }
+                        text-submitted(t) => { root.param-text-submitted("eq_sib", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-eq-air := ParamRow {
+                        label: "Air"; param: StudioState.eq-air;
+                        wheel-require-mod: true; label-width: 138px;
+                        changed(v) => { root.param-changed("eq_air", v); }
+                        reset => { root.param-reset("eq_air"); }
+                        text-submitted(t) => { root.param-text-submitted("eq_air", t); }
+                        focus-released => { root.focus-released(); }
                     }
 
-                    ScrollBarThumb {
-                        x: parent.width - 5px;
-                        y: 2px;
-                        height: max(1px, parent.height - 4px);
-                        viewport-h: char-flick.height;
-                        content-h: char-flick.content-height;
-                        viewport-y: char-flick.content-y;
+                    Rectangle { height: 4px; background: transparent; }
+                    Text { text: "Voice Character & Pitch Limits"; font-size: 10.6px; color: Theme.faint; }
+
+                    p-intonation := ParamRow {
+                        label: "Livelier melody"; param: StudioState.intonation;
+                        wheel-require-mod: true; label-width: 138px;
+                        enabled: StageState.pitch-mode == 2;
+                        changed(v) => { root.param-changed("intonation", v); }
+                        reset => { root.param-reset("intonation"); }
+                        text-submitted(t) => { root.param-text-submitted("intonation", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-warp := ParamRow {
+                        label: StudioState.warp-label; param: StudioState.warp;
+                        wheel-require-mod: true; label-width: 138px;
+                        changed(v) => { root.param-changed("warp", v); }
+                        reset => { root.param-reset("warp"); }
+                        text-submitted(t) => { root.param-text-submitted("warp", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-light := ParamRow {
+                        label: StudioState.light-label; param: StudioState.light;
+                        wheel-require-mod: true; label-width: 138px;
+                        changed(v) => { root.param-changed("light", v); }
+                        reset => { root.param-reset("light"); }
+                        text-submitted(t) => { root.param-text-submitted("light", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-breath := ParamRow {
+                        label: "Breathiness"; param: StudioState.breath;
+                        wheel-require-mod: true; label-width: 138px;
+                        changed(v) => { root.param-changed("breath", v); }
+                        reset => { root.param-reset("breath"); }
+                        text-submitted(t) => { root.param-text-submitted("breath", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-fric := ParamRow {
+                        label: "Brighter s-sounds"; param: StudioState.fric;
+                        wheel-require-mod: true; label-width: 138px;
+                        changed(v) => { root.param-changed("fric", v); }
+                        reset => { root.param-reset("fric"); }
+                        text-submitted(t) => { root.param-text-submitted("fric", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-max-st := ParamRow {
+                        label: "Max auto shift"; param: StudioState.max-st;
+                        wheel-require-mod: true; label-width: 138px;
+                        enabled: StageState.pitch-mode == 2;
+                        changed(v) => { root.param-changed("max_st", v); }
+                        reset => { root.param-reset("max_st"); }
+                        text-submitted(t) => { root.param-text-submitted("max_st", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-hnm := ParamRow {
+                        label: "High-band clarity (HNM)"; param: StudioState.hnm;
+                        wheel-require-mod: true; label-width: 138px;
+                        changed(v) => { root.param-changed("hnm", v); }
+                        reset => { root.param-reset("hnm"); }
+                        text-submitted(t) => { root.param-text-submitted("hnm", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    ToggleRow {
+                        title: "Auto cepstral bypass (near-zero shift)";
+                        subtitle: "Zero-PSOLA bypass when pitch shift ≈ 0 (−50 ms latency).";
+                        checked <=> StudioState.auto-cep;
+                        toggled(v) => { root.flag-toggled("auto_cep", v); }
                     }
                 }
             }
 
-            // ---- Input Cleanup, Dynamics & Polish (Scrollable with visible themed scrollbar)
             Card {
+                title: "Input Cleanup, Dynamics & Polish";
+                subtitle: "pre-denoiser, FlashSR air, gate & true-peak limiter";
                 horizontal-stretch: 1;
                 pad: 13px;
                 body-spacing: 6px;
 
-                VerticalLayout {
-                    spacing: 1px;
-                    Text { text: "Input Cleanup, Dynamics & Polish"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                    Text { text: "pre-denoiser, FlashSR air, gate & true-peak limiter"; font-size: 10.5px; color: Theme.muted; }
-                }
-
-                Rectangle {
+                ScrollPane {
                     vertical-stretch: 1;
                     min-height: 170px;
-                    background: transparent;
-                    clip: true;
+                    content-spacing: 6px;
+                    background-clicked => { root.commit-inputs(); root.focus-released(); }
 
-                    dyn-flick := Flickable {
-                        width: 100%;
-                        height: 100%;
-                        content-height: dyn-col.preferred-height + 8px;
-
-                        TouchArea {
-                            width: 100%;
-                            height: max(parent.height, dyn-col.preferred-height + 8px);
-                            clicked => {
-                                root.commit-inputs();
-                                root.focus-released();
-                            }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "Pre-Denoiser";
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: Theme.text;
+                            vertical-alignment: center;
                         }
-
-                        dyn-col := VerticalLayout {
-                            spacing: 6px;
-                            padding-right: 11px;
-                            padding-bottom: 6px;
-
-                            HorizontalLayout {
-                                spacing: 10px;
-                                Text {
-                                    text: "Pre-Denoiser";
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                    vertical-alignment: center;
-                                }
-                                Segmented2 {
-                                    horizontal-stretch: 1;
-                                    opt0: "Bark DSP · 5 ms";
-                                    opt1: "GTCRN Neural · 27 ms";
-                                    selected: root.denoise-mode;
-                                    changed(v) => { root.denoise-mode-changed(v); }
-                                }
-                            }
-
-                            p-denoise := ParamRow {
-                                label: "Pre-denoiser"; display-value: root.denoise-txt;
-                                value <=> root.denoise-val; minimum: 0.0; maximum: 1.0; step: 0.05;
-                                wheel-require-mod: true; label-width: 132px;
-                                changed(v) => { root.param-changed("denoise", v); }
-                                reset => { root.param-reset("denoise"); }
-                                text-submitted(t) => { root.param-text-submitted("denoise", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-
-                            ToggleRow {
-                                title: "Neural Polish (FlashSR)";
-                                subtitle: root.neural-polish-sub;
-                                checked <=> root.neural-polish;
-                                toggled(v) => { root.flag-toggled("neural_polish", v); }
-                            }
-
-                            ToggleRow {
-                                title: "Automatic noise gate";
-                                subtitle: "Tracks ambient noise floor and sets the 10 ms look-ahead gate just above it.";
-                                checked <=> root.auto-gate;
-                                toggled(v) => { root.flag-toggled("auto_gate", v); }
-                            }
-
-                            p-gate := ParamRow {
-                                label: "Noise gate"; display-value: root.gate-txt;
-                                value <=> root.gate-val; minimum: -80.0; maximum: -25.0; step: 1.0;
-                                enabled: !root.auto-gate;
-                                wheel-require-mod: true; label-width: 132px;
-                                changed(v) => { root.param-changed("gate", v); }
-                                reset => { root.param-reset("gate"); }
-                                text-submitted(t) => { root.param-text-submitted("gate", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-
-                            ToggleRow {
-                                title: "Automatic level (K-weighted LUFS)";
-                                subtitle: "Keeps quiet and loud speech consistent around −20 LUFS.";
-                                checked <=> root.auto-level;
-                                toggled(v) => { root.flag-toggled("auto_level", v); }
-                            }
-
-                            p-comp := ParamRow {
-                                label: "Smoothing"; display-value: root.comp-txt;
-                                value <=> root.comp-val; minimum: 0.0; maximum: 1.0; step: 0.01;
-                                has-default-mark: true; default-val: root.def-comp;
-                                wheel-require-mod: true; label-width: 132px;
-                                changed(v) => { root.param-changed("comp", v); }
-                                reset => { root.param-reset("comp"); }
-                                text-submitted(t) => { root.param-text-submitted("comp", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-input-gain := ParamRow {
-                                label: "Mic gain"; display-value: root.input-gain-txt;
-                                value <=> root.input-gain-val; minimum: -12.0; maximum: 18.0; step: 0.5;
-                                has-origin: true; origin: 0.0; wheel-require-mod: true; label-width: 132px;
-                                changed(v) => { root.param-changed("input_gain", v); }
-                                reset => { root.param-reset("input_gain"); }
-                                text-submitted(t) => { root.param-text-submitted("input_gain", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-makeup := ParamRow {
-                                label: "Output gain"; display-value: root.makeup-txt;
-                                value <=> root.makeup-val; minimum: -12.0; maximum: 12.0; step: 0.5;
-                                has-origin: true; origin: 0.0; wheel-require-mod: true; label-width: 132px;
-                                changed(v) => { root.param-changed("makeup", v); }
-                                reset => { root.param-reset("makeup"); }
-                                text-submitted(t) => { root.param-text-submitted("makeup", t); }
-                                focus-released => { root.focus-released(); }
-                            }
-                            p-wet := ParamRow {
-                                label: "Effect mix"; display-value: root.wet-txt;
-                                value <=> root.wet-val; minimum: 0.0; maximum: 1.0; step: 0.05;
-                                wheel-require-mod: true; label-width: 132px;
-                                changed(v) => { root.param-changed("wet", v); }
-                                reset => { root.param-reset("wet"); }
-                                text-submitted(t) => { root.param-text-submitted("wet", t); }
-                                focus-released => { root.focus-released(); }
-                            }
+                        SegmentedControl {
+                            horizontal-stretch: 1;
+                            a11y-label: "Pre-denoiser algorithm";
+                            options: ["Bark DSP · 5 ms", "GTCRN Neural · 27 ms"];
+                            selected: StudioState.denoise-mode;
+                            changed(v) => { root.denoise-mode-changed(v); }
                         }
                     }
 
-                    ScrollBarThumb {
-                        x: parent.width - 5px;
-                        y: 2px;
-                        height: max(1px, parent.height - 4px);
-                        viewport-h: dyn-flick.height;
-                        content-h: dyn-flick.content-height;
-                        viewport-y: dyn-flick.content-y;
+                    p-denoise := ParamRow {
+                        label: "Pre-denoiser"; param: StudioState.denoise;
+                        wheel-require-mod: true; label-width: 132px;
+                        changed(v) => { root.param-changed("denoise", v); }
+                        reset => { root.param-reset("denoise"); }
+                        text-submitted(t) => { root.param-text-submitted("denoise", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+
+                    ToggleRow {
+                        title: "Neural Polish (FlashSR)";
+                        subtitle: StudioState.neural-polish-sub;
+                        checked <=> StudioState.neural-polish;
+                        toggled(v) => { root.flag-toggled("neural_polish", v); }
+                    }
+
+                    ToggleRow {
+                        title: "Automatic noise gate";
+                        subtitle: "Tracks ambient noise floor and sets the 10 ms look-ahead gate just above it.";
+                        checked <=> StudioState.auto-gate;
+                        toggled(v) => { root.flag-toggled("auto_gate", v); }
+                    }
+
+                    p-gate := ParamRow {
+                        label: "Noise gate"; param: StudioState.gate;
+                        enabled: !StudioState.auto-gate;
+                        wheel-require-mod: true; label-width: 132px;
+                        changed(v) => { root.param-changed("gate", v); }
+                        reset => { root.param-reset("gate"); }
+                        text-submitted(t) => { root.param-text-submitted("gate", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+
+                    ToggleRow {
+                        title: "Automatic level (K-weighted LUFS)";
+                        subtitle: "Keeps quiet and loud speech consistent around −20 LUFS.";
+                        checked <=> StudioState.auto-level;
+                        toggled(v) => { root.flag-toggled("auto_level", v); }
+                    }
+
+                    p-comp := ParamRow {
+                        label: "Smoothing"; param: StudioState.comp;
+                        wheel-require-mod: true; label-width: 132px;
+                        changed(v) => { root.param-changed("comp", v); }
+                        reset => { root.param-reset("comp"); }
+                        text-submitted(t) => { root.param-text-submitted("comp", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-input-gain := ParamRow {
+                        label: "Mic gain"; param: StudioState.input-gain;
+                        wheel-require-mod: true; label-width: 132px;
+                        changed(v) => { root.param-changed("input_gain", v); }
+                        reset => { root.param-reset("input_gain"); }
+                        text-submitted(t) => { root.param-text-submitted("input_gain", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-makeup := ParamRow {
+                        label: "Output gain"; param: StudioState.makeup;
+                        wheel-require-mod: true; label-width: 132px;
+                        changed(v) => { root.param-changed("makeup", v); }
+                        reset => { root.param-reset("makeup"); }
+                        text-submitted(t) => { root.param-text-submitted("makeup", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+                    p-wet := ParamRow {
+                        label: "Effect mix"; param: StudioState.wet;
+                        wheel-require-mod: true; label-width: 132px;
+                        changed(v) => { root.param-changed("wet", v); }
+                        reset => { root.param-reset("wet"); }
+                        text-submitted(t) => { root.param-text-submitted("wet", t); }
+                        focus-released => { root.focus-released(); }
                     }
                 }
             }

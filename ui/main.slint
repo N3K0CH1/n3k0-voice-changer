@@ -1,23 +1,47 @@
-// N3K0 Voice Changer v4.1 — Native Rust + Slint Studio Main Window
+// N3K0 Voice Changer — Native Rust + Slint Studio Main Window
+// Domain global state architecture: workspaces and modals bind directly to exported
+// Slint globals (`ShellState`, `StageState`, `StudioState`, `PersonaState`, `CoachState`,
+// `LabState`, `SystemState`, `ModalState`, `FocusBus`).
 import { Theme } from "theme.slint";
-import { BadgePill, ChipButton, Segmented2, Segmented3, StudioButton } from "components.slint";
+import {
+    CoachState,
+    FocusBus,
+    LabState,
+    ModalState,
+    PersonaCardRow,
+    PersonaState,
+    ShellState,
+    SliderParam,
+    StageState,
+    StudioState,
+    SystemState,
+    ToastUi,
+} from "state.slint";
+import { BadgePill, ChipButton, SegmentedControl, StudioButton } from "components.slint";
 import { StageWorkspace } from "stage.slint";
 import { StudioWorkspace } from "studio.slint";
-import { PersonaCardRow, PersonaWorkspace } from "persona.slint";
+import { PersonaWorkspace } from "persona.slint";
 import { CoachWorkspace } from "coach.slint";
 import { TestLabWorkspace } from "test_lab.slint";
 import { SystemWorkspace } from "system.slint";
 import { AccentPickerModal, CalibrationModal, DiagnosticsModal, MonitorPopoverModal, SavePresetModal, SetupWizardModal, SharePresetModal } from "dialogs.slint";
 import { MiniHudWindow } from "hud.slint";
 
-export { Theme, MiniHudWindow, PersonaCardRow }
-
-export struct ToastUi {
-    id: int,
-    text: string,
-    accent: color,
-    text-color: color,
-    action-label: string,
+export {
+    Theme,
+    FocusBus,
+    ShellState,
+    StageState,
+    StudioState,
+    PersonaState,
+    CoachState,
+    LabState,
+    SystemState,
+    ModalState,
+    SliderParam,
+    PersonaCardRow,
+    ToastUi,
+    MiniHudWindow,
 }
 
 component TopDivider inherits Rectangle {
@@ -47,8 +71,8 @@ component RailItem inherits Rectangle {
     property <color> fg: root.selected ? Theme.text : (ta.has-hover ? Theme.text : Theme.muted);
 
     fs := FocusScope {
-        focus-on-tab-navigation: !Theme.modal-open;
-        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
         key-pressed(ev) => {
             if ev.text == " " || ev.text == Key.Return {
                 root.clicked();
@@ -128,10 +152,10 @@ component RailItem inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: "N3K0 Voice Changer";
-    icon: root.logo-img;
+    icon: ShellState.logo-img;
     preferred-width: 1180px;
     preferred-height: 744px;
-    min-width: root.compact-mode ? 440px : 1120px;
+    min-width: ShellState.compact-mode ? 440px : 1120px;
     min-height: 680px;
     forward-focus: key-scope;
     background: @linear-gradient(155deg, Theme.bg 0%, Theme.bg-alt 100%);
@@ -162,323 +186,47 @@ export component MainWindow inherits Window {
     out property <length> cal-meter-w: max(120px, min(580px, root.width - 48px) - 40px);
 
     public function focus-shortcuts() {
-        Theme.text-input-count = 0;
-        Theme.param-blurred = false;
-        Theme.focus-owner = "";
+        FocusBus.text-input-count = 0;
+        FocusBus.param-blurred = false;
+        FocusBus.focus-owner = "";
         key-scope.focus();
     }
 
     public function commit-and-refocus() {
-        if root.active-workspace == 0 || root.compact-mode {
+        if ShellState.active-workspace == 0 || ShellState.compact-mode {
             stage-ws.commit-inputs();
-        } else if root.active-workspace == 1 {
+        } else if ShellState.active-workspace == 1 {
             studio-ws.commit-inputs();
-        } else if root.active-workspace == 2 {
+        } else if ShellState.active-workspace == 2 {
             persona-ws.commit-inputs();
-        } else if root.active-workspace == 4 {
+        } else if ShellState.active-workspace == 4 {
             lab-ws.commit-inputs();
-        } else if root.active-workspace == 5 {
+        } else if ShellState.active-workspace == 5 {
             sys-ws.commit-inputs();
         }
-        Theme.text-input-count = 0;
-        Theme.param-blurred = false;
-        Theme.focus-owner = "";
+        FocusBus.text-input-count = 0;
+        FocusBus.param-blurred = false;
+        FocusBus.focus-owner = "";
         key-scope.focus();
     }
 
     public function cancel-edits-and-refocus() {
-        if root.active-workspace == 0 || root.compact-mode {
+        if ShellState.active-workspace == 0 || ShellState.compact-mode {
             stage-ws.cancel-edits();
-        } else if root.active-workspace == 1 {
+        } else if ShellState.active-workspace == 1 {
             studio-ws.cancel-edits();
-        } else if root.active-workspace == 2 {
+        } else if ShellState.active-workspace == 2 {
             persona-ws.cancel-edits();
-        } else if root.active-workspace == 4 {
+        } else if ShellState.active-workspace == 4 {
             lab-ws.cancel-edits();
-        } else if root.active-workspace == 5 {
+        } else if ShellState.active-workspace == 5 {
             sys-ws.cancel-edits();
         }
-        Theme.text-input-count = 0;
-        Theme.param-blurred = false;
-        Theme.focus-owner = "";
+        FocusBus.text-input-count = 0;
+        FocusBus.param-blurred = false;
+        FocusBus.focus-owner = "";
         key-scope.focus();
     }
-
-    // ---- Top Bar & Shell State
-    in property <image> logo-img;
-    in property <string> app-subtitle: "Feminine voice studio";
-    in-out property <int> engine-mode: 0; // 0=Pure DSP, 1=Hybrid, 2=Persona
-    in-out property <int> voice-mode: 0;  // 0=Feminine, 1=Masculine
-    in-out property <bool> monitor-on: false;
-    in-out property <bool> bypassed: false;
-    in-out property <bool> muted: false;
-    in-out property <bool> hud-visible: false;
-    in-out property <bool> compact-mode: false;
-    in-out property <bool> simple-mode: false;
-    in property <string> version-label: "v4.2.3";
-    in-out property <int> active-workspace: 0; // 0=Stage, 1=Studio, 2=Persona, 3=Coach, 4=TestLab, 5=System
-
-    // ---- Bottom Dock Telemetry
-    in property <image> dock-mic-meter-img;
-    in property <string> dock-mic-db: "—";
-    in property <image> dock-out-meter-img;
-    in property <string> dock-out-db: "—";
-    in property <string> dock-badge-text: "idle";
-    in property <bool> dock-badge-live: false;
-    in property <bool> dock-badge-amber: false;
-    in property <bool> dock-badge-danger: false;
-    in property <string> dock-level-hint: "";
-    in property <string> dock-stats-text: "ready";
-    in property <string> dock-lat-text: "≈ 85 ms";
-    in property <bool> can-undo: false;
-    in property <bool> can-redo: false;
-
-    // ---- Multi-Item Toast Stack (up to 3 stacked toasts)
-    in property <[ToastUi]> toasts: [];
-
-    // ---- Drag-and-Drop Hover State
-    in property <bool> drop-hover: false;
-
-    // ---- Active Modal Flag ("", "wizard", "calib", "diag", "save_preset", "share", "accent", "mon_pop")
-    in-out property <string> active-modal: "";
-
-    // ---- Stage Properties
-    in property <image> power-img;
-    in property <string> status-title: "Ready";
-    in property <color> status-color: Theme.text;
-    in property <string> status-desc: "Press the power button to start transforming your voice.";
-    in property <string> vmic-name: "N3K0 Voice Changer Mic";
-    in property <string> connected-apps-short: "";
-    in property <string> preset-name: "Medium";
-    in property <bool> preset-modified: false;
-    in property <string> light-desc: "Soft and androgynous";
-    in property <string> medium-desc: "Natural feminine voice";
-    in property <string> strong-desc: "Clearly female and bright";
-    in property <[string]> custom-preset-names: [];
-    in-out property <int> custom-preset-idx: -1;
-    in property <bool> has-custom-selected: false;
-    in-out property <int> pitch-mode: 2;
-    in-out property <float> formant-val: 1.19;
-    in property <string> formant-txt: "1.19×";
-    in property <float> def-formant: 1.19;
-    in-out property <float> target-hz-val: 185.0;
-    in property <string> target-hz-txt: "185 Hz";
-    in property <float> def-target-hz: 185.0;
-    in-out property <float> pitch-st-val: 0.0;
-    in property <string> pitch-st-txt: "+0.0 st";
-    in property <float> def-pitch-st: 6.0;
-    in property <string> pitch-hint: "";
-    in property <int> stage-denoise-choice: 0;
-    in-out property <bool> adapt-enabled: true;
-    in property <image> pitch-graph-img;
-    in property <int> pitch-window-sec: 10;
-    in property <color> pitch-in-color: Theme.cyan;
-    in property <color> pitch-out-color: Theme.pink-hi;
-    in property <bool> pitch-target-hover: false;
-    in property <bool> pitch-target-visible: true;
-    in property <string> prof-pitch-val: "—";
-    in property <string> prof-pitch-sub: "learning… 0%";
-    in property <float> prof-pitch-prog: 0.0;
-    in property <bool> prof-pitch-locked: false;
-    in property <string> prof-timbre-val: "—";
-    in property <string> prof-timbre-sub: "learning… 0/4 vowels";
-    in property <float> prof-timbre-prog: 0.0;
-    in property <bool> prof-timbre-locked: false;
-    in property <string> prof-applied-val: "+0.0 st";
-    in property <string> prof-applied-sub: "pitch shift · timbre 1.00×";
-    in property <image> resonance-bar-img;
-    in property <image> signal-chain-img;
-
-    // ---- Studio Properties
-    in property <image> eq-canvas-img;
-    in property <image> vowel-space-img;
-    in property <image> vocal-weight-img;
-    in property <int> eq-hover-idx: -1;
-    in property <bool> eq-dragging: false;
-    in-out property <float> body-val: -3.0;
-    in property <string> body-txt: "-3.0 dB";
-    in property <float> def-body: -3.0;
-    in-out property <float> eq-pres-val: 1.5;
-    in property <string> eq-pres-txt: "+1.5 dB";
-    in property <float> def-eq-pres: 1.5;
-    in-out property <float> eq-sib-val: -0.5;
-    in property <string> eq-sib-txt: "-0.5 dB";
-    in property <float> def-eq-sib: -0.5;
-    in-out property <float> eq-air-val: 1.5;
-    in property <string> eq-air-txt: "+1.5 dB";
-    in property <float> def-eq-air: 1.5;
-    in-out property <float> intonation-val: 1.25;
-    in property <string> intonation-txt: "1.25×";
-    in property <float> def-intonation: 1.25;
-    in-out property <float> warp-val: 0.50;
-    in property <string> warp-txt: "50%";
-    in property <float> def-warp: 0.50;
-    in property <string> warp-label: "Female resonance shape";
-    in-out property <float> light-val: 0.50;
-    in property <string> light-txt: "50%";
-    in property <float> def-light: 0.30;
-    in property <string> light-label: "Lighter voice weight";
-    in-out property <float> breath-val: 0.20;
-    in property <string> breath-txt: "20%";
-    in property <float> def-breath: 0.30;
-    in-out property <float> fric-val: 1.08;
-    in property <string> fric-txt: "1.08×";
-    in property <float> def-fric: 1.00;
-    in-out property <float> max-st-val: 8.0;
-    in property <string> max-st-txt: "8.0 st";
-    in property <float> def-max-st: 8.0;
-    in-out property <bool> auto-cep: true;
-    in-out property <float> hnm-val: 1.0;
-    in property <string> hnm-txt: "100%";
-    in-out property <int> denoise-mode: 0;
-    in-out property <float> denoise-val: 0.0;
-    in property <string> denoise-txt: "0%";
-    in-out property <bool> neural-polish: false;
-    in property <string> neural-polish-sub: "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).";
-    in-out property <bool> auto-gate: true;
-    in-out property <float> gate-val: -55.0;
-    in property <string> gate-txt: "-55 dB";
-    in-out property <bool> auto-level: true;
-    in-out property <float> comp-val: 0.35;
-    in property <string> comp-txt: "35%";
-    in property <float> def-comp: 0.28;
-    in-out property <float> input-gain-val: 0.0;
-    in property <string> input-gain-txt: "+0.0 dB";
-    in-out property <float> makeup-val: 0.0;
-    in property <string> makeup-txt: "+0.0 dB";
-    in-out property <float> wet-val: 1.0;
-    in property <string> wet-txt: "100%";
-
-    // ---- Persona Properties
-    in-out property <bool> rvc-enable: false;
-    in property <string> rvc-status-text: "Status: inactive (using Pure DSP)";
-    in property <color> rvc-status-color: Theme.faint;
-    in property <bool> rvc-show-unload: false;
-    in property <string> rvc-base-text: "ContentVec v2 (~378 MB) required once · SwiftF0 neural pitch is already bundled!";
-    in property <color> rvc-base-color: Theme.amber;
-    in property <string> rvc-dl-btn-text: "Download ContentVec";
-    in property <bool> rvc-dl-running: false;
-    in property <float> rvc-dl-progress: 0.0;
-    in property <[string]> rvc-voice-names: [];
-    in property <[PersonaCardRow]> rvc-voice-card-rows: [];
-    in-out property <int> rvc-voice-idx: -1;
-    in property <string> rvc-index-label: "None (optional)";
-    in property <[string]> rvc-voice2-names: [];
-    in-out property <int> rvc-voice2-idx: 0;
-    in property <bool> rvc-has-voice2: false;
-    in-out property <bool> rvc-auto-pitch: false;
-    in-out property <float> rvc-pitch-st-val: 0.0;
-    in property <string> rvc-pitch-st-txt: "+0 st";
-    in-out property <float> rvc-target-hz-val: 185.0;
-    in property <string> rvc-target-hz-txt: "185 Hz";
-    in-out property <float> rvc-protect-val: 0.33;
-    in property <string> rvc-protect-txt: "0.33";
-    in-out property <float> rvc-index-rate-val: 0.35;
-    in property <string> rvc-index-rate-txt: "35%";
-    in-out property <float> rvc-rms-mix-val: 0.25;
-    in property <string> rvc-rms-mix-txt: "25%";
-    in-out property <float> rvc-morph-val: 0.0;
-    in property <string> rvc-morph-txt: "0%";
-    in-out property <int> rvc-compute-ep: 0;
-    in-out property <int> rvc-chunk-idx: 2;
-    in-out property <int> rvc-speaker-id: 0;
-
-    // ---- Coach Properties
-    in property <string> coach-notice-text: "";
-    in property <bool> coach-show-start: false;
-    in-out property <int> coach-goal-idx: 0;
-    in-out property <bool> coach-auto-bypass: true;
-    in property <bool> coach-active: false;
-    in property <string> coach-score-text: "In target zone: —";
-    in property <string> coach-avg-f0-text: "Avg pitch: —";
-    in property <string> coach-avg-vtl-text: "Resonance: —";
-    in property <string> coach-duration-text: "00:00";
-    in property <image> coach-pitch-img;
-    in property <image> coach-vowel-img;
-    in property <image> coach-weight-img;
-    in-out property <int> coach-passage-idx: 0;
-    in property <string> coach-passage-text: "";
-    in property <string> coach-history-text: "";
-
-    // ---- Test Lab Properties
-    in property <image> lab-waveform-img;
-    in property <string> lab-rec-btn-text: "Record 8 s";
-    in property <bool> lab-is-recording: false;
-    in-out property <int> lab-record-seconds: 8;
-    in property <bool> lab-can-play-wet: false;
-    in property <bool> lab-can-play-dry: false;
-    in property <bool> lab-playing-wet: false;
-    in property <bool> lab-playing-dry: false;
-    in property <bool> lab-can-audition: false;
-    in property <bool> lab-busy-processing: false;
-    in property <string> lab-status-text: "";
-    in property <[string]> lab-take-labels: [];
-    in-out property <int> lab-selected-take-idx: -1;
-    in property <bool> lab-has-selected-take: false;
-
-    // ---- System Properties
-    in property <bool> is-windows: false;
-    in property <bool> vbcable-missing: false;
-    in property <bool> vbcable-busy: false;
-    in property <float> vbcable-progress: 0.0;
-    in property <string> vbcable-status: "";
-    in property <[string]> sys-mic-names: [];
-    in-out property <int> sys-mic-idx: 0;
-    in property <[string]> sys-mon-names: [];
-    in-out property <int> sys-mon-idx: 0;
-    in-out property <float> mon-gain-val: -6.0;
-    in property <string> mon-gain-txt: "-6.0 dB";
-    in-out property <bool> low-latency: false;
-    in-out property <bool> echo-cancel: false;
-    in-out property <bool> set-default-mic: false;
-    in property <string> sys-connected-apps-text: "Connected apps: waiting for live session…";
-    in property <[string]> sys-theme-labels: [];
-    in-out property <int> sys-theme-idx: 0;
-    in property <color> fem-accent-swatch: #8b5cf6;
-    in property <color> masc-accent-swatch: #2563eb;
-    in-out property <bool> reduced-motion: false;
-    in-out property <float> hud-opacity-val: 0.92;
-    in property <string> hud-opacity-txt: "92%";
-    in-out property <bool> hud-clickthrough: false;
-    in-out property <bool> autostart: false;
-    in-out property <bool> tray-enable: true;
-    in-out property <bool> close-to-tray: true;
-    in-out property <bool> global-hotkeys: false;
-    in-out property <bool> osc-enable: false;
-    in-out property <int> osc-port: 9001;
-    in-out property <bool> api-enable: false;
-    in-out property <int> api-port: 18730;
-    in property <string> update-text: "Running N3K0 Voice Changer v4.2.3";
-    in property <string> update-url: "";
-
-    // ---- Modal Properties
-    in-out property <int> wiz-step: 0;
-    in-out property <int> wiz-mic-idx: 0;
-    in-out property <int> wiz-room-choice: 0;
-    in property <string> wiz-vmic-title: "";
-    in property <color> wiz-vmic-color: Theme.green;
-    in property <string> wiz-vmic-desc: "";
-
-    in property <string> cal-phase-title: "";
-    in property <bool> cal-show-quiet: true;
-    in property <float> cal-quiet-prog: 0.0;
-    in property <string> cal-warn-text: "";
-    in property <float> cal-pitch-prog: 0.0;
-    in property <string> cal-pitch-pct: "0%";
-    in property <int> cal-vbins: 0;
-    in property <image> cal-meter-img;
-    in property <string> cal-summary: "";
-
-    in property <string> diag-report: "";
-    in property <bool> diag-copied: false;
-
-    in-out property <string> save-preset-input: "";
-    in-out property <string> share-paste-input: "";
-    in property <string> accent-modal-title: "Pick Custom Accent Color";
-    in-out property <string> accent-hex-input: "#8b5cf6";
-    in property <color> accent-preview-color: #8b5cf6;
-    in property <image> accent-sv-img;
-    in property <image> accent-hue-img;
 
     // ================================================================ Callbacks
     callback toggle-power();
@@ -641,91 +389,103 @@ export component MainWindow inherits Window {
         opacity: Theme.is-light ? 0.04 : 0.09;
     }
 
+    // ================================================================ Focus-Recovery Observers on Domain Globals
+    property <string> _obs-modal: ShellState.active-modal;
+    changed _obs-modal => {
+        FocusBus.modal-open = ShellState.active-modal != "";
+        FocusBus.text-input-count = 0;
+        root.active-modal-changed(ShellState.active-modal);
+        if ShellState.active-modal != ""
+            && ShellState.active-modal != "save_preset"
+            && ShellState.active-modal != "share" {
+            key-scope.focus();
+        }
+    }
+
+    property <int> _obs-pitch-mode: StageState.pitch-mode;
+    changed _obs-pitch-mode => {
+        if ShellState.active-modal == "" && FocusBus.focus-owner == "pitch-param" {
+            FocusBus.text-input-count = 0;
+            key-scope.focus();
+        }
+    }
+
+    property <bool> _obs-rvc-auto-pitch: PersonaState.auto-pitch;
+    changed _obs-rvc-auto-pitch => {
+        if ShellState.active-modal == "" && FocusBus.focus-owner == "rvc-pitch-param" {
+            FocusBus.text-input-count = 0;
+            key-scope.focus();
+        }
+    }
+
+    property <int> _obs-wiz-step: ModalState.wiz-step;
+    changed _obs-wiz-step => {
+        if ShellState.active-modal == "wizard" {
+            key-scope.focus();
+        }
+    }
+
+    property <bool> _obs-rvc-enable: PersonaState.rvc-enable;
+    changed _obs-rvc-enable => {
+        if !PersonaState.rvc-enable && ShellState.active-modal == "" && FocusBus.text-input-count == 0 && FocusBus.focus-owner == "rvc-banner" {
+            key-scope.focus();
+        }
+    }
+
+    property <bool> _obs-rvc-unload: PersonaState.show-unload;
+    changed _obs-rvc-unload => {
+        if !PersonaState.show-unload && ShellState.active-modal == "" && FocusBus.text-input-count == 0 && FocusBus.focus-owner == "rvc-unload" {
+            key-scope.focus();
+        }
+    }
+
+    property <bool> _obs-coach-start: CoachState.show-notice-start;
+    changed _obs-coach-start => {
+        if !CoachState.show-notice-start && ShellState.active-modal == "" && FocusBus.text-input-count == 0 && FocusBus.focus-owner == "coach-start" {
+            key-scope.focus();
+        }
+    }
+
+    property <bool> _obs-simple-mode: ShellState.simple-mode;
+    changed _obs-simple-mode => {
+        if ShellState.simple-mode && ShellState.active-modal == "" && FocusBus.text-input-count == 0 && FocusBus.focus-owner == "simple-rail" {
+            key-scope.focus();
+        }
+    }
+
+    property <bool> _obs-vbcable-missing: SystemState.vbcable-missing;
+    changed _obs-vbcable-missing => {
+        if !SystemState.vbcable-missing && (ShellState.active-modal == "" || ShellState.active-modal == "wizard") && FocusBus.text-input-count == 0 && FocusBus.focus-owner == "vbcable-banner" {
+            key-scope.focus();
+        }
+    }
+
     // ================================================================ Global Keyboard Shortcuts
-    changed active-modal => {
-        Theme.modal-open = root.active-modal != "";
-        Theme.text-input-count = 0;
-        root.active-modal-changed(root.active-modal);
-        if root.active-modal != "" {
-            key-scope.focus();
-        }
-    }
-
-    changed pitch-mode => {
-        if root.active-modal == "" && Theme.focus-owner == "pitch-param" {
-            Theme.text-input-count = 0;
-            key-scope.focus();
-        }
-    }
-
-    changed rvc-auto-pitch => {
-        if root.active-modal == "" && Theme.focus-owner == "rvc-pitch-param" {
-            Theme.text-input-count = 0;
-            key-scope.focus();
-        }
-    }
-
-    changed wiz-step => {
-        if root.active-modal == "wizard" {
-            key-scope.focus();
-        }
-    }
-
-    changed rvc-enable => {
-        if !root.rvc-enable && root.active-modal == "" && Theme.text-input-count == 0 && Theme.focus-owner == "rvc-banner" {
-            key-scope.focus();
-        }
-    }
-
-    changed rvc-show-unload => {
-        if !root.rvc-show-unload && root.active-modal == "" && Theme.text-input-count == 0 && Theme.focus-owner == "rvc-unload" {
-            key-scope.focus();
-        }
-    }
-
-    changed coach-show-start => {
-        if !root.coach-show-start && root.active-modal == "" && Theme.text-input-count == 0 && Theme.focus-owner == "coach-start" {
-            key-scope.focus();
-        }
-    }
-
-    changed simple-mode => {
-        if root.simple-mode && root.active-modal == "" && Theme.text-input-count == 0 && Theme.focus-owner == "simple-rail" {
-            key-scope.focus();
-        }
-    }
-
-    changed vbcable-missing => {
-        if !root.vbcable-missing && (root.active-modal == "" || root.active-modal == "wizard") && Theme.text-input-count == 0 && Theme.focus-owner == "vbcable-banner" {
-            key-scope.focus();
-        }
-    }
-
     key-scope := FocusScope {
         width: 100%;
         height: 100%;
         focus-on-tab-navigation: false;
         focus-gained => {
-            Theme.text-input-count = 0;
-            Theme.param-blurred = false;
-            Theme.focus-owner = "";
+            FocusBus.text-input-count = 0;
+            FocusBus.param-blurred = false;
+            FocusBus.focus-owner = "";
         }
         key-pressed(ev) => {
-            if ev.text == Key.Escape && root.active-modal != "" {
-                if root.active-modal == "calib" {
+            if ev.text == Key.Escape && ShellState.active-modal != "" {
+                if ShellState.active-modal == "calib" {
                     root.cal-cancel();
-                } else if root.active-modal == "wizard" {
+                } else if ShellState.active-modal == "wizard" {
                     root.wiz-skip();
                 } else {
-                    root.active-modal = "";
+                    ShellState.active-modal = "";
                 }
                 key-scope.focus();
                 return accept;
             }
-            if root.active-modal != "" {
+            if ShellState.active-modal != "" {
                 return reject;
             }
-            if Theme.text-input-count > 0 || ev.modifiers.alt || ev.modifiers.meta {
+            if FocusBus.text-input-count > 0 || ev.modifiers.alt || ev.modifiers.meta {
                 return reject;
             }
             if ev.modifiers.control {
@@ -754,7 +514,7 @@ export component MainWindow inherits Window {
             focus-on-click: false;
             focus-on-tab-navigation: false;
             capture-key-pressed(ev) => {
-                if root.active-modal != "" && ev.text != Key.Escape {
+                if ShellState.active-modal != "" && ev.text != Key.Escape {
                     return accept;
                 }
                 return reject;
@@ -780,10 +540,10 @@ export component MainWindow inherits Window {
                         width: 34px;
                         height: 34px;
                         y: 10px;
-                        source: root.logo-img;
+                        source: ShellState.logo-img;
                         image-fit: contain;
                     }
-                    if !root.compact-mode: VerticalLayout {
+                    if !ShellState.compact-mode: VerticalLayout {
                         alignment: center;
                         spacing: 0px;
                         Text {
@@ -793,75 +553,75 @@ export component MainWindow inherits Window {
                             color: Theme.text;
                         }
                         Text {
-                            text: root.app-subtitle;
+                            text: ShellState.app-subtitle;
                             font-size: 10.5px;
                             color: Theme.muted;
                         }
                     }
 
-                    if !root.compact-mode: TopDivider {}
+                    if !ShellState.compact-mode: TopDivider {}
 
-                    // Engine Mode Pill (Pure DSP | Hybrid | Persona) with violet-tinted accent border
-                    if !root.compact-mode: Segmented3 {
+                    // Engine Mode Pill (Pure DSP | Hybrid | Persona)
+                    if !ShellState.compact-mode: SegmentedControl {
                         y: 12px;
                         width: 196px;
                         seg-height: 29px;
                         font-size: 11px;
+                        a11y-label: "Engine mode";
                         pill-border: Theme.accent-hi.with-alpha(0.45);
-                        opt0: "Pure DSP";
-                        opt1: "Hybrid";
-                        opt2: "Persona";
-                        selected: root.engine-mode;
+                        options: ["Pure DSP", "Hybrid", "Persona"];
+                        selected: ShellState.engine-mode;
                         changed(m) => { root.engine-mode-selected(m); }
                     }
 
                     // Compact Mode ♀ | ♂ quick toggle
-                    if root.compact-mode: Segmented2 {
+                    if ShellState.compact-mode: SegmentedControl {
                         y: 12px;
                         width: 72px;
                         seg-height: 29px;
                         font-size: 12px;
-                        opt0: "♀";
-                        opt1: "♂";
-                        selected: root.voice-mode;
+                        a11y-label: "Voice mode";
+                        options: ["♀", "♂"];
+                        selected: ShellState.voice-mode;
                         changed(m) => { root.voice-mode-selected(m); }
                     }
 
                     Rectangle { horizontal-stretch: 1; background: transparent; }
 
                     // Feminine / Masculine Mode Switch (Full mode)
-                    if !root.compact-mode: Segmented2 {
+                    if !ShellState.compact-mode: SegmentedControl {
                         y: 12px;
                         width: 168px;
                         seg-height: 29px;
                         font-size: 11.2px;
-                        opt0: "♀ Feminine";
-                        opt1: "♂ Masculine";
-                        selected: root.voice-mode;
+                        a11y-label: "Voice mode";
+                        options: ["♀ Feminine", "♂ Masculine"];
+                        selected: ShellState.voice-mode;
                         changed(m) => { root.voice-mode-selected(m); }
                     }
 
-                    if !root.compact-mode: TopDivider {}
+                    if !ShellState.compact-mode: TopDivider {}
 
                     // Quick Monitor + Volume/Device Popover trigger
-                    if !root.compact-mode: HorizontalLayout {
+                    if !ShellState.compact-mode: HorizontalLayout {
                         height: 29px;
                         y: 12px;
                         spacing: 2px;
                         ChipButton {
                             text: "🎧 Monitor";
-                            checked: root.monitor-on;
+                            checked: ShellState.monitor-on;
                             min-h: 29px;
                             h-pad: 9px;
                             clicked => { root.toggle-monitor(); }
                         }
                         ChipButton {
                             text: "▾";
+                            a11y-label: "Monitor output and volume";
                             min-h: 29px;
                             h-pad: 7px;
                             clicked => {
                                 root.commit-and-refocus();
-                                root.active-modal = root.active-modal == "mon_pop" ? "" : "mon_pop";
+                                ShellState.active-modal = ShellState.active-modal == "mon_pop" ? "" : "mon_pop";
                             }
                         }
                     }
@@ -870,8 +630,8 @@ export component MainWindow inherits Window {
                     ChipButton {
                         height: 29px;
                         y: 12px;
-                        text: root.compact-mode ? "A/B" : "A/B Bypass";
-                        checked: root.bypassed;
+                        text: ShellState.compact-mode ? "A/B" : "A/B Bypass";
+                        checked: ShellState.bypassed;
                         amber-when-checked: true;
                         min-h: 29px;
                         h-pad: 9px;
@@ -883,21 +643,22 @@ export component MainWindow inherits Window {
                         height: 29px;
                         y: 12px;
                         text: "Mute";
-                        checked: root.muted;
+                        checked: ShellState.muted;
                         danger-when-checked: true;
                         min-h: 29px;
                         h-pad: 9px;
                         clicked => { root.toggle-mute(); }
                     }
 
-                    if !root.compact-mode: TopDivider {}
+                    if !ShellState.compact-mode: TopDivider {}
 
                     // Mini-HUD toggle
-                    if !root.compact-mode: ChipButton {
+                    if !ShellState.compact-mode: ChipButton {
                         height: 29px;
                         y: 12px;
                         text: "HUD";
-                        checked: root.hud-visible;
+                        a11y-label: "Toggle Mini-HUD overlay";
+                        checked: ShellState.hud-visible;
                         min-h: 29px;
                         h-pad: 9px;
                         clicked => { root.toggle-hud(); }
@@ -907,24 +668,39 @@ export component MainWindow inherits Window {
                     ChipButton {
                         height: 29px;
                         y: 12px;
-                        text: root.compact-mode ? "Full" : "Compact";
-                        checked: root.compact-mode;
+                        text: ShellState.compact-mode ? "Full" : "Compact";
+                        checked: ShellState.compact-mode;
                         min-h: 29px;
                         h-pad: 9px;
                         clicked => { root.toggle-compact(); }
                     }
 
-                    // Version Pill
-                    if !root.compact-mode: Rectangle {
+                    // Accessible Version Pill
+                    if !ShellState.compact-mode: Rectangle {
                         y: 13px;
                         height: 27px;
                         border-radius: 8px;
+                        border-width: ver-fs.has-focus ? 1.5px : 0px;
+                        border-color: Theme.pink-hi;
                         background: ver-ta.has-hover ? Theme.card-2 : transparent;
+
+                        ver-fs := FocusScope {
+                            focus-on-tab-navigation: !FocusBus.modal-open;
+                            focus-gained => { FocusBus.focus-owner = ""; }
+                            key-pressed(ev) => {
+                                if ev.text == " " || ev.text == Key.Return {
+                                    root.version-clicked();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+
                         HorizontalLayout {
                             padding-left: 7px;
                             padding-right: 7px;
                             Text {
-                                text: root.version-label;
+                                text: ShellState.version-label;
                                 font-size: 11px;
                                 font-weight: 600;
                                 color: Theme.accent-hi;
@@ -935,6 +711,9 @@ export component MainWindow inherits Window {
                             mouse-cursor: pointer;
                             clicked => { root.version-clicked(); }
                         }
+
+                        accessible-role: button;
+                        accessible-label: "Version and updates " + ShellState.version-label;
                     }
                 }
 
@@ -953,7 +732,7 @@ export component MainWindow inherits Window {
                 spacing: 0px;
 
                 // ---- Left Icon Rail (hidden in Compact Mode)
-                if !root.compact-mode: Rectangle {
+                if !ShellState.compact-mode: Rectangle {
                     width: 72px;
                     background: Theme.rail-bg;
 
@@ -966,34 +745,34 @@ export component MainWindow inherits Window {
 
                         RailItem {
                             label: "Stage"; icon-kind: "stage";
-                            selected: root.active-workspace == 0;
+                            selected: ShellState.active-workspace == 0;
                             clicked => { root.switch-workspace(0); }
                         }
-                        if !root.simple-mode: RailItem {
+                        if !ShellState.simple-mode: RailItem {
                             label: "Studio"; icon-kind: "studio";
-                            selected: root.active-workspace == 1;
+                            selected: ShellState.active-workspace == 1;
                             focus-tag: "simple-rail";
                             clicked => { root.switch-workspace(1); }
                         }
                         RailItem {
                             label: "Persona"; icon-kind: "persona";
-                            selected: root.active-workspace == 2;
+                            selected: ShellState.active-workspace == 2;
                             clicked => { root.switch-workspace(2); }
                         }
-                        if !root.simple-mode: RailItem {
+                        if !ShellState.simple-mode: RailItem {
                             label: "Coach"; icon-kind: "coach";
-                            selected: root.active-workspace == 3;
+                            selected: ShellState.active-workspace == 3;
                             focus-tag: "simple-rail";
                             clicked => { root.switch-workspace(3); }
                         }
                         RailItem {
                             label: "Test Lab"; icon-kind: "lab";
-                            selected: root.active-workspace == 4;
+                            selected: ShellState.active-workspace == 4;
                             clicked => { root.switch-workspace(4); }
                         }
                         RailItem {
                             label: "System"; icon-kind: "system";
-                            selected: root.active-workspace == 5;
+                            selected: ShellState.active-workspace == 5;
                             clicked => { root.switch-workspace(5); }
                         }
 
@@ -1001,7 +780,7 @@ export component MainWindow inherits Window {
 
                         ChipButton {
                             text: "Simple";
-                            checked: root.simple-mode;
+                            checked: ShellState.simple-mode;
                             font-size: 10.8px;
                             min-h: 27px;
                             h-pad: 6px;
@@ -1032,58 +811,7 @@ export component MainWindow inherits Window {
                         stage-ws := StageWorkspace {
                             width: 100%;
                             height: 100%;
-                            visible: root.active-workspace == 0 || root.compact-mode;
-                            power-img: root.power-img;
-                            status-title: root.status-title;
-                            status-color: root.status-color;
-                            status-desc: root.status-desc;
-                            vmic-name: root.vmic-name;
-                            connected-apps-text: root.connected-apps-short;
-                            compact-mode: root.compact-mode;
-                            rvc-active: root.rvc-enable;
-                            preset-name: root.preset-name;
-                            preset-modified: root.preset-modified;
-                            light-desc: root.light-desc;
-                            medium-desc: root.medium-desc;
-                            strong-desc: root.strong-desc;
-                            custom-preset-names: root.custom-preset-names;
-                            custom-preset-idx <=> root.custom-preset-idx;
-                            has-custom-selected: root.has-custom-selected;
-                            pitch-mode <=> root.pitch-mode;
-                            formant-val <=> root.formant-val;
-                            formant-txt: root.formant-txt;
-                            def-formant: root.def-formant;
-                            target-hz-val <=> root.target-hz-val;
-                            target-hz-txt: root.target-hz-txt;
-                            def-target-hz: root.def-target-hz;
-                            pitch-st-val <=> root.pitch-st-val;
-                            pitch-st-txt: root.pitch-st-txt;
-                            def-pitch-st: root.def-pitch-st;
-                            pitch-hint: root.pitch-hint;
-                            stage-denoise-choice: root.stage-denoise-choice;
-                            adapt-enabled <=> root.adapt-enabled;
-                            pitch-graph-img: root.pitch-graph-img;
-                            pitch-window-sec: root.pitch-window-sec;
-                            pitch-in-color: root.pitch-in-color;
-                            pitch-out-color: root.pitch-out-color;
-                            pitch-target-hover: root.pitch-target-hover;
-                            pitch-target-visible: root.pitch-target-visible;
-                            prof-pitch-val: root.prof-pitch-val;
-                            prof-pitch-sub: root.prof-pitch-sub;
-                            prof-pitch-prog: root.prof-pitch-prog;
-                            prof-pitch-locked: root.prof-pitch-locked;
-                            prof-timbre-val: root.prof-timbre-val;
-                            prof-timbre-sub: root.prof-timbre-sub;
-                            prof-timbre-prog: root.prof-timbre-prog;
-                            prof-timbre-locked: root.prof-timbre-locked;
-                            prof-applied-val: root.prof-applied-val;
-                            prof-applied-sub: root.prof-applied-sub;
-                            resonance-bar-img: root.resonance-bar-img;
-                            signal-chain-img: root.signal-chain-img;
-                            vbcable-missing: root.vbcable-missing;
-                            vbcable-busy: root.vbcable-busy;
-                            vbcable-progress: root.vbcable-progress;
-                            vbcable-status: root.vbcable-status;
+                            visible: ShellState.active-workspace == 0 || ShellState.compact-mode;
 
                             toggle-power => { root.toggle-power(); }
                             power-hover-changed(h) => { root.power-hover-changed(h); }
@@ -1093,16 +821,14 @@ export component MainWindow inherits Window {
                             custom-preset-selected(i) => { root.custom-preset-selected(i); }
                             save-custom-clicked => {
                                 root.commit-and-refocus();
-                                root.save-preset-input = "";
-                                root.active-modal = "save_preset";
-                                key-scope.focus();
+                                ModalState.save-preset-input = "";
+                                ShellState.active-modal = "save_preset";
                             }
                             delete-custom-clicked => { root.delete-custom-clicked(); }
                             share-menu-clicked => {
                                 root.commit-and-refocus();
-                                root.share-paste-input = "";
-                                root.active-modal = "share";
-                                key-scope.focus();
+                                ModalState.share-paste-input = "";
+                                ShellState.active-modal = "share";
                             }
                             pitch-mode-changed(m) => { root.pitch-mode-changed(m); }
                             param-changed(k, v) => { root.param-changed(k, v); }
@@ -1128,36 +854,7 @@ export component MainWindow inherits Window {
                         studio-ws := StudioWorkspace {
                             width: 100%;
                             height: 100%;
-                            visible: root.active-workspace == 1 && !root.compact-mode;
-                            pitch-mode: root.pitch-mode;
-                            rvc-active: root.rvc-enable;
-                            eq-canvas-img: root.eq-canvas-img;
-                            vowel-space-img: root.vowel-space-img;
-                            vocal-weight-img: root.vocal-weight-img;
-                            eq-hover-idx: root.eq-hover-idx;
-                            eq-dragging: root.eq-dragging;
-                            body-val <=> root.body-val; body-txt: root.body-txt; def-body: root.def-body;
-                            eq-pres-val <=> root.eq-pres-val; eq-pres-txt: root.eq-pres-txt; def-eq-pres: root.def-eq-pres;
-                            eq-sib-val <=> root.eq-sib-val; eq-sib-txt: root.eq-sib-txt; def-eq-sib: root.def-eq-sib;
-                            eq-air-val <=> root.eq-air-val; eq-air-txt: root.eq-air-txt; def-eq-air: root.def-eq-air;
-                            intonation-val <=> root.intonation-val; intonation-txt: root.intonation-txt; def-intonation: root.def-intonation;
-                            warp-val <=> root.warp-val; warp-txt: root.warp-txt; def-warp: root.def-warp; warp-label: root.warp-label;
-                            light-val <=> root.light-val; light-txt: root.light-txt; def-light: root.def-light; light-label: root.light-label;
-                            breath-val <=> root.breath-val; breath-txt: root.breath-txt; def-breath: root.def-breath;
-                            fric-val <=> root.fric-val; fric-txt: root.fric-txt; def-fric: root.def-fric;
-                            max-st-val <=> root.max-st-val; max-st-txt: root.max-st-txt; def-max-st: root.def-max-st;
-                            auto-cep <=> root.auto-cep;
-                            hnm-val <=> root.hnm-val; hnm-txt: root.hnm-txt;
-                            denoise-mode <=> root.denoise-mode;
-                            denoise-val <=> root.denoise-val; denoise-txt: root.denoise-txt;
-                            neural-polish <=> root.neural-polish; neural-polish-sub: root.neural-polish-sub;
-                            auto-gate <=> root.auto-gate;
-                            gate-val <=> root.gate-val; gate-txt: root.gate-txt;
-                            auto-level <=> root.auto-level;
-                            comp-val <=> root.comp-val; comp-txt: root.comp-txt; def-comp: root.def-comp;
-                            input-gain-val <=> root.input-gain-val; input-gain-txt: root.input-gain-txt;
-                            makeup-val <=> root.makeup-val; makeup-txt: root.makeup-txt;
-                            wet-val <=> root.wet-val; wet-txt: root.wet-txt;
+                            visible: ShellState.active-workspace == 1 && !ShellState.compact-mode;
 
                             eq-pointer-down(x, y, w, h) => { root.eq-pointer-down(x, y, w, h); }
                             eq-pointer-move(x, y, w, h) => { root.eq-pointer-move(x, y, w, h); }
@@ -1179,34 +876,7 @@ export component MainWindow inherits Window {
                         persona-ws := PersonaWorkspace {
                             width: 100%;
                             height: 100%;
-                            visible: root.active-workspace == 2 && !root.compact-mode;
-                            rvc-enable <=> root.rvc-enable;
-                            status-text: root.rvc-status-text;
-                            status-color: root.rvc-status-color;
-                            show-unload: root.rvc-show-unload;
-                            drop-hover: root.drop-hover && root.active-workspace == 2;
-                            base-text: root.rvc-base-text;
-                            base-color: root.rvc-base-color;
-                            dl-btn-text: root.rvc-dl-btn-text;
-                            dl-running: root.rvc-dl-running;
-                            dl-progress: root.rvc-dl-progress;
-                            voice-names: root.rvc-voice-names;
-                            voice-card-rows: root.rvc-voice-card-rows;
-                            voice-idx <=> root.rvc-voice-idx;
-                            index-label: root.rvc-index-label;
-                            voice2-names: root.rvc-voice2-names;
-                            voice2-idx <=> root.rvc-voice2-idx;
-                            has-voice2: root.rvc-has-voice2;
-                            auto-pitch <=> root.rvc-auto-pitch;
-                            pitch-st-val <=> root.rvc-pitch-st-val; pitch-st-txt: root.rvc-pitch-st-txt;
-                            target-hz-val <=> root.rvc-target-hz-val; target-hz-txt: root.rvc-target-hz-txt;
-                            protect-val <=> root.rvc-protect-val; protect-txt: root.rvc-protect-txt;
-                            index-rate-val <=> root.rvc-index-rate-val; index-rate-txt: root.rvc-index-rate-txt;
-                            rms-mix-val <=> root.rvc-rms-mix-val; rms-mix-txt: root.rvc-rms-mix-txt;
-                            morph-val <=> root.rvc-morph-val; morph-txt: root.rvc-morph-txt;
-                            compute-ep <=> root.rvc-compute-ep;
-                            chunk-idx <=> root.rvc-chunk-idx;
-                            speaker-id <=> root.rvc-speaker-id;
+                            visible: ShellState.active-workspace == 2 && !ShellState.compact-mode;
 
                             enable-toggled(v) => { root.rvc-enable-toggled(v); }
                             unload-clicked => { root.rvc-unload-clicked(); }
@@ -1232,22 +902,7 @@ export component MainWindow inherits Window {
                         coach-ws := CoachWorkspace {
                             width: 100%;
                             height: 100%;
-                            visible: root.active-workspace == 3 && !root.compact-mode;
-                            notice-text: root.coach-notice-text;
-                            show-notice-start: root.coach-show-start;
-                            goal-idx <=> root.coach-goal-idx;
-                            auto-bypass <=> root.coach-auto-bypass;
-                            active: root.coach-active;
-                            score-text: root.coach-score-text;
-                            avg-f0-text: root.coach-avg-f0-text;
-                            avg-vtl-text: root.coach-avg-vtl-text;
-                            duration-text: root.coach-duration-text;
-                            pitch-corridor-img: root.coach-pitch-img;
-                            vowel-space-img: root.coach-vowel-img;
-                            vocal-weight-img: root.coach-weight-img;
-                            passage-idx <=> root.coach-passage-idx;
-                            passage-text: root.coach-passage-text;
-                            history-text: root.coach-history-text;
+                            visible: ShellState.active-workspace == 3 && !ShellState.compact-mode;
 
                             start-engine-clicked => { root.toggle-power(); }
                             goal-changed(i) => { root.coach-goal-changed(i); }
@@ -1261,23 +916,7 @@ export component MainWindow inherits Window {
                         lab-ws := TestLabWorkspace {
                             width: 100%;
                             height: 100%;
-                            visible: root.active-workspace == 4 && !root.compact-mode;
-                            waveform-img: root.lab-waveform-img;
-                            rec-btn-text: root.lab-rec-btn-text;
-                            is-recording: root.lab-is-recording;
-                            record-seconds <=> root.lab-record-seconds;
-                            can-play-wet: root.lab-can-play-wet;
-                            can-play-dry: root.lab-can-play-dry;
-                            playing-wet: root.lab-playing-wet;
-                            playing-dry: root.lab-playing-dry;
-                            can-audition: root.lab-can-audition;
-                            busy-processing: root.lab-busy-processing;
-                            drop-hover: root.drop-hover && root.active-workspace == 4;
-                            status-text: root.lab-status-text;
-                            preset-name: root.preset-name;
-                            take-labels: root.lab-take-labels;
-                            selected-take-idx <=> root.lab-selected-take-idx;
-                            has-selected-take: root.lab-has-selected-take;
+                            visible: ShellState.active-workspace == 4 && !ShellState.compact-mode;
 
                             open-folder-clicked => { root.lab-open-folder-clicked(); }
                             record-clicked => { root.lab-record-clicked(); }
@@ -1301,42 +940,7 @@ export component MainWindow inherits Window {
                         sys-ws := SystemWorkspace {
                             width: 100%;
                             height: 100%;
-                            visible: root.active-workspace == 5 && !root.compact-mode;
-                            is-windows: root.is-windows;
-                            mic-names: root.sys-mic-names;
-                            mic-idx <=> root.sys-mic-idx;
-                            mon-names: root.sys-mon-names;
-                            mon-idx <=> root.sys-mon-idx;
-                            mon-enable <=> root.monitor-on;
-                            mon-gain-val <=> root.mon-gain-val;
-                            mon-gain-txt: root.mon-gain-txt;
-                            low-latency <=> root.low-latency;
-                            echo-cancel <=> root.echo-cancel;
-                            set-default-mic <=> root.set-default-mic;
-                            vmic-name: root.vmic-name;
-                            vbcable-missing: root.vbcable-missing;
-                            vbcable-busy: root.vbcable-busy;
-                            vbcable-progress: root.vbcable-progress;
-                            vbcable-status: root.vbcable-status;
-                            connected-apps-text: root.sys-connected-apps-text;
-                            theme-labels: root.sys-theme-labels;
-                            theme-idx <=> root.sys-theme-idx;
-                            fem-accent-swatch: root.fem-accent-swatch;
-                            masc-accent-swatch: root.masc-accent-swatch;
-                            reduced-motion <=> root.reduced-motion;
-                            hud-opacity-val <=> root.hud-opacity-val;
-                            hud-opacity-txt: root.hud-opacity-txt;
-                            hud-clickthrough <=> root.hud-clickthrough;
-                            autostart <=> root.autostart;
-                            tray-enable <=> root.tray-enable;
-                            close-to-tray <=> root.close-to-tray;
-                            global-hotkeys <=> root.global-hotkeys;
-                            osc-enable <=> root.osc-enable;
-                            osc-port <=> root.osc-port;
-                            api-enable <=> root.api-enable;
-                            api-port <=> root.api-port;
-                            update-text: root.update-text;
-                            update-url: root.update-url;
+                            visible: ShellState.active-workspace == 5 && !ShellState.compact-mode;
 
                             refresh-devices-clicked => { root.refresh-devices-clicked(); }
                             mic-selected(i) => { root.mic-selected(i); }
@@ -1388,7 +992,7 @@ export component MainWindow inherits Window {
                     // Mic Meter (draggable yellow gate threshold + click to clear latched clip!)
                     Text { text: "Mic"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
                     dock-mic-box := Rectangle {
-                        width: root.compact-mode ? 76px : 170px;
+                        width: ShellState.compact-mode ? 76px : 170px;
                         height: 18px;
                         y: 11px;
                         background: transparent;
@@ -1396,7 +1000,7 @@ export component MainWindow inherits Window {
                         Image {
                             width: 100%;
                             height: 100%;
-                            source: root.dock-mic-meter-img;
+                            source: ShellState.dock-mic-meter-img;
                             image-fit: contain;
                         }
 
@@ -1414,12 +1018,12 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
-                    if !root.compact-mode: Text { width: 42px; text: root.dock-mic-db; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                    if !ShellState.compact-mode: Text { width: 42px; text: ShellState.dock-mic-db; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
 
                     // Output Meter (visible in BOTH full & compact mode! Click clears clip LED)
                     Text { text: "Out"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
                     dock-out-box := Rectangle {
-                        width: root.compact-mode ? 76px : 170px;
+                        width: ShellState.compact-mode ? 76px : 170px;
                         height: 18px;
                         y: 11px;
                         background: transparent;
@@ -1427,7 +1031,7 @@ export component MainWindow inherits Window {
                         Image {
                             width: 100%;
                             height: 100%;
-                            source: root.dock-out-meter-img;
+                            source: ShellState.dock-out-meter-img;
                             image-fit: contain;
                         }
 
@@ -1436,36 +1040,36 @@ export component MainWindow inherits Window {
                             clicked => { root.dock-out-clear-clip(); }
                         }
                     }
-                    if !root.compact-mode: Text { width: 42px; text: root.dock-out-db; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                    if !ShellState.compact-mode: Text { width: 42px; text: ShellState.dock-out-db; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
 
                     BadgePill {
                         y: 9px;
-                        text: root.dock-badge-text;
-                        live: root.dock-badge-live;
-                        amber: root.dock-badge-amber;
-                        danger: root.dock-badge-danger;
+                        text: ShellState.dock-badge-text;
+                        live: ShellState.dock-badge-live;
+                        amber: ShellState.dock-badge-amber;
+                        danger: ShellState.dock-badge-danger;
                     }
 
                     // Live Gain Advisor warning pill (when active)
-                    if !root.compact-mode && root.dock-level-hint != "": BadgePill {
+                    if !ShellState.compact-mode && ShellState.dock-level-hint != "": BadgePill {
                         y: 9px;
-                        text: root.dock-level-hint;
+                        text: ShellState.dock-level-hint;
                         amber: true;
                     }
 
-                    if !root.compact-mode: Text {
+                    if !ShellState.compact-mode: Text {
                         horizontal-stretch: 1;
-                        text: root.dock-stats-text;
+                        text: ShellState.dock-stats-text;
                         font-size: 11px;
                         color: Theme.muted;
                         vertical-alignment: center;
                         overflow: elide;
                     }
 
-                    if root.compact-mode: Rectangle { horizontal-stretch: 1; background: transparent; }
+                    if ShellState.compact-mode: Rectangle { horizontal-stretch: 1; background: transparent; }
 
                     Text {
-                        text: root.dock-lat-text;
+                        text: ShellState.dock-lat-text;
                         font-size: 11px;
                         font-weight: 600;
                         color: Theme.muted;
@@ -1473,22 +1077,24 @@ export component MainWindow inherits Window {
                     }
 
                     // Undo / Redo buttons
-                    if !root.compact-mode: HorizontalLayout {
+                    if !ShellState.compact-mode: HorizontalLayout {
                         height: 27px;
                         y: 6px;
                         spacing: 4px;
                         StudioButton {
                             text: "↶";
+                            a11y-label: "Undo";
                             min-h: 27px;
                             h-pad: 8px;
-                            enabled: root.can-undo;
+                            enabled: ShellState.can-undo;
                             clicked => { root.undo-clicked(); }
                         }
                         StudioButton {
                             text: "↷";
+                            a11y-label: "Redo";
                             min-h: 27px;
                             h-pad: 8px;
-                            enabled: root.can-redo;
+                            enabled: ShellState.can-redo;
                             clicked => { root.redo-clicked(); }
                         }
                     }
@@ -1498,39 +1104,21 @@ export component MainWindow inherits Window {
         } // end bg-guard
 
         // ================================================================ OVERLAY MODALS
-        if root.active-modal == "mon_pop": MonitorPopoverModal {
-            mon-gain-val <=> root.mon-gain-val;
-            mon-gain-txt: root.mon-gain-txt;
-            mon-names: root.sys-mon-names;
-            mon-idx <=> root.sys-mon-idx;
+        if ShellState.active-modal == "mon_pop": MonitorPopoverModal {
             changed(v) => { root.param-changed("mon_gain", v); }
             reset => { root.param-reset("mon_gain"); }
             text-submitted(t) => { root.param-text-submitted("mon_gain", t); }
             mon-selected(i) => { root.mon-selected(i); }
             refresh-devices => { root.refresh-devices-clicked(); }
             open-audio-settings => {
-                root.active-modal = "";
+                ShellState.active-modal = "";
                 root.switch-workspace(5);
             }
             focus-released => { key-scope.focus(); }
-            close => { root.active-modal = ""; key-scope.focus(); }
+            close => { ShellState.active-modal = ""; key-scope.focus(); }
         }
 
-        if root.active-modal == "wizard": SetupWizardModal {
-            is-windows: root.is-windows;
-            step <=> root.wiz-step;
-            mic-names: root.sys-mic-names;
-            mic-idx <=> root.wiz-mic-idx;
-            room-choice <=> root.wiz-room-choice;
-            vmic-status-title: root.wiz-vmic-title;
-            vmic-status-color: root.wiz-vmic-color;
-            vmic-status-desc: root.wiz-vmic-desc;
-            vmic-name: root.vmic-name;
-            vbcable-missing: root.vbcable-missing;
-            vbcable-busy: root.vbcable-busy;
-            vbcable-progress: root.vbcable-progress;
-            vbcable-status: root.vbcable-status;
-            ws-port: root.api-port;
+        if ShellState.active-modal == "wizard": SetupWizardModal {
             refresh-mics => { root.refresh-devices-clicked(); }
             mic-selected(i) => { root.wiz-mic-selected(i); }
             room-choice-changed(c) => { root.wiz-room-choice-changed(c); }
@@ -1542,67 +1130,49 @@ export component MainWindow inherits Window {
             skip => { root.wiz-skip(); }
         }
 
-        if root.active-modal == "calib": CalibrationModal {
-            phase-title: root.cal-phase-title;
-            show-quiet-bar: root.cal-show-quiet;
-            quiet-progress: root.cal-quiet-prog;
-            warning-text: root.cal-warn-text;
-            pitch-progress: root.cal-pitch-prog;
-            pitch-pct-text: root.cal-pitch-pct;
-            vbins-locked: root.cal-vbins;
-            in-meter-img: root.cal-meter-img;
-            summary-text: root.cal-summary;
+        if ShellState.active-modal == "calib": CalibrationModal {
             restart => { root.cal-restart(); }
             cancel => { root.cal-cancel(); }
             apply-close => { root.cal-apply(); }
         }
 
-        if root.active-modal == "diag": DiagnosticsModal {
-            report-text: root.diag-report;
-            copied: root.diag-copied;
+        if ShellState.active-modal == "diag": DiagnosticsModal {
             copy-clicked => { root.diag-copy(); }
             save-clicked => { root.diag-save(); }
-            close-clicked => { root.active-modal = ""; key-scope.focus(); }
+            close-clicked => { ShellState.active-modal = ""; key-scope.focus(); }
         }
 
-        if root.active-modal == "save_preset": SavePresetModal {
-            preset-name <=> root.save-preset-input;
+        if ShellState.active-modal == "save_preset": SavePresetModal {
             save(n) => { root.save-custom-confirm(n); }
-            cancel => { root.active-modal = ""; key-scope.focus(); }
+            cancel => { ShellState.active-modal = ""; key-scope.focus(); }
         }
 
-        if root.active-modal == "share": SharePresetModal {
-            paste-code <=> root.share-paste-input;
+        if ShellState.active-modal == "share": SharePresetModal {
             copy-share-code => { root.share-copy-code(); }
             paste-from-clipboard => { root.share-paste-clipboard(); }
             apply-share-code(c) => { root.share-apply-code(c); }
             export-json => { root.share-export-json(); }
             import-json => { root.share-import-json(); }
-            close => { root.active-modal = ""; key-scope.focus(); }
+            close => { ShellState.active-modal = ""; key-scope.focus(); }
         }
 
-        if root.active-modal == "accent": AccentPickerModal {
-            title: root.accent-modal-title;
-            hex-value <=> root.accent-hex-input;
-            preview-color: root.accent-preview-color;
-            sv-box-img: root.accent-sv-img;
-            hue-bar-img: root.accent-hue-img;
+        if ShellState.active-modal == "accent": AccentPickerModal {
             sv-drag(s, v) => { root.accent-sv-drag(s, v); }
             hue-drag(h) => { root.accent-hue-drag(h); }
             hex-edited(h) => { root.accent-hex-edited(h); }
             swatch-clicked(h) => { root.accent-hex-edited(h); }
             apply => { root.accent-apply(); }
-            cancel => { root.active-modal = ""; key-scope.focus(); }
+            cancel => { ShellState.active-modal = ""; key-scope.focus(); }
         }
 
         // ================================================================ MULTI-ITEM FLOATING TOAST STACK (always above modals!)
-        if root.toasts.length > 0: VerticalLayout {
+        if ShellState.toasts.length > 0: VerticalLayout {
             width: min(560px, parent.width - 72px);
             x: (parent.width - self.width) / 2;
             y: parent.height - self.preferred-height - 52px;
             spacing: 7px;
 
-            for t in root.toasts: Rectangle {
+            for t in ShellState.toasts: Rectangle {
                 border-radius: 10px;
                 background: Theme.card-2;
                 border-width: 1px;
@@ -1648,7 +1218,21 @@ export component MainWindow inherits Window {
                         width: 22px;
                         height: 22px;
                         border-radius: 6px;
+                        border-width: dis-fs.has-focus ? 1px : 0px;
+                        border-color: Theme.pink-hi;
                         background: dis-ta.has-hover ? Theme.input : transparent;
+
+                        dis-fs := FocusScope {
+                            focus-on-tab-navigation: false;
+                            key-pressed(ev) => {
+                                if ev.text == " " || ev.text == Key.Return {
+                                    root.toast-dismiss(t.id);
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+
                         Text {
                             text: "×";
                             font-size: 14px;
@@ -1661,6 +1245,9 @@ export component MainWindow inherits Window {
                             mouse-cursor: pointer;
                             clicked => { root.toast-dismiss(t.id); }
                         }
+
+                        accessible-role: button;
+                        accessible-label: "Dismiss notification";
                     }
                 }
             }

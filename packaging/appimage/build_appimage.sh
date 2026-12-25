@@ -18,17 +18,8 @@ fi
 cp assets/icon.svg "$APPDIR/n3k0-voice-changer.svg"
 ln -sf n3k0-voice-changer.svg "$APPDIR/.DirIcon"
 
-cat > "$APPDIR/n3k0-voice-changer.desktop" <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=N3K0 Voice Changer
-Comment=Real-time Voice Feminization & Masculinization Studio
-Exec=AppRun
-Icon=n3k0-voice-changer
-Categories=AudioVideo;Audio;
-Terminal=false
-StartupWMClass=n3k0-voice-changer
-EOF
+sed -e 's|@EXEC@|AppRun|g' -e 's|@ICON@|n3k0-voice-changer|g' -e 's|@WMCLASS@|n3k0-voice-changer|g' \
+  assets/n3k0-voice-changer.desktop.in > "$APPDIR/n3k0-voice-changer.desktop"
 
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash

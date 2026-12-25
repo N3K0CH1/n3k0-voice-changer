@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::audio_sys::{
     active_virtual_mic_target, any_default_capture_is_virtual, default_device,
@@ -26,7 +26,10 @@ use super::state::{
     DirtyFlags, FocusOp, StudioController, ToastActionKind, ToastTone, UiEvent, UndoEntry,
     COACH_BANDS,
 };
-use super::MainWindow;
+use super::{
+    CoachState, LabState, MainWindow, ModalState, PersonaState, ShellState, StageState,
+    StudioState, SystemState,
+};
 
 impl StudioController {
     // ========================================================================
@@ -53,16 +56,17 @@ impl StudioController {
         if self.demo_mode {
             let mics = vec![SharedString::from("Studio USB Microphone")];
             let mons = vec![SharedString::from("Studio Headphones")];
-            win.set_sys_mic_names(ModelRc::new(VecModel::from(mics)));
-            win.set_sys_mon_names(ModelRc::new(VecModel::from(mons)));
+            let sys = win.global::<SystemState>();
+            sys.set_mic_names(ModelRc::new(VecModel::from(mics)));
+            sys.set_mon_names(ModelRc::new(VecModel::from(mons)));
             self.selected_mic_idx = 0;
             self.selected_mon_idx = 0;
             self.wiz_mic_idx = 0;
-            win.set_sys_mic_idx(0);
-            win.set_sys_mon_idx(0);
-            win.set_wiz_mic_idx(0);
+            sys.set_mic_idx(0);
+            sys.set_mon_idx(0);
+            win.global::<ModalState>().set_wiz_mic_idx(0);
             self.vbcable_missing = false;
-            win.set_vbcable_missing(false);
+            sys.set_vbcable_missing(false);
             return;
         }
         let sources = list_devices("sources", force);
@@ -115,8 +119,9 @@ impl StudioController {
             .iter()
             .map(|d| SharedString::from(d.desc.as_str()))
             .collect();
-        win.set_sys_mic_names(ModelRc::new(VecModel::from(mic_labels)));
-        win.set_sys_mon_names(ModelRc::new(VecModel::from(mon_labels)));
+        let sys = win.global::<SystemState>();
+        sys.set_mic_names(ModelRc::new(VecModel::from(mic_labels)));
+        sys.set_mon_names(ModelRc::new(VecModel::from(mon_labels)));
 
         // When `set_default_mic` is live and `cfg.input_device` is empty, `default_source` points
         // at our virtual mic (filtered out of `self.sources`) — resolve from `prev_default_source`
@@ -139,12 +144,12 @@ impl StudioController {
             .position(|d| d.name == want_src)
             .unwrap_or(0) as i32;
         self.selected_mic_idx = mic_idx;
-        win.set_sys_mic_idx(mic_idx);
+        sys.set_mic_idx(mic_idx);
         let wiz_idx = prev_wiz_mic
             .and_then(|nm| self.sources.iter().position(|d| d.name == nm).map(|i| i as i32))
             .unwrap_or(mic_idx);
         self.wiz_mic_idx = wiz_idx;
-        win.set_wiz_mic_idx(wiz_idx);
+        win.global::<ModalState>().set_wiz_mic_idx(wiz_idx);
 
         let want_sink = if self.cfg.monitor_device.is_empty() {
             default_sink
@@ -157,21 +162,22 @@ impl StudioController {
             .position(|d| d.name == want_sink)
             .unwrap_or(0) as i32;
         self.selected_mon_idx = mon_idx;
-        win.set_sys_mon_idx(mon_idx);
+        sys.set_mon_idx(mon_idx);
 
         if vbcable_present {
             self.vbcable_needs_reboot = false;
             if self.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady)
                 && !self.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
             {
-                win.set_vbcable_status("".into());
-                win.set_vbcable_progress(0.0);
+                sys.set_vbcable_status("".into());
+                sys.set_vbcable_progress(0.0);
             }
         }
         self.vmic_display = vmic_display.clone();
         self.vbcable_missing = IS_WIN && !self.demo_mode && !vbcable_present;
-        win.set_vbcable_missing(self.vbcable_missing);
-        win.set_vmic_name(SharedString::from(vmic_display.as_str()));
+        sys.set_vbcable_missing(self.vbcable_missing);
+        win.global::<StageState>()
+            .set_vmic_name(SharedString::from(vmic_display.as_str()));
         if IS_WIN
             && self.active_modal == ActiveModal::Wizard
             && !self.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
@@ -260,7 +266,9 @@ impl StudioController {
         };
         self.np_warned = false;
         self.aec_bad_mon_warned = false;
-        win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
+        win.global::<StudioState>().set_neural_polish_sub(
+            "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into(),
+        );
 
         if is_restart && self.recording_active {
             self.cancel_recording(win);
@@ -294,12 +302,13 @@ impl StudioController {
             self.last_tel.rvc_state = 0;
             self.last_spk_sw = 0;
             self.rvc_last_state = 0;
-            win.set_dock_level_hint("".into());
-            win.set_dock_badge_text("starting".into());
-            win.set_dock_badge_live(false);
-            win.set_dock_badge_amber(true);
-            win.set_dock_badge_danger(false);
-            win.set_dock_stats_text("starting audio…".into());
+            let sh = win.global::<ShellState>();
+            sh.set_dock_level_hint("".into());
+            sh.set_dock_badge_text("starting".into());
+            sh.set_dock_badge_live(false);
+            sh.set_dock_badge_amber(true);
+            sh.set_dock_badge_danger(false);
+            sh.set_dock_stats_text("starting audio…".into());
         }
         self.pw_graph_ever_probed = false;
         let dispatched = self
@@ -311,7 +320,8 @@ impl StudioController {
             self.engine_busy = false;
             self.engine_state = EngineState::Error;
             self.log_warn("Background audio lifecycle worker is unavailable.".into());
-            win.set_dock_stats_text("audio worker unavailable".into());
+            win.global::<ShellState>()
+                .set_dock_stats_text("audio worker unavailable".into());
             self.push_toast(
                 win,
                 "Audio worker thread unavailable — please restart N3K0.",
@@ -442,19 +452,20 @@ impl StudioController {
         self.mic_meter.reset();
         self.out_meter.reset();
         self.last_level_hint.clear();
-        win.set_dock_level_hint("".into());
-        win.set_dock_badge_text("idle".into());
-        win.set_dock_badge_live(false);
-        win.set_dock_badge_amber(false);
-        win.set_dock_badge_danger(false);
-        win.set_dock_stats_text("ready".into());
+        let sh = win.global::<ShellState>();
+        sh.set_dock_level_hint("".into());
+        sh.set_dock_badge_text("idle".into());
+        sh.set_dock_badge_live(false);
+        sh.set_dock_badge_amber(false);
+        sh.set_dock_badge_danger(false);
+        sh.set_dock_stats_text("ready".into());
         self.rvc_loaded_key = None;
         self.rvc_load_req_at = None;
         self.rvc_last_state = 0;
 
         self.sync_pitch_hint(win);
         self.sync_signal_chain_idle();
-        win.set_dock_lat_text(SharedString::from(format!(
+        sh.set_dock_lat_text(SharedString::from(format!(
             "≈ {}",
             self.estimated_idle_latency_str()
         )));
@@ -518,12 +529,13 @@ impl StudioController {
         self.mic_meter.reset();
         self.out_meter.reset();
         self.last_level_hint.clear();
-        win.set_dock_level_hint("".into());
-        win.set_dock_badge_text("reconnecting".into());
-        win.set_dock_badge_live(false);
-        win.set_dock_badge_amber(true);
-        win.set_dock_badge_danger(false);
-        win.set_dock_stats_text("reconnecting audio…".into());
+        let sh = win.global::<ShellState>();
+        sh.set_dock_level_hint("".into());
+        sh.set_dock_badge_text("reconnecting".into());
+        sh.set_dock_badge_live(false);
+        sh.set_dock_badge_amber(true);
+        sh.set_dock_badge_danger(false);
+        sh.set_dock_stats_text("reconnecting audio…".into());
         self.pitch_graph.live = false;
         self.coach_pitch_graph.live = false;
         self.engine_state = EngineState::Reconnecting;
@@ -784,7 +796,7 @@ impl StudioController {
                         self.log_warn(format!("Engine start failed: {err}"));
                         if IS_WIN && !is_reconnect && err.contains("VB-Cable") {
                             self.vbcable_missing = true;
-                            win.set_vbcable_missing(true);
+                            win.global::<SystemState>().set_vbcable_missing(true);
                             self.push_toast_with_action(
                                 win,
                                 "Windows virtual mic not installed yet — set up VB-Cable in 1 click!",
@@ -979,7 +991,8 @@ impl StudioController {
         self.sync_undo_buttons(win);
         self.push_all_params_to_engine();
         if self.calib.active {
-            win.set_cal_warn_text(SharedString::from(self.calib_warning_text()));
+            win.global::<ModalState>()
+                .set_cal_warn_text(SharedString::from(self.calib_warning_text()));
         }
         self.set_custom_preset_sel(win, -1);
         self.apply_theme(win);
@@ -1015,7 +1028,8 @@ impl StudioController {
         self.sync_undo_buttons(win);
         self.set_custom_preset_sel(win, -1);
         if self.calib.active {
-            win.set_cal_warn_text(SharedString::from(self.calib_warning_text()));
+            win.global::<ModalState>()
+                .set_cal_warn_text(SharedString::from(self.calib_warning_text()));
         }
         self.sync_eq_from_cfg();
         self.sync_signal_chain_idle();
@@ -1066,7 +1080,8 @@ impl StudioController {
                     self.finish_recording(win);
                 } else {
                     let rem = end.saturating_duration_since(now).as_secs() + 1;
-                    win.set_lab_rec_btn_text(SharedString::from(format!("Stop ({rem} s)")));
+                    win.global::<LabState>()
+                        .set_rec_btn_text(SharedString::from(format!("Stop ({rem} s)")));
                 }
             }
         }
@@ -1101,14 +1116,15 @@ impl StudioController {
         // Calibration quiet phase timer
         if self.calib.active && self.calib.phase == 0 {
             let elapsed = self.calib.quiet_started.elapsed().as_secs_f32();
-            win.set_cal_quiet_prog((elapsed / 2.0).clamp(0.0, 1.0));
+            let ms = win.global::<ModalState>();
+            ms.set_cal_quiet_prog((elapsed / 2.0).clamp(0.0, 1.0));
             if elapsed >= 2.0 {
                 self.calib.phase = 1;
-                win.set_cal_show_quiet(false);
-                win.set_cal_phase_title(
+                ms.set_cal_show_quiet(false);
+                ms.set_cal_phase_title(
                     "Phase 2 of 2 — Read the sentence aloud at your natural volume".into(),
                 );
-                win.set_cal_summary(SharedString::from(format!(
+                ms.set_cal_summary(SharedString::from(format!(
                     "Room noise floor: {:.0} dBFS {}",
                     self.calib.noise_db,
                     if self.calib.noise_db > -55.0 {
@@ -1122,11 +1138,12 @@ impl StudioController {
 
         if self.coach.active {
             let sec = self.coach.t0.elapsed().as_secs();
-            win.set_coach_duration_text(SharedString::from(format!(
-                "{:02}:{:02}",
-                sec / 60,
-                sec % 60
-            )));
+            win.global::<CoachState>()
+                .set_duration_text(SharedString::from(format!(
+                    "{:02}:{:02}",
+                    sec / 60,
+                    sec % 60
+                )));
         }
 
         // Demo mode animation OR real C11 engine telemetry
@@ -1433,7 +1450,7 @@ impl StudioController {
                 "Neural Polish (FlashSR) failed to initialize — check ONNX Runtime / model file"
                     .into(),
             );
-            win.set_neural_polish_sub(
+            win.global::<StudioState>().set_neural_polish_sub(
                 "FlashSR ONNX unavailable — check ONNX Runtime / model file".into(),
             );
             self.push_toast(
@@ -1484,18 +1501,19 @@ impl StudioController {
                 self.coach.vtl_n += 1;
             }
             let pct = 100.0 * (self.coach.in_zone_ticks as f64) / (self.coach.voiced_ticks as f64);
-            win.set_coach_score_text(SharedString::from(format!("In target zone: {pct:.0}%")));
-            win.set_coach_avg_f0_text(SharedString::from(format!(
+            let co = win.global::<CoachState>();
+            co.set_score_text(SharedString::from(format!("In target zone: {pct:.0}%")));
+            co.set_avg_f0_text(SharedString::from(format!(
                 "Avg pitch: {:.0} Hz",
                 self.coach.f0_sum / (self.coach.voiced_ticks as f64)
             )));
             if self.coach.vtl_n > 0 {
-                win.set_coach_avg_vtl_text(SharedString::from(format!(
+                co.set_avg_vtl_text(SharedString::from(format!(
                     "Resonance: {:.0} Hz",
                     self.coach.vtl_sum / (self.coach.vtl_n as f64)
                 )));
             } else if tel.f2_hz > 400.0 {
-                win.set_coach_avg_vtl_text(SharedString::from(format!(
+                co.set_avg_vtl_text(SharedString::from(format!(
                     "Resonance (F2): {:.0} Hz",
                     tel.f2_hz
                 )));
@@ -1512,9 +1530,10 @@ impl StudioController {
                 self.calib.relearn_seen = true;
             }
             if self.calib.relearn_seen {
-                win.set_cal_pitch_prog(tel.pprog as f32);
-                win.set_cal_pitch_pct(SharedString::from(format!("{:.0}%", tel.pprog * 100.0)));
-                win.set_cal_vbins(tel.vbins);
+                let ms = win.global::<ModalState>();
+                ms.set_cal_pitch_prog(tel.pprog as f32);
+                ms.set_cal_pitch_pct(SharedString::from(format!("{:.0}%", tel.pprog * 100.0)));
+                ms.set_cal_vbins(tel.vbins);
                 if tel.f0_est_hz > 0.0 {
                     self.calib.f0 = tel.f0_est_hz;
                 }
@@ -1530,8 +1549,8 @@ impl StudioController {
                     && self.calib.vtl > 0.0
                 {
                     self.calib.phase = 2;
-                    win.set_cal_phase_title("Calibration Locked — Voice Profile Ready!".into());
-                    win.set_cal_summary(SharedString::from(format!(
+                    ms.set_cal_phase_title("Calibration Locked — Voice Profile Ready!".into());
+                    ms.set_cal_summary(SharedString::from(format!(
                         "Learned baseline: {:.0} Hz pitch · {:.0} Hz vocal-tract resonance · {:+.1} dB weight · room floor {:.0} dBFS.",
                         self.calib.f0, self.calib.vtl, self.calib.h12, self.calib.noise_db
                     )));
@@ -1557,7 +1576,7 @@ impl StudioController {
             self.rvc_load_error = true;
             self.rvc_load_req_at = None;
             self.cfg.rvc_enable = false;
-            win.set_rvc_enable(false);
+            win.global::<PersonaState>().set_rvc_enable(false);
             self.rvc_loaded_key = None;
             self.send_param("rvc_enable", 0.0);
             self.send_param("target_hz", self.cfg.effective_engine_target_hz());
@@ -1592,10 +1611,11 @@ impl StudioController {
         } else {
             ("○ silence", false, false, false)
         };
-        win.set_dock_badge_text(badge_txt.into());
-        win.set_dock_badge_live(b_live);
-        win.set_dock_badge_amber(b_amb);
-        win.set_dock_badge_danger(b_red);
+        let sh = win.global::<ShellState>();
+        sh.set_dock_badge_text(badge_txt.into());
+        sh.set_dock_badge_live(b_live);
+        sh.set_dock_badge_amber(b_amb);
+        sh.set_dock_badge_danger(b_red);
 
         let hint = if !self.muted && (tel.in_pk_db > -0.8 || tel.comp_gr_db < -8.0) {
             "Hitting limiter – lower Mic gain"
@@ -1606,7 +1626,7 @@ impl StudioController {
         };
         if hint != self.last_level_hint {
             self.last_level_hint = hint.to_string();
-            win.set_dock_level_hint(SharedString::from(hint));
+            sh.set_dock_level_hint(SharedString::from(hint));
         }
 
         let stats_str = if tel.comp_gr_db < -0.3 {
@@ -1617,8 +1637,8 @@ impl StudioController {
         } else {
             format!("noise {:.0} dB · lvl {:+.1} dB", tel.noise_db, tel.lvl_gain_db)
         };
-        win.set_dock_stats_text(SharedString::from(stats_str));
-        win.set_dock_lat_text(SharedString::from(format!("≈ {:.0} ms", tel.lat_ms)));
+        sh.set_dock_stats_text(SharedString::from(stats_str));
+        sh.set_dock_lat_text(SharedString::from(format!("≈ {:.0} ms", tel.lat_ms)));
 
         self.sync_signal_chain_idle();
         self.dirty.set(DirtyFlags::PROFILE | DirtyFlags::CHART_DOCK | DirtyFlags::HUD);

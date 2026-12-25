@@ -16,7 +16,7 @@ use crate::config::{DENOISE_BARK, DENOISE_GTCRN, IS_WIN, PITCH_AUTO};
 
 use super::super::core::{apply_custom_preset_by_name, ConfigUndoSnap, EngineState};
 use super::super::state::{DirtyFlags, StudioController, ToastTone, UndoEntry};
-use super::super::{MainWindow, Theme};
+use super::super::{FocusBus, MainWindow, ModalState, StageState, StudioState, SystemState};
 use super::run_ctrl;
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
@@ -35,7 +35,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_custom_preset_selected(move |idx| {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_cancel_edits_and_refocus();
                 }
                 let mut guard = c.borrow_mut();
@@ -70,7 +70,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_delete_custom_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
@@ -102,7 +102,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 s.push_undo_snapshot(before, after, &win);
                 s.send_param("pitch_mode", s.cfg.pitch_mode as f64);
                 if s.calib.active {
-                    win.set_cal_warn_text(SharedString::from(s.calib_warning_text()));
+                    win.global::<ModalState>().set_cal_warn_text(SharedString::from(s.calib_warning_text()));
                 }
                 s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::PROFILE | DirtyFlags::CHART_PITCH | DirtyFlags::CHART_CHAIN);
                 s.sync_dirty(&win);
@@ -211,7 +211,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_flag_toggled(move |key, on| {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 run_ctrl(&win, &c, |s| {
@@ -225,7 +225,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             s.cfg.auto_formant = on;
                             s.send_param("auto_formant", if on { 1.0 } else { 0.0 });
                             if s.calib.active {
-                                win.set_cal_warn_text(SharedString::from(s.calib_warning_text()));
+                                win.global::<ModalState>().set_cal_warn_text(SharedString::from(s.calib_warning_text()));
                             }
                             s.dirty.set(DirtyFlags::PROFILE | DirtyFlags::COACH);
                         }
@@ -237,7 +237,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             s.cfg.neural_polish = on;
                             if on {
                                 s.np_warned = false;
-                                win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
+                                win.global::<StudioState>().set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
                             }
                             s.send_param("neural_polish", if on { 1.0 } else { 0.0 });
                             s.dirty.set(DirtyFlags::HUD | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO_EQ);
@@ -322,7 +322,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                     s.cfg.global_hotkeys = true;
                                 } else {
                                     s.cfg.global_hotkeys = false;
-                                    win.set_global_hotkeys(false);
+                                    win.global::<SystemState>().set_global_hotkeys(false);
                                     if !IS_WIN {
                                         s.push_toast(
                                             &win,
@@ -367,12 +367,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_pitch_window_changed(move |sec| {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
                 s.pitch_graph.span_s = (sec as f64).clamp(5.0, 30.0);
-                win.set_pitch_window_sec(sec);
+                win.global::<StageState>().set_pitch_window_sec(sec);
                 s.dirty.set(DirtyFlags::CHART_PITCH);
                 s.sync_dirty(&win);
             }
@@ -391,7 +391,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 }
                 let mut s = c.borrow_mut();
                 s.pitch_graph.dragging_target = hit;
-                win.set_pitch_target_hover(hit);
+                win.global::<StageState>().set_pitch_target_hover(hit);
                 if hit {
                     s.dirty.set(DirtyFlags::CHART_PITCH);
                     s.sync_dirty(&win);
@@ -421,7 +421,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     }
                 } else {
                     let hit = s.pitch_graph.hit_target(x, y, ww, hh);
-                    win.set_pitch_target_hover(hit);
+                    win.global::<StageState>().set_pitch_target_hover(hit);
                     s.pitch_graph.hover = Some((x, y));
                     s.dirty.set(DirtyFlags::CHART_PITCH);
                     s.sync_dirty(&win);
@@ -437,7 +437,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let mut s = c.borrow_mut();
                 let was_dragging = s.pitch_graph.dragging_target;
                 s.pitch_graph.dragging_target = false;
-                win.set_pitch_target_hover(false);
+                win.global::<StageState>().set_pitch_target_hover(false);
                 if was_dragging {
                     s.dirty.set(DirtyFlags::CHART_PITCH);
                     s.sync_dirty(&win);
@@ -452,7 +452,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
                 if !s.pitch_graph.dragging_target {
-                    win.set_pitch_target_hover(false);
+                    win.global::<StageState>().set_pitch_target_hover(false);
                 }
                 if s.pitch_graph.hover.take().is_some() {
                     s.dirty.set(DirtyFlags::CHART_PITCH);
@@ -468,7 +468,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_calibrate_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 run_ctrl(&win, &c, |s| s.open_calibration(&win));
@@ -480,7 +480,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_relearn_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
@@ -534,7 +534,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_signal_chain_click(move |x, y, ww, hh| {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 run_ctrl(&win, &c, |s| {
@@ -558,7 +558,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                 s.push_undo_snapshot(before, after, &win);
                                 if want {
                                     s.np_warned = false;
-                                    win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
+                                    win.global::<StudioState>().set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
                                 }
                                 s.send_param("neural_polish", if want { 1.0 } else { 0.0 });
                                 s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO_EQ | DirtyFlags::HUD);
@@ -604,7 +604,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 }
                 let mut s = c.borrow_mut();
                 s.eq_canvas.drag_idx = hit;
-                win.set_eq_dragging(hit >= 0);
+                win.global::<StudioState>().set_eq_dragging(hit >= 0);
                 if hit >= 0 && (hit as usize) < EQ_BANDS.len() {
                     let key = EQ_BANDS[hit as usize].key;
                     let start_v = s.cfg.get_param(key);
@@ -639,7 +639,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let hit = s.eq_canvas.hit_node(x, y, ww, hh);
                 if s.eq_canvas.hover_idx != hit {
                     s.eq_canvas.hover_idx = hit;
-                    win.set_eq_hover_idx(hit);
+                    win.global::<StudioState>().set_eq_hover_idx(hit);
                     s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
                     s.sync_dirty(&win);
                 }
@@ -654,7 +654,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let mut s = c.borrow_mut();
                 if s.eq_canvas.hover_idx != -1 {
                     s.eq_canvas.hover_idx = -1;
-                    win.set_eq_hover_idx(-1);
+                    win.global::<StudioState>().set_eq_hover_idx(-1);
                     s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
                     s.sync_dirty(&win);
                 }
@@ -668,7 +668,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
                 s.eq_canvas.drag_idx = -1;
-                win.set_eq_dragging(false);
+                win.global::<StudioState>().set_eq_dragging(false);
                 if let Some((key, before)) = s.eq_drag_start_val.take() {
                     let after = s.cfg.get_param(&key);
                     if (after - before).abs() > 1e-6 {
@@ -724,7 +724,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_switch_pure_dsp_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 {

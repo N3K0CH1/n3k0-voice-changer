@@ -1,0 +1,141 @@
+name: Setup ONNX Runtime (Linux x64 / Windows DirectML)
+description: Downloads, SHA-256 verifies, and optionally caches ONNX Runtime (+ DirectML & MSVC runtime on Windows) from one canonical version/checksum definition.
+
+inputs:
+  platform:
+    description: "Target platform: 'linux' or 'windows'"
+    required: true
+  dest:
+    description: "Destination directory for shared libraries"
+    required: false
+    default: "ort"
+  use-cache:
+    description: "Cache the downloaded runtime via actions/cache"
+    required: false
+    default: "true"
+  include-licenses:
+    description: "Extract ORT/DirectML license notices into <dest>/licenses (or <dest>/ for Linux)"
+    required: false
+    default: "false"
+  include-msvc-runtime:
+    description: "Windows only: copy vcruntime140/msvcp140 DLLs from System32 into <dest>"
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Cache ONNX Runtime (Linux x64 v1.32.0)
+      if: inputs.platform == 'linux' && inputs.use-cache == 'true'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+      with:
+        path: ${{ inputs.dest }}
+        key: ort-linux-x64-1.32.0-${{ inputs.include-licenses }}
+
+    - name: Download & verify ONNX Runtime (Linux x64 v1.32.0)
+      if: inputs.platform == 'linux'
+      shell: bash
+      env:
+        ORT_VER: "1.32.0"
+        ORT_SHA256: "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503"
+        DEST: ${{ inputs.dest }}
+        INC_LIC: ${{ inputs.include-licenses }}
+      run: |
+        set -euo pipefail
+        if [[ ! -e "$DEST/libonnxruntime.so.1" ]] || [[ "$INC_LIC" == "true" && ! -f "$DEST/LICENSE" ]]; then
+          rm -rf ort_dl
+          mkdir -p ort_dl "$DEST"
+          curl -fSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-linux-x64-${ORT_VER}.tgz" -o ort_dl/ort.tgz
+          echo "${ORT_SHA256}  ort_dl/ort.tgz" | sha256sum -c -
+          tar -xzf ort_dl/ort.tgz -C ort_dl
+          cp -a "ort_dl/onnxruntime-linux-x64-${ORT_VER}/lib/libonnxruntime.so"* "$DEST/"
+          if [[ "$INC_LIC" == "true" ]]; then
+            for lf in LICENSE ThirdPartyNotices.txt; do
+              if [[ -f "ort_dl/onnxruntime-linux-x64-${ORT_VER}/${lf}" ]]; then
+                cp "ort_dl/onnxruntime-linux-x64-${ORT_VER}/${lf}" "$DEST/${lf}"
+              fi
+            done
+          fi
+          rm -rf ort_dl
+        fi
+        test -e "$DEST/libonnxruntime.so.1"
+
+    - name: Cache ONNX Runtime DirectML (win-x64 v1.24.4 + DirectML 1.15.4)
+      if: inputs.platform == 'windows' && inputs.use-cache == 'true'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+      with:
+        path: ${{ inputs.dest }}
+        key: ort-win-dml-1.24.4-1.15.4-${{ inputs.include-licenses }}-${{ inputs.include-msvc-runtime }}
+
+    - name: Download & verify ONNX Runtime DirectML (win-x64 v1.24.4 + DirectML 1.15.4)
+      if: inputs.platform == 'windows'
+      shell: pwsh
+      env:
+        ORT_DML_VER: "1.24.4"
+        ORT_DML_SHA256: "57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681"
+        DML_VER: "1.15.4"
+        DML_SHA256: "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9"
+        DEST: ${{ inputs.dest }}
+        INC_LIC: ${{ inputs.include-licenses }}
+        INC_MSVC: ${{ inputs.include-msvc-runtime }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $needDl = (-not (Test-Path "$env:DEST/onnxruntime.dll")) -or (-not (Test-Path "$env:DEST/DirectML.dll"))
+        if ($env:INC_LIC -eq "true" -and -not (Test-Path "$env:DEST/licenses/ORT-LICENSE.txt")) { $needDl = $true }
+        if ($needDl) {
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          New-Item -ItemType Directory -Force -Path $env:DEST | Out-Null
+          if ($env:INC_LIC -eq "true") {
+            New-Item -ItemType Directory -Force -Path "$env:DEST/licenses" | Out-Null
+          }
+          $ortUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/$env:ORT_DML_VER/microsoft.ml.onnxruntime.directml.$env:ORT_DML_VER.nupkg"
+          Invoke-WebRequest -Uri $ortUrl -OutFile "ort_dml.zip"
+          $got = (Get-FileHash "ort_dml.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $env:ORT_DML_SHA256) { throw "ONNX Runtime DirectML SHA-256 mismatch: expected $env:ORT_DML_SHA256 got $got" }
+          $ortZip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "ort_dml.zip"))
+          try {
+            foreach ($rel in @("runtimes/win-x64/native/onnxruntime.dll", "runtimes/win-x64/native/onnxruntime_providers_shared.dll")) {
+              $entry = $ortZip.GetEntry($rel)
+              if ($entry) {
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $env:DEST (Split-Path $rel -Leaf)), $true)
+              }
+            }
+            if ($env:INC_LIC -eq "true") {
+              foreach ($pair in @(@("LICENSE", "ORT-LICENSE.txt"), @("ThirdPartyNotices.txt", "ORT-ThirdPartyNotices.txt"))) {
+                $e = $ortZip.GetEntry($pair[0])
+                if ($e) {
+                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path "$env:DEST/licenses" $pair[1]), $true)
+                }
+              }
+            }
+          } finally { $ortZip.Dispose() }
+
+          $dmlUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/$env:DML_VER/microsoft.ai.directml.$env:DML_VER.nupkg"
+          Invoke-WebRequest -Uri $dmlUrl -OutFile "ai_dml.zip"
+          $gotDml = (Get-FileHash "ai_dml.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($gotDml -ne $env:DML_SHA256) { throw "DirectML SHA-256 mismatch: expected $env:DML_SHA256 got $gotDml" }
+          $dmlZip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "ai_dml.zip"))
+          try {
+            $dmlEntry = $dmlZip.GetEntry("bin/x64-win/DirectML.dll")
+            if (-not $dmlEntry) { throw "bin/x64-win/DirectML.dll missing from DirectML nupkg" }
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($dmlEntry, (Join-Path $env:DEST "DirectML.dll"), $true)
+            if ($env:INC_LIC -eq "true") {
+              foreach ($pair in @(@("LICENSE.txt", "DirectML-LICENSE.txt"), @("LICENSE-CODE.txt", "DirectML-LICENSE-CODE.txt"), @("ThirdPartyNotices.txt", "DirectML-ThirdPartyNotices.txt"))) {
+                $e = $dmlZip.GetEntry($pair[0])
+                if ($e) {
+                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path "$env:DEST/licenses" $pair[1]), $true)
+                }
+              }
+            }
+          } finally { $dmlZip.Dispose() }
+          Remove-Item -Force ort_dml.zip, ai_dml.zip
+        }
+        if ($env:INC_MSVC -eq "true") {
+          foreach ($rt in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll")) {
+            $sysPath = Join-Path $env:SystemRoot "System32\$rt"
+            if (-not (Test-Path $sysPath)) { throw "Required MSVC runtime DLL not found on runner: $sysPath" }
+            Copy-Item $sysPath "$env:DEST/" -Force
+          }
+        }
+        if (-not (Test-Path "$env:DEST/onnxruntime.dll")) { throw "$env:DEST/onnxruntime.dll missing" }
+        if (-not (Test-Path "$env:DEST/DirectML.dll")) { throw "$env:DEST/DirectML.dll missing" }

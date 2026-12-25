@@ -35,6 +35,7 @@ use crate::config::{
 };
 use crate::integrations::{send_ipc_command, InstanceLock};
 
+pub use callbacks::wire_callbacks;
 pub use headless::render_headless_screenshot;
 pub use state::{parse_cli_args, CliArgs};
 
@@ -185,7 +186,7 @@ pub(crate) fn flush_window_ops(
                             s.hud_win = None;
                             s.cfg.hud_visible = false;
                             if let Some(w) = mw_cl.upgrade() {
-                                w.set_hud_visible(false);
+                                w.global::<ShellState>().set_hud_visible(false);
                             }
                             s.sync_tray();
                             s.mark_dirty();
@@ -568,15 +569,15 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                 }
                 winit::event::WindowEvent::Focused(false) => {
                     if let Some(win) = w_ev.upgrade() {
-                        win.global::<Theme>().set_param_blurred(false);
+                        win.global::<FocusBus>().set_param_blurred(false);
                     }
                 }
                 winit::event::WindowEvent::Focused(true) => {
                     let mw = w_ev.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = mw.upgrade() {
-                            let th = win.global::<Theme>();
-                            if th.get_param_blurred() && th.get_text_input_count() == 0 {
+                            let fb = win.global::<FocusBus>();
+                            if fb.get_param_blurred() && fb.get_text_input_count() == 0 {
                                 win.invoke_focus_shortcuts();
                             }
                         }

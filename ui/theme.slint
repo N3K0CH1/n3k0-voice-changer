@@ -1,5 +1,6 @@
-// Design Tokens & Reactive Theme Palette for N3K0 Voice Changer v4.0
+// Design Tokens & Reactive Theme Palette for N3K0 Voice Changer
 // Populated from Rust (`theme::ThemePalette`) for all 6 themes + Custom Accent Builder.
+// Pure theme tokens only — focus/modal state lives in `FocusBus` (`ui/state.slint`).
 
 export global Theme {
     in-out property <color> bg: #0c0d14;
@@ -34,8 +35,4 @@ export global Theme {
     in-out property <color> amber-fg: #fde68a;
     in-out property <bool> is-light: false;
     in-out property <bool> reduced-motion: false;
-    in-out property <int> text-input-count: 0;
-    in-out property <bool> param-blurred: false;
-    in-out property <string> focus-owner: "";
-    in-out property <bool> modal-open: false;
 }

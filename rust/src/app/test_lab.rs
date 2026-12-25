@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::Local;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::audio_sys::{
     decode_audio_to_48k_mono, extract_wav_peaks, find_paired_dry, write_wav_16bit_48k_mono,
@@ -19,7 +19,7 @@ use crate::integrations::valid_base_file;
 use super::core::EngineState;
 use super::engine_worker::WorkerJob;
 use super::state::{DirtyFlags, StudioController, ToastTone, UiEvent};
-use super::MainWindow;
+use super::{CoachState, LabState, MainWindow, ShellState};
 
 impl StudioController {
     // ========================================================================
@@ -67,13 +67,15 @@ impl StudioController {
                 show_start = true;
             }
         }
-        win.set_coach_notice_text(SharedString::from(msgs.join(" ")));
-        win.set_coach_show_start(show_start);
+        let co = win.global::<CoachState>();
+        co.set_notice_text(SharedString::from(msgs.join(" ")));
+        co.set_show_notice_start(show_start);
     }
 
     pub fn sync_coach_history_ui(&self, win: &MainWindow) {
+        let co = win.global::<CoachState>();
         if self.cfg.coach_history.is_empty() {
-            win.set_coach_history_text(
+            co.set_history_text(
                 "Complete a practice session to track your pitch & resonance progress.".into(),
             );
             return;
@@ -91,7 +93,7 @@ impl StudioController {
                 )
             })
             .collect();
-        win.set_coach_history_text(SharedString::from(lines.join("\n")));
+        co.set_history_text(SharedString::from(lines.join("\n")));
     }
 
     pub fn toggle_coach_session(&mut self, win: &MainWindow) {
@@ -113,10 +115,11 @@ impl StudioController {
             self.last_vowel_f1 = 0.0;
             self.last_vowel_f2 = 0.0;
             self.coach_pitch_graph.live = true;
-            win.set_coach_score_text("In target zone: —".into());
-            win.set_coach_avg_f0_text("Avg pitch: —".into());
-            win.set_coach_avg_vtl_text("Resonance: —".into());
-            win.set_coach_duration_text("00:00".into());
+            let co = win.global::<CoachState>();
+            co.set_score_text("In target zone: —".into());
+            co.set_avg_f0_text("Avg pitch: —".into());
+            co.set_avg_vtl_text("Resonance: —".into());
+            co.set_duration_text("00:00".into());
 
             if self.coach.auto_bypass && !self.bypass {
                 self.coach.forced_bypass = true;
@@ -124,7 +127,7 @@ impl StudioController {
             } else {
                 self.coach.forced_bypass = false;
             }
-            win.set_coach_active(true);
+            co.set_active(true);
             self.sync_coach_notice(win);
             self.dirty.set(DirtyFlags::CHART_COACH);
             self.sync_dirty(win);
@@ -135,7 +138,7 @@ impl StudioController {
         let stamp = Local::now().format("%Y-%m-%d %H:%M").to_string();
         let saved = self.coach.finish(Instant::now(), stamp);
         self.coach_pitch_graph.live = false;
-        win.set_coach_active(false);
+        win.global::<CoachState>().set_active(false);
         if self.coach.forced_bypass {
             self.coach.forced_bypass = false;
             self.set_bypass(win, false, false);
@@ -194,7 +197,8 @@ impl StudioController {
                 })
             })
             .collect();
-        win.set_lab_take_labels(ModelRc::new(VecModel::from(labels)));
+        win.global::<LabState>()
+            .set_take_labels(ModelRc::new(VecModel::from(labels)));
         let sel = self.selected_take_idx;
         if sel < 0 || (sel as usize) >= self.takes.len() {
             self.set_selected_take_idx(win, -1);
@@ -217,9 +221,10 @@ impl StudioController {
         self.waveform.playing_original = false;
         self.waveform.dragging = false;
         self.player.invalidate_cache();
-        win.set_lab_can_play_wet(self.last_wet.as_ref().is_some_and(|p| p.exists()));
-        win.set_lab_can_play_dry(self.last_dry.as_ref().is_some_and(|p| p.exists()));
-        win.set_lab_can_audition(self.last_dry.as_ref().is_some_and(|p| p.exists()));
+        let lab = win.global::<LabState>();
+        lab.set_can_play_wet(self.last_wet.as_ref().is_some_and(|p| p.exists()));
+        lab.set_can_play_dry(self.last_dry.as_ref().is_some_and(|p| p.exists()));
+        lab.set_can_audition(self.last_dry.as_ref().is_some_and(|p| p.exists()));
         if let Some(ref w) = self.worker {
             if w.send(WorkerJob::ExtractWavPeaks { gen, wet, dry }) {
                 self.dirty.set(DirtyFlags::CHART_WAVE);
@@ -290,12 +295,13 @@ impl StudioController {
         self.recording_dry = Some(dry);
         self.recording_end =
             Some(Instant::now() + Duration::from_secs(self.cfg.record_seconds as u64));
-        win.set_lab_is_recording(true);
-        win.set_lab_rec_btn_text(SharedString::from(format!(
+        let lab = win.global::<LabState>();
+        lab.set_is_recording(true);
+        lab.set_rec_btn_text(SharedString::from(format!(
             "Stop ({} s)",
             self.cfg.record_seconds
         )));
-        win.set_lab_status_text("Recording Original + Changed simultaneously…".into());
+        lab.set_status_text("Recording Original + Changed simultaneously…".into());
     }
 
     pub fn finish_recording(&mut self, win: &MainWindow) {
@@ -308,8 +314,9 @@ impl StudioController {
         self.recording_active = false;
         self.recording_end = None;
         self.waveform.dragging = false;
-        win.set_lab_is_recording(false);
-        win.set_lab_rec_btn_text(SharedString::from(format!(
+        let lab = win.global::<LabState>();
+        lab.set_is_recording(false);
+        lab.set_rec_btn_text(SharedString::from(format!(
             "Record {} s",
             self.cfg.record_seconds
         )));
@@ -325,7 +332,7 @@ impl StudioController {
             self.set_selected_take_idx(win, 0);
         }
         if let Some(w) = wet {
-            win.set_lab_status_text(SharedString::from(format!("Saved take: {}", w.display())));
+            lab.set_status_text(SharedString::from(format!("Saved take: {}", w.display())));
             if w.exists() {
                 self.play_take_clip(win, &w, 0.0, false);
             }
@@ -342,8 +349,9 @@ impl StudioController {
         self.recording_active = false;
         self.recording_end = None;
         self.waveform.dragging = false;
-        win.set_lab_is_recording(false);
-        win.set_lab_rec_btn_text(SharedString::from(format!(
+        let lab = win.global::<LabState>();
+        lab.set_is_recording(false);
+        lab.set_rec_btn_text(SharedString::from(format!(
             "Record {} s",
             self.cfg.record_seconds
         )));
@@ -352,7 +360,7 @@ impl StudioController {
         for p in [wet, dry].into_iter().flatten() {
             let _ = fs::remove_file(&p);
         }
-        win.set_lab_status_text("".into());
+        lab.set_status_text("".into());
     }
 
     pub fn build_offline_request(&self, samples: Vec<f32>) -> OfflineProcessRequest {
@@ -405,8 +413,9 @@ impl StudioController {
         self.player.stop();
         self.lab_busy = true;
         self.offline_cancel.store(0, Ordering::Release);
-        win.set_lab_busy_processing(true);
-        win.set_lab_status_text("Re-processing dry take with your current settings…".into());
+        let lab = win.global::<LabState>();
+        lab.set_busy_processing(true);
+        lab.set_status_text("Re-processing dry take with your current settings…".into());
 
         let rec_dir = self.paths.record_dir.clone();
         let req_template = self.build_offline_request(Vec::new());
@@ -450,8 +459,9 @@ impl StudioController {
         self.player.stop();
         self.lab_busy = true;
         self.offline_cancel.store(0, Ordering::Release);
-        win.set_lab_busy_processing(true);
-        win.set_lab_status_text(SharedString::from(format!(
+        let lab = win.global::<LabState>();
+        lab.set_busy_processing(true);
+        lab.set_status_text(SharedString::from(format!(
             "Processing {} offline…",
             src_path.file_name().and_then(|n| n.to_str()).unwrap_or("clip")
         )));
@@ -492,7 +502,7 @@ impl StudioController {
     }
 
     pub fn handle_dropped_file(&mut self, win: &MainWindow, path: PathBuf) {
-        win.set_drop_hover(false);
+        win.global::<ShellState>().set_drop_hover(false);
         if self.demo_mode || !path.is_file() {
             return;
         }

@@ -2,13 +2,13 @@
 
 use std::time::{Duration, Instant};
 
-use slint::SharedString;
+use slint::{ComponentHandle, SharedString};
 
 use crate::config::MODE_MASC;
 use crate::engine_ffi::FullTelemetry;
 
 use super::state::{DirtyFlags, StudioController};
-use super::MainWindow;
+use super::{MainWindow, ShellState};
 
 impl StudioController {
     pub fn seed_demo_data(&mut self, win: &MainWindow) {
@@ -120,14 +120,15 @@ impl StudioController {
         self.mic_meter.update(-23.0, -14.0);
         self.out_meter.update(-19.0, -11.0);
 
-        win.set_dock_badge_text("● voice".into());
-        win.set_dock_badge_live(true);
-        win.set_dock_level_hint("".into());
-        win.set_dock_stats_text(SharedString::from(format!(
+        let sh = win.global::<ShellState>();
+        sh.set_dock_badge_text("● voice".into());
+        sh.set_dock_badge_live(true);
+        sh.set_dock_level_hint("".into());
+        sh.set_dock_stats_text(SharedString::from(format!(
             "noise -63 dB · lvl {:+.1} dB · GR -1.8 dB",
             self.last_tel.lvl_gain_db
         )));
-        win.set_dock_lat_text("≈ 85 ms".into());
+        sh.set_dock_lat_text("≈ 85 ms".into());
         self.power_level = 0.62;
         self.dirty.set(DirtyFlags::ALL);
         self.sync_dirty(win);

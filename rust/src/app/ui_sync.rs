@@ -1,5 +1,7 @@
 //! Granular `DirtyFlags`-driven UI sync, idle-gated HiDPI chart rasterization,
 //! theme application, tray/HUD sync, and lazy `/status` JSON builder.
+//! All UI updates target exported Slint domain globals (`ShellState`, `StageState`,
+//! `StudioState`, `PersonaState`, `CoachState`, `LabState`, `SystemState`, `ModalState`).
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -12,8 +14,9 @@ use crate::charts::{
     render_power_button_hidpi, render_resonance_bar_hidpi, render_vocal_weight_hidpi,
 };
 use crate::config::{
-    format_param, pitch_word, preset_by_name, presets_for, timbre_word, virtual_mic_desc,
-    APP_NAME, DENOISE_GTCRN, IS_WIN, MODE_MASC, PITCH_AUTO, PITCH_FIXED, PITCH_OFF, VERSION,
+    format_param, param_meta, pitch_word, preset_by_name, presets_for, timbre_word,
+    virtual_mic_desc, APP_NAME, DENOISE_GTCRN, IS_WIN, MODE_MASC, PITCH_AUTO, PITCH_FIXED,
+    PITCH_OFF, VERSION,
 };
 use crate::engine_ffi::FullTelemetry;
 use crate::integrations::TrayState;
@@ -21,13 +24,54 @@ use crate::theme::{parse_hex, resolve_palette, Rgba, ThemePalette, THEME_CHOICES
 
 use super::core::{ActiveModal, EngineState};
 use super::state::{DirtyFlags, StudioController};
-use super::{MainWindow, Theme};
+use super::{
+    CoachState, LabState, MainWindow, ModalState, PersonaState, ShellState, SliderParam,
+    StageState, StudioState, SystemState, Theme,
+};
 
 fn len_px(l: f32, fallback: u32, min_v: u32) -> u32 {
     if l.is_finite() && l >= 1.0 {
         (l.round() as u32).max(min_v)
     } else {
         fallback.max(min_v)
+    }
+}
+
+/// Constructs a Slint `SliderParam` pulling min/max/step/origin/formatting from `config::PARAMS` SSOT.
+pub(crate) fn slider_param_for(key: &str, value: f64, default_val: Option<f64>) -> SliderParam {
+    let meta = param_meta(key).expect("param_meta must exist for slider key");
+    SliderParam {
+        value: value as f32,
+        text: SharedString::from(format_param(key, value)),
+        default_val: default_val.unwrap_or(value) as f32,
+        minimum: meta.min as f32,
+        maximum: meta.max as f32,
+        step: meta.step as f32,
+        has_origin: meta.origin.is_some(),
+        origin: meta.origin.unwrap_or(0.0) as f32,
+        has_default_mark: default_val.is_some(),
+    }
+}
+
+/// Constructs a Slint `SliderParam` for non-`PARAMS` sliders (Persona RVC & HUD opacity).
+pub(crate) fn slider_param_custom(
+    value: f64,
+    text: String,
+    minimum: f64,
+    maximum: f64,
+    step: f64,
+    origin: Option<f64>,
+) -> SliderParam {
+    SliderParam {
+        value: value as f32,
+        text: SharedString::from(text),
+        default_val: value as f32,
+        minimum: minimum as f32,
+        maximum: maximum as f32,
+        step: step as f32,
+        has_origin: origin.is_some(),
+        origin: origin.unwrap_or(0.0) as f32,
+        has_default_mark: false,
     }
 }
 
@@ -95,8 +139,10 @@ pub(crate) fn apply_theme_to_global(th: Theme<'_>, p: &ThemePalette, reduced_mot
 impl StudioController {
     /// Initialize compile-time version labels from `config::VERSION` (Cargo workspace SSOT).
     pub fn sync_initial_static_labels(&self, win: &MainWindow) {
-        win.set_version_label(SharedString::from(format!("v{VERSION}")));
-        win.set_update_text(SharedString::from(format!("Running {APP_NAME} v{VERSION}")));
+        win.global::<ShellState>()
+            .set_version_label(SharedString::from(format!("v{VERSION}")));
+        win.global::<SystemState>()
+            .set_update_text(SharedString::from(format!("Running {APP_NAME} v{VERSION}")));
     }
 
     pub fn apply_theme(&mut self, win: &MainWindow) {
@@ -113,40 +159,44 @@ impl StudioController {
         }
 
         let dpr = win.window().scale_factor().max(1.0);
-        win.set_logo_img(render_logo_hidpi(64, dpr, p));
-        win.set_pitch_in_color(p.input_col.to_slint());
-        win.set_pitch_out_color(p.accent2_hi.to_slint());
+        win.global::<ShellState>()
+            .set_logo_img(render_logo_hidpi(64, dpr, p));
+        let st = win.global::<StageState>();
+        st.set_pitch_in_color(p.input_col.to_slint());
+        st.set_pitch_out_color(p.accent2_hi.to_slint());
 
+        let sys = win.global::<SystemState>();
         if let Some(c) = parse_hex(&self.cfg.custom_accent_fem) {
-            win.set_fem_accent_swatch(c.to_slint());
+            sys.set_fem_accent_swatch(c.to_slint());
         }
         if let Some(c) = parse_hex(&self.cfg.custom_accent_masc) {
-            win.set_masc_accent_swatch(c.to_slint());
+            sys.set_masc_accent_swatch(c.to_slint());
         }
 
         let theme_labels: Vec<SharedString> = THEME_CHOICES
             .iter()
             .map(|(_, l)| SharedString::from(*l))
             .collect();
-        win.set_sys_theme_labels(ModelRc::new(VecModel::from(theme_labels)));
+        sys.set_theme_labels(ModelRc::new(VecModel::from(theme_labels)));
         let tidx = THEME_CHOICES
             .iter()
             .position(|(id, _)| *id == self.cfg.theme_name)
             .unwrap_or(0) as i32;
-        win.set_sys_theme_idx(tidx);
+        sys.set_theme_idx(tidx);
 
         self.sync_toasts(win);
-        self.dirty.set(DirtyFlags::STATUS | DirtyFlags::RVC | DirtyFlags::ALL_CHARTS | DirtyFlags::HUD);
+        self.dirty
+            .set(DirtyFlags::STATUS | DirtyFlags::RVC | DirtyFlags::ALL_CHARTS | DirtyFlags::HUD);
         self.sync_dirty(win);
     }
 
-    /// Granular dirty-driven UI sync: only updates property groups that actually changed!
+    /// Granular dirty-driven UI sync: only updates domain property groups that actually changed!
     pub fn sync_dirty(&mut self, win: &MainWindow) {
+        let mut param_bits = self.dirty.take_mask(DirtyFlags::PARAMS);
         if self.dirty.take(DirtyFlags::PRESETS) {
-            self.sync_preset_defaults(win);
             self.sync_custom_presets_ui(win);
+            param_bits |= DirtyFlags::PARAMS_STAGE_DSP | DirtyFlags::PARAMS_STUDIO_TONE;
         }
-        let param_bits = self.dirty.take_mask(DirtyFlags::PARAMS);
         if param_bits != 0 {
             self.sync_params_ui(win, param_bits);
         }
@@ -177,95 +227,79 @@ impl StudioController {
         self.sync_dirty(win);
     }
 
-    pub fn sync_preset_defaults(&self, win: &MainWindow) {
-        let def = preset_by_name(self.cfg.voice_mode, &self.cfg.preset);
-        let get = |k: &str| -> f32 {
-            def.values
-                .iter()
-                .find(|(pk, _)| *pk == k)
-                .map(|(_, v)| *v as f32)
-                .unwrap_or(0.0)
-        };
-        win.set_def_formant(get("formant"));
-        win.set_def_target_hz(get("target_hz"));
-        win.set_def_pitch_st(get("pitch_st"));
-        win.set_def_body(get("body"));
-        win.set_def_eq_pres(get("eq_pres"));
-        win.set_def_eq_sib(get("eq_sib"));
-        win.set_def_eq_air(get("eq_air"));
-        win.set_def_intonation(get("intonation"));
-        win.set_def_warp(get("warp"));
-        win.set_def_light(get("light"));
-        win.set_def_breath(get("breath"));
-        win.set_def_fric(get("fric"));
-        win.set_def_max_st(get("max_st"));
-        win.set_def_comp(get("comp"));
-    }
-
     fn sync_params_ui(&mut self, win: &MainWindow, bits: u32) {
         let masc = self.cfg.voice_mode == MODE_MASC;
+        let def = preset_by_name(self.cfg.voice_mode, &self.cfg.preset);
+        let def_of = |k: &str| -> Option<f64> {
+            def.values.iter().find(|(pk, _)| *pk == k).map(|(_, v)| *v)
+        };
+
         if (bits & DirtyFlags::PARAMS_SHELL) != 0 {
-            win.set_is_windows(IS_WIN);
-            win.set_voice_mode(self.cfg.voice_mode);
-            win.set_app_subtitle(SharedString::from(if masc {
+            win.global::<SystemState>().set_is_windows(IS_WIN);
+            let sh = win.global::<ShellState>();
+            sh.set_voice_mode(self.cfg.voice_mode);
+            sh.set_app_subtitle(SharedString::from(if masc {
                 "Masculine voice studio"
             } else {
                 "Feminine voice studio"
             }));
-            win.set_engine_mode(if self.cfg.rvc_enable {
+            sh.set_engine_mode(if self.cfg.rvc_enable {
                 2
             } else if self.cfg.neural_polish {
                 1
             } else {
                 0
             });
-            win.set_monitor_on(self.cfg.mon_enable);
-            win.set_bypassed(self.bypass);
-            win.set_muted(self.muted);
-            win.set_hud_visible(self.hud_is_open());
-            win.set_compact_mode(self.cfg.compact_mode);
-            win.set_simple_mode(self.cfg.simple_mode);
-            win.set_active_workspace(self.cfg.last_workspace);
+            sh.set_monitor_on(self.cfg.mon_enable);
+            sh.set_bypassed(self.bypass);
+            sh.set_muted(self.muted);
+            sh.set_hud_visible(self.hud_is_open());
+            sh.set_compact_mode(self.cfg.compact_mode);
+            sh.set_simple_mode(self.cfg.simple_mode);
+            sh.set_active_workspace(self.cfg.last_workspace);
 
             let plist = presets_for(self.cfg.voice_mode);
-            win.set_preset_name(SharedString::from(self.cfg.preset.as_str()));
-            win.set_light_desc(SharedString::from(plist[0].desc));
-            win.set_medium_desc(SharedString::from(plist[1].desc));
-            win.set_strong_desc(SharedString::from(plist[2].desc));
+            let st = win.global::<StageState>();
+            st.set_preset_name(SharedString::from(self.cfg.preset.as_str()));
+            st.set_light_desc(SharedString::from(plist[0].desc));
+            st.set_medium_desc(SharedString::from(plist[1].desc));
+            st.set_strong_desc(SharedString::from(plist[2].desc));
         }
 
-        if (bits & (DirtyFlags::PARAMS_SHELL | DirtyFlags::PARAMS_STAGE_DSP | DirtyFlags::PARAMS_STUDIO_TONE)) != 0 {
-            win.set_preset_modified(self.cfg.is_preset_modified());
-            win.set_can_undo(self.undo.can_undo());
-            win.set_can_redo(self.undo.can_redo());
+        if (bits
+            & (DirtyFlags::PARAMS_SHELL
+                | DirtyFlags::PARAMS_STAGE_DSP
+                | DirtyFlags::PARAMS_STUDIO_TONE))
+            != 0
+        {
+            win.global::<StageState>()
+                .set_preset_modified(self.cfg.is_preset_modified());
+            let sh = win.global::<ShellState>();
+            sh.set_can_undo(self.undo.can_undo());
+            sh.set_can_redo(self.undo.can_redo());
         }
 
         // Stage & Pitch / Core DSP params
         if (bits & DirtyFlags::PARAMS_STAGE_DSP) != 0 {
-            win.set_pitch_mode(self.cfg.pitch_mode);
-            win.set_adapt_enabled(self.cfg.auto_formant);
-            win.set_formant_val(self.cfg.formant as f32);
-            win.set_formant_txt(SharedString::from(format_param("formant", self.cfg.formant)));
-            win.set_target_hz_val(self.cfg.target_hz as f32);
-            win.set_target_hz_txt(SharedString::from(format_param("target_hz", self.cfg.target_hz)));
-            win.set_pitch_st_val(self.cfg.pitch_st as f32);
-            win.set_pitch_st_txt(SharedString::from(format_param("pitch_st", self.cfg.pitch_st)));
-            win.set_denoise_mode(self.cfg.denoise_mode);
-            win.set_denoise_val(self.cfg.denoise as f32);
-            win.set_denoise_txt(SharedString::from(format_param("denoise", self.cfg.denoise)));
-            win.set_neural_polish(self.cfg.neural_polish);
-            win.set_auto_gate(self.cfg.auto_gate);
-            win.set_gate_val(self.cfg.gate as f32);
-            win.set_gate_txt(SharedString::from(format_param("gate", self.cfg.gate)));
-            win.set_auto_level(self.cfg.auto_level);
-            win.set_comp_val(self.cfg.comp as f32);
-            win.set_comp_txt(SharedString::from(format_param("comp", self.cfg.comp)));
-            win.set_input_gain_val(self.cfg.input_gain as f32);
-            win.set_input_gain_txt(SharedString::from(format_param("input_gain", self.cfg.input_gain)));
-            win.set_makeup_val(self.cfg.makeup as f32);
-            win.set_makeup_txt(SharedString::from(format_param("makeup", self.cfg.makeup)));
-            win.set_wet_val(self.cfg.wet as f32);
-            win.set_wet_txt(SharedString::from(format_param("wet", self.cfg.wet)));
+            let st = win.global::<StageState>();
+            st.set_pitch_mode(self.cfg.pitch_mode);
+            st.set_adapt_enabled(self.cfg.auto_formant);
+            st.set_formant(slider_param_for("formant", self.cfg.formant, def_of("formant")));
+            st.set_target_hz(slider_param_for("target_hz", self.cfg.target_hz, def_of("target_hz")));
+            st.set_pitch_st(slider_param_for("pitch_st", self.cfg.pitch_st, def_of("pitch_st")));
+
+            let stu = win.global::<StudioState>();
+            stu.set_denoise_mode(self.cfg.denoise_mode);
+            stu.set_denoise(slider_param_for("denoise", self.cfg.denoise, None));
+            stu.set_neural_polish(self.cfg.neural_polish);
+            stu.set_auto_gate(self.cfg.auto_gate);
+            stu.set_gate(slider_param_for("gate", self.cfg.gate, None));
+            stu.set_auto_level(self.cfg.auto_level);
+            stu.set_comp(slider_param_for("comp", self.cfg.comp, def_of("comp")));
+            stu.set_input_gain(slider_param_for("input_gain", self.cfg.input_gain, None));
+            stu.set_makeup(slider_param_for("makeup", self.cfg.makeup, None));
+            stu.set_wet(slider_param_for("wet", self.cfg.wet, None));
+
             self.sync_pitch_hint(win);
             self.sync_stage_denoise(win);
             self.sync_signal_chain_idle();
@@ -273,114 +307,164 @@ impl StudioController {
 
         // Studio EQ & Resonance Character params
         if (bits & DirtyFlags::PARAMS_STUDIO_TONE) != 0 {
-            win.set_body_val(self.cfg.body as f32);
-            win.set_body_txt(SharedString::from(format_param("body", self.cfg.body)));
-            win.set_eq_pres_val(self.cfg.eq_pres as f32);
-            win.set_eq_pres_txt(SharedString::from(format_param("eq_pres", self.cfg.eq_pres)));
-            win.set_eq_sib_val(self.cfg.eq_sib as f32);
-            win.set_eq_sib_txt(SharedString::from(format_param("eq_sib", self.cfg.eq_sib)));
-            win.set_eq_air_val(self.cfg.eq_air as f32);
-            win.set_eq_air_txt(SharedString::from(format_param("eq_air", self.cfg.eq_air)));
+            let stu = win.global::<StudioState>();
+            stu.set_body(slider_param_for("body", self.cfg.body, def_of("body")));
+            stu.set_eq_pres(slider_param_for("eq_pres", self.cfg.eq_pres, def_of("eq_pres")));
+            stu.set_eq_sib(slider_param_for("eq_sib", self.cfg.eq_sib, def_of("eq_sib")));
+            stu.set_eq_air(slider_param_for("eq_air", self.cfg.eq_air, def_of("eq_air")));
 
-            win.set_intonation_val(self.cfg.intonation as f32);
-            win.set_intonation_txt(SharedString::from(format_param("intonation", self.cfg.intonation)));
-            win.set_warp_val(self.cfg.warp as f32);
-            win.set_warp_txt(SharedString::from(format_param("warp", self.cfg.warp)));
-            win.set_warp_label(SharedString::from(if masc {
+            stu.set_intonation(slider_param_for(
+                "intonation",
+                self.cfg.intonation,
+                def_of("intonation"),
+            ));
+            stu.set_warp(slider_param_for("warp", self.cfg.warp, def_of("warp")));
+            stu.set_warp_label(SharedString::from(if masc {
                 "Male resonance shape"
             } else {
                 "Female resonance shape"
             }));
-            win.set_light_val(self.cfg.light as f32);
-            win.set_light_txt(SharedString::from(format_param("light", self.cfg.light)));
-            win.set_light_label(SharedString::from(if masc {
+            stu.set_light(slider_param_for("light", self.cfg.light, def_of("light")));
+            stu.set_light_label(SharedString::from(if masc {
                 "Heavier voice weight"
             } else {
                 "Lighter voice weight"
             }));
-            win.set_breath_val(self.cfg.breath as f32);
-            win.set_breath_txt(SharedString::from(format_param("breath", self.cfg.breath)));
-            win.set_fric_val(self.cfg.fric as f32);
-            win.set_fric_txt(SharedString::from(format_param("fric", self.cfg.fric)));
-            win.set_max_st_val(self.cfg.max_st as f32);
-            win.set_max_st_txt(SharedString::from(format_param("max_st", self.cfg.max_st)));
-            win.set_auto_cep(self.cfg.auto_cep);
-            win.set_hnm_val(self.cfg.hnm as f32);
-            win.set_hnm_txt(SharedString::from(format_param("hnm", self.cfg.hnm)));
+            stu.set_breath(slider_param_for("breath", self.cfg.breath, def_of("breath")));
+            stu.set_fric(slider_param_for("fric", self.cfg.fric, def_of("fric")));
+            stu.set_max_st(slider_param_for("max_st", self.cfg.max_st, def_of("max_st")));
+            stu.set_auto_cep(self.cfg.auto_cep);
+            stu.set_hnm(slider_param_for("hnm", self.cfg.hnm, None));
             self.sync_eq_from_cfg();
             self.sync_pitch_hint(win);
         }
 
         // Persona params
         if (bits & DirtyFlags::PARAMS_RVC) != 0 {
-            win.set_rvc_enable(self.cfg.rvc_enable);
-            win.set_rvc_auto_pitch(self.cfg.rvc_auto_pitch);
-            win.set_rvc_pitch_st_val(self.cfg.rvc_pitch_st as f32);
-            win.set_rvc_pitch_st_txt(SharedString::from(format!("{:+.0} st", self.cfg.rvc_pitch_st)));
-            win.set_rvc_target_hz_val(self.cfg.rvc_target_hz as f32);
-            win.set_rvc_target_hz_txt(SharedString::from(format!("{:.0} Hz", self.cfg.rvc_target_hz)));
-            win.set_rvc_protect_val(self.cfg.rvc_protect as f32);
-            win.set_rvc_protect_txt(SharedString::from(format!("{:.2}", self.cfg.rvc_protect)));
-            win.set_rvc_index_rate_val(self.cfg.rvc_index_rate as f32);
-            win.set_rvc_index_rate_txt(SharedString::from(format!("{:.0}%", self.cfg.rvc_index_rate * 100.0)));
-            win.set_rvc_rms_mix_val(self.cfg.rvc_rms_mix as f32);
-            win.set_rvc_rms_mix_txt(SharedString::from(format!("{:.0}%", self.cfg.rvc_rms_mix * 100.0)));
-            win.set_rvc_morph_val(self.cfg.rvc_morph as f32);
-            win.set_rvc_morph_txt(SharedString::from(format!("{:.0}%", self.cfg.rvc_morph * 100.0)));
-            win.set_rvc_compute_ep(self.cfg.rvc_ep);
+            let per = win.global::<PersonaState>();
+            per.set_rvc_enable(self.cfg.rvc_enable);
+            per.set_auto_pitch(self.cfg.rvc_auto_pitch);
+            per.set_pitch_st(slider_param_custom(
+                self.cfg.rvc_pitch_st,
+                format!("{:+.0} st", self.cfg.rvc_pitch_st),
+                -24.0,
+                24.0,
+                1.0,
+                Some(0.0),
+            ));
+            per.set_target_hz(slider_param_custom(
+                self.cfg.rvc_target_hz,
+                format!("{:.0} Hz", self.cfg.rvc_target_hz),
+                80.0,
+                320.0,
+                1.0,
+                None,
+            ));
+            per.set_protect(slider_param_custom(
+                self.cfg.rvc_protect,
+                format!("{:.2}", self.cfg.rvc_protect),
+                0.0,
+                0.5,
+                0.01,
+                None,
+            ));
+            per.set_index_rate(slider_param_custom(
+                self.cfg.rvc_index_rate,
+                format!("{:.0}%", self.cfg.rvc_index_rate * 100.0),
+                0.0,
+                1.0,
+                0.05,
+                None,
+            ));
+            per.set_rms_mix(slider_param_custom(
+                self.cfg.rvc_rms_mix,
+                format!("{:.0}%", self.cfg.rvc_rms_mix * 100.0),
+                0.0,
+                1.0,
+                0.05,
+                None,
+            ));
+            per.set_morph(slider_param_custom(
+                self.cfg.rvc_morph,
+                format!("{:.0}%", self.cfg.rvc_morph * 100.0),
+                0.0,
+                1.0,
+                0.05,
+                None,
+            ));
+            per.set_compute_ep(self.cfg.rvc_ep);
             let cidx = match self.cfg.rvc_chunk_ms {
                 80 => 0,
                 120 => 1,
                 240 => 3,
                 _ => 2,
             };
-            win.set_rvc_chunk_idx(cidx);
-            win.set_rvc_speaker_id(self.cfg.rvc_sid);
+            per.set_chunk_idx(cidx);
+            per.set_speaker_id(self.cfg.rvc_sid);
             self.sync_pitch_hint(win);
             self.sync_signal_chain_idle();
         }
 
         // Coach & Lab
         if (bits & DirtyFlags::PARAMS_COACH_LAB) != 0 {
-            win.set_coach_goal_idx(self.coach.goal_idx as i32);
-            win.set_coach_auto_bypass(self.coach.auto_bypass);
-            win.set_coach_passage_idx(self.coach.passage_idx as i32);
-            win.set_coach_passage_text(SharedString::from(super::state::PASSAGES[self.coach.passage_idx].1));
-            win.set_lab_record_seconds(self.cfg.record_seconds);
+            let co = win.global::<CoachState>();
+            co.set_goal_idx(self.coach.goal_idx as i32);
+            co.set_auto_bypass(self.coach.auto_bypass);
+            co.set_passage_idx(self.coach.passage_idx as i32);
+            co.set_passage_text(SharedString::from(
+                super::state::PASSAGES[self.coach.passage_idx].1,
+            ));
+            let lab = win.global::<LabState>();
+            lab.set_record_seconds(self.cfg.record_seconds);
             if !self.recording_active {
-                win.set_lab_rec_btn_text(SharedString::from(format!("Record {} s", self.cfg.record_seconds)));
+                lab.set_rec_btn_text(SharedString::from(format!(
+                    "Record {} s",
+                    self.cfg.record_seconds
+                )));
             }
         }
 
         // System
         if (bits & DirtyFlags::PARAMS_SYSTEM) != 0 {
-            win.set_mon_gain_val(self.cfg.mon_gain as f32);
-            win.set_mon_gain_txt(SharedString::from(format_param("mon_gain", self.cfg.mon_gain)));
-            win.set_low_latency(self.cfg.low_latency);
-            win.set_echo_cancel(self.cfg.echo_cancel);
-            win.set_set_default_mic(self.cfg.set_default_mic);
-            win.set_reduced_motion(self.cfg.reduced_motion);
-            win.set_hud_opacity_val(self.cfg.hud_opacity as f32);
-            win.set_hud_opacity_txt(SharedString::from(format!("{:.0}%", self.cfg.hud_opacity * 100.0)));
-            win.set_hud_clickthrough(self.cfg.hud_clickthrough);
-            win.set_autostart(self.cfg.autostart);
-            win.set_tray_enable(self.cfg.tray);
-            win.set_close_to_tray(self.cfg.close_to_tray);
-            win.set_global_hotkeys(self.cfg.global_hotkeys);
-            win.set_osc_enable(self.cfg.osc_enable);
-            win.set_osc_port(self.cfg.osc_port as i32);
-            win.set_api_enable(self.cfg.ws_enable);
-            win.set_api_port(self.cfg.ws_port as i32);
+            let sys = win.global::<SystemState>();
+            sys.set_mon_gain(slider_param_for("mon_gain", self.cfg.mon_gain, None));
+            sys.set_low_latency(self.cfg.low_latency);
+            sys.set_echo_cancel(self.cfg.echo_cancel);
+            sys.set_set_default_mic(self.cfg.set_default_mic);
+            sys.set_reduced_motion(self.cfg.reduced_motion);
+            sys.set_hud_opacity(slider_param_custom(
+                self.cfg.hud_opacity,
+                format!("{:.0}%", self.cfg.hud_opacity * 100.0),
+                0.45,
+                1.0,
+                0.05,
+                None,
+            ));
+            sys.set_hud_clickthrough(self.cfg.hud_clickthrough);
+            sys.set_autostart(self.cfg.autostart);
+            sys.set_tray_enable(self.cfg.tray);
+            sys.set_close_to_tray(self.cfg.close_to_tray);
+            sys.set_global_hotkeys(self.cfg.global_hotkeys);
+            sys.set_osc_enable(self.cfg.osc_enable);
+            sys.set_osc_port(self.cfg.osc_port as i32);
+            sys.set_api_enable(self.cfg.ws_enable);
+            sys.set_api_port(self.cfg.ws_port as i32);
             self.sync_signal_chain_idle();
         }
 
         if !self.engine_state.is_live()
-            && (bits & (DirtyFlags::PARAMS_STAGE_DSP | DirtyFlags::PARAMS_RVC | DirtyFlags::PARAMS_SYSTEM | DirtyFlags::PARAMS_SHELL)) != 0
+            && (bits
+                & (DirtyFlags::PARAMS_STAGE_DSP
+                    | DirtyFlags::PARAMS_RVC
+                    | DirtyFlags::PARAMS_SYSTEM
+                    | DirtyFlags::PARAMS_SHELL))
+                != 0
         {
-            win.set_dock_lat_text(SharedString::from(format!(
-                "≈ {}",
-                self.estimated_idle_latency_str()
-            )));
+            win.global::<ShellState>()
+                .set_dock_lat_text(SharedString::from(format!(
+                    "≈ {}",
+                    self.estimated_idle_latency_str()
+                )));
         }
     }
 
@@ -413,7 +497,8 @@ impl StudioController {
             PITCH_FIXED => format!("Pitch is always shifted by {:+.1} semitones.", self.cfg.pitch_st),
             _ => "Pitch stays untouched — pure timbre & formant shaping (ideal for singing).".to_string(),
         };
-        win.set_pitch_hint(SharedString::from(hint));
+        let st = win.global::<StageState>();
+        st.set_pitch_hint(SharedString::from(hint));
 
         // Parity fix: hide target line in Persona manual pitch, show rvc_target_hz in Persona Auto-Pitch!
         let next_target = if self.cfg.rvc_enable {
@@ -431,7 +516,7 @@ impl StudioController {
             self.pitch_graph.target_hz = next_target;
             self.dirty.set(DirtyFlags::CHART_PITCH);
         }
-        win.set_pitch_target_visible(next_target.is_some());
+        st.set_pitch_target_visible(next_target.is_some());
         let next_sing = !self.cfg.rvc_enable && self.cfg.pitch_mode == PITCH_OFF;
         if self.pitch_graph.singing_grid != next_sing {
             self.pitch_graph.singing_grid = next_sing;
@@ -459,7 +544,7 @@ impl StudioController {
         } else {
             1
         };
-        win.set_stage_denoise_choice(choice);
+        win.global::<StageState>().set_stage_denoise_choice(choice);
     }
 
     pub fn sync_custom_presets_ui(&mut self, win: &MainWindow) {
@@ -471,13 +556,15 @@ impl StudioController {
             .map(|m| m.keys().cloned().collect())
             .unwrap_or_default();
         self.custom_names_cache = names.clone();
-        let slint_names: Vec<SharedString> = names.iter().map(|s| SharedString::from(s.as_str())).collect();
-        win.set_custom_preset_names(ModelRc::new(VecModel::from(slint_names)));
+        let slint_names: Vec<SharedString> =
+            names.iter().map(|s| SharedString::from(s.as_str())).collect();
+        let st = win.global::<StageState>();
+        st.set_custom_preset_names(ModelRc::new(VecModel::from(slint_names)));
         let idx = self.custom_preset_idx;
         if idx < 0 || (idx as usize) >= self.custom_names_cache.len() {
             self.set_custom_preset_sel(win, -1);
         } else {
-            win.set_has_custom_selected(true);
+            st.set_has_custom_selected(true);
         }
     }
 
@@ -488,7 +575,8 @@ impl StudioController {
         } else {
             self.vmic_display.clone()
         };
-        win.set_vmic_name(SharedString::from(vm_name));
+        let st = win.global::<StageState>();
+        st.set_vmic_name(SharedString::from(vm_name));
 
         let (title, col, desc) = match self.engine_state {
             EngineState::Live if self.muted => (
@@ -527,25 +615,27 @@ impl StudioController {
                 "Press the power button (Space) to go live.",
             ),
         };
-        win.set_status_title(SharedString::from(title));
-        win.set_status_color(col);
-        win.set_status_desc(SharedString::from(desc));
+        st.set_status_title(SharedString::from(title));
+        st.set_status_color(col);
+        st.set_status_desc(SharedString::from(desc));
 
         let apps_short = if self.connected_apps.is_empty() {
             String::new()
         } else {
             format!("Connected: {}", self.connected_apps.join(" · "))
         };
-        win.set_connected_apps_short(SharedString::from(apps_short));
-        win.set_sys_connected_apps_text(SharedString::from(if self.connected_apps.is_empty() {
-            if self.engine_state.is_live() {
-                "Connected apps: ready (select virtual mic in Discord / OBS / VRChat)".to_string()
+        st.set_connected_apps_short(SharedString::from(apps_short));
+        win.global::<SystemState>()
+            .set_connected_apps_text(SharedString::from(if self.connected_apps.is_empty() {
+                if self.engine_state.is_live() {
+                    "Connected apps: ready (select virtual mic in Discord / OBS / VRChat)"
+                        .to_string()
+                } else {
+                    "Connected apps: waiting for live session…".to_string()
+                }
             } else {
-                "Connected apps: waiting for live session…".to_string()
-            }
-        } else {
-            format!("Connected apps: {}", self.connected_apps.join(", "))
-        }));
+                format!("Connected apps: {}", self.connected_apps.join(", "))
+            }));
     }
 
     pub fn sync_eq_from_cfg(&mut self) {
@@ -591,7 +681,6 @@ impl StudioController {
             };
 
             st[3].active = live;
-            // Fixed stale "RubberBand" label -> TRUE-ENV CEP (reacting to both PITCH_OFF and auto-cepstral backend == 0!)
             st[3].label = if self.cfg.rvc_enable {
                 "RVC v2".into()
             } else if self.cfg.pitch_mode == PITCH_OFF || (live && self.last_tel.backend == 0) {
@@ -633,7 +722,6 @@ impl StudioController {
             };
         }
 
-        // Hash displayed signal chain state so we ONLY re-render when something actually changed!
         let mut h = DefaultHasher::new();
         self.signal_chain.bypassed.hash(&mut h);
         self.signal_chain.muted.hash(&mut h);
@@ -663,80 +751,90 @@ impl StudioController {
             self.cfg.timbre_est
         };
 
+        let st = win.global::<StageState>();
         let pitch_paused = self.cfg.pitch_mode != PITCH_AUTO
             && !(self.cfg.rvc_enable && self.cfg.rvc_auto_pitch);
         if pitch_paused {
-            win.set_prof_pitch_val(SharedString::from(if f0_est > 0.0 {
+            st.set_prof_pitch_val(SharedString::from(if f0_est > 0.0 {
                 format!("{f0_est:.0} Hz")
             } else {
                 "—".into()
             }));
-            win.set_prof_pitch_sub(SharedString::from(if self.cfg.pitch_mode == PITCH_FIXED {
+            st.set_prof_pitch_sub(SharedString::from(if self.cfg.pitch_mode == PITCH_FIXED {
                 "paused in Fixed shift".to_string()
             } else {
                 "paused in Off · singing".to_string()
             }));
-            win.set_prof_pitch_prog(if f0_est > 0.0 { 1.0 } else { 0.0 });
-            win.set_prof_pitch_locked(f0_est > 0.0);
+            st.set_prof_pitch_prog(if f0_est > 0.0 { 1.0 } else { 0.0 });
+            st.set_prof_pitch_locked(f0_est > 0.0);
         } else if f0_est > 0.0 {
-            win.set_prof_pitch_val(SharedString::from(format!("{f0_est:.0} Hz")));
+            st.set_prof_pitch_val(SharedString::from(format!("{f0_est:.0} Hz")));
             let pprog = if live { self.last_tel.pprog } else { 1.0 };
             let sub = if pprog >= 0.99 || !live {
                 pitch_word(f0_est).to_string()
             } else {
                 format!("{} · {:.0}%", pitch_word(f0_est), pprog * 100.0)
             };
-            win.set_prof_pitch_sub(SharedString::from(sub));
-            win.set_prof_pitch_prog(pprog as f32);
-            win.set_prof_pitch_locked(pprog >= 0.99 || !live);
+            st.set_prof_pitch_sub(SharedString::from(sub));
+            st.set_prof_pitch_prog(pprog as f32);
+            st.set_prof_pitch_locked(pprog >= 0.99 || !live);
         } else {
-            win.set_prof_pitch_val("—".into());
-            let pct = if live { (self.last_tel.pprog * 100.0).round() as i32 } else { 0 };
-            win.set_prof_pitch_sub(SharedString::from(format!("learning… {pct}%")));
-            win.set_prof_pitch_prog(if live { self.last_tel.pprog as f32 } else { 0.0 });
-            win.set_prof_pitch_locked(false);
+            st.set_prof_pitch_val("—".into());
+            let pct = if live {
+                (self.last_tel.pprog * 100.0).round() as i32
+            } else {
+                0
+            };
+            st.set_prof_pitch_sub(SharedString::from(format!("learning… {pct}%")));
+            st.set_prof_pitch_prog(if live { self.last_tel.pprog as f32 } else { 0.0 });
+            st.set_prof_pitch_locked(false);
         }
 
         if !self.cfg.auto_formant {
-            win.set_prof_timbre_val(SharedString::from(if tim_est > 0.0 {
+            st.set_prof_timbre_val(SharedString::from(if tim_est > 0.0 {
                 format!("{tim_est:.0} Hz")
             } else {
                 "—".into()
             }));
-            win.set_prof_timbre_sub("adapt off (manual timbre)".into());
-            win.set_prof_timbre_prog(if tim_est > 0.0 { 1.0 } else { 0.0 });
-            win.set_prof_timbre_locked(false);
+            st.set_prof_timbre_sub("adapt off (manual timbre)".into());
+            st.set_prof_timbre_prog(if tim_est > 0.0 { 1.0 } else { 0.0 });
+            st.set_prof_timbre_locked(false);
         } else if tim_est > 0.0 {
-            win.set_prof_timbre_val(SharedString::from(format!("{tim_est:.0} Hz")));
+            st.set_prof_timbre_val(SharedString::from(format!("{tim_est:.0} Hz")));
             let vb = if live { self.last_tel.vbins } else { 4 };
-            let tprog = if live { self.last_tel.tprog.max((vb as f64) / 4.0) } else { 1.0 };
-            win.set_prof_timbre_sub(SharedString::from(format!(
+            let tprog = if live {
+                self.last_tel.tprog.max((vb as f64) / 4.0)
+            } else {
+                1.0
+            };
+            st.set_prof_timbre_sub(SharedString::from(format!(
                 "{} · {}/4 vowels",
                 timbre_word(tim_est),
                 vb.clamp(0, 4)
             )));
-            win.set_prof_timbre_prog(tprog as f32);
-            win.set_prof_timbre_locked(vb >= 4 || !live);
+            st.set_prof_timbre_prog(tprog as f32);
+            st.set_prof_timbre_locked(vb >= 4 || !live);
         } else {
-            win.set_prof_timbre_val("—".into());
+            st.set_prof_timbre_val("—".into());
             let vb = if live { self.last_tel.vbins.clamp(0, 4) } else { 0 };
-            win.set_prof_timbre_sub(SharedString::from(format!("learning… {vb}/4 vowels")));
-            win.set_prof_timbre_prog((vb as f32) / 4.0);
-            win.set_prof_timbre_locked(false);
+            st.set_prof_timbre_sub(SharedString::from(format!("learning… {vb}/4 vowels")));
+            st.set_prof_timbre_prog((vb as f32) / 4.0);
+            st.set_prof_timbre_locked(false);
         }
 
         if live && self.last_tel.rvc_state == 1 {
-            let st = if self.cfg.rvc_auto_pitch {
+            let st_val = if self.cfg.rvc_auto_pitch {
                 if self.last_tel.f0_est_hz > 40.0 {
-                    (12.0 * (self.cfg.rvc_target_hz / self.last_tel.f0_est_hz).log2()).clamp(-24.0, 24.0)
+                    (12.0 * (self.cfg.rvc_target_hz / self.last_tel.f0_est_hz).log2())
+                        .clamp(-24.0, 24.0)
                 } else {
                     0.0
                 }
             } else {
                 self.cfg.rvc_pitch_st
             };
-            win.set_prof_applied_val(SharedString::from(format!("{st:+.1} st")));
-            win.set_prof_applied_sub("Persona RVC v2 · neural timbre".into());
+            st.set_prof_applied_val(SharedString::from(format!("{st_val:+.1} st")));
+            st.set_prof_applied_sub("Persona RVC v2 · neural timbre".into());
         } else {
             let cur_st = if self.cfg.pitch_mode == PITCH_OFF {
                 0.0
@@ -752,13 +850,12 @@ impl StudioController {
             } else {
                 self.cfg.formant
             };
-            win.set_prof_applied_val(SharedString::from(format!("{cur_st:+.1} st")));
-            win.set_prof_applied_sub(SharedString::from(format!(
+            st.set_prof_applied_val(SharedString::from(format!("{cur_st:+.1} st")));
+            st.set_prof_applied_sub(SharedString::from(format!(
                 "pitch shift · timbre {cur_fmt:.2}×"
             )));
         }
 
-        // Check if resonance bar inputs changed
         let mut rh = DefaultHasher::new();
         tim_est.round().to_bits().hash(&mut rh);
         self.last_tel.f1_hz.round().to_bits().hash(&mut rh);
@@ -788,7 +885,7 @@ impl StudioController {
         let ws = self.cfg.last_workspace;
 
         if self.dirty.take(DirtyFlags::CHART_POWER) {
-            win.set_power_img(render_power_button_hidpi(
+            win.global::<StageState>().set_power_img(render_power_button_hidpi(
                 88,
                 dpr,
                 self.engine_state.as_str(),
@@ -803,17 +900,34 @@ impl StudioController {
         if self.dirty.take(DirtyFlags::CHART_DOCK) {
             let in_db = if live { self.mic_meter.rms_db } else { -90.0 };
             let in_pk = if live { self.mic_meter.peak_hold_db } else { -90.0 };
-            let out_db = if live && !self.muted { self.out_meter.rms_db } else { -90.0 };
-            let out_pk = if live && !self.muted { self.out_meter.peak_hold_db } else { -90.0 };
+            let out_db = if live && !self.muted {
+                self.out_meter.rms_db
+            } else {
+                -90.0
+            };
+            let out_pk = if live && !self.muted {
+                self.out_meter.peak_hold_db
+            } else {
+                -90.0
+            };
             let gate_mark = if live {
                 Some(self.last_tel.gthr_db)
             } else {
                 Some(self.cfg.gate)
             };
-            let mic_w = len_px(win.get_dock_mic_w(), if self.cfg.compact_mode { 76 } else { 170 }, 60);
-            let out_w = len_px(win.get_dock_out_w(), if self.cfg.compact_mode { 76 } else { 170 }, 60);
+            let mic_w = len_px(
+                win.get_dock_mic_w(),
+                if self.cfg.compact_mode { 76 } else { 170 },
+                60,
+            );
+            let out_w = len_px(
+                win.get_dock_out_w(),
+                if self.cfg.compact_mode { 76 } else { 170 },
+                60,
+            );
 
-            win.set_dock_mic_meter_img(render_level_meter_hidpi(
+            let sh = win.global::<ShellState>();
+            sh.set_dock_mic_meter_img(render_level_meter_hidpi(
                 mic_w,
                 18,
                 dpr,
@@ -821,12 +935,12 @@ impl StudioController {
                 in_pk,
                 self.mic_meter.clipped,
                 gate_mark,
-                true, // Draggable yellow noise-gate triangle enabled!
+                true,
                 p.input_col,
                 p.input_hi,
                 p,
             ));
-            win.set_dock_out_meter_img(render_level_meter_hidpi(
+            sh.set_dock_out_meter_img(render_level_meter_hidpi(
                 out_w,
                 18,
                 dpr,
@@ -839,12 +953,12 @@ impl StudioController {
                 p.accent2,
                 p,
             ));
-            win.set_dock_mic_db(SharedString::from(if in_db > -85.0 {
+            sh.set_dock_mic_db(SharedString::from(if in_db > -85.0 {
                 format!("{in_db:.0} dB")
             } else {
                 "—".into()
             }));
-            win.set_dock_out_db(SharedString::from(if out_db > -85.0 {
+            sh.set_dock_out_db(SharedString::from(if out_db > -85.0 {
                 format!("{out_db:.0} dB")
             } else {
                 "—".into()
@@ -852,10 +966,11 @@ impl StudioController {
         }
 
         if ws == 0 && !self.cfg.compact_mode {
+            let st = win.global::<StageState>();
             if self.dirty.take(DirtyFlags::CHART_PITCH) {
                 let pw = len_px(win.get_stage_pitch_w(), 620, 200);
                 let ph = len_px(win.get_stage_pitch_h(), 200, 120);
-                win.set_pitch_graph_img(self.pitch_graph.render_hidpi(pw, ph, dpr, p));
+                st.set_pitch_graph_img(self.pitch_graph.render_hidpi(pw, ph, dpr, p));
             }
             if self.dirty.take(DirtyFlags::CHART_RES) {
                 let rw = len_px(win.get_stage_res_w(), 620, 200);
@@ -865,7 +980,7 @@ impl StudioController {
                 } else {
                     self.cfg.timbre_est
                 };
-                win.set_resonance_bar_img(render_resonance_bar_hidpi(
+                st.set_resonance_bar_img(render_resonance_bar_hidpi(
                     rw,
                     rh,
                     dpr,
@@ -878,26 +993,27 @@ impl StudioController {
             if self.dirty.take(DirtyFlags::CHART_CHAIN) {
                 let cw = len_px(win.get_stage_chain_w(), 620, 240);
                 let ch = len_px(win.get_stage_chain_h(), 54, 46);
-                win.set_signal_chain_img(self.signal_chain.render_hidpi(cw, ch, dpr, p));
+                st.set_signal_chain_img(self.signal_chain.render_hidpi(cw, ch, dpr, p));
             }
         }
 
         if ws == 1 && !self.cfg.compact_mode {
+            let stu = win.global::<StudioState>();
             if self.dirty.take(DirtyFlags::CHART_STUDIO_EQ) {
                 let eq_w = len_px(win.get_studio_eq_w(), 560, 160);
                 let eq_h = len_px(win.get_studio_eq_h(), 205, 140);
-                win.set_eq_canvas_img(self.eq_canvas.render_hidpi(eq_w, eq_h, dpr, p));
+                stu.set_eq_canvas_img(self.eq_canvas.render_hidpi(eq_w, eq_h, dpr, p));
             }
             if self.dirty.take(DirtyFlags::CHART_STUDIO_VOWEL) {
                 let vw_w = len_px(win.get_studio_vowel_w(), 380, 140);
                 let vw_h = len_px(win.get_studio_vowel_h(), 155, 95);
-                win.set_vowel_space_img(self.vowel_space.render_hidpi(vw_w, vw_h, dpr, p));
+                stu.set_vowel_space_img(self.vowel_space.render_hidpi(vw_w, vw_h, dpr, p));
             }
             if self.dirty.take(DirtyFlags::CHART_STUDIO_WEIGHT) {
                 let vw_w = len_px(win.get_studio_vowel_w(), 380, 140);
                 let wt_w = len_px(win.get_studio_weight_w(), vw_w, 140);
                 let wt_h = len_px(win.get_studio_weight_h(), 44, 36);
-                win.set_vocal_weight_img(render_vocal_weight_hidpi(
+                stu.set_vocal_weight_img(render_vocal_weight_hidpi(
                     wt_w,
                     wt_h,
                     dpr,
@@ -911,21 +1027,22 @@ impl StudioController {
         }
 
         if ws == 3 && !self.cfg.compact_mode {
+            let co = win.global::<CoachState>();
             if self.dirty.take(DirtyFlags::CHART_COACH_PITCH) {
                 let cp_w = len_px(win.get_coach_pitch_w(), 560, 160);
                 let cp_h = len_px(win.get_coach_pitch_h(), 200, 130);
-                win.set_coach_pitch_img(self.coach_pitch_graph.render_hidpi(cp_w, cp_h, dpr, p));
+                co.set_pitch_corridor_img(self.coach_pitch_graph.render_hidpi(cp_w, cp_h, dpr, p));
             }
             if self.dirty.take(DirtyFlags::CHART_COACH_VOWEL) {
                 let cv_w = len_px(win.get_coach_vowel_w(), 380, 140);
                 let cv_h = len_px(win.get_coach_vowel_h(), 150, 95);
-                win.set_coach_vowel_img(self.coach_vowel_space.render_hidpi(cv_w, cv_h, dpr, p));
+                co.set_vowel_space_img(self.coach_vowel_space.render_hidpi(cv_w, cv_h, dpr, p));
             }
             if self.dirty.take(DirtyFlags::CHART_COACH_WEIGHT) {
                 let cv_w = len_px(win.get_coach_vowel_w(), 380, 140);
                 let cw_w = len_px(win.get_coach_weight_w(), cv_w, 140);
                 let cw_h = len_px(win.get_coach_weight_h(), 44, 36);
-                win.set_coach_weight_img(render_vocal_weight_hidpi(
+                co.set_vocal_weight_img(render_vocal_weight_hidpi(
                     cw_w,
                     cw_h,
                     dpr,
@@ -941,32 +1058,35 @@ impl StudioController {
         if ws == 4 && !self.cfg.compact_mode && self.dirty.take(DirtyFlags::CHART_WAVE) {
             let ww = len_px(win.get_lab_wave_w(), 900, 200);
             let wh = len_px(win.get_lab_wave_h(), 118, 96);
-            win.set_lab_waveform_img(self.waveform.render_hidpi(ww, wh, dpr, p));
+            win.global::<LabState>()
+                .set_waveform_img(self.waveform.render_hidpi(ww, wh, dpr, p));
         }
 
         if self.calib.active && self.dirty.take(DirtyFlags::CHART_CALIB) {
             let in_db = if live { self.mic_meter.rms_db } else { -90.0 };
             let in_pk = if live { self.mic_meter.peak_hold_db } else { -90.0 };
             let cal_w = len_px(win.get_cal_meter_w(), 520, 120);
-            win.set_cal_meter_img(render_level_meter_hidpi(
-                cal_w,
-                18,
-                dpr,
-                in_db,
-                in_pk,
-                self.mic_meter.clipped,
-                None,
-                false,
-                p.input_col,
-                p.input_hi,
-                p,
-            ));
+            win.global::<ModalState>()
+                .set_cal_meter_img(render_level_meter_hidpi(
+                    cal_w,
+                    18,
+                    dpr,
+                    in_db,
+                    in_pk,
+                    self.mic_meter.clipped,
+                    None,
+                    false,
+                    p.input_col,
+                    p.input_hi,
+                    p,
+                ));
         }
 
         if self.active_modal == ActiveModal::Accent && self.dirty.take(DirtyFlags::CHART_ACCENT) {
             let (h, s, v) = self.accent_hsv;
-            win.set_accent_sv_img(render_hsv_sv_box_hidpi(404, 136, dpr, h, s, v));
-            win.set_accent_hue_img(render_hsv_hue_bar_hidpi(404, 20, dpr, h));
+            let ms = win.global::<ModalState>();
+            ms.set_accent_sv_img(render_hsv_sv_box_hidpi(404, 136, dpr, h, s, v));
+            ms.set_accent_hue_img(render_hsv_hue_bar_hidpi(404, 20, dpr, h));
         }
     }
 

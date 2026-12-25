@@ -257,80 +257,35 @@ pub fn flat_params() -> BTreeMap<String, f64> {
 }
 
 pub fn fem_preset(name: &str) -> BTreeMap<String, f64> {
-    match name {
-        "light" => params_map(&[
-            ("pitch_mode", 2.0),
-            ("formant", 1.13),
-            ("target_hz", 165.0),
-            ("max_st", 6.0),
-            ("body", -2.0),
-            ("eq_pres", 1.0),
-            ("eq_sib", 0.0),
-            ("eq_air", 1.0),
-            ("comp", 0.25),
-            ("intonation", 1.15),
-            ("warp", 0.50),
-            ("light", 0.25),
-            ("breath", 0.25),
-            ("fric", 1.00),
-        ]),
-        "medium" => params_map(&[
-            ("pitch_mode", 2.0),
-            ("formant", 1.19),
-            ("target_hz", 185.0),
-            ("max_st", 8.0),
-            ("body", -3.0),
-            ("eq_pres", 1.5),
-            ("eq_sib", -0.5),
-            ("eq_air", 1.5),
-            ("comp", 0.28),
-            ("intonation", 1.25),
-            ("warp", 0.50),
-            ("light", 0.30),
-            ("breath", 0.30),
-            ("fric", 1.00),
-        ]),
-        "strong" => params_map(&[
-            ("pitch_mode", 2.0),
-            ("formant", 1.25),
-            ("target_hz", 205.0),
-            ("max_st", 10.0),
-            ("body", -4.0),
-            ("eq_pres", 2.0),
-            ("eq_sib", -1.0),
-            ("eq_air", 2.0),
-            ("comp", 0.32),
-            ("intonation", 1.30),
-            ("warp", 0.50),
-            ("light", 0.35),
-            ("breath", 0.40),
-            ("fric", 1.03),
-        ]),
+    let canonical = match name.to_ascii_lowercase().as_str() {
+        "light" => "Light",
+        "medium" => "Medium",
+        "strong" => "Strong",
         _ => panic!("unknown preset {name}"),
-    }
+    };
+    let def = n3k0_studio::config::preset_by_name(n3k0_studio::config::MODE_FEM, canonical);
+    let mut m: BTreeMap<String, f64> = def
+        .values
+        .iter()
+        .map(|&(k, v)| (k.to_string(), v))
+        .collect();
+    m.insert("pitch_mode".to_string(), n3k0_studio::config::PITCH_AUTO as f64);
+    m
 }
 
 pub fn masc_medium_params() -> BTreeMap<String, f64> {
-    params_map(&[
-        ("voice_mode", 1.0),
-        ("pitch_mode", 2.0),
-        ("auto_formant", 1.0),
-        ("auto_gate", 1.0),
-        ("auto_level", 1.0),
-        ("formant", 0.81),
-        ("target_hz", 110.0),
-        ("max_st", 9.0),
-        ("body", 3.0),
-        ("eq_pres", 0.5),
-        ("eq_sib", -1.5),
-        ("eq_air", -2.0),
-        ("comp", 0.30),
-        ("intonation", 0.78),
-        ("warp", 0.50),
-        ("light", 0.35),
-        ("breath", 0.00),
-        ("fric", 0.91),
-    ])
+    let def = n3k0_studio::config::preset_by_name(n3k0_studio::config::MODE_MASC, "Medium");
+    let mut m: BTreeMap<String, f64> = def
+        .values
+        .iter()
+        .map(|&(k, v)| (k.to_string(), v))
+        .collect();
+    m.insert("voice_mode".to_string(), n3k0_studio::config::MODE_MASC as f64);
+    m.insert("pitch_mode".to_string(), n3k0_studio::config::PITCH_AUTO as f64);
+    m.insert("auto_formant".to_string(), 1.0);
+    m.insert("auto_gate".to_string(), 1.0);
+    m.insert("auto_level".to_string(), 1.0);
+    m
 }
 
 /// Runs the in-process C11 engine offline WITHOUT trimming initial latency (matches CLI `--offline`).

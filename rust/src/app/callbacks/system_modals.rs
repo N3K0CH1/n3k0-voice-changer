@@ -19,7 +19,8 @@ use crate::theme::{parse_hex, THEME_CHOICES};
 use super::super::core::{ActiveModal, EngineState};
 use super::super::flush_window_ops;
 use super::super::state::{DirtyFlags, FocusOp, StudioController, ToastTone, UiEvent};
-use super::super::{MainWindow, Theme};
+use super::super::ui_sync::slider_param_custom;
+use super::super::{FocusBus, MainWindow, ModalState, SystemState};
 use super::run_ctrl;
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
@@ -45,7 +46,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_refresh_devices_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 c.borrow_mut().refresh_devices_async(&win, true);
@@ -121,7 +122,14 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
                 s.cfg.hud_opacity = (v as f64).clamp(0.45, 1.0);
-                win.set_hud_opacity_txt(SharedString::from(format!("{:.0}%", s.cfg.hud_opacity * 100.0)));
+                win.global::<SystemState>().set_hud_opacity(slider_param_custom(
+                    s.cfg.hud_opacity,
+                    format!("{:.0}%", s.cfg.hud_opacity * 100.0),
+                    0.45,
+                    1.0,
+                    0.05,
+                    None,
+                ));
                 s.sync_hud();
                 s.mark_dirty();
             }
@@ -134,8 +142,14 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
                 s.cfg.hud_opacity = 0.92;
-                win.set_hud_opacity_val(0.92);
-                win.set_hud_opacity_txt("92%".into());
+                win.global::<SystemState>().set_hud_opacity(slider_param_custom(
+                    0.92,
+                    "92%".into(),
+                    0.45,
+                    1.0,
+                    0.05,
+                    None,
+                ));
                 s.sync_hud();
                 s.mark_dirty();
             }
@@ -149,8 +163,14 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let mut s = c.borrow_mut();
                 if let Some(v) = parse_param_text("hud_opacity", t.as_str()) {
                     s.cfg.hud_opacity = v.clamp(0.45, 1.0);
-                    win.set_hud_opacity_val(s.cfg.hud_opacity as f32);
-                    win.set_hud_opacity_txt(SharedString::from(format!("{:.0}%", s.cfg.hud_opacity * 100.0)));
+                    win.global::<SystemState>().set_hud_opacity(slider_param_custom(
+                        s.cfg.hud_opacity,
+                        format!("{:.0}%", s.cfg.hud_opacity * 100.0),
+                        0.45,
+                        1.0,
+                        0.05,
+                        None,
+                    ));
                     s.sync_hud();
                     s.mark_dirty();
                 }
@@ -269,7 +289,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_check_updates_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let (demo, tx, in_flight, wake) = {
@@ -295,7 +315,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 {
                     return;
                 }
-                win.set_update_text("Checking GitHub releases…".into());
+                win.global::<SystemState>().set_update_text("Checking GitHub releases…".into());
                 thread::spawn(move || {
                     let res = check_github_updates();
                     let _ = tx.send(UiEvent::UpdateCheckDone(res));
@@ -309,7 +329,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_open_update_url_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let (demo, url) = {
@@ -351,7 +371,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_wiz_install_vbcable(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 c.borrow_mut().start_vbcable_install(&win);
@@ -388,7 +408,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     if mic_idx >= 0 && (mic_idx as usize) < s.sources.len() {
                         s.cfg.input_device = s.sources[mic_idx as usize].name.clone();
                         s.selected_mic_idx = mic_idx;
-                        win.set_sys_mic_idx(mic_idx);
+                        win.global::<SystemState>().set_mic_idx(mic_idx);
                     }
                     let mic_changed = old_mic != s.cfg.input_device;
                     if s.wiz_room_touched {
@@ -544,7 +564,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if let Ok(mut cb) = arboard::Clipboard::new() {
                     let _ = cb.set_text(text);
                 }
-                win.set_diag_copied(true);
+                win.global::<ModalState>().set_diag_copied(true);
             }
         });
     }
@@ -624,7 +644,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 if let Ok(mut cb) = arboard::Clipboard::new() {
                     if let Ok(txt) = cb.get_text() {
-                        win.set_share_paste_input(SharedString::from(txt.trim()));
+                        win.global::<ModalState>()
+                            .set_share_paste_input(SharedString::from(txt.trim()));
                     }
                 }
             }
@@ -710,9 +731,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 s.accent_hsv = (h, sat.clamp(0.0, 1.0), val.clamp(0.0, 1.0));
                 let hex = hsv_to_hex(s.accent_hsv.0, s.accent_hsv.1, s.accent_hsv.2);
                 s.accent_staged_hex = hex.clone();
-                win.set_accent_hex_input(SharedString::from(hex.as_str()));
+                let ms = win.global::<ModalState>();
+                ms.set_accent_hex_input(SharedString::from(hex.as_str()));
                 if let Some(col) = parse_hex(&hex) {
-                    win.set_accent_preview_color(col.to_slint());
+                    ms.set_accent_preview_color(col.to_slint());
                 }
                 s.dirty.set(DirtyFlags::CHART_ACCENT);
                 s.sync_dirty(&win);
@@ -729,9 +751,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 s.accent_hsv = (hue.clamp(0.0, 360.0), sat, val);
                 let hex = hsv_to_hex(s.accent_hsv.0, s.accent_hsv.1, s.accent_hsv.2);
                 s.accent_staged_hex = hex.clone();
-                win.set_accent_hex_input(SharedString::from(hex.as_str()));
+                let ms = win.global::<ModalState>();
+                ms.set_accent_hex_input(SharedString::from(hex.as_str()));
                 if let Some(col) = parse_hex(&hex) {
-                    win.set_accent_preview_color(col.to_slint());
+                    ms.set_accent_preview_color(col.to_slint());
                 }
                 s.dirty.set(DirtyFlags::CHART_ACCENT);
                 s.sync_dirty(&win);
@@ -747,7 +770,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let mut s = c.borrow_mut();
                 s.accent_staged_hex = s_txt.clone();
                 if let Some(col) = parse_hex(&s_txt) {
-                    win.set_accent_preview_color(col.to_slint());
+                    win.global::<ModalState>().set_accent_preview_color(col.to_slint());
                     s.accent_hsv = hex_to_hsv(&s_txt);
                     s.dirty.set(DirtyFlags::CHART_ACCENT);
                     s.sync_dirty(&win);

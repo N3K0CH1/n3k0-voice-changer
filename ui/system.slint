@@ -1,53 +1,53 @@
 // Workspace 6 — System: Audio Devices, Appearance & Theme Studio, App Behaviour, OSC/HTTP/OBS & Diagnostics
 import { Theme } from "theme.slint";
-import { Card, LinkButton, ParamRow, ScrollBarThumb, StudioButton, StudioCombo, StudioSpinBox, ThinBar, ToggleRow } from "components.slint";
+import { FocusBus, ShellState, StageState, SystemState } from "state.slint";
+import { Card, ParamRow, ScrollPane, StudioButton, StudioCombo, StudioSpinBox, ToggleRow, VbCableBanner } from "components.slint";
+
+component AccentSwatchButton inherits Rectangle {
+    in property <string> label;
+    in property <color> swatch;
+    callback clicked();
+
+    height: 32px;
+    border-radius: 8px;
+    background: ta.has-hover ? Theme.card-2 : Theme.input;
+    border-width: fs.has-focus ? 1.5px : 1px;
+    border-color: fs.has-focus ? Theme.pink-hi : (ta.has-hover ? Theme.border-hi : Theme.border);
+
+    fs := FocusScope {
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = ""; }
+        key-pressed(ev) => {
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 7px;
+        Rectangle {
+            width: 13px; height: 13px; y: 9px;
+            border-radius: 4px;
+            background: root.swatch;
+            border-width: 1px; border-color: #ffffff88;
+        }
+        Text { text: root.label; font-size: 11.8px; color: Theme.text; vertical-alignment: center; }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.label;
+}
 
 export component SystemWorkspace inherits Rectangle {
-    in property <bool> is-windows: false;
-
-    // Devices
-    in property <[string]> mic-names: [];
-    in-out property <int> mic-idx: 0;
-    in property <[string]> mon-names: [];
-    in-out property <int> mon-idx: 0;
-    in-out property <bool> mon-enable: false;
-    in-out property <float> mon-gain-val: -6.0;
-    in property <string> mon-gain-txt: "-6.0 dB";
-    in-out property <bool> low-latency: false;
-    in-out property <bool> echo-cancel: false;
-    in-out property <bool> set-default-mic: false;
-    in property <string> vmic-name: "N3K0 Voice Changer Mic";
-    in property <bool> vbcable-missing: false;
-    in property <bool> vbcable-busy: false;
-    in property <float> vbcable-progress: 0.0;
-    in property <string> vbcable-status: "";
-    in property <string> connected-apps-text: "Connected apps: waiting for live session…";
-
-    // Appearance & Theme Studio
-    in property <[string]> theme-labels: [];
-    in-out property <int> theme-idx: 0;
-    in property <color> fem-accent-swatch: #8b5cf6;
-    in property <color> masc-accent-swatch: #2563eb;
-    in-out property <bool> reduced-motion: false;
-    in-out property <float> hud-opacity-val: 0.92;
-    in property <string> hud-opacity-txt: "92%";
-    in-out property <bool> hud-clickthrough: false;
-
-    // App Behaviour
-    in-out property <bool> autostart: false;
-    in-out property <bool> tray-enable: true;
-    in-out property <bool> close-to-tray: true;
-    in-out property <bool> global-hotkeys: false;
-
-    // Integrations
-    in-out property <bool> osc-enable: false;
-    in-out property <int> osc-port: 9001;
-    in-out property <bool> api-enable: false;
-    in-out property <int> api-port: 18730;
-    in property <string> update-text: "Running N3K0 Voice Changer v4.2.3";
-    in property <string> update-url: "";
-
-    // Callbacks
     callback refresh-devices-clicked();
     callback mic-selected(int);
     callback mon-selected(int);
@@ -90,456 +90,361 @@ export component SystemWorkspace inherits Rectangle {
 
     background: transparent;
 
-    Rectangle {
+    ScrollPane {
         width: 100%;
         height: 100%;
-        background: transparent;
-        clip: true;
+        content-spacing: 10px;
+        content-pad-right: 10px;
+        content-pad-bottom: 6px;
+        background-clicked => {
+            root.commit-inputs();
+            root.focus-released();
+        }
 
-        sys-flick := Flickable {
-            width: 100%;
-            height: 100%;
-            content-height: sys-grid.preferred-height + 12px;
+        // ---- Row 1: Audio Devices + Appearance & Theme Studio
+        HorizontalLayout {
+            spacing: 10px;
 
-            TouchArea {
-                width: 100%;
-                height: max(parent.height, sys-grid.preferred-height + 12px);
-                clicked => {
-                    root.commit-inputs();
-                    root.focus-released();
+            // Card 1: Audio Devices & Routing
+            Card {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                title: "Audio Devices & Routing";
+                subtitle: "hotplug-safe device selection with auto-reconnect";
+                pad: 12px;
+                body-spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { width: 92px; text: "Microphone"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    StudioCombo {
+                        horizontal-stretch: 1;
+                        a11y-label: "Microphone";
+                        model: SystemState.mic-names;
+                        current-index <=> SystemState.mic-idx;
+                        placeholder: "System default microphone";
+                        opened => { root.commit-inputs(); root.focus-released(); root.refresh-devices-clicked(); }
+                        selected(i) => { root.mic-selected(i); }
+                    }
+                    StudioButton {
+                        text: "↻";
+                        a11y-label: "Refresh audio devices";
+                        h-pad: 9px;
+                        clicked => { root.refresh-devices-clicked(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { width: 92px; text: "Hear myself on"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    StudioCombo {
+                        horizontal-stretch: 1;
+                        a11y-label: "Monitor output device";
+                        model: SystemState.mon-names;
+                        current-index <=> SystemState.mon-idx;
+                        placeholder: "System default headphones";
+                        opened => { root.commit-inputs(); root.focus-released(); root.refresh-devices-clicked(); }
+                        selected(i) => { root.mon-selected(i); }
+                    }
+                }
+
+                ToggleRow {
+                    title: "Hear myself (M)";
+                    subtitle: "Use headphones to avoid acoustic feedback.";
+                    checked <=> ShellState.monitor-on;
+                    toggled(v) => { root.mon-toggled(v); }
+                }
+
+                p-mon-gain := ParamRow {
+                    label: "Monitor volume";
+                    param: SystemState.mon-gain;
+                    wheel-require-mod: true;
+                    label-width: 118px;
+                    changed(v) => { root.mon-gain-changed(v); }
+                    reset => { root.mon-gain-reset(); }
+                    text-submitted(t) => { root.mon-gain-text-submitted(t); }
+                    focus-released => { root.focus-released(); }
+                }
+
+                ToggleRow {
+                    title: "Low latency mode";
+                    subtitle: SystemState.is-windows
+                        ? "Tighter 70 ms speech / 16 ms singing pipeline (lower WASAPI buffer)."
+                        : "Tighter 70 ms speech / 16 ms singing pipeline (128-sample PipeWire quantum).";
+                    checked <=> SystemState.low-latency;
+                    toggled(v) => { root.flag-toggled("low_latency", v); }
+                }
+
+                ToggleRow {
+                    title: "Echo cancellation (ignore PC audio)";
+                    subtitle: "WebRTC AEC3 removes speaker audio from your mic (+10 ms). Leave off with closed headphones.";
+                    checked <=> SystemState.echo-cancel;
+                    toggled(v) => { root.flag-toggled("echo_cancel", v); }
+                }
+
+                ToggleRow {
+                    title: "Make it the system default mic while live";
+                    subtitle: SystemState.is-windows
+                        ? "Switches Windows' default microphone to your virtual cable while live, and restores your real mic on stop."
+                        : "Automatically routes apps using the system default mic through N3K0 (Linux PipeWire).";
+                    checked <=> SystemState.set-default-mic;
+                    toggled(v) => { root.flag-toggled("set_default_mic", v); }
+                }
+
+                if SystemState.is-windows && SystemState.vbcable-missing: VbCableBanner {
+                    compact-style: false;
+                    busy: SystemState.vbcable-busy;
+                    progress: SystemState.vbcable-progress;
+                    status: SystemState.vbcable-status;
+                    default-msg: "No Windows virtual cable detected (VB-Cable donationware).";
+                    link-label: "vb-cable.com ↗";
+                    install-clicked => { root.install-vbcable-clicked(); }
+                    link-clicked => { root.download-vbcable-clicked(); }
+                }
+
+                if SystemState.is-windows && !SystemState.vbcable-missing: Text {
+                    text: "Virtual mic ready: " + StageState.vmic-name;
+                    font-size: 10.8px;
+                    color: Theme.green;
+                    wrap: word-wrap;
+                }
+
+                if !SystemState.is-windows: Text {
+                    text: SystemState.connected-apps-text;
+                    font-size: 10.8px;
+                    color: Theme.faint;
+                    wrap: word-wrap;
                 }
             }
 
-            sys-grid := VerticalLayout {
-                spacing: 10px;
-                padding-right: 10px;
-                padding-bottom: 6px;
+            // Card 2: Appearance & Theme Studio
+            Card {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                title: "Appearance & Theme Studio";
+                subtitle: "6 built-in themes + WCAG AAA + Full HSV Custom Accent";
+                pad: 12px;
+                body-spacing: 7px;
 
-                // ---- Row 1: Audio Devices + Appearance & Theme Studio
                 HorizontalLayout {
-                    spacing: 10px;
-
-                    // Card 1: Audio Devices & Routing
-                    Card {
+                    spacing: 8px;
+                    Text { width: 60px; text: "Theme"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    StudioCombo {
                         horizontal-stretch: 1;
-                        pad: 12px;
-                        body-spacing: 6px;
-
-                        VerticalLayout {
-                            spacing: 1px;
-                            Text { text: "Audio Devices & Routing"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                            Text { text: "hotplug-safe device selection with auto-reconnect"; font-size: 10.5px; color: Theme.muted; }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { width: 92px; text: "Microphone"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                            StudioCombo {
-                                horizontal-stretch: 1;
-                                model: root.mic-names;
-                                current-index <=> root.mic-idx;
-                                placeholder: "System default microphone";
-                                opened => { root.commit-inputs(); root.focus-released(); root.refresh-devices-clicked(); }
-                                selected(i) => { root.mic-selected(i); }
-                            }
-                            StudioButton { text: "↻"; h-pad: 9px; clicked => { root.refresh-devices-clicked(); } }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { width: 92px; text: "Hear myself on"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                            StudioCombo {
-                                horizontal-stretch: 1;
-                                model: root.mon-names;
-                                current-index <=> root.mon-idx;
-                                placeholder: "System default headphones";
-                                opened => { root.commit-inputs(); root.focus-released(); root.refresh-devices-clicked(); }
-                                selected(i) => { root.mon-selected(i); }
-                            }
-                        }
-
-                        ToggleRow {
-                            title: "Hear myself (M)";
-                            subtitle: "Use headphones to avoid acoustic feedback.";
-                            checked <=> root.mon-enable;
-                            toggled(v) => { root.mon-toggled(v); }
-                        }
-
-                        p-mon-gain := ParamRow {
-                            label: "Monitor volume";
-                            display-value: root.mon-gain-txt;
-                            value <=> root.mon-gain-val;
-                            minimum: -30.0;
-                            maximum: 6.0;
-                            step: 0.5;
-                            has-origin: true;
-                            origin: 0.0;
-                            wheel-require-mod: true;
-                            label-width: 118px;
-                            changed(v) => { root.mon-gain-changed(v); }
-                            reset => { root.mon-gain-reset(); }
-                            text-submitted(t) => { root.mon-gain-text-submitted(t); }
-                            focus-released => { root.focus-released(); }
-                        }
-
-                        ToggleRow {
-                            title: "Low latency mode";
-                            subtitle: root.is-windows
-                                ? "Tighter 70 ms speech / 16 ms singing pipeline (lower WASAPI buffer)."
-                                : "Tighter 70 ms speech / 16 ms singing pipeline (128-sample PipeWire quantum).";
-                            checked <=> root.low-latency;
-                            toggled(v) => { root.flag-toggled("low_latency", v); }
-                        }
-
-                        ToggleRow {
-                            title: "Echo cancellation (ignore PC audio)";
-                            subtitle: "WebRTC AEC3 removes speaker audio from your mic (+10 ms). Leave off with closed headphones.";
-                            checked <=> root.echo-cancel;
-                            toggled(v) => { root.flag-toggled("echo_cancel", v); }
-                        }
-
-                        ToggleRow {
-                            title: "Make it the system default mic while live";
-                            subtitle: root.is-windows
-                                ? "Switches Windows' default microphone to your virtual cable while live, and restores your real mic on stop."
-                                : "Automatically routes apps using the system default mic through N3K0 (Linux PipeWire).";
-                            checked <=> root.set-default-mic;
-                            toggled(v) => { root.flag-toggled("set_default_mic", v); }
-                        }
-
-                        if root.is-windows && root.vbcable-missing: VerticalLayout {
-                            spacing: 5px;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: (root.vbcable-busy || root.vbcable-status != "")
-                                        ? root.vbcable-status
-                                        : "No Windows virtual cable detected (VB-Cable donationware).";
-                                    font-size: 10.6px;
-                                    color: root.vbcable-busy ? Theme.accent-hi : Theme.amber;
-                                    vertical-alignment: center;
-                                    wrap: word-wrap;
-                                }
-                                StudioButton {
-                                    text: root.vbcable-busy ? "Installing…" : "1-Click Install";
-                                    primary: true;
-                                    height: 26px;
-                                    min-h: 26px;
-                                    y: (parent.height - self.height) / 2;
-                                    h-pad: 10px;
-                                    enabled: !root.vbcable-busy;
-                                    focus-tag: "vbcable-banner";
-                                    clicked => { root.install-vbcable-clicked(); }
-                                }
-                                LinkButton {
-                                    text: "vb-cable.com ↗";
-                                    height: 24px;
-                                    y: (parent.height - self.height) / 2;
-                                    font-size: 10.6px;
-                                    focus-tag: "vbcable-banner";
-                                    clicked => { root.download-vbcable-clicked(); }
-                                }
-                            }
-                            if root.vbcable-busy: ThinBar {
-                                progress: root.vbcable-progress;
-                            }
-                        }
-
-                        if root.is-windows && !root.vbcable-missing: Text {
-                            text: "Virtual mic ready: " + root.vmic-name;
-                            font-size: 10.8px;
-                            color: Theme.green;
-                            wrap: word-wrap;
-                        }
-
-                        if !root.is-windows: Text {
-                            text: root.connected-apps-text;
-                            font-size: 10.8px;
-                            color: Theme.faint;
-                            wrap: word-wrap;
-                        }
-                    }
-
-                    // Card 2: Appearance & Theme Studio
-                    Card {
-                        horizontal-stretch: 1;
-                        pad: 12px;
-                        body-spacing: 7px;
-
-                        VerticalLayout {
-                            spacing: 1px;
-                            Text { text: "Appearance & Theme Studio"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                            Text { text: "6 built-in themes + WCAG AAA + Full HSV Custom Accent"; font-size: 10.5px; color: Theme.muted; }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { width: 60px; text: "Theme"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                            StudioCombo {
-                                horizontal-stretch: 1;
-                                model: root.theme-labels;
-                                current-index <=> root.theme-idx;
-                                opened => { root.commit-inputs(); root.focus-released(); }
-                                selected(i) => { root.theme-selected(i); }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                height: 32px;
-                                border-radius: 8px;
-                                background: fem-ta.has-hover ? Theme.card-2 : Theme.input;
-                                border-width: 1px;
-                                border-color: fem-ta.has-hover ? Theme.border-hi : Theme.border;
-                                HorizontalLayout {
-                                    alignment: center;
-                                    spacing: 7px;
-                                    Rectangle {
-                                        width: 13px; height: 13px; y: 9px;
-                                        border-radius: 4px;
-                                        background: root.fem-accent-swatch;
-                                        border-width: 1px; border-color: #ffffff88;
-                                    }
-                                    Text { text: "Feminine Accent…"; font-size: 11.8px; color: Theme.text; vertical-alignment: center; }
-                                }
-                                fem-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.pick-accent-clicked(0); }
-                                }
-                            }
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                height: 32px;
-                                border-radius: 8px;
-                                background: masc-ta.has-hover ? Theme.card-2 : Theme.input;
-                                border-width: 1px;
-                                border-color: masc-ta.has-hover ? Theme.border-hi : Theme.border;
-                                HorizontalLayout {
-                                    alignment: center;
-                                    spacing: 7px;
-                                    Rectangle {
-                                        width: 13px; height: 13px; y: 9px;
-                                        border-radius: 4px;
-                                        background: root.masc-accent-swatch;
-                                        border-width: 1px; border-color: #ffffff88;
-                                    }
-                                    Text { text: "Masculine Accent…"; font-size: 11.8px; color: Theme.text; vertical-alignment: center; }
-                                }
-                                masc-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.pick-accent-clicked(1); }
-                                }
-                            }
-                        }
-
-                        ToggleRow {
-                            title: "Reduced motion";
-                            subtitle: "Disables pulse rings and animated transitions.";
-                            checked <=> root.reduced-motion;
-                            toggled(v) => { root.flag-toggled("reduced_motion", v); }
-                        }
-
-                        p-hud-opacity := ParamRow {
-                            label: "Mini-HUD opacity";
-                            display-value: root.hud-opacity-txt;
-                            value <=> root.hud-opacity-val;
-                            minimum: 0.45;
-                            maximum: 1.0;
-                            step: 0.05;
-                            wheel-require-mod: true;
-                            label-width: 118px;
-                            changed(v) => { root.hud-opacity-changed(v); }
-                            reset => { root.hud-opacity-reset(); }
-                            text-submitted(t) => { root.hud-opacity-text-submitted(t); }
-                            focus-released => { root.focus-released(); }
-                        }
-
-                        ToggleRow {
-                            title: "Mini-HUD click-through lock";
-                            subtitle: "Mouse clicks pass through the floating Mini-HUD overlay directly into your game.";
-                            checked <=> root.hud-clickthrough;
-                            toggled(v) => { root.flag-toggled("hud_clickthrough", v); }
-                        }
-
-                        Rectangle { vertical-stretch: 1; background: transparent; }
+                        a11y-label: "Studio theme";
+                        model: SystemState.theme-labels;
+                        current-index <=> SystemState.theme-idx;
+                        opened => { root.commit-inputs(); root.focus-released(); }
+                        selected(i) => { root.theme-selected(i); }
                     }
                 }
 
-                // ---- Row 2: App Behaviour + Ecosystem Integrations & Diagnostics
                 HorizontalLayout {
-                    spacing: 10px;
-
-                    // Card 3: App Behaviour & Global Hotkeys
-                    Card {
+                    spacing: 8px;
+                    AccentSwatchButton {
                         horizontal-stretch: 1;
-                        pad: 12px;
-                        body-spacing: 6px;
-
-                        VerticalLayout {
-                            spacing: 1px;
-                            Text { text: "App Behaviour & Global Hotkeys"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                            Text { text: "startup, tray, and system-wide shortcuts"; font-size: 10.5px; color: Theme.muted; }
-                        }
-
-                        ToggleRow {
-                            title: "Start live on launch";
-                            subtitle: "Begin processing automatically when opening N3K0.";
-                            checked <=> root.autostart;
-                            toggled(v) => { root.flag-toggled("autostart", v); }
-                        }
-                        ToggleRow {
-                            title: "Show icon in system tray";
-                            subtitle: "Status-badged tray icon with quick preset menu.";
-                            checked <=> root.tray-enable;
-                            toggled(v) => { root.flag-toggled("tray", v); }
-                        }
-                        ToggleRow {
-                            title: "Minimize to tray on close";
-                            subtitle: "Keep the voice changer live in the background.";
-                            checked <=> root.close-to-tray;
-                            toggled(v) => { root.flag-toggled("close_to_tray", v); }
-                        }
-                        ToggleRow {
-                            title: "Global hotkeys";
-                            subtitle: "Ctrl+Alt+Space (Start/Stop) · B (Bypass) · M (Monitor) · U (Mute) · P (Persona) · 1/2/3 · G (Fem/Masc).";
-                            checked <=> root.global-hotkeys;
-                            toggled(v) => { root.flag-toggled("global_hotkeys", v); }
-                        }
-
-                        if !root.is-windows: Text {
-                            text: "Wayland tip: bind compositor shortcuts directly to `n3k0vc-ctl bypass toggle`, `n3k0vc-ctl preset Strong`, or `n3k0vc-ctl mode toggle`!";
-                            font-size: 10.4px;
-                            color: Theme.faint;
-                            wrap: word-wrap;
-                        }
-                        Rectangle { vertical-stretch: 1; background: transparent; }
+                        label: "Feminine Accent…";
+                        swatch: SystemState.fem-accent-swatch;
+                        clicked => { root.pick-accent-clicked(0); }
                     }
-
-                    // Card 4: Ecosystem Integrations, Backup & Diagnostics
-                    Card {
+                    AccentSwatchButton {
                         horizontal-stretch: 1;
-                        pad: 12px;
-                        body-spacing: 6px;
-
-                        VerticalLayout {
-                            spacing: 1px;
-                            Text { text: "Integrations, Backup & Diagnostics"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                            Text { text: "VRChat OSC · OBS Overlay · Stream Deck · Bug Report"; font-size: 10.5px; color: Theme.muted; }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            ToggleRow {
-                                horizontal-stretch: 1;
-                                title: "VRChat OSC listener";
-                                subtitle: "Auto-switch presets on /avatar/change or /n3k0/*";
-                                checked <=> root.osc-enable;
-                                toggled(v) => {
-                                    let prev = root.osc-port;
-                                    osc-spin.commit();
-                                    root.focus-released();
-                                    if root.osc-port == prev {
-                                        root.osc-changed(v, root.osc-port);
-                                    }
-                                }
-                            }
-                            Text { text: "UDP"; font-size: 10.5px; color: Theme.faint; vertical-alignment: center; }
-                            osc-spin := StudioSpinBox {
-                                width: 102px;
-                                value <=> root.osc-port;
-                                minimum: 1024;
-                                maximum: 65535;
-                                step: 1;
-                                changed(p) => { root.osc-changed(root.osc-enable, p); }
-                                focus-released => { root.focus-released(); }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            ToggleRow {
-                                horizontal-stretch: 1;
-                                title: "Local HTTP API & OBS Overlay";
-                                subtitle: "127.0.0.1 REST API + transparent /overlay";
-                                checked <=> root.api-enable;
-                                toggled(v) => {
-                                    let prev = root.api-port;
-                                    api-spin.commit();
-                                    root.focus-released();
-                                    if root.api-port == prev {
-                                        root.api-changed(v, root.api-port);
-                                    }
-                                }
-                            }
-                            Text { text: "HTTP"; font-size: 10.5px; color: Theme.faint; vertical-alignment: center; }
-                            api-spin := StudioSpinBox {
-                                width: 102px;
-                                value <=> root.api-port;
-                                minimum: 1024;
-                                maximum: 65535;
-                                step: 1;
-                                changed(p) => { root.api-changed(root.api-enable, p); }
-                                focus-released => { root.focus-released(); }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 7px;
-                            StudioButton {
-                                horizontal-stretch: 1;
-                                text: "Copy OBS URL";
-                                clicked => {
-                                    api-spin.commit();
-                                    root.focus-released();
-                                    root.copy-obs-url-clicked();
-                                }
-                            }
-                            StudioButton { horizontal-stretch: 1; text: "Setup Wizard"; clicked => { root.wizard-clicked(); } }
-                            StudioButton { horizontal-stretch: 1; text: "Diagnostics"; clicked => { root.diagnostics-clicked(); } }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 7px;
-                            StudioButton { horizontal-stretch: 1; text: "Backup…"; clicked => { root.backup-export-clicked(); } }
-                            StudioButton { horizontal-stretch: 1; text: "Restore…"; clicked => { root.backup-import-clicked(); } }
-                            StudioButton { horizontal-stretch: 1; text: "Check Updates"; clicked => { root.check-updates-clicked(); } }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            Text {
-                                text: root.update-text;
-                                font-size: 10.8px;
-                                color: root.update-url != "" ? Theme.green : Theme.faint;
-                                vertical-alignment: center;
-                                wrap: word-wrap;
-                            }
-                            if root.update-url != "": StudioButton {
-                                text: "Open Release";
-                                primary: true;
-                                min-h: 24px;
-                                h-pad: 9px;
-                                clicked => { root.open-update-url-clicked(); }
-                            }
-                        }
-
-                        Rectangle { vertical-stretch: 1; background: transparent; }
+                        label: "Masculine Accent…";
+                        swatch: SystemState.masc-accent-swatch;
+                        clicked => { root.pick-accent-clicked(1); }
                     }
                 }
+
+                ToggleRow {
+                    title: "Reduced motion";
+                    subtitle: "Disables pulse rings and animated transitions.";
+                    checked <=> SystemState.reduced-motion;
+                    toggled(v) => { root.flag-toggled("reduced_motion", v); }
+                }
+
+                p-hud-opacity := ParamRow {
+                    label: "Mini-HUD opacity";
+                    param: SystemState.hud-opacity;
+                    wheel-require-mod: true;
+                    label-width: 118px;
+                    changed(v) => { root.hud-opacity-changed(v); }
+                    reset => { root.hud-opacity-reset(); }
+                    text-submitted(t) => { root.hud-opacity-text-submitted(t); }
+                    focus-released => { root.focus-released(); }
+                }
+
+                ToggleRow {
+                    title: "Mini-HUD click-through lock";
+                    subtitle: "Mouse clicks pass through the floating Mini-HUD overlay directly into your game.";
+                    checked <=> SystemState.hud-clickthrough;
+                    toggled(v) => { root.flag-toggled("hud_clickthrough", v); }
+                }
+
+                Rectangle { vertical-stretch: 1; background: transparent; }
             }
         }
 
-        ScrollBarThumb {
-            x: parent.width - 5px;
-            y: 4px;
-            height: max(1px, parent.height - 8px);
-            viewport-h: sys-flick.height;
-            content-h: sys-flick.content-height;
-            viewport-y: sys-flick.content-y;
+        // ---- Row 2: App Behaviour + Ecosystem Integrations & Diagnostics
+        HorizontalLayout {
+            spacing: 10px;
+
+            // Card 3: App Behaviour & Global Hotkeys
+            Card {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                title: "App Behaviour & Global Hotkeys";
+                subtitle: "startup, tray, and system-wide shortcuts";
+                pad: 12px;
+                body-spacing: 6px;
+
+                ToggleRow {
+                    title: "Start live on launch";
+                    subtitle: "Begin processing automatically when opening N3K0.";
+                    checked <=> SystemState.autostart;
+                    toggled(v) => { root.flag-toggled("autostart", v); }
+                }
+                ToggleRow {
+                    title: "Show icon in system tray";
+                    subtitle: "Status-badged tray icon with quick preset menu.";
+                    checked <=> SystemState.tray-enable;
+                    toggled(v) => { root.flag-toggled("tray", v); }
+                }
+                ToggleRow {
+                    title: "Minimize to tray on close";
+                    subtitle: "Keep the voice changer live in the background.";
+                    checked <=> SystemState.close-to-tray;
+                    toggled(v) => { root.flag-toggled("close_to_tray", v); }
+                }
+                ToggleRow {
+                    title: "Global hotkeys";
+                    subtitle: "Ctrl+Alt+Space (Start/Stop) · B (Bypass) · M (Monitor) · U (Mute) · P (Persona) · 1/2/3 · G (Fem/Masc).";
+                    checked <=> SystemState.global-hotkeys;
+                    toggled(v) => { root.flag-toggled("global_hotkeys", v); }
+                }
+
+                if !SystemState.is-windows: Text {
+                    text: "Wayland tip: bind compositor shortcuts directly to `n3k0vc-ctl bypass toggle`, `n3k0vc-ctl preset Strong`, or `n3k0vc-ctl mode toggle`!";
+                    font-size: 10.4px;
+                    color: Theme.faint;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; background: transparent; }
+            }
+
+            // Card 4: Ecosystem Integrations, Backup & Diagnostics
+            Card {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                title: "Integrations, Backup & Diagnostics";
+                subtitle: "VRChat OSC · OBS Overlay · Stream Deck · Bug Report";
+                pad: 12px;
+                body-spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    ToggleRow {
+                        horizontal-stretch: 1;
+                        title: "VRChat OSC listener";
+                        subtitle: "Auto-switch presets on /avatar/change or /n3k0/*";
+                        checked <=> SystemState.osc-enable;
+                        toggled(v) => {
+                            let prev = SystemState.osc-port;
+                            osc-spin.commit();
+                            root.focus-released();
+                            if SystemState.osc-port == prev {
+                                root.osc-changed(v, SystemState.osc-port);
+                            }
+                        }
+                    }
+                    Text { text: "UDP"; font-size: 10.5px; color: Theme.faint; vertical-alignment: center; }
+                    osc-spin := StudioSpinBox {
+                        width: 102px;
+                        a11y-label: "VRChat OSC UDP port";
+                        value <=> SystemState.osc-port;
+                        minimum: 1024;
+                        maximum: 65535;
+                        step: 1;
+                        changed(p) => { root.osc-changed(SystemState.osc-enable, p); }
+                        focus-released => { root.focus-released(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    ToggleRow {
+                        horizontal-stretch: 1;
+                        title: "Local HTTP API & OBS Overlay";
+                        subtitle: "127.0.0.1 REST API + transparent /overlay";
+                        checked <=> SystemState.api-enable;
+                        toggled(v) => {
+                            let prev = SystemState.api-port;
+                            api-spin.commit();
+                            root.focus-released();
+                            if SystemState.api-port == prev {
+                                root.api-changed(v, SystemState.api-port);
+                            }
+                        }
+                    }
+                    Text { text: "HTTP"; font-size: 10.5px; color: Theme.faint; vertical-alignment: center; }
+                    api-spin := StudioSpinBox {
+                        width: 102px;
+                        a11y-label: "Local HTTP API port";
+                        value <=> SystemState.api-port;
+                        minimum: 1024;
+                        maximum: 65535;
+                        step: 1;
+                        changed(p) => { root.api-changed(SystemState.api-enable, p); }
+                        focus-released => { root.focus-released(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 7px;
+                    StudioButton {
+                        horizontal-stretch: 1;
+                        text: "Copy OBS URL";
+                        clicked => {
+                            api-spin.commit();
+                            root.focus-released();
+                            root.copy-obs-url-clicked();
+                        }
+                    }
+                    StudioButton { horizontal-stretch: 1; text: "Setup Wizard"; clicked => { root.wizard-clicked(); } }
+                    StudioButton { horizontal-stretch: 1; text: "Diagnostics"; clicked => { root.diagnostics-clicked(); } }
+                }
+
+                HorizontalLayout {
+                    spacing: 7px;
+                    StudioButton { horizontal-stretch: 1; text: "Backup…"; clicked => { root.backup-export-clicked(); } }
+                    StudioButton { horizontal-stretch: 1; text: "Restore…"; clicked => { root.backup-import-clicked(); } }
+                    StudioButton { horizontal-stretch: 1; text: "Check Updates"; clicked => { root.check-updates-clicked(); } }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        text: SystemState.update-text;
+                        font-size: 10.8px;
+                        color: SystemState.update-url != "" ? Theme.green : Theme.faint;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if SystemState.update-url != "": StudioButton {
+                        text: "Open Release";
+                        primary: true;
+                        min-h: 24px;
+                        h-pad: 9px;
+                        clicked => { root.open-update-url-clicked(); }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; background: transparent; }
+            }
         }
     }
 }

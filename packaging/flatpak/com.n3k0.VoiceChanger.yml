@@ -27,7 +27,7 @@ modules:
     buildsystem: simple
     build-commands:
       - cargo build --release --locked --workspace
-      - gcc -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -I. -isystem third_party src/n3k0_dsp_core.c src/n3k0_dsp.c plugins/clap/n3k0_clap.c -lm -lpthread -o N3K0VoiceChanger.clap
+      - . scripts/c_sources.env && gcc -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -I. -isystem third_party $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS -lm -lpthread -o N3K0VoiceChanger.clap
       - install -d /app/share/n3k0-voice-changer /app/bin /app/lib/clap /app/share/applications
       - install -Dm755 target/release/n3k0-voice-changer /app/bin/n3k0-voice-changer
       - install -Dm755 target/release/n3k0vc-ctl /app/bin/n3k0vc-ctl
@@ -36,18 +36,7 @@ modules:
       - install -Dm644 LICENSE /app/share/licenses/com.n3k0.VoiceChanger/LICENSE
       - install -Dm644 THIRD_PARTY_LICENSES.md /app/share/licenses/com.n3k0.VoiceChanger/THIRD_PARTY_LICENSES.md
       - install -Dm644 assets/icon.svg /app/share/icons/hicolor/scalable/apps/com.n3k0.VoiceChanger.svg
-      - |
-        cat <<'EOF' > /app/share/applications/com.n3k0.VoiceChanger.desktop
-        [Desktop Entry]
-        Type=Application
-        Name=N3K0 Voice Changer
-        Comment=Real-time Voice Feminization & Masculinization Studio
-        Exec=n3k0-voice-changer
-        Icon=com.n3k0.VoiceChanger
-        Categories=AudioVideo;Audio;
-        Terminal=false
-        StartupWMClass=com.n3k0.VoiceChanger
-        EOF
+      - sed -e 's|@EXEC@|n3k0-voice-changer|g' -e 's|@ICON@|com.n3k0.VoiceChanger|g' -e 's|@WMCLASS@|com.n3k0.VoiceChanger|g' assets/n3k0-voice-changer.desktop.in > /app/share/applications/com.n3k0.VoiceChanger.desktop
     sources:
       - type: dir
         path: ../..

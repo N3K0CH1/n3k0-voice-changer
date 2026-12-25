@@ -1,0 +1,49 @@
+name: Setup MSYS2 UCRT64 Toolchain & Cargo Cache
+description: Installs MSYS2 UCRT64 GCC, Rust, WebRTC AEC3, optional CMake/Ninja, and configures Cargo caching.
+
+inputs:
+  include-cmake:
+    description: "Install CMake and Ninja packages"
+    required: false
+    default: "false"
+  cache-prefix:
+    description: "Cache key prefix (e.g. win-ucrt64-test or win-ucrt64-release)"
+    required: false
+    default: "win-ucrt64"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up MSYS2 UCRT64 (GCC, Rust, WebRTC AEC3)
+      uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e  # v2
+      with:
+        msystem: UCRT64
+        update: true
+        cache: true
+        install: >-
+          mingw-w64-ucrt-x86_64-gcc
+          mingw-w64-ucrt-x86_64-rust
+          mingw-w64-ucrt-x86_64-pkgconf
+          mingw-w64-ucrt-x86_64-abseil-cpp
+          mingw-w64-ucrt-x86_64-webrtc-audio-processing-1
+          ${{ inputs.include-cmake == 'true' && 'mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja' || '' }}
+
+    - name: Record UCRT64 rustc version for cache key
+      id: rustc-ver
+      shell: msys2 {0}
+      run: |
+        export PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi '/\.cargo/bin$' | paste -sd: -)"
+        unset RUSTUP_HOME RUSTUP_TOOLCHAIN
+        echo "ver=$(rustc -V | tr -cs 'A-Za-z0-9._-' '_' | sed 's/_$//')" >> "$GITHUB_OUTPUT"
+
+    - name: Cache MSYS2 Cargo registry & target
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+      with:
+        path: |
+          ${{ runner.temp }}/msys2-cargo/registry/index
+          ${{ runner.temp }}/msys2-cargo/registry/cache
+          ${{ runner.temp }}/msys2-cargo/git/db
+          target
+        key: ${{ inputs.cache-prefix }}-${{ steps.rustc-ver.outputs.ver }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: |
+          ${{ inputs.cache-prefix }}-${{ steps.rustc-ver.outputs.ver }}-

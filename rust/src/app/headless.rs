@@ -15,7 +15,7 @@ use crate::integrations::build_diagnostics_report;
 
 use super::core::ActiveModal;
 use super::state::{CliArgs, StudioController};
-use super::MainWindow;
+use super::{MainWindow, ModalState};
 
 struct HeadlessPlatform {
     window: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
@@ -93,13 +93,14 @@ pub fn render_headless_screenshot(cli: &CliArgs) -> Result<(), String> {
                 "calib" => {
                     s.open_calibration(&win);
                     s.calib.phase = 1;
-                    win.set_cal_show_quiet(false);
-                    win.set_cal_phase_title(
+                    let ms = win.global::<ModalState>();
+                    ms.set_cal_show_quiet(false);
+                    ms.set_cal_phase_title(
                         "Phase 2 of 2 — Read the sentence aloud at your natural volume".into(),
                     );
-                    win.set_cal_pitch_prog(0.76);
-                    win.set_cal_pitch_pct("76%".into());
-                    win.set_cal_vbins(3);
+                    ms.set_cal_pitch_prog(0.76);
+                    ms.set_cal_pitch_pct("76%".into());
+                    ms.set_cal_vbins(3);
                 }
                 "diag" => {
                     let rep = build_diagnostics_report(

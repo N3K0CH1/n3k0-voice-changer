@@ -133,12 +133,14 @@ export component MiniHudWindow inherits Window {
                 }
                 ChipButton {
                     text: "⤢";
+                    a11y-label: "Show main window";
                     min-h: 25px;
                     h-pad: 7px;
                     clicked => { root.show-main(); }
                 }
                 ChipButton {
                     text: "×";
+                    a11y-label: "Close Mini-HUD";
                     min-h: 25px;
                     h-pad: 7px;
                     clicked => { root.close-hud(); }

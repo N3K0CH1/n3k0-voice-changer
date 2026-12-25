@@ -23,19 +23,26 @@ fi
 
 # Desktop Entry spec: escape % -> %%, then Exec double-quote chars, then string-value backslashes.
 EXEC_DIR="$(printf '%s' "$DIR" | sed 's/%/%%/g; s/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g; s/\\/\\\\/g')"
-cat > "$APPS/n3k0-voice-changer.desktop" <<EOF
+EXEC_LINE="\"${EXEC_DIR}/launch.sh\""
+if [[ -f "$DIR/assets/n3k0-voice-changer.desktop.in" ]]; then
+  awk -v ex="$EXEC_LINE" -v ic="n3k0-voice-changer" -v wm="n3k0-voice-changer" \
+    '{gsub(/@EXEC@/, ex); gsub(/@ICON@/, ic); gsub(/@WMCLASS@/, wm); print}' \
+    "$DIR/assets/n3k0-voice-changer.desktop.in" > "$APPS/n3k0-voice-changer.desktop"
+else
+  cat > "$APPS/n3k0-voice-changer.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=N3K0 Voice Changer
 GenericName=Voice Changer
 Comment=Real-time feminine & masculine voice changer with a PipeWire virtual microphone
-Exec="$EXEC_DIR/launch.sh"
+Exec=$EXEC_LINE
 Icon=n3k0-voice-changer
 Terminal=false
 Categories=AudioVideo;Audio;
 Keywords=voice;changer;microphone;pipewire;female;male;feminine;masculine;
 StartupWMClass=n3k0-voice-changer
 EOF
+fi
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" >/dev/null 2>&1 || true
 echo "Installed menu entry: $APPS/n3k0-voice-changer.desktop"
 if [[ -L "$BIN_DIR/n3k0vc-ctl" ]]; then

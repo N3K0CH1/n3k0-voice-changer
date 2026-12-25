@@ -11,7 +11,7 @@ use crate::config::{MODE_FEM, MODE_MASC};
 
 use super::super::core::{ConfigUndoSnap, EngineState};
 use super::super::state::{DirtyFlags, FocusOp, StudioController, ToastActionKind, ToastTone};
-use super::super::{MainWindow, Theme};
+use super::super::{FocusBus, MainWindow, StudioState};
 use super::run_ctrl;
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
@@ -78,7 +78,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             let after = ConfigUndoSnap::capture(&s.cfg);
                             s.push_undo_snapshot(before, after, &win);
                             s.np_warned = false;
-                            win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
+                            win.global::<StudioState>().set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
                             s.send_param("neural_polish", 1.0);
                             s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
                             s.sync_dirty(&win);
@@ -109,7 +109,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_toggle_monitor(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let next = !c.borrow().cfg.mon_enable;
@@ -122,7 +122,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_toggle_bypass(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let next = !c.borrow().bypass;
@@ -135,7 +135,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_toggle_mute(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let next = !c.borrow().muted;
@@ -148,7 +148,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_toggle_hud(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 run_ctrl(&win, &c, |s| s.toggle_hud(&win));
@@ -369,7 +369,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_toast_action(move |id| {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 run_ctrl(&win, &c, |s| {

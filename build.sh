@@ -26,6 +26,9 @@ if [[ -d "/home/linuxbrew/.linuxbrew/lib/pkgconfig" ]]; then
   export PKG_CONFIG_PATH
 fi
 
+# shellcheck source=scripts/c_sources.env
+source scripts/c_sources.env
+
 CC="${CC:-gcc}"
 N3K0_VER="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
 ARCH_FLAGS=()
@@ -37,7 +40,7 @@ trap 'rm -f voicechanger_engine.tmp N3K0VoiceChanger.clap.tmp n3k0-voice-changer
 # 1. Standalone modular C11 DSP engine (CLI --offline / DSP benchmarks & tests)
 # shellcheck disable=SC2086
 "$CC" -O3 -std=gnu11 -ftree-vectorize "${ARCH_FLAGS[@]}" -Wall -Wextra -I. -isystem third_party ${CFLAGS:-} \
-  src/n3k0_dsp_core.c src/n3k0_neural.c src/n3k0_linux_audio.c src/n3k0_session.c voicechanger_engine.c \
+  $N3K0_DSP_CORE_SRCS $N3K0_NEURAL_SRCS $N3K0_LINUX_SRCS $N3K0_SESSION_SRCS $N3K0_CLI_SRCS \
   ${LDFLAGS:-} -ldl -lm -lpthread \
   -o voicechanger_engine.tmp
 mv -f voicechanger_engine.tmp voicechanger_engine
@@ -47,7 +50,7 @@ echo "Built $(pwd)/voicechanger_engine"
 # shellcheck disable=SC2086
 "$CC" -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 \
   -DN3K0_VERSION="\"${N3K0_VER}\"" "${ARCH_FLAGS[@]}" -Wall -Wextra -I. -isystem third_party ${CFLAGS:-} \
-  src/n3k0_dsp_core.c src/n3k0_dsp.c plugins/clap/n3k0_clap.c \
+  $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS \
   ${LDFLAGS:-} -lm -lpthread \
   -o N3K0VoiceChanger.clap.tmp
 mv -f N3K0VoiceChanger.clap.tmp N3K0VoiceChanger.clap

@@ -40,13 +40,19 @@ jobs:
         with:
           shared-key: release-linux-ubuntu2204
 
-      - name: Build native Linux x86_64 binaries & stage release tarball (with FlashSR + GTCRN + SwiftF0 + ORT v1.32.0)
+      - name: Set up ONNX Runtime (Linux x64 with licenses)
+        uses: ./.github/actions/setup-ort
+        with:
+          platform: linux
+          dest: ort_stage
+          use-cache: "false"
+          include-licenses: "true"
+
+      - name: Build native Linux x86_64 binaries & stage release tarball (with FlashSR + GTCRN + SwiftF0 + ORT)
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
-          ORT_VER: "1.32.0"
-          ORT_SHA256: "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503"
         run: |
           set -euo pipefail
           if [[ -n "$INPUT_TAG" ]]; then
@@ -65,8 +71,8 @@ jobs:
           ldd n3k0vc-ctl
 
           STAGE="n3k0-voice-changer-${VER}"
-          rm -rf "$STAGE" ort_dl
-          mkdir -p "$STAGE" ort_dl
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
 
           install -m755 n3k0-voice-changer "$STAGE/n3k0-voice-changer"
           install -m755 n3k0vc-ctl "$STAGE/n3k0vc-ctl"
@@ -76,17 +82,8 @@ jobs:
           install -m755 launch.sh "$STAGE/launch.sh"
           cp -a assets "$STAGE/"
           cp -a LICENSE THIRD_PARTY_LICENSES.md README.md "$STAGE/"
+          mv ort_stage "$STAGE/ort"
 
-          curl -fSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-linux-x64-${ORT_VER}.tgz" -o ort_dl/ort.tgz
-          echo "${ORT_SHA256}  ort_dl/ort.tgz" | sha256sum -c -
-          tar -xzf ort_dl/ort.tgz -C ort_dl
-          mkdir -p "$STAGE/ort"
-          cp -a "ort_dl/onnxruntime-linux-x64-${ORT_VER}/lib/libonnxruntime.so"* "$STAGE/ort/"
-          for lf in LICENSE ThirdPartyNotices.txt; do
-            if [[ -f "ort_dl/onnxruntime-linux-x64-${ORT_VER}/${lf}" ]]; then
-              cp "ort_dl/onnxruntime-linux-x64-${ORT_VER}/${lf}" "$STAGE/ort/${lf}"
-            fi
-          done
           test -x "$STAGE/n3k0-voice-changer"
           test -x "$STAGE/n3k0vc-ctl"
           test -x "$STAGE/voicechanger_engine"
@@ -98,10 +95,16 @@ jobs:
           test -f "$STAGE/ort/LICENSE"
           test -e "$STAGE/ort/libonnxruntime.so.1"
           tar -czf "n3k0-voice-changer-linux.tar.gz" "$STAGE"
-          rm -rf "$STAGE" ort_dl
+          rm -rf "$STAGE"
           ls -lh "n3k0-voice-changer-linux.tar.gz"
           sha256sum "n3k0-voice-changer-linux.tar.gz" | tee "n3k0-voice-changer-linux.tar.gz.sha256"
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Verify Linux CLAP symbol isolation
+        uses: ./.github/actions/verify-clap-dlls
+        with:
+          platform: linux
+          clap-path: N3K0VoiceChanger.clap
 
       - name: Smoke test Linux tarball (extract, native GUI headless render, CLI, GTCRN + FlashSR offline)
         run: |
@@ -152,18 +155,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
-      - name: Set up MSYS2 UCRT64 (GCC, Rust, WebRTC AEC3)
-        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e  # v2
+      - name: Set up MSYS2 UCRT64 toolchain & Cargo cache
+        uses: ./.github/actions/setup-msys2-ucrt64
         with:
-          msystem: UCRT64
-          update: true
-          cache: true
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-rust
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-abseil-cpp
-            mingw-w64-ucrt-x86_64-webrtc-audio-processing-1
+          include-cmake: "false"
+          cache-prefix: win-ucrt64-release
 
       - name: Build native Windows Rust+Slint binaries, standalone engine, & CLAP plugin
         shell: msys2 {0}
@@ -195,82 +191,22 @@ jobs:
             echo "Bundling $dll"
             cp "$dll" win_deps/
           done
-          # Verify N3K0VoiceChanger.clap is 100% standalone (only Windows system/UCRT DLLs for Windows DAWs)
-          clap_dlls="$(objdump -p N3K0VoiceChanger.clap | awk '/DLL Name:/ {print $3}')"
-          echo "CLAP DLL imports:"
-          echo "$clap_dlls"
-          bad_dlls="$(echo "$clap_dlls" | grep -viE '^(KERNEL32|USER32|ADVAPI32|msvcrt|ucrtbase|api-ms-win-crt-[^.]*)\.dll$' || true)"
-          if [[ -n "$bad_dlls" ]]; then
-            echo "ERROR: N3K0VoiceChanger.clap has non-system runtime DLL dependencies: $bad_dlls" >&2
-            exit 1
-          fi
           ls -la win_deps/
 
-      - name: Download ONNX Runtime DirectML (win-x64 v1.24.4) + DirectML 1.15.4 and MSVC runtime DLLs
-        shell: pwsh
-        env:
-          ORT_DML_VER: "1.24.4"
-          ORT_DML_SHA256: "57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681"
-          DML_VER: "1.15.4"
-          DML_SHA256: "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9"
-        run: |
-          $ErrorActionPreference = "Stop"
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $ortUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/$env:ORT_DML_VER/microsoft.ml.onnxruntime.directml.$env:ORT_DML_VER.nupkg"
-          Invoke-WebRequest -Uri $ortUrl -OutFile "ort_dml.zip"
-          $got = (Get-FileHash "ort_dml.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($got -ne $env:ORT_DML_SHA256) {
-            throw "ONNX Runtime DirectML SHA-256 mismatch: expected $env:ORT_DML_SHA256 got $got"
-          }
-          New-Item -ItemType Directory -Force -Path "win_deps/licenses" | Out-Null
-          $ortZip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "ort_dml.zip"))
-          try {
-            foreach ($rel in @("runtimes/win-x64/native/onnxruntime.dll", "runtimes/win-x64/native/onnxruntime_providers_shared.dll")) {
-              $entry = $ortZip.GetEntry($rel)
-              if ($entry) {
-                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path "win_deps" (Split-Path $rel -Leaf)), $true)
-              }
-            }
-            foreach ($pair in @(@("LICENSE", "ORT-LICENSE.txt"), @("ThirdPartyNotices.txt", "ORT-ThirdPartyNotices.txt"))) {
-              $e = $ortZip.GetEntry($pair[0])
-              if ($e) {
-                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path "win_deps/licenses" $pair[1]), $true)
-              }
-            }
-          } finally {
-            $ortZip.Dispose()
-          }
-          if (-not (Test-Path "win_deps/onnxruntime.dll")) { throw "onnxruntime.dll missing from DirectML nupkg" }
-          $dmlUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/$env:DML_VER/microsoft.ai.directml.$env:DML_VER.nupkg"
-          Invoke-WebRequest -Uri $dmlUrl -OutFile "ai_dml.zip"
-          $gotDml = (Get-FileHash "ai_dml.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($gotDml -ne $env:DML_SHA256) {
-            throw "DirectML SHA-256 mismatch: expected $env:DML_SHA256 got $gotDml"
-          }
-          $dmlZip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "ai_dml.zip"))
-          try {
-            $dmlEntry = $dmlZip.GetEntry("bin/x64-win/DirectML.dll")
-            if (-not $dmlEntry) { throw "bin/x64-win/DirectML.dll missing from DirectML nupkg" }
-            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($dmlEntry, "win_deps/DirectML.dll", $true)
-            foreach ($pair in @(@("LICENSE.txt", "DirectML-LICENSE.txt"), @("LICENSE-CODE.txt", "DirectML-LICENSE-CODE.txt"), @("ThirdPartyNotices.txt", "DirectML-ThirdPartyNotices.txt"))) {
-              $e = $dmlZip.GetEntry($pair[0])
-              if ($e) {
-                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path "win_deps/licenses" $pair[1]), $true)
-              }
-            }
-          } finally {
-            $dmlZip.Dispose()
-          }
-          # Bundle MSVC runtime DLLs required by official onnxruntime.dll (DirectML) on clean Windows installs
-          foreach ($rt in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll")) {
-            $sysPath = Join-Path $env:SystemRoot "System32\$rt"
-            if (-not (Test-Path $sysPath)) {
-              throw "Required MSVC runtime DLL not found on runner: $sysPath"
-            }
-            Copy-Item $sysPath win_deps/
-          }
-          Remove-Item -Force ort_dml.zip, ai_dml.zip
-          ls win_deps/onnxruntime*.dll, win_deps/DirectML.dll, win_deps/vcruntime*.dll, win_deps/msvcp*.dll
+      - name: Verify Windows CLAP standalone system-DLL-only imports
+        uses: ./.github/actions/verify-clap-dlls
+        with:
+          platform: windows
+          clap-path: N3K0VoiceChanger.clap
+
+      - name: Download ONNX Runtime DirectML + DirectML + MSVC runtime DLLs & licenses
+        uses: ./.github/actions/setup-ort
+        with:
+          platform: windows
+          dest: win_deps
+          use-cache: "false"
+          include-licenses: "true"
+          include-msvc-runtime: "true"
 
       - name: Assemble native Windows portable bundle (zero Python / zero PyInstaller!)
         shell: pwsh

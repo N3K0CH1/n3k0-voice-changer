@@ -26,17 +26,7 @@ jobs:
         with:
           shared-key: test-linux
 
-      - name: Cache ONNX Runtime (Linux x64 v1.32.0)
-        id: cache-ort-linux
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
-        with:
-          path: ort
-          key: ort-linux-x64-1.32.0
-
-      - name: Install build dependencies & ONNX Runtime (Linux x64 v1.32.0)
-        env:
-          ORT_VER: "1.32.0"
-          ORT_SHA256: "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503"
+      - name: Install build dependencies
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -44,25 +34,24 @@ jobs:
             cmake pkg-config libfontconfig1-dev libfreetype-dev
           rustup component add clippy
           rustc --version && cargo --version
-          if [[ ! -e ort/libonnxruntime.so.1 ]]; then
-            mkdir -p ort_dl ort
-            curl -fSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-linux-x64-${ORT_VER}.tgz" -o ort_dl/ort.tgz
-            echo "${ORT_SHA256}  ort_dl/ort.tgz" | sha256sum -c -
-            tar -xzf ort_dl/ort.tgz -C ort_dl
-            cp -a "ort_dl/onnxruntime-linux-x64-${ORT_VER}/lib/libonnxruntime.so"* ort/
-            rm -rf ort_dl
-          fi
-          test -e ort/libonnxruntime.so.1
 
-      - name: Strict C11, CMake, CLAP, Rust clippy & workspace debug build
+      - name: Set up ONNX Runtime (Linux x64)
+        uses: ./.github/actions/setup-ort
+        with:
+          platform: linux
+          dest: ort
+          use-cache: "true"
+
+      - name: Strict C11, CMake, build.sh, Rust clippy & workspace debug build
         run: |
           set -euo pipefail
-          for tu in src/n3k0_dsp_core.c src/n3k0_neural.c src/n3k0_linux_audio.c src/n3k0_session.c src/n3k0_engine_api.c voicechanger_engine.c; do
+          source scripts/c_sources.env
+          for tu in $N3K0_DSP_CORE_SRCS $N3K0_NEURAL_SRCS $N3K0_LINUX_SRCS $N3K0_SESSION_SRCS $N3K0_API_SRCS $N3K0_CLI_SRCS; do
             gcc -fsyntax-only -std=gnu11 -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -I. -isystem third_party "$tu"
           done
-          gcc -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -I. -isystem third_party src/n3k0_dsp_core.c src/n3k0_dsp.c plugins/clap/n3k0_clap.c -lm -lpthread -o N3K0VoiceChanger.clap
-          test "$(nm -D --defined-only N3K0VoiceChanger.clap | awk '{print $3}')" = "clap_entry"
-          cmake -B build_cmake && cmake --build build_cmake -j && rm -rf build_cmake
+          cmake -B build_cmake && cmake --build build_cmake -j
+          cp build_cmake/N3K0VoiceChanger.clap N3K0VoiceChanger.clap
+          rm -rf build_cmake
           N3K0_ENGINE_ONLY=1 ./build.sh
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo build --locked --workspace --bins
@@ -73,6 +62,12 @@ jobs:
           test -f assets/models/swiftf0.onnx
           ! grep -q '"glib"' Cargo.lock
           for s in build.sh build_win.sh install.sh install-linux.sh launch.sh packaging/appimage/build_appimage.sh; do bash -n "$s"; done
+
+      - name: Verify Linux CLAP symbol isolation
+        uses: ./.github/actions/verify-clap-dlls
+        with:
+          platform: linux
+          clap-path: N3K0VoiceChanger.clap
 
       - name: Run full pure-Rust parallel test suite (unit, DSP, adaptation, CLAP 1.2, ONNX, headless UI)
         env:
@@ -88,95 +83,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
-      - name: Set up MSYS2 UCRT64 (GCC, Rust, WebRTC AEC3, CMake)
-        id: msys2
-        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e  # v2
+      - name: Set up MSYS2 UCRT64 toolchain & Cargo cache
+        uses: ./.github/actions/setup-msys2-ucrt64
         with:
-          msystem: UCRT64
-          update: true
-          cache: true
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-rust
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-abseil-cpp
-            mingw-w64-ucrt-x86_64-webrtc-audio-processing-1
+          include-cmake: "true"
+          cache-prefix: win-ucrt64-test
 
-      - name: Record UCRT64 rustc version for cache key
-        id: rustc-ver
-        shell: msys2 {0}
-        run: |
-          export PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi '/\.cargo/bin$' | paste -sd: -)"
-          unset RUSTUP_HOME RUSTUP_TOOLCHAIN
-          echo "ver=$(rustc -V | tr -cs 'A-Za-z0-9._-' '_' | sed 's/_$//')" >> "$GITHUB_OUTPUT"
-
-      - name: Cache MSYS2 Cargo registry & target
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+      - name: Set up ONNX Runtime DirectML (win-x64)
+        uses: ./.github/actions/setup-ort
         with:
-          path: |
-            ${{ runner.temp }}/msys2-cargo/registry/index
-            ${{ runner.temp }}/msys2-cargo/registry/cache
-            ${{ runner.temp }}/msys2-cargo/git/db
-            target
-          key: win-ucrt64-test-${{ steps.rustc-ver.outputs.ver }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            win-ucrt64-test-${{ steps.rustc-ver.outputs.ver }}-
+          platform: windows
+          dest: ort
+          use-cache: "true"
 
-      - name: Cache ONNX Runtime DirectML (win-x64 v1.24.4 + DirectML 1.15.4)
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
-        with:
-          path: ort
-          key: ort-win-dml-1.24.4-1.15.4
-
-      - name: Download ONNX Runtime DirectML (win-x64 v1.24.4 + DirectML 1.15.4) if not cached
-        shell: pwsh
-        env:
-          ORT_DML_VER: "1.24.4"
-          ORT_DML_SHA256: "57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681"
-          DML_VER: "1.15.4"
-          DML_SHA256: "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9"
-        run: |
-          $ErrorActionPreference = "Stop"
-          if (-not (Test-Path "ort/onnxruntime.dll")) {
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            New-Item -ItemType Directory -Force -Path ort | Out-Null
-            $ortUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/$env:ORT_DML_VER/microsoft.ml.onnxruntime.directml.$env:ORT_DML_VER.nupkg"
-            Invoke-WebRequest -Uri $ortUrl -OutFile "ort_dml.zip"
-            $got = (Get-FileHash "ort_dml.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($got -ne $env:ORT_DML_SHA256) { throw "ORT DirectML SHA-256 mismatch: $got" }
-            $ortZip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "ort_dml.zip"))
-            try {
-              foreach ($rel in @("runtimes/win-x64/native/onnxruntime.dll", "runtimes/win-x64/native/onnxruntime_providers_shared.dll")) {
-                $entry = $ortZip.GetEntry($rel)
-                if ($entry) {
-                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path "ort" (Split-Path $rel -Leaf)), $true)
-                }
-              }
-            } finally { $ortZip.Dispose() }
-            $dmlUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/$env:DML_VER/microsoft.ai.directml.$env:DML_VER.nupkg"
-            Invoke-WebRequest -Uri $dmlUrl -OutFile "ai_dml.zip"
-            $gotDml = (Get-FileHash "ai_dml.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($gotDml -ne $env:DML_SHA256) { throw "DirectML SHA-256 mismatch: $gotDml" }
-            $dmlZip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "ai_dml.zip"))
-            try {
-              $dmlEntry = $dmlZip.GetEntry("bin/x64-win/DirectML.dll")
-              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($dmlEntry, "ort/DirectML.dll", $true)
-            } finally { $dmlZip.Dispose() }
-            Remove-Item -Force ort_dml.zip, ai_dml.zip
-          }
-          if (-not (Test-Path "ort/onnxruntime.dll")) { throw "ort/onnxruntime.dll missing" }
-
-      - name: Strict C11, CMake, CLAP DLL check, Rust clippy & full pure-Rust parallel tests (Windows UCRT64)
+      - name: Strict C11, CMake, build_win.sh, Rust clippy & workspace debug build (Windows UCRT64)
         shell: msys2 {0}
         env:
           REQUIRE_AEC: "1"
-          N3K0_REQUIRE_ORT: "1"
-          N3K0_REQUIRE_ENGINE: "1"
         run: |
           set -euo pipefail
-          # Isolate MSYS2 UCRT64 cargo/rustc/clippy from GitHub runner's preinstalled MSVC rustup ($CARGO_HOME/bin)
+          source scripts/c_sources.env
           export PATH="$(pwd)/ort:$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi '/\.cargo/bin$' | paste -sd: -)"
           export CARGO_HOME="$(cygpath -w "${RUNNER_TEMP:-/tmp}/msys2-cargo")"
           unset RUSTUP_HOME RUSTUP_TOOLCHAIN
@@ -184,19 +110,11 @@ jobs:
           rustc -vV
           rustc -vV | grep -q "host: x86_64-pc-windows-gnu"
           rustc --print cfg | grep -q 'target_env="gnu"'
-          for tu in src/n3k0_dsp_core.c src/n3k0_neural.c src/n3k0_win_audio.c src/n3k0_session.c src/n3k0_engine_api.c voicechanger_engine.c; do
+          for tu in $N3K0_DSP_CORE_SRCS $N3K0_NEURAL_SRCS src/n3k0_win_audio.c $N3K0_SESSION_SRCS $N3K0_API_SRCS $N3K0_CLI_SRCS; do
             gcc -fsyntax-only -std=gnu11 -O3 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -DN3K0_HAVE_AEC=1 -I. -isystem third_party "$tu"
           done
-          gcc -O3 -std=gnu11 -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -I. -isystem third_party src/n3k0_dsp_core.c src/n3k0_dsp.c plugins/clap/n3k0_clap.c -static-libgcc -Wl,-Bstatic -l:libwinpthread.a -Wl,-Bdynamic -lm -o N3K0VoiceChanger.clap
           cmake -G Ninja -B build_cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build_cmake
-          clap_dlls="$(objdump -p build_cmake/N3K0VoiceChanger.clap | awk '/DLL Name:/ {print $3}')"
-          echo "CMake CLAP DLL imports:"
-          echo "$clap_dlls"
-          bad_dlls="$(echo "$clap_dlls" | grep -viE '^(KERNEL32|USER32|ADVAPI32|msvcrt|ucrtbase|api-ms-win-crt-[^.]*)\.dll$' || true)"
-          if [[ -n "$bad_dlls" ]]; then
-            echo "ERROR: CMake N3K0VoiceChanger.clap has non-system runtime DLL dependencies: $bad_dlls" >&2
-            exit 1
-          fi
+          cp build_cmake/N3K0VoiceChanger.clap N3K0VoiceChanger.clap.cmake
           rm -rf build_cmake
           N3K0_ENGINE_ONLY=1 ./build_win.sh
           if [[ -x /ucrt64/bin/cargo-clippy.exe || -x /ucrt64/bin/cargo-clippy ]]; then
@@ -205,4 +123,28 @@ jobs:
             RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets
           fi
           cargo build --locked --workspace --bins
+
+      - name: Verify CMake & build_win.sh Windows CLAP DLL isolation
+        uses: ./.github/actions/verify-clap-dlls
+        with:
+          platform: windows
+          clap-path: N3K0VoiceChanger.clap.cmake
+
+      - name: Verify build_win.sh Windows CLAP DLL isolation
+        uses: ./.github/actions/verify-clap-dlls
+        with:
+          platform: windows
+          clap-path: N3K0VoiceChanger.clap
+
+      - name: Run full pure-Rust parallel tests (Windows UCRT64)
+        shell: msys2 {0}
+        env:
+          N3K0_REQUIRE_ORT: "1"
+          N3K0_REQUIRE_ENGINE: "1"
+        run: |
+          set -euo pipefail
+          rm -f N3K0VoiceChanger.clap.cmake
+          export PATH="$(pwd)/ort:$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi '/\.cargo/bin$' | paste -sd: -)"
+          export CARGO_HOME="$(cygpath -w "${RUNNER_TEMP:-/tmp}/msys2-cargo")"
+          unset RUSTUP_HOME RUSTUP_TOOLCHAIN
           cargo test --locked --workspace

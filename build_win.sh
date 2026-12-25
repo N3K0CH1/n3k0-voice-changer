@@ -9,6 +9,9 @@ cd "$(dirname "$0")"
 OBJ_DIR="$(mktemp -d)"
 trap 'rm -rf "$OBJ_DIR" voicechanger_engine.exe.tmp N3K0VoiceChanger.clap.tmp N3K0VoiceChanger.exe.tmp n3k0vc-ctl.exe.tmp' EXIT
 
+# shellcheck source=scripts/c_sources.env
+source scripts/c_sources.env
+
 N3K0_VER="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
 USE_AEC=0
 AEC_OBJS=()
@@ -35,7 +38,8 @@ if [[ "$USE_AEC" == "1" ]]; then
 fi
 
 ENG_OBJS=()
-for src in src/n3k0_miniaudio.c src/n3k0_dsp_core.c src/n3k0_neural.c src/n3k0_win_audio.c src/n3k0_session.c voicechanger_engine.c; do
+# shellcheck disable=SC2086
+for src in $N3K0_WIN_SRCS $N3K0_DSP_CORE_SRCS $N3K0_NEURAL_SRCS $N3K0_SESSION_SRCS $N3K0_CLI_SRCS; do
   obj="$OBJ_DIR/$(basename "$src" .c).o"
   gcc -O3 -std=gnu11 -ftree-vectorize -Wall -Wextra "${WIN_FLAGS[@]}" -I. -isystem third_party -c "$src" -o "$obj"
   ENG_OBJS+=("$obj")
@@ -54,10 +58,11 @@ fi
 mv -f voicechanger_engine.exe.tmp voicechanger_engine.exe
 echo "Built $(pwd)/voicechanger_engine.exe (AEC=$USE_AEC)"
 
+# shellcheck disable=SC2086
 gcc -O3 -std=gnu11 -shared -fvisibility=hidden -Wall -Wextra \
   -DWIN32_LEAN_AND_MEAN -DN3K0_DSP_PURE_ONLY=1 -DN3K0_VERSION="\"${N3K0_VER}\"" \
   -I. -isystem third_party \
-  src/n3k0_dsp_core.c src/n3k0_dsp.c plugins/clap/n3k0_clap.c \
+  $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS \
   -static-libgcc -Wl,-Bstatic -l:libwinpthread.a -Wl,-Bdynamic -lm \
   -o N3K0VoiceChanger.clap.tmp
 mv -f N3K0VoiceChanger.clap.tmp N3K0VoiceChanger.clap

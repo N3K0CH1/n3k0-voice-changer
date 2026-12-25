@@ -7,7 +7,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::audio_sys::{AudioDevice, DefaultMicGuard, EchoCancel, SamplePlayer, VirtualMic};
 use crate::charts::{
@@ -31,7 +31,9 @@ pub use super::core::{
     UndoHistory,
 };
 use super::engine_worker::{EngineLifecycleWorker, WorkerResult};
-use super::{MainWindow, MiniHudWindow, ToastUi};
+use super::{
+    LabState, MainWindow, MiniHudWindow, ModalState, ShellState, StageState, SystemState, ToastUi,
+};
 
 pub const PASSAGES: &[(&str, &str)] = &[
     (
@@ -847,7 +849,8 @@ impl StudioController {
                 }
             })
             .collect();
-        win.set_toasts(ModelRc::new(VecModel::from(items)));
+        win.global::<ShellState>()
+            .set_toasts(ModelRc::new(VecModel::from(items)));
     }
 
     pub fn log_warn(&mut self, msg: String) {
@@ -898,41 +901,48 @@ impl StudioController {
 
     pub fn set_active_modal(&mut self, win: &MainWindow, modal: ActiveModal) {
         self.active_modal = modal;
-        win.set_active_modal(SharedString::from(modal.as_str()));
+        win.global::<ShellState>()
+            .set_active_modal(SharedString::from(modal.as_str()));
     }
 
     pub fn set_custom_preset_sel(&mut self, win: &MainWindow, idx: i32) {
         self.custom_preset_idx = idx;
-        win.set_custom_preset_idx(idx);
-        win.set_has_custom_selected(idx >= 0 && (idx as usize) < self.custom_names_cache.len());
+        let st = win.global::<StageState>();
+        st.set_custom_preset_idx(idx);
+        st.set_has_custom_selected(idx >= 0 && (idx as usize) < self.custom_names_cache.len());
     }
 
     pub fn set_selected_take_idx(&mut self, win: &MainWindow, idx: i32) {
         self.selected_take_idx = idx;
-        win.set_lab_selected_take_idx(idx);
-        win.set_lab_has_selected_take(idx >= 0 && (idx as usize) < self.takes.len());
+        let lab = win.global::<LabState>();
+        lab.set_selected_take_idx(idx);
+        lab.set_has_selected_take(idx >= 0 && (idx as usize) < self.takes.len());
     }
 
     pub fn set_lab_playing(&mut self, win: &MainWindow, wet: bool, dry: bool) {
         self.lab_playing_wet = wet;
         self.lab_playing_dry = dry;
-        win.set_lab_playing_wet(wet);
-        win.set_lab_playing_dry(dry);
+        let lab = win.global::<LabState>();
+        lab.set_playing_wet(wet);
+        lab.set_playing_dry(dry);
     }
 
     pub fn set_diag_report(&mut self, win: &MainWindow, report: String) {
         self.diag_report = report;
-        win.set_diag_report(SharedString::from(self.diag_report.as_str()));
+        win.global::<ModalState>()
+            .set_diag_report(SharedString::from(self.diag_report.as_str()));
     }
 
     pub fn set_update_url(&mut self, win: &MainWindow, url: String) {
         self.update_url = url;
-        win.set_update_url(SharedString::from(self.update_url.as_str()));
+        win.global::<SystemState>()
+            .set_update_url(SharedString::from(self.update_url.as_str()));
     }
 
     pub fn sync_undo_buttons(&self, win: &MainWindow) {
-        win.set_can_undo(self.undo.can_undo());
-        win.set_can_redo(self.undo.can_redo());
+        let sh = win.global::<ShellState>();
+        sh.set_can_undo(self.undo.can_undo());
+        sh.set_can_redo(self.undo.can_redo());
     }
 
     /// Returns true when no audio, animations, timers, downloads, playback, or dirty saves

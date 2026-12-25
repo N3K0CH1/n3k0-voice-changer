@@ -1,5 +1,9 @@
-// Reusable Studio UI Components for N3K0 Voice Changer v4.1
+// Reusable Studio UI Components for N3K0 Voice Changer
+// Consolidated & keyboard/screen-reader accessible (`FocusBus`, `SegmentedControl`,
+// `Card` built-in header, `ScrollPane`, `NoticeBanner`, `VbCableBanner`,
+// `ModalDialog`, `ResonanceWeightCard`, `PersonaVoiceCard`).
 import { Theme } from "theme.slint";
+import { FocusBus, SliderParam } from "state.slint";
 
 export component ScrollBarThumb inherits Rectangle {
     in property <length> viewport-h;
@@ -24,9 +28,50 @@ export component ScrollBarThumb inherits Rectangle {
     }
 }
 
+export component ScrollPane inherits Rectangle {
+    in property <length> content-spacing: 6px;
+    in property <length> content-pad-right: 11px;
+    in property <length> content-pad-bottom: 6px;
+    in property <length> content-pad: 0px;
+    callback background-clicked();
+
+    background: transparent;
+    clip: true;
+
+    flick := Flickable {
+        width: 100%;
+        height: 100%;
+        content-height: max(self.height, body.preferred-height + 8px);
+
+        TouchArea {
+            width: 100%;
+            height: max(parent.height, body.preferred-height + 8px);
+            clicked => { root.background-clicked(); }
+        }
+
+        body := VerticalLayout {
+            padding: root.content-pad;
+            padding-right: root.content-pad + root.content-pad-right;
+            padding-bottom: root.content-pad + root.content-pad-bottom;
+            spacing: root.content-spacing;
+            @children
+        }
+    }
+
+    ScrollBarThumb {
+        x: parent.width - 5px;
+        y: 2px;
+        height: max(1px, parent.height - 4px);
+        viewport-h: flick.height;
+        content-h: flick.content-height;
+        viewport-y: flick.content-y;
+    }
+}
+
 export component Card inherits Rectangle {
     in property <string> title: "";
     in property <string> subtitle: "";
+    in property <length> title-size: 13.5px;
     in property <length> pad: 14px;
     in property <length> body-spacing: 8px;
 
@@ -36,7 +81,7 @@ export component Card inherits Rectangle {
     border-color: Theme.border;
     clip: true;
 
-    // Subtle top-edge studio specular hairline (v3.1 depth cue)
+    // Subtle top-edge studio specular hairline
     Rectangle {
         x: 12px;
         y: 0px;
@@ -49,6 +94,22 @@ export component Card inherits Rectangle {
     VerticalLayout {
         padding: root.pad;
         spacing: root.body-spacing;
+        if root.title != "": VerticalLayout {
+            spacing: 1px;
+            Text {
+                text: root.title;
+                font-size: root.title-size;
+                font-weight: 700;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                font-size: 10.5px;
+                color: Theme.muted;
+                overflow: elide;
+            }
+        }
         @children
     }
 }
@@ -69,6 +130,7 @@ export component SubCard inherits Rectangle {
 
 export component StudioButton inherits Rectangle {
     in property <string> text;
+    in property <string> a11y-label: "";
     in property <bool> primary: false;
     in property <bool> danger: false;
     in property <bool> checked: false;
@@ -97,8 +159,8 @@ export component StudioButton inherits Rectangle {
 
     fs := FocusScope {
         enabled: root.enabled;
-        focus-on-tab-navigation: root.tab-focusable && (root.in-modal || !Theme.modal-open);
-        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        focus-on-tab-navigation: root.tab-focusable && (root.in-modal || !FocusBus.modal-open);
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
         key-pressed(ev) => {
             if !root.enabled { return reject; }
             if ev.text == " " || ev.text == Key.Return {
@@ -132,11 +194,12 @@ export component StudioButton inherits Rectangle {
     }
 
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.a11y-label != "" ? root.a11y-label : root.text;
 }
 
 export component ChipButton inherits Rectangle {
     in property <string> text;
+    in property <string> a11y-label: "";
     in property <bool> checked: false;
     in property <bool> danger-when-checked: false;
     in property <bool> amber-when-checked: false;
@@ -166,8 +229,8 @@ export component ChipButton inherits Rectangle {
 
     fs := FocusScope {
         enabled: root.enabled;
-        focus-on-tab-navigation: root.tab-focusable && (root.in-modal || !Theme.modal-open);
-        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        focus-on-tab-navigation: root.tab-focusable && (root.in-modal || !FocusBus.modal-open);
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
         key-pressed(ev) => {
             if !root.enabled { return reject; }
             if ev.text == " " || ev.text == Key.Return {
@@ -202,7 +265,7 @@ export component ChipButton inherits Rectangle {
     }
 
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.a11y-label != "" ? root.a11y-label : root.text;
 }
 
 export component LinkButton inherits Rectangle {
@@ -222,8 +285,8 @@ export component LinkButton inherits Rectangle {
 
     fs := FocusScope {
         enabled: root.enabled;
-        focus-on-tab-navigation: root.in-modal || !Theme.modal-open;
-        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        focus-on-tab-navigation: root.in-modal || !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
         key-pressed(ev) => {
             if !root.enabled { return reject; }
             if ev.text == " " || ev.text == Key.Return {
@@ -255,6 +318,7 @@ export component LinkButton inherits Rectangle {
 export component ToggleSwitch inherits Rectangle {
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
+    in property <string> a11y-label: "";
     in property <string> focus-tag: "";
     callback toggled(bool);
 
@@ -270,8 +334,8 @@ export component ToggleSwitch inherits Rectangle {
 
     fs := FocusScope {
         enabled: root.enabled;
-        focus-on-tab-navigation: !Theme.modal-open;
-        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
         key-pressed(ev) => {
             if !root.enabled { return reject; }
             if ev.text == " " || ev.text == Key.Return {
@@ -306,6 +370,7 @@ export component ToggleSwitch inherits Rectangle {
     }
 
     accessible-role: checkbox;
+    accessible-label: root.a11y-label;
     accessible-checked: root.checked;
 }
 
@@ -336,6 +401,7 @@ export component ToggleRow inherits Rectangle {
             spacing: 10px;
             ToggleSwitch {
                 y: (parent.height - self.height) / 2;
+                a11y-label: root.title;
                 checked <=> root.checked;
                 enabled: root.enabled;
                 toggled(v) => { root.toggled(v); }
@@ -362,7 +428,9 @@ export component ToggleRow inherits Rectangle {
 }
 
 export component StudioSlider inherits Rectangle {
-    in-out property <float> value: 0.0;
+    in property <string> a11y-label: "";
+    in property <string> a11y-value: "";
+    in property <float> value: 0.0;
     in property <float> minimum: 0.0;
     in property <float> maximum: 1.0;
     in property <float> step: 0.01;
@@ -388,20 +456,19 @@ export component StudioSlider inherits Rectangle {
         ? clamp((root.default-val - root.minimum) / (root.maximum - root.minimum), 0.0, 1.0)
         : 0.0;
 
-    // Shift-drag fine precision anchor
     property <length> anchor-x: 0px;
     property <float> anchor-val: 0.0;
     property <bool> last-shift: false;
 
-    function apply-stepped(raw: float, fine: bool) {
+    function apply-stepped(raw: float, fine: bool) -> float {
         let s = fine ? root.step * 0.25 : root.step;
         let stepped = s > 0.0
             ? clamp(round((raw - root.minimum) / s) * s + root.minimum, root.minimum, root.maximum)
             : clamp(raw, root.minimum, root.maximum);
         if abs(stepped - root.value) > 0.00001 {
-            root.value = stepped;
             root.changed(stepped);
         }
+        return stepped;
     }
 
     height: 22px;
@@ -410,8 +477,8 @@ export component StudioSlider inherits Rectangle {
 
     fs := FocusScope {
         enabled: root.enabled;
-        focus-on-tab-navigation: root.in-modal || !Theme.modal-open;
-        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        focus-on-tab-navigation: root.in-modal || !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
         key-pressed(ev) => {
             if !root.enabled { return reject; }
             let st = ev.modifiers.shift ? root.step * 0.25 : root.step;
@@ -469,7 +536,7 @@ export component StudioSlider inherits Rectangle {
         background: @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
     }
 
-    // Optional neutral origin tick mark
+    // Neutral origin tick mark
     if root.has-origin: Rectangle {
         x: 7px + root.orig-norm * track.width - 1px;
         y: (parent.height - 11px) / 2;
@@ -479,7 +546,7 @@ export component StudioSlider inherits Rectangle {
         background: Theme.border-hi;
     }
 
-    // Preset-default ghost tick mark (distinct from neutral origin)
+    // Preset-default ghost tick mark
     if root.has-default-mark && abs(root.def-norm - root.norm) > 0.015: Rectangle {
         x: 7px + root.def-norm * track.width - 1.5px;
         y: (parent.height - 13px) / 2;
@@ -530,8 +597,7 @@ export component StudioSlider inherits Rectangle {
                 } else {
                     let frac = clamp((self.mouse-x - 7px) / max(1px, track.width), 0.0, 1.0);
                     let raw = root.minimum + frac * (root.maximum - root.minimum);
-                    root.apply-stepped(raw, false);
-                    root.anchor-val = root.value;
+                    root.anchor-val = root.apply-stepped(raw, false);
                 }
             } else if self.pressed && ev.kind == PointerEventKind.move {
                 if ev.modifiers.shift != root.last-shift {
@@ -546,15 +612,16 @@ export component StudioSlider inherits Rectangle {
                 } else {
                     let frac = clamp((self.mouse-x - 7px) / max(1px, track.width), 0.0, 1.0);
                     let raw = root.minimum + frac * (root.maximum - root.minimum);
-                    root.apply-stepped(raw, false);
                     root.anchor-x = self.mouse-x;
-                    root.anchor-val = root.value;
+                    root.anchor-val = root.apply-stepped(raw, false);
                 }
             }
         }
     }
 
     accessible-role: slider;
+    accessible-label: root.a11y-label;
+    accessible-value: root.a11y-value;
     accessible-value-minimum: root.minimum;
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step;
@@ -562,15 +629,7 @@ export component StudioSlider inherits Rectangle {
 
 export component ParamRow inherits HorizontalLayout {
     in property <string> label;
-    in property <string> display-value;
-    in-out property <float> value;
-    in property <float> minimum: 0.0;
-    in property <float> maximum: 1.0;
-    in property <float> step: 0.01;
-    in property <bool> has-origin: false;
-    in property <float> origin: 0.0;
-    in property <bool> has-default-mark: false;
-    in property <float> default-val: 0.0;
+    in property <SliderParam> param;
     in property <bool> wheel-require-mod: false;
     in property <bool> enabled: true;
     in property <bool> in-modal: false;
@@ -608,7 +667,6 @@ export component ParamRow inherits HorizontalLayout {
     spacing: 8px;
     height: 26px;
 
-    // Label (double-click to reset to preset default)
     Rectangle {
         width: root.label-width;
         background: transparent;
@@ -628,7 +686,7 @@ export component ParamRow inherits HorizontalLayout {
                 if root.editing {
                     root.editing = false;
                     root.focus-released();
-                } else if Theme.text-input-count > 0 {
+                } else if FocusBus.text-input-count > 0 {
                     root.focus-released();
                 }
                 root.reset();
@@ -638,14 +696,16 @@ export component ParamRow inherits HorizontalLayout {
 
     StudioSlider {
         horizontal-stretch: 1;
-        value <=> root.value;
-        minimum: root.minimum;
-        maximum: root.maximum;
-        step: root.step;
-        has-origin: root.has-origin;
-        origin: root.origin;
-        has-default-mark: root.has-default-mark;
-        default-val: root.default-val;
+        a11y-label: root.label;
+        a11y-value: root.param.text;
+        value: root.param.value;
+        minimum: root.param.minimum;
+        maximum: root.param.maximum;
+        step: root.param.step;
+        has-origin: root.param.has-origin;
+        origin: root.param.origin;
+        has-default-mark: root.param.has-default-mark;
+        default-val: root.param.default-val;
         wheel-require-mod: root.wheel-require-mod;
         enabled: root.enabled;
         in-modal: root.in-modal;
@@ -654,7 +714,7 @@ export component ParamRow inherits HorizontalLayout {
             if root.editing {
                 root.editing = false;
                 root.focus-released();
-            } else if Theme.text-input-count > 0 {
+            } else if FocusBus.text-input-count > 0 {
                 root.focus-released();
             }
         }
@@ -662,7 +722,7 @@ export component ParamRow inherits HorizontalLayout {
             if root.editing {
                 root.editing = false;
                 root.focus-released();
-            } else if Theme.text-input-count > 0 {
+            } else if FocusBus.text-input-count > 0 {
                 root.focus-released();
             }
             root.changed(v);
@@ -671,7 +731,7 @@ export component ParamRow inherits HorizontalLayout {
             if root.editing {
                 root.editing = false;
                 root.focus-released();
-            } else if Theme.text-input-count > 0 {
+            } else if FocusBus.text-input-count > 0 {
                 root.focus-released();
             }
             root.reset();
@@ -691,7 +751,7 @@ export component ParamRow inherits HorizontalLayout {
         if !root.editing: Text {
             width: 100%;
             height: 100%;
-            text: root.display-value;
+            text: root.param.text;
             font-size: 11.8px;
             font-weight: 650;
             color: root.enabled ? Theme.accent-hi : Theme.faint;
@@ -704,7 +764,7 @@ export component ParamRow inherits HorizontalLayout {
             enabled: root.enabled && !root.editing;
             mouse-cursor: root.enabled ? text : default;
             clicked => {
-                root.draft = root.display-value;
+                root.draft = root.param.text;
                 root.editing = true;
                 val-ti.focus();
                 val-ti.select-all();
@@ -713,7 +773,7 @@ export component ParamRow inherits HorizontalLayout {
 
         val-ti := TextInput {
             visible: root.editing;
-            enabled: root.editing && root.enabled && (root.in-modal || !Theme.modal-open);
+            enabled: root.editing && root.enabled && (root.in-modal || !FocusBus.modal-open);
             read-only: !root.enabled;
             x: 3px;
             width: max(1px, parent.width - 6px);
@@ -742,14 +802,14 @@ export component ParamRow inherits HorizontalLayout {
             }
             changed has-focus => {
                 if self.has-focus {
-                    Theme.text-input-count += 1;
-                    Theme.param-blurred = false;
-                    Theme.focus-owner = root.focus-tag;
+                    FocusBus.text-input-count += 1;
+                    FocusBus.param-blurred = false;
+                    FocusBus.focus-owner = root.focus-tag;
                 } else {
-                    Theme.text-input-count = max(0, Theme.text-input-count - 1);
+                    FocusBus.text-input-count = max(0, FocusBus.text-input-count - 1);
                     if root.editing {
                         root.editing = false;
-                        Theme.param-blurred = true;
+                        FocusBus.param-blurred = true;
                         root.text-submitted(self.text);
                     }
                 }
@@ -758,16 +818,20 @@ export component ParamRow inherits HorizontalLayout {
     }
 }
 
-export component Segmented2 inherits Rectangle {
-    in property <string> opt0;
-    in property <string> opt1;
+// Unified N-way segmented control (replaces Segmented2 / Segmented3 / Segmented4)
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> options: [];
     in property <int> selected: 0;
+    in property <string> a11y-label: "";
     in property <bool> enabled: true;
     in property <length> font-size: 11.5px;
     in property <length> seg-height: 29px;
     in property <color> pill-border: Theme.border;
     in property <string> focus-tag: "";
     callback changed(int);
+
+    property <int> count: max(1, root.options.length);
+    property <length> seg-w: max(1px, (self.width - 4px - max(0, self.count - 1) * 2px) / self.count);
 
     height: root.seg-height;
     border-radius: 9px;
@@ -779,16 +843,25 @@ export component Segmented2 inherits Rectangle {
 
     fs := FocusScope {
         enabled: root.enabled;
-        focus-on-tab-navigation: !Theme.modal-open;
-        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
         key-pressed(ev) => {
-            if !root.enabled { return reject; }
+            if !root.enabled || root.options.length == 0 { return reject; }
+            let last = root.options.length - 1;
             if ev.text == Key.LeftArrow && root.selected > 0 {
                 root.changed(root.selected - 1);
                 return accept;
             }
-            if ev.text == Key.RightArrow && root.selected < 1 {
+            if ev.text == Key.RightArrow && root.selected < last {
                 root.changed(root.selected + 1);
+                return accept;
+            }
+            if ev.text == Key.Home && root.selected != 0 {
+                root.changed(0);
+                return accept;
+            }
+            if ev.text == Key.End && root.selected != last {
+                root.changed(last);
                 return accept;
             }
             return reject;
@@ -799,8 +872,8 @@ export component Segmented2 inherits Rectangle {
     Rectangle {
         y: 2px;
         height: max(1px, parent.height - 4px);
-        width: max(1px, (parent.width - 6px) / 2);
-        x: 2px + clamp(root.selected, 0, 1) * ((parent.width - 6px) / 2 + 2px);
+        width: root.seg-w;
+        x: 2px + clamp(root.selected, 0, max(0, root.count - 1)) * (root.seg-w + 2px);
         border-radius: 7px;
         background: @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
         animate x {
@@ -813,7 +886,7 @@ export component Segmented2 inherits Rectangle {
         padding: 2px;
         spacing: 2px;
 
-        for item[idx] in [root.opt0, root.opt1]: Rectangle {
+        for item[idx] in root.options: Rectangle {
             horizontal-stretch: 1;
             border-radius: 7px;
             background: root.selected != idx && seg-ta.has-hover ? Theme.card-2 : transparent;
@@ -824,6 +897,7 @@ export component Segmented2 inherits Rectangle {
                 color: root.selected == idx ? Theme.on-accent : Theme.muted;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                overflow: elide;
             }
             seg-ta := TouchArea {
                 enabled: root.enabled;
@@ -836,167 +910,9 @@ export component Segmented2 inherits Rectangle {
             }
         }
     }
-}
 
-export component Segmented3 inherits Rectangle {
-    in property <string> opt0;
-    in property <string> opt1;
-    in property <string> opt2;
-    in property <int> selected: 0;
-    in property <bool> enabled: true;
-    in property <length> font-size: 11.5px;
-    in property <length> seg-height: 29px;
-    in property <color> pill-border: Theme.border;
-    in property <string> focus-tag: "";
-    callback changed(int);
-
-    height: root.seg-height;
-    border-radius: 9px;
-    background: Theme.input;
-    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
-    border-color: (fs.has-focus && root.enabled) ? Theme.pink-hi : root.pill-border;
-    opacity: root.enabled ? 1.0 : 0.45;
-    clip: true;
-
-    fs := FocusScope {
-        enabled: root.enabled;
-        focus-on-tab-navigation: !Theme.modal-open;
-        focus-gained => { Theme.focus-owner = root.focus-tag; }
-        key-pressed(ev) => {
-            if !root.enabled { return reject; }
-            if ev.text == Key.LeftArrow && root.selected > 0 {
-                root.changed(root.selected - 1);
-                return accept;
-            }
-            if ev.text == Key.RightArrow && root.selected < 2 {
-                root.changed(root.selected + 1);
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    Rectangle {
-        y: 2px;
-        height: max(1px, parent.height - 4px);
-        width: max(1px, (parent.width - 8px) / 3);
-        x: 2px + clamp(root.selected, 0, 2) * ((parent.width - 8px) / 3 + 2px);
-        border-radius: 7px;
-        background: @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
-        animate x {
-            duration: Theme.reduced-motion ? 0ms : 140ms;
-            easing: ease-out;
-        }
-    }
-
-    HorizontalLayout {
-        padding: 2px;
-        spacing: 2px;
-
-        for item[idx] in [root.opt0, root.opt1, root.opt2]: Rectangle {
-            horizontal-stretch: 1;
-            border-radius: 7px;
-            background: root.selected != idx && seg-ta.has-hover ? Theme.card-2 : transparent;
-            Text {
-                text: item;
-                font-size: root.font-size;
-                font-weight: root.selected == idx ? 650 : 500;
-                color: root.selected == idx ? Theme.on-accent : Theme.muted;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            seg-ta := TouchArea {
-                enabled: root.enabled;
-                mouse-cursor: pointer;
-                clicked => {
-                    if root.selected != idx {
-                        root.changed(idx);
-                    }
-                }
-            }
-        }
-    }
-}
-
-export component Segmented4 inherits Rectangle {
-    in property <string> opt0;
-    in property <string> opt1;
-    in property <string> opt2;
-    in property <string> opt3;
-    in property <int> selected: 0;
-    in property <bool> enabled: true;
-    in property <length> font-size: 11.2px;
-    in property <length> seg-height: 28px;
-    in property <color> pill-border: Theme.border;
-    in property <string> focus-tag: "";
-    callback changed(int);
-
-    height: root.seg-height;
-    border-radius: 9px;
-    background: Theme.input;
-    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
-    border-color: (fs.has-focus && root.enabled) ? Theme.pink-hi : root.pill-border;
-    opacity: root.enabled ? 1.0 : 0.45;
-    clip: true;
-
-    fs := FocusScope {
-        enabled: root.enabled;
-        focus-on-tab-navigation: !Theme.modal-open;
-        focus-gained => { Theme.focus-owner = root.focus-tag; }
-        key-pressed(ev) => {
-            if !root.enabled { return reject; }
-            if ev.text == Key.LeftArrow && root.selected > 0 {
-                root.changed(root.selected - 1);
-                return accept;
-            }
-            if ev.text == Key.RightArrow && root.selected < 3 {
-                root.changed(root.selected + 1);
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    Rectangle {
-        y: 2px;
-        height: max(1px, parent.height - 4px);
-        width: max(1px, (parent.width - 10px) / 4);
-        x: 2px + clamp(root.selected, 0, 3) * ((parent.width - 10px) / 4 + 2px);
-        border-radius: 7px;
-        background: @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
-        animate x {
-            duration: Theme.reduced-motion ? 0ms : 140ms;
-            easing: ease-out;
-        }
-    }
-
-    HorizontalLayout {
-        padding: 2px;
-        spacing: 2px;
-
-        for item[idx] in [root.opt0, root.opt1, root.opt2, root.opt3]: Rectangle {
-            horizontal-stretch: 1;
-            border-radius: 7px;
-            background: root.selected != idx && seg-ta.has-hover ? Theme.card-2 : transparent;
-            Text {
-                text: item;
-                font-size: root.font-size;
-                font-weight: root.selected == idx ? 650 : 500;
-                color: root.selected == idx ? Theme.on-accent : Theme.muted;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            seg-ta := TouchArea {
-                enabled: root.enabled;
-                mouse-cursor: pointer;
-                clicked => {
-                    if root.selected != idx {
-                        root.changed(idx);
-                    }
-                }
-            }
-        }
-    }
+    accessible-role: tab-list;
+    accessible-label: root.a11y-label;
 }
 
 // Theme-native Dropdown ComboBox with thin vector chevron, upward-flip support, scrollbar & keyboard nav
@@ -1004,6 +920,7 @@ export component StudioCombo inherits Rectangle {
     in property <[string]> model: [];
     in-out property <int> current-index: 0;
     in property <string> placeholder: "Select…";
+    in property <string> a11y-label: "";
     in property <bool> open-upward: false;
     in property <bool> enabled: true;
     in property <bool> in-modal: false;
@@ -1013,6 +930,9 @@ export component StudioCombo inherits Rectangle {
 
     property <length> popup-h: min(260px, max(36px, root.model.length * 30px + 10px));
     property <int> popup-hi: 0;
+    property <string> current-text: (root.current-index >= 0 && root.current-index < root.model.length)
+        ? root.model[root.current-index]
+        : root.placeholder;
 
     height: 30px;
     border-radius: 8px;
@@ -1023,8 +943,8 @@ export component StudioCombo inherits Rectangle {
 
     fs := FocusScope {
         enabled: root.enabled;
-        focus-on-tab-navigation: root.in-modal || !Theme.modal-open;
-        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        focus-on-tab-navigation: root.in-modal || !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
         key-pressed(ev) => {
             if !root.enabled { return reject; }
             if ev.text == Key.DownArrow {
@@ -1066,9 +986,7 @@ export component StudioCombo inherits Rectangle {
         spacing: 6px;
         Text {
             horizontal-stretch: 1;
-            text: (root.current-index >= 0 && root.current-index < root.model.length)
-                ? root.model[root.current-index]
-                : root.placeholder;
+            text: root.current-text;
             font-size: 12px;
             color: (root.current-index >= 0 && root.current-index < root.model.length)
                 ? Theme.text
@@ -1076,7 +994,6 @@ export component StudioCombo inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        // Thin vector chevron (v3.1 crisp look)
         Rectangle {
             width: 12px;
             height: 12px;
@@ -1119,7 +1036,7 @@ export component StudioCombo inherits Rectangle {
                 }
             }
             focus-gained => {
-                Theme.focus-owner = "popup";
+                FocusBus.focus-owner = "popup";
                 self.scroll-hi-into-view();
             }
             key-pressed(ev) => {
@@ -1233,6 +1150,10 @@ export component StudioCombo inherits Rectangle {
             }
         }
     }
+
+    accessible-role: combobox;
+    accessible-label: root.a11y-label != "" ? root.a11y-label : root.placeholder;
+    accessible-value: root.current-text;
 }
 
 export component StudioSpinBox inherits Rectangle {
@@ -1241,6 +1162,7 @@ export component StudioSpinBox inherits Rectangle {
     in property <int> maximum: 100;
     in property <int> step: 1;
     in property <string> suffix: "";
+    in property <string> a11y-label: "";
     in property <bool> enabled: true;
     callback changed(int);
     callback focus-released();
@@ -1267,6 +1189,18 @@ export component StudioSpinBox inherits Rectangle {
                 root.value = nv;
                 root.changed(nv);
             }
+        }
+        root.draft-text = root.value;
+    }
+
+    function step-by(delta: int) {
+        let base = (root.editing || ti.has-focus) && root.draft-text.is-float()
+            ? clamp(round(root.draft-text.to-float()), root.minimum, root.maximum)
+            : root.value;
+        let nv = clamp(base + delta, root.minimum, root.maximum);
+        if nv != root.value {
+            root.value = nv;
+            root.changed(nv);
         }
         root.draft-text = root.value;
     }
@@ -1311,16 +1245,8 @@ export component StudioSpinBox inherits Rectangle {
                 enabled: root.enabled;
                 mouse-cursor: pointer;
                 clicked => {
-                    let base = (root.editing || ti.has-focus) && root.draft-text.is-float()
-                        ? clamp(round(root.draft-text.to-float()), root.minimum, root.maximum)
-                        : root.value;
                     root.editing = false;
-                    let nv = max(root.minimum, base - root.step);
-                    if nv != root.value {
-                        root.value = nv;
-                        root.changed(nv);
-                    }
-                    root.draft-text = root.value;
+                    root.step-by(-root.step);
                     root.focus-released();
                 }
             }
@@ -1342,9 +1268,10 @@ export component StudioSpinBox inherits Rectangle {
                 spacing: 0px;
                 alignment: root.suffix == "" ? stretch : center;
                 ti := TextInput {
+                    accessible-role: none;
                     horizontal-stretch: root.suffix == "" ? 1 : 0;
                     min-width: 18px;
-                    enabled: root.enabled && !Theme.modal-open;
+                    enabled: root.enabled && !FocusBus.modal-open;
                     read-only: !root.enabled;
                     input-type: InputType.number;
                     single-line: true;
@@ -1366,15 +1293,23 @@ export component StudioSpinBox inherits Rectangle {
                             root.focus-released();
                             return accept;
                         }
+                        if ev.text == Key.UpArrow {
+                            root.step-by(root.step);
+                            return accept;
+                        }
+                        if ev.text == Key.DownArrow {
+                            root.step-by(-root.step);
+                            return accept;
+                        }
                         return reject;
                     }
                     changed has-focus => {
                         if self.has-focus {
                             root.editing = true;
-                            Theme.text-input-count += 1;
-                            Theme.focus-owner = "";
+                            FocusBus.text-input-count += 1;
+                            FocusBus.focus-owner = "";
                         } else {
-                            Theme.text-input-count = max(0, Theme.text-input-count - 1);
+                            FocusBus.text-input-count = max(0, FocusBus.text-input-count - 1);
                             if root.editing {
                                 root.editing = false;
                                 root.commit-draft();
@@ -1407,21 +1342,20 @@ export component StudioSpinBox inherits Rectangle {
                 enabled: root.enabled;
                 mouse-cursor: pointer;
                 clicked => {
-                    let base = (root.editing || ti.has-focus) && root.draft-text.is-float()
-                        ? clamp(round(root.draft-text.to-float()), root.minimum, root.maximum)
-                        : root.value;
                     root.editing = false;
-                    let nv = min(root.maximum, base + root.step);
-                    if nv != root.value {
-                        root.value = nv;
-                        root.changed(nv);
-                    }
-                    root.draft-text = root.value;
+                    root.step-by(root.step);
                     root.focus-released();
                 }
             }
         }
     }
+
+    accessible-role: spinbox;
+    accessible-label: root.a11y-label;
+    accessible-value: root.value + root.suffix;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
 }
 
 export component ThinBar inherits Rectangle {
@@ -1467,8 +1401,8 @@ export component PresetCard inherits Rectangle {
     min-height: root.card-min-h;
 
     fs := FocusScope {
-        focus-on-tab-navigation: !Theme.modal-open;
-        focus-gained => { Theme.focus-owner = root.focus-tag; }
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
         key-pressed(ev) => {
             if ev.text == " " || ev.text == Key.Return {
                 root.clicked();
@@ -1530,7 +1464,7 @@ export component PresetCard inherits Rectangle {
     }
 
     accessible-role: button;
-    accessible-label: root.name;
+    accessible-label: root.name + " preset";
 }
 
 export component BadgePill inherits Rectangle {
@@ -1563,6 +1497,295 @@ export component BadgePill inherits Rectangle {
                 : root.live ? Theme.green
                 : Theme.muted;
             vertical-alignment: center;
+        }
+    }
+}
+
+export component NoticeBanner inherits Rectangle {
+    in property <string> title: "";
+    in property <string> text: "";
+    in property <color> text-color: Theme.amber;
+    in property <length> font-size: 11px;
+    in property <length> h-pad: 12px;
+    in property <length> v-pad: 6px;
+    in property <string> primary-label: "";
+    in property <string> link-label: "";
+    in property <string> focus-tag: "";
+    callback primary-clicked();
+    callback link-clicked();
+
+    border-radius: 10px;
+    background: Theme.notice-bg;
+    border-width: 1px;
+    border-color: Theme.notice-border;
+
+    HorizontalLayout {
+        padding-left: root.h-pad;
+        padding-right: root.h-pad;
+        padding-top: root.v-pad;
+        padding-bottom: root.v-pad;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            if root.title != "": Text {
+                text: root.title;
+                font-size: 12.5px;
+                font-weight: 700;
+                color: Theme.amber;
+                wrap: word-wrap;
+            }
+            if root.text != "": Text {
+                text: root.text;
+                font-size: root.font-size;
+                color: root.title != "" ? Theme.muted : root.text-color;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.primary-label != "": StudioButton {
+            text: root.primary-label;
+            primary: true;
+            min-h: 25px;
+            h-pad: 10px;
+            font-size: 11px;
+            focus-tag: root.focus-tag;
+            clicked => { root.primary-clicked(); }
+        }
+        if root.link-label != "": LinkButton {
+            text: root.link-label;
+            font-size: 11px;
+            focus-tag: root.focus-tag;
+            clicked => { root.link-clicked(); }
+        }
+    }
+}
+
+export component VbCableBanner inherits Rectangle {
+    in property <bool> compact-style: true;
+    in property <bool> busy: false;
+    in property <float> progress: 0.0;
+    in property <string> status: "";
+    in property <string> default-msg: "Virtual mic missing (VB-Cable · vb-cable.com)";
+    in property <string> link-label: "Setup →";
+    callback install-clicked();
+    callback link-clicked();
+
+    border-radius: root.compact-style ? 10px : 0px;
+    background: root.compact-style ? Theme.notice-bg : transparent;
+    border-width: root.compact-style ? 1px : 0px;
+    border-color: Theme.notice-border;
+
+    VerticalLayout {
+        padding-left: root.compact-style ? 9px : 0px;
+        padding-right: root.compact-style ? 9px : 0px;
+        padding-top: root.compact-style ? 7px : 0px;
+        padding-bottom: root.compact-style ? 7px : 0px;
+        spacing: root.compact-style ? 4px : 5px;
+
+        HorizontalLayout {
+            spacing: root.compact-style ? 6px : 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: (root.busy || root.status != "") ? root.status : root.default-msg;
+                font-size: 10.6px;
+                color: root.busy ? Theme.accent-hi : Theme.amber;
+                overflow: root.compact-style ? elide : clip;
+                wrap: root.compact-style ? no-wrap : word-wrap;
+                vertical-alignment: center;
+            }
+            StudioButton {
+                text: root.busy ? "Installing…" : "1-Click Install";
+                primary: true;
+                height: root.compact-style ? 24px : 26px;
+                min-h: root.compact-style ? 24px : 26px;
+                y: (parent.height - self.height) / 2;
+                h-pad: root.compact-style ? 9px : 10px;
+                font-size: root.compact-style ? 11px : 12px;
+                enabled: !root.busy;
+                focus-tag: "vbcable-banner";
+                clicked => { root.install-clicked(); }
+            }
+            LinkButton {
+                text: root.link-label;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                font-size: 10.6px;
+                focus-tag: "vbcable-banner";
+                clicked => { root.link-clicked(); }
+            }
+        }
+        if root.busy: ThinBar {
+            progress: root.progress;
+        }
+    }
+}
+
+// Shared right-hand Resonance (2D F1xF2 vowel space) & Vocal Weight (H1*-H2*) visualizer card
+// used identically by Studio and Coach workspaces with zero HiDPI layout oscillation.
+export component ResonanceWeightCard inherits Card {
+    in property <image> vowel-space-img;
+    in property <image> vocal-weight-img;
+    in property <length> vowel-pref-h: 0px;
+    out property <length> vowel-w: v-box.width;
+    out property <length> vowel-h: v-box.height;
+    out property <length> weight-w: w-box.width;
+    out property <length> weight-h: w-box.height;
+
+    min-width: 0px;
+    preferred-width: 0px;
+    pad: 13px;
+    body-spacing: 6px;
+
+    v-box := Rectangle {
+        vertical-stretch: 1;
+        min-width: 0px;
+        preferred-width: 0px;
+        min-height: 95px;
+        preferred-height: root.vowel-pref-h;
+        border-radius: 10px;
+        background: Theme.bg;
+        clip: true;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.vowel-space-img;
+            image-fit: contain;
+        }
+    }
+
+    w-box := Rectangle {
+        height: 44px;
+        min-width: 0px;
+        preferred-width: 0px;
+        background: transparent;
+        clip: true;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.vocal-weight-img;
+            image-fit: contain;
+        }
+    }
+}
+
+// Accessible voice card used in Persona Workspace 2-column grid
+export component PersonaVoiceCard inherits Rectangle {
+    in property <string> name;
+    in property <string> meta;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 50px;
+    border-radius: 9px;
+    border-width: (root.selected || fs.has-focus) ? 1.5px : 1px;
+    border-color: fs.has-focus ? Theme.pink-hi
+        : root.selected ? Theme.pink
+        : (ta.has-hover ? Theme.border-hi : Theme.border);
+    background: root.selected
+        ? @linear-gradient(155deg, Theme.accent-lo 0%, Theme.card-2 100%)
+        : (ta.has-hover ? Theme.card-2 : Theme.card);
+
+    fs := FocusScope {
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = ""; }
+        key-pressed(ev) => {
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: center;
+        spacing: 2px;
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.name;
+                font-size: 12px;
+                font-weight: root.selected ? 700 : 600;
+                color: root.selected ? Theme.accent-hi : Theme.text;
+                overflow: elide;
+            }
+            if root.selected: Text {
+                text: "Active";
+                font-size: 10px;
+                font-weight: 700;
+                color: Theme.pink-hi;
+            }
+        }
+        Text {
+            text: root.meta;
+            font-size: 10.2px;
+            color: Theme.faint;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.name + " persona voice";
+}
+
+export component ModalBackdrop inherits Rectangle {
+    callback dismiss();
+    background: #05060ccc;
+    TouchArea {
+        clicked => { root.dismiss(); }
+    }
+}
+
+export component ModalDialog inherits Rectangle {
+    in property <length> max-w: 580px;
+    in property <length> max-h: 500px;
+    in property <length> margin: 48px;
+    in property <length> pad: 20px;
+    in property <length> body-spacing: 11px;
+    in property <length> radius: 16px;
+    out property <length> card-width: card.width;
+    callback dismiss();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    ModalBackdrop {
+        width: 100%;
+        height: 100%;
+        dismiss => { root.dismiss(); }
+    }
+
+    card := Rectangle {
+        width: min(root.max-w, parent.width - root.margin);
+        height: min(root.max-h, parent.height - root.margin);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: root.radius;
+        background: Theme.modal-bg;
+        border-width: 1px;
+        border-color: Theme.border-hi;
+        clip: true;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: root.pad;
+            spacing: root.body-spacing;
+            @children
         }
     }
 }

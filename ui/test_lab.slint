@@ -1,28 +1,11 @@
 // Workspace 5 — Test & Audition Lab (Waveform Scrubber, Take History Bank, Re-Audition Dry Take & Offline File Processor)
 import { Theme } from "theme.slint";
-import { Card, ChipButton, ScrollBarThumb, StudioButton, StudioSpinBox } from "components.slint";
+import { FocusBus, LabState, ShellState, StageState } from "state.slint";
+import { Card, ChipButton, ScrollPane, StudioButton, StudioSpinBox } from "components.slint";
 
 export component TestLabWorkspace inherits Rectangle {
     out property <length> wave-w: wave-box.width;
     out property <length> wave-h: wave-box.height;
-
-    in property <image> waveform-img;
-    in property <string> rec-btn-text: "Record 8 s";
-    in property <bool> is-recording: false;
-    in-out property <int> record-seconds: 8;
-    in property <bool> can-play-wet: false;
-    in property <bool> can-play-dry: false;
-    in property <bool> playing-wet: false;
-    in property <bool> playing-dry: false;
-    in property <bool> can-audition: false;
-    in property <bool> busy-processing: false;
-    in property <bool> drop-hover: false;
-    in property <string> status-text: "";
-    in property <string> preset-name: "Medium";
-
-    in property <[string]> take-labels: [];
-    in-out property <int> selected-take-idx: -1;
-    in property <bool> has-selected-take: false;
 
     callback open-folder-clicked();
     callback record-clicked();
@@ -41,6 +24,8 @@ export component TestLabWorkspace inherits Rectangle {
     callback waveform-hover(float, float); // x, w for hover timestamp pill
     callback waveform-exit();
     callback focus-released();
+
+    property <bool> lab-drop-hover: ShellState.drop-hover && ShellState.active-workspace == 4;
 
     public function commit-inputs() {
         rec-spin.commit();
@@ -95,20 +80,20 @@ export component TestLabWorkspace inherits Rectangle {
                 Image {
                     width: 100%;
                     height: 100%;
-                    source: root.waveform-img;
+                    source: LabState.waveform-img;
                     image-fit: contain;
                 }
 
                 TouchArea {
-                    enabled: !root.is-recording && !root.busy-processing;
-                    mouse-cursor: (!root.is-recording && !root.busy-processing) ? pointer : default;
+                    enabled: !LabState.is-recording && !LabState.busy-processing;
+                    mouse-cursor: (!LabState.is-recording && !LabState.busy-processing) ? pointer : default;
                     changed has-hover => {
                         if !self.has-hover {
                             root.waveform-exit();
                         }
                     }
                     pointer-event(ev) => {
-                        if root.is-recording || root.busy-processing { return; }
+                        if LabState.is-recording || LabState.busy-processing { return; }
                         let frac = clamp((self.mouse-x - 10px) / max(1px, self.width - 20px), 0.0, 1.0);
                         if ev.kind == PointerEventKind.move && !self.pressed {
                             root.waveform-hover(self.mouse-x / 1px, max(1.0, self.width / 1px));
@@ -131,10 +116,10 @@ export component TestLabWorkspace inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 StudioButton {
-                    text: root.rec-btn-text;
-                    primary: !root.is-recording;
-                    danger: root.is-recording;
-                    enabled: !root.busy-processing;
+                    text: LabState.rec-btn-text;
+                    primary: !LabState.is-recording;
+                    danger: LabState.is-recording;
+                    enabled: !LabState.busy-processing;
                     h-pad: 14px;
                     clicked => {
                         rec-spin.commit();
@@ -145,31 +130,32 @@ export component TestLabWorkspace inherits Rectangle {
                 Text { text: "Length"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
                 rec-spin := StudioSpinBox {
                     width: 96px;
-                    value <=> root.record-seconds;
+                    a11y-label: "Recording length";
+                    value <=> LabState.record-seconds;
                     minimum: 3;
                     maximum: 30;
                     suffix: " s";
-                    enabled: !root.is-recording;
+                    enabled: !LabState.is-recording;
                     changed(v) => { root.record-seconds-changed(v); }
                     focus-released => { root.focus-released(); }
                 }
                 StudioButton {
-                    text: root.playing-wet ? "■  Stop changed" : "▶  Play changed";
-                    checked: root.playing-wet;
-                    enabled: root.can-play-wet && !root.is-recording && !root.busy-processing;
+                    text: LabState.playing-wet ? "■  Stop changed" : "▶  Play changed";
+                    checked: LabState.playing-wet;
+                    enabled: LabState.can-play-wet && !LabState.is-recording && !LabState.busy-processing;
                     clicked => { root.play-changed-clicked(); }
                 }
                 StudioButton {
-                    text: root.playing-dry ? "■  Stop original" : "▶  Play original";
-                    checked: root.playing-dry;
-                    enabled: root.can-play-dry && !root.is-recording && !root.busy-processing;
+                    text: LabState.playing-dry ? "■  Stop original" : "▶  Play original";
+                    checked: LabState.playing-dry;
+                    enabled: LabState.can-play-dry && !LabState.is-recording && !LabState.busy-processing;
                     clicked => { root.play-original-clicked(); }
                 }
                 Rectangle { horizontal-stretch: 1; background: transparent; }
                 ChipButton {
-                    text: root.busy-processing ? "Processing…" : "Re-Audition Dry Take";
-                    checked: root.can-audition && !root.busy-processing;
-                    enabled: root.can-audition && !root.busy-processing && !root.is-recording;
+                    text: LabState.busy-processing ? "Processing…" : "Re-Audition Dry Take";
+                    checked: LabState.can-audition && !LabState.busy-processing;
+                    enabled: LabState.can-audition && !LabState.busy-processing && !LabState.is-recording;
                     h-pad: 12px;
                     min-h: 30px;
                     clicked => { root.audition-reprocess-clicked(); }
@@ -183,23 +169,23 @@ export component TestLabWorkspace inherits Rectangle {
                 Text { text: "Quick preset:"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
                 ChipButton {
                     text: "Light";
-                    checked: root.preset-name == "Light";
+                    checked: StageState.preset-name == "Light";
                     clicked => { root.preset-clicked("Light"); }
                 }
                 ChipButton {
                     text: "Medium";
-                    checked: root.preset-name == "Medium";
+                    checked: StageState.preset-name == "Medium";
                     clicked => { root.preset-clicked("Medium"); }
                 }
                 ChipButton {
                     text: "Strong";
-                    checked: root.preset-name == "Strong";
+                    checked: StageState.preset-name == "Strong";
                     clicked => { root.preset-clicked("Strong"); }
                 }
             }
 
             Text {
-                text: root.status-text;
+                text: LabState.status-text;
                 font-size: 10.6px;
                 color: Theme.faint;
                 wrap: word-wrap;
@@ -225,13 +211,19 @@ export component TestLabWorkspace inherits Rectangle {
                     }
                     HorizontalLayout {
                         spacing: 6px;
-                        StudioButton { text: "↻"; min-h: 26px; h-pad: 9px; clicked => { root.refresh-takes-clicked(); } }
+                        StudioButton {
+                            text: "↻";
+                            a11y-label: "Refresh takes";
+                            min-h: 26px;
+                            h-pad: 9px;
+                            clicked => { root.refresh-takes-clicked(); }
+                        }
                         StudioButton {
                             text: "Delete";
                             danger: true;
                             min-h: 26px;
                             h-pad: 10px;
-                            enabled: root.has-selected-take && !root.is-recording && !root.busy-processing;
+                            enabled: LabState.has-selected-take && !LabState.is-recording && !LabState.busy-processing;
                             clicked => { root.delete-take-clicked(); }
                         }
                     }
@@ -245,7 +237,7 @@ export component TestLabWorkspace inherits Rectangle {
                     border-color: Theme.border;
                     clip: true;
 
-                    if root.take-labels.length == 0: VerticalLayout {
+                    if LabState.take-labels.length == 0: VerticalLayout {
                         alignment: center;
                         padding: 16px;
                         Text {
@@ -257,70 +249,70 @@ export component TestLabWorkspace inherits Rectangle {
                         }
                     }
 
-                    if root.take-labels.length > 0: Rectangle {
+                    if LabState.take-labels.length > 0: ScrollPane {
                         width: 100%;
                         height: 100%;
-                        background: transparent;
+                        content-pad: 6px;
+                        content-pad-right: 6px;
+                        content-pad-bottom: 0px;
+                        content-spacing: 4px;
+                        background-clicked => {
+                            root.commit-inputs();
+                            root.focus-released();
+                        }
 
-                        tlist-flick := Flickable {
-                            width: 100%;
-                            height: 100%;
-                            content-height: tlist.preferred-height + 6px;
+                        for label[tidx] in LabState.take-labels: Rectangle {
+                            height: 30px;
+                            border-radius: 7px;
+                            border-width: (tidx == LabState.selected-take-idx || t-fs.has-focus) ? 1.5px : 1px;
+                            border-color: t-fs.has-focus ? Theme.pink-hi
+                                : tidx == LabState.selected-take-idx ? Theme.pink
+                                : transparent;
+                            background: tidx == LabState.selected-take-idx
+                                ? Theme.accent-lo
+                                : (t-ta.has-hover ? Theme.card-2 : transparent);
 
-                            TouchArea {
-                                width: 100%;
-                                height: max(parent.height, tlist.preferred-height + 6px);
+                            t-fs := FocusScope {
+                                enabled: !LabState.is-recording && !LabState.busy-processing;
+                                focus-on-tab-navigation: !FocusBus.modal-open;
+                                focus-gained => { FocusBus.focus-owner = ""; }
+                                key-pressed(ev) => {
+                                    if LabState.is-recording || LabState.busy-processing { return reject; }
+                                    if ev.text == " " || ev.text == Key.Return {
+                                        root.commit-inputs();
+                                        LabState.selected-take-idx = tidx;
+                                        root.take-selected(tidx);
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: label;
+                                    font-size: 11.5px;
+                                    font-weight: tidx == LabState.selected-take-idx ? 650 : 450;
+                                    color: tidx == LabState.selected-take-idx ? Theme.accent-hi : Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            t-ta := TouchArea {
+                                enabled: !LabState.is-recording && !LabState.busy-processing;
+                                mouse-cursor: (!LabState.is-recording && !LabState.busy-processing) ? pointer : default;
                                 clicked => {
                                     root.commit-inputs();
                                     root.focus-released();
+                                    LabState.selected-take-idx = tidx;
+                                    root.take-selected(tidx);
                                 }
                             }
 
-                            tlist := VerticalLayout {
-                                padding: 6px;
-                                padding-right: 12px;
-                                spacing: 4px;
-                                for label[tidx] in root.take-labels: Rectangle {
-                                    height: 30px;
-                                    border-radius: 7px;
-                                    border-width: 1px;
-                                    border-color: tidx == root.selected-take-idx ? Theme.pink : transparent;
-                                    background: tidx == root.selected-take-idx
-                                        ? Theme.accent-lo
-                                        : (t-ta.has-hover ? Theme.card-2 : transparent);
-                                    HorizontalLayout {
-                                        padding-left: 10px;
-                                        padding-right: 10px;
-                                        Text {
-                                            text: label;
-                                            font-size: 11.5px;
-                                            font-weight: tidx == root.selected-take-idx ? 650 : 450;
-                                            color: tidx == root.selected-take-idx ? Theme.accent-hi : Theme.text;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                        }
-                                    }
-                                    t-ta := TouchArea {
-                                        enabled: !root.is-recording && !root.busy-processing;
-                                        mouse-cursor: (!root.is-recording && !root.busy-processing) ? pointer : default;
-                                        clicked => {
-                                            root.commit-inputs();
-                                            root.focus-released();
-                                            root.selected-take-idx = tidx;
-                                            root.take-selected(tidx);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        ScrollBarThumb {
-                            x: parent.width - 6px;
-                            y: 4px;
-                            height: max(1px, parent.height - 8px);
-                            viewport-h: tlist-flick.height;
-                            content-h: tlist-flick.content-height;
-                            viewport-y: tlist-flick.content-y;
+                            accessible-role: list-item;
+                            accessible-label: label;
                         }
                     }
                 }
@@ -328,21 +320,17 @@ export component TestLabWorkspace inherits Rectangle {
 
             Card {
                 horizontal-stretch: 9;
+                title: "Offline Audio File Processor";
+                subtitle: "native decoder for .wav, .mp3, .flac, .ogg, .m4a (no ffmpeg needed)";
                 pad: 14px;
                 body-spacing: 8px;
-
-                VerticalLayout {
-                    spacing: 1px;
-                    Text { text: "Offline Audio File Processor"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                    Text { text: "native decoder for .wav, .mp3, .flac, .ogg, .m4a (no ffmpeg needed)"; font-size: 10.5px; color: Theme.muted; }
-                }
 
                 Rectangle {
                     vertical-stretch: 1;
                     border-radius: 12px;
-                    background: root.drop-hover ? Theme.accent-lo : Theme.bg;
+                    background: root.lab-drop-hover ? Theme.accent-lo : Theme.bg;
                     border-width: 1.5px;
-                    border-color: root.drop-hover ? Theme.pink-hi : Theme.border-hi;
+                    border-color: root.lab-drop-hover ? Theme.pink-hi : Theme.border-hi;
 
                     VerticalLayout {
                         alignment: center;
@@ -350,12 +338,12 @@ export component TestLabWorkspace inherits Rectangle {
                         spacing: 10px;
 
                         Text {
-                            text: root.drop-hover
+                            text: root.lab-drop-hover
                                 ? "Release audio file to process offline"
                                 : "Drop an audio clip here or choose below";
                             font-size: 13.5px;
                             font-weight: 700;
-                            color: root.drop-hover ? Theme.accent-hi : Theme.text;
+                            color: root.lab-drop-hover ? Theme.accent-hi : Theme.text;
                             horizontal-alignment: center;
                         }
                         Text {
@@ -368,9 +356,9 @@ export component TestLabWorkspace inherits Rectangle {
                         HorizontalLayout {
                             alignment: center;
                             StudioButton {
-                                text: root.busy-processing ? "Processing…" : "Choose Audio File & Process…";
+                                text: LabState.busy-processing ? "Processing…" : "Choose Audio File & Process…";
                                 primary: true;
-                                enabled: !root.busy-processing && !root.is-recording;
+                                enabled: !LabState.busy-processing && !LabState.is-recording;
                                 h-pad: 16px;
                                 min-h: 34px;
                                 clicked => { root.choose-file-clicked(); }

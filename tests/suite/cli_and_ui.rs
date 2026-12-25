@@ -121,49 +121,11 @@ fn run_headless_screenshot(tag: &str, args: &[&str]) {
 }
 
 #[test]
-fn headless_screenshot_stage_midnight() {
+fn cli_demo_screenshot_smoke() {
+    // End-to-end real-binary smoke test for CLI argument parsing + headless PNG output;
+    // multi-workspace, multi-theme, modal, and interactive callback coverage lives in
+    // `tests/ui_interactive.rs` (in-process MinimalSoftwareWindow, ~10x faster).
     run_headless_screenshot("stage", &["--demo", "--workspace", "0", "--theme", "midnight"]);
-}
-
-#[test]
-fn headless_screenshot_studio_daylight() {
-    run_headless_screenshot("studio", &["--demo", "--workspace", "1", "--theme", "daylight"]);
-}
-
-#[test]
-fn headless_screenshot_compact_high_contrast() {
-    run_headless_screenshot("compact", &["--demo", "--compact", "--theme", "high_contrast"]);
-}
-
-#[test]
-fn headless_screenshot_wizard_modal() {
-    run_headless_screenshot("wizard", &["--demo", "--modal", "wizard"]);
-}
-
-#[test]
-fn headless_screenshot_persona_workspace() {
-    run_headless_screenshot("persona", &["--demo", "--workspace", "2", "--theme", "midnight"]);
-}
-
-#[test]
-fn headless_screenshot_coach_workspace() {
-    run_headless_screenshot("coach", &["--demo", "--workspace", "3", "--theme", "oled"]);
-}
-
-#[test]
-fn headless_screenshot_lab_workspace() {
-    run_headless_screenshot("lab", &["--demo", "--workspace", "4", "--theme", "abyss"]);
-}
-
-#[test]
-fn headless_screenshot_system_workspace() {
-    run_headless_screenshot("system", &["--demo", "--workspace", "5", "--theme", "midnight"]);
-}
-
-#[test]
-fn headless_screenshot_calib_and_diag_modals() {
-    run_headless_screenshot("calib", &["--demo", "--compact", "--modal", "calib"]);
-    run_headless_screenshot("diag", &["--demo", "--compact", "--modal", "diag"]);
 }
 
 #[test]

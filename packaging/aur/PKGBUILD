@@ -23,8 +23,10 @@ build() {
   cd "$srcdir/$pkgname-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
+  source scripts/c_sources.env
   cargo build --frozen --release --workspace
-  gcc -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -DN3K0_VERSION="\"$pkgver\"" -I. -isystem third_party src/n3k0_dsp_core.c src/n3k0_dsp.c plugins/clap/n3k0_clap.c -lm -lpthread -o N3K0VoiceChanger.clap
+  # shellcheck disable=SC2086
+  gcc -O3 -std=gnu11 -fPIC -shared -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -DN3K0_VERSION="\"$pkgver\"" -I. -isystem third_party $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS -lm -lpthread -o N3K0VoiceChanger.clap
 }
 
 package() {
@@ -37,15 +39,6 @@ package() {
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 THIRD_PARTY_LICENSES.md "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_LICENSES.md"
   install -Dm644 assets/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/$pkgname.svg"
-  cat <<'EOF' > "$pkgdir/usr/share/applications/$pkgname.desktop"
-[Desktop Entry]
-Type=Application
-Name=N3K0 Voice Changer
-Comment=Real-time Voice Feminization & Masculinization Studio
-Exec=n3k0-voice-changer
-Icon=n3k0-voice-changer
-Categories=AudioVideo;Audio;
-Terminal=false
-StartupWMClass=n3k0-voice-changer
-EOF
+  sed -e "s|@EXEC@|$pkgname|g" -e "s|@ICON@|$pkgname|g" -e "s|@WMCLASS@|$pkgname|g" \
+    assets/n3k0-voice-changer.desktop.in > "$pkgdir/usr/share/applications/$pkgname.desktop"
 }

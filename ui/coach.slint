@@ -1,34 +1,16 @@
 // Workspace 4 — Voice Coach Studio (Pitch Corridor, 2D F1xF2 Vowel Cloud, Reading Passages & Session History)
+// Binds directly to `CoachState` and reuses shared `ResonanceWeightCard`, `NoticeBanner`, `ScrollPane`.
 import { Theme } from "theme.slint";
-import { Card, LinkButton, ScrollBarThumb, StudioButton, StudioCombo, SubCard, ToggleRow } from "components.slint";
+import { CoachState } from "state.slint";
+import { Card, LinkButton, NoticeBanner, ResonanceWeightCard, ScrollPane, StudioButton, StudioCombo, SubCard, ToggleRow } from "components.slint";
 
 export component CoachWorkspace inherits Rectangle {
     out property <length> cpitch-w: cpitch-box.width;
     out property <length> cpitch-h: cpitch-box.height;
-    out property <length> cvowel-w: cvowel-box.width;
-    out property <length> cvowel-h: cvowel-box.height;
-    out property <length> cweight-w: cweight-box.width;
-    out property <length> cweight-h: cweight-box.height;
-
-    in property <string> notice-text: "";
-    in property <bool> show-notice-start: false;
-
-    in-out property <int> goal-idx: 0;
-    in-out property <bool> auto-bypass: true;
-    in property <bool> active: false;
-
-    in property <string> score-text: "In target zone: —";
-    in property <string> avg-f0-text: "Avg pitch: —";
-    in property <string> avg-vtl-text: "Resonance: —";
-    in property <string> duration-text: "00:00";
-
-    in property <image> pitch-corridor-img;
-    in property <image> vowel-space-img;
-    in property <image> vocal-weight-img;
-
-    in-out property <int> passage-idx: 0;
-    in property <string> passage-text: "";
-    in property <string> history-text: "Complete a practice session to track your pitch & resonance progress.";
+    out property <length> cvowel-w: res-card.vowel-w;
+    out property <length> cvowel-h: res-card.vowel-h;
+    out property <length> cweight-w: res-card.weight-w;
+    out property <length> cweight-h: res-card.weight-h;
 
     callback start-engine-clicked();
     callback goal-changed(int);
@@ -43,72 +25,47 @@ export component CoachWorkspace inherits Rectangle {
     VerticalLayout {
         spacing: 9px;
 
-        // Contextual notice banner
-        if root.notice-text != "": Rectangle {
-            border-radius: 10px;
-            background: Theme.notice-bg;
-            border-width: 1px;
-            border-color: Theme.notice-border;
-
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 10px;
-                padding-top: 6px;
-                padding-bottom: 6px;
-                spacing: 10px;
-                Text {
-                    horizontal-stretch: 1;
-                    text: root.notice-text;
-                    font-size: 11.2px;
-                    color: Theme.muted;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                }
-                if root.show-notice-start: StudioButton {
-                    text: "Start Engine";
-                    primary: true;
-                    min-h: 26px;
-                    focus-tag: "coach-start";
-                    clicked => { root.start-engine-clicked(); }
-                }
-            }
+        if CoachState.notice-text != "": NoticeBanner {
+            text: CoachState.notice-text;
+            text-color: Theme.muted;
+            font-size: 11.2px;
+            primary-label: CoachState.show-notice-start ? "Start Engine" : "";
+            focus-tag: "coach-start";
+            primary-clicked => { root.start-engine-clicked(); }
         }
 
         // Top Coach Header + KPI Strip
         Card {
+            title: "Voice Coach Studio";
+            subtitle: "practice your natural pitch, resonance, and vocal weight";
             pad: 13px;
             body-spacing: 8px;
-
-            VerticalLayout {
-                spacing: 1px;
-                Text { text: "Voice Coach Studio"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                Text { text: "practice your natural pitch, resonance, and vocal weight"; font-size: 10.5px; color: Theme.muted; }
-            }
 
             HorizontalLayout {
                 spacing: 12px;
                 Text { text: "Goal"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
                 StudioCombo {
                     horizontal-stretch: 1;
-                    enabled: !root.active;
+                    a11y-label: "Voice Coach target goal";
+                    enabled: !CoachState.active;
                     model: [
                         "Feminine target (175–235 Hz · bright F2)",
                         "Androgynous target (145–185 Hz · balanced)",
                         "Masculine target (90–135 Hz · warm resonance)"
                     ];
-                    current-index <=> root.goal-idx;
+                    current-index <=> CoachState.goal-idx;
                     opened => { root.focus-released(); }
                     selected(i) => { root.goal-changed(i); }
                 }
                 ToggleRow {
                     title: "Auto A/B bypass";
-                    checked <=> root.auto-bypass;
+                    checked <=> CoachState.auto-bypass;
                     toggled(v) => { root.auto-bypass-toggled(v); }
                 }
                 StudioButton {
-                    text: root.active ? "Stop & Save" : "Start Practice";
-                    primary: !root.active;
-                    danger: root.active;
+                    text: CoachState.active ? "Stop & Save" : "Start Practice";
+                    primary: !CoachState.active;
+                    danger: CoachState.active;
                     h-pad: 14px;
                     clicked => { root.toggle-practice(); }
                 }
@@ -119,40 +76,36 @@ export component CoachWorkspace inherits Rectangle {
                 alignment: start;
                 SubCard {
                     pad: 6px;
-                    Text { text: root.score-text; font-size: 11.5px; font-weight: 700; color: Theme.accent-hi; }
+                    Text { text: CoachState.score-text; font-size: 11.5px; font-weight: 700; color: Theme.accent-hi; }
                 }
                 SubCard {
                     pad: 6px;
-                    Text { text: root.avg-f0-text; font-size: 11.5px; color: Theme.muted; }
+                    Text { text: CoachState.avg-f0-text; font-size: 11.5px; color: Theme.muted; }
                 }
                 SubCard {
                     pad: 6px;
-                    Text { text: root.avg-vtl-text; font-size: 11.5px; color: Theme.muted; }
+                    Text { text: CoachState.avg-vtl-text; font-size: 11.5px; color: Theme.muted; }
                 }
                 SubCard {
                     pad: 6px;
-                    Text { text: root.duration-text; font-size: 11.5px; font-weight: 600; color: Theme.text; }
+                    Text { text: CoachState.duration-text; font-size: 11.5px; font-weight: 600; color: Theme.text; }
                 }
             }
         }
 
-        // Visualizers Row
+        // Visualizers Row (exact 13:9 ratio preserved!)
         HorizontalLayout {
             vertical-stretch: 1;
             spacing: 10px;
 
             Card {
+                title: "Target Pitch Corridor";
+                subtitle: "stay inside the green band";
                 horizontal-stretch: 13;
                 min-width: 0px;
                 preferred-width: 0px;
                 pad: 13px;
                 body-spacing: 6px;
-
-                VerticalLayout {
-                    spacing: 1px;
-                    Text { text: "Target Pitch Corridor"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                    Text { text: "stay inside the green band"; font-size: 10.5px; color: Theme.muted; }
-                }
 
                 cpitch-box := Rectangle {
                     vertical-stretch: 1;
@@ -166,55 +119,19 @@ export component CoachWorkspace inherits Rectangle {
                     Image {
                         width: 100%;
                         height: 100%;
-                        source: root.pitch-corridor-img;
+                        source: CoachState.pitch-corridor-img;
                         image-fit: contain;
                     }
                 }
             }
 
-            Card {
+            res-card := ResonanceWeightCard {
                 horizontal-stretch: 9;
-                min-width: 0px;
-                preferred-width: 0px;
-                pad: 13px;
-                body-spacing: 6px;
-
-                VerticalLayout {
-                    spacing: 1px;
-                    Text { text: "Resonance & Weight"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                    Text { text: "live 2D F1×F2 vowel space"; font-size: 10.5px; color: Theme.muted; }
-                }
-
-                cvowel-box := Rectangle {
-                    vertical-stretch: 1;
-                    min-width: 0px;
-                    preferred-width: 0px;
-                    min-height: 95px;
-                    preferred-height: 0px;
-                    border-radius: 10px;
-                    background: Theme.bg;
-                    clip: true;
-                    Image {
-                        width: 100%;
-                        height: 100%;
-                        source: root.vowel-space-img;
-                        image-fit: contain;
-                    }
-                }
-
-                cweight-box := Rectangle {
-                    height: 44px;
-                    min-width: 0px;
-                    preferred-width: 0px;
-                    background: transparent;
-                    clip: true;
-                    Image {
-                        width: 100%;
-                        height: 100%;
-                        source: root.vocal-weight-img;
-                        image-fit: contain;
-                    }
-                }
+                title: "Resonance & Weight";
+                subtitle: "live 2D F1×F2 vowel space";
+                vowel-pref-h: 0px;
+                vowel-space-img: CoachState.vowel-space-img;
+                vocal-weight-img: CoachState.vocal-weight-img;
             }
         }
 
@@ -238,20 +155,21 @@ export component CoachWorkspace inherits Rectangle {
                     }
                     StudioCombo {
                         width: 240px;
+                        a11y-label: "Guided reading passage";
                         open-upward: true;
                         model: [
                             "Rainbow Passage (Classic)",
                             "Harvard Sentences (Balanced Vowels)",
                             "Everyday Conversational"
                         ];
-                        current-index <=> root.passage-idx;
+                        current-index <=> CoachState.passage-idx;
                         opened => { root.focus-released(); }
                         selected(i) => { root.passage-changed(i); }
                     }
                 }
 
                 Text {
-                    text: root.passage-text;
+                    text: CoachState.passage-text;
                     font-size: 11.8px;
                     color: Theme.text;
                     wrap: word-wrap;
@@ -274,38 +192,20 @@ export component CoachWorkspace inherits Rectangle {
                         Text { text: "Recent Sessions"; font-size: 13px; font-weight: 700; color: Theme.text; overflow: elide; }
                         Text { text: "saved locally"; font-size: 10.5px; color: Theme.muted; overflow: elide; }
                     }
-                    LinkButton {
-                        text: "Clear";
-                        clicked => { root.clear-history(); }
-                    }
+                    LinkButton { text: "Clear"; clicked => { root.clear-history(); } }
                 }
 
-                Rectangle {
+                ScrollPane {
                     height: 82px;
-                    background: transparent;
-                    clip: true;
+                    content-pad-right: 10px;
+                    content-pad-bottom: 4px;
+                    content-spacing: 0px;
 
-                    hist-flick := Flickable {
-                        width: 100%;
-                        height: 100%;
-                        content-height: max(self.height, hist-txt.preferred-height + 4px);
-
-                        hist-txt := Text {
-                            width: max(1px, parent.width - 10px);
-                            text: root.history-text;
-                            font-size: 11px;
-                            color: Theme.muted;
-                            wrap: word-wrap;
-                        }
-                    }
-
-                    ScrollBarThumb {
-                        x: parent.width - 5px;
-                        y: 2px;
-                        height: max(1px, parent.height - 4px);
-                        viewport-h: hist-flick.height;
-                        content-h: hist-flick.content-height;
-                        viewport-y: hist-flick.content-y;
+                    Text {
+                        text: CoachState.history-text;
+                        font-size: 11px;
+                        color: Theme.muted;
+                        wrap: word-wrap;
                     }
                 }
             }

@@ -1,0 +1,42 @@
+name: Verify CLAP 1.2 Plugin Exports & Runtime Isolation
+description: Verifies N3K0VoiceChanger.clap exports ONLY clap_entry on Linux and imports ONLY Windows system/UCRT DLLs on Windows.
+
+inputs:
+  platform:
+    description: "Target platform: 'linux' or 'windows'"
+    required: true
+  clap-path:
+    description: "Path to N3K0VoiceChanger.clap"
+    required: false
+    default: "N3K0VoiceChanger.clap"
+
+runs:
+  using: composite
+  steps:
+    - name: Verify Linux CLAP symbol isolation (clap_entry ONLY)
+      if: inputs.platform == 'linux'
+      shell: bash
+      env:
+        CLAP_PATH: ${{ inputs.clap-path }}
+      run: |
+        set -euo pipefail
+        syms="$(nm -D --defined-only "$CLAP_PATH" | awk '{print $3}')"
+        echo "Linux CLAP exported symbols:"
+        echo "$syms"
+        test "$syms" = "clap_entry"
+
+    - name: Verify Windows CLAP standalone system-DLL-only imports
+      if: inputs.platform == 'windows'
+      shell: msys2 {0}
+      env:
+        CLAP_PATH: ${{ inputs.clap-path }}
+      run: |
+        set -euo pipefail
+        clap_dlls="$(objdump -p "$CLAP_PATH" | awk '/DLL Name:/ {print $3}')"
+        echo "Windows CLAP DLL imports:"
+        echo "$clap_dlls"
+        bad_dlls="$(echo "$clap_dlls" | grep -viE '^(KERNEL32|USER32|ADVAPI32|msvcrt|ucrtbase|api-ms-win-crt-[^.]*)\.dll$' || true)"
+        if [[ -n "$bad_dlls" ]]; then
+          echo "ERROR: $CLAP_PATH has non-system runtime DLL dependencies: $bad_dlls" >&2
+          exit 1
+        fi

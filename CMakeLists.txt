@@ -27,17 +27,26 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     endif()
 endif()
 
+# Load canonical C11 translation unit manifest (`scripts/c_sources.env`)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/c_sources.env" _N3K0_ENV_LINES)
+foreach(_line IN LISTS _N3K0_ENV_LINES)
+    if(_line MATCHES "^(N3K0_[A-Z0-9_]+)=\"([^\"]*)\"$")
+        separate_arguments(_vals UNIX_COMMAND "${CMAKE_MATCH_2}")
+        set(${CMAKE_MATCH_1} ${_vals})
+    endif()
+endforeach()
+
 # 1. Standalone modular realtime DSP engine executable (Linux PipeWire/PulseAudio & Windows WASAPI)
 if(N3K0_BUILD_ENGINE)
     set(N3K0_ENGINE_SRCS
-        src/n3k0_dsp_core.c
-        src/n3k0_neural.c
-        src/n3k0_session.c
-        voicechanger_engine.c
+        ${N3K0_DSP_CORE_SRCS}
+        ${N3K0_NEURAL_SRCS}
+        ${N3K0_SESSION_SRCS}
+        ${N3K0_CLI_SRCS}
     )
     set(N3K0_WIN_AEC OFF)
     if(WIN32)
-        list(APPEND N3K0_ENGINE_SRCS src/n3k0_miniaudio.c src/n3k0_win_audio.c)
+        list(APPEND N3K0_ENGINE_SRCS ${N3K0_WIN_SRCS})
         find_package(PkgConfig QUIET)
         if(PkgConfig_FOUND)
             pkg_check_modules(WEBRTC_AEC QUIET IMPORTED_TARGET webrtc-audio-processing-1)
@@ -48,7 +57,7 @@ if(N3K0_BUILD_ENGINE)
             endif()
         endif()
     else()
-        list(APPEND N3K0_ENGINE_SRCS src/n3k0_linux_audio.c)
+        list(APPEND N3K0_ENGINE_SRCS ${N3K0_LINUX_SRCS})
     endif()
     add_executable(voicechanger_engine ${N3K0_ENGINE_SRCS})
     target_include_directories(voicechanger_engine PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -73,7 +82,7 @@ endif()
 
 # 2. Reentrant Pure-DSP C library (libn3k0dsp — zero ORT/RVC dependencies)
 if(N3K0_BUILD_LIB)
-    add_library(n3k0dsp STATIC src/n3k0_dsp_core.c src/n3k0_dsp.c)
+    add_library(n3k0dsp STATIC ${N3K0_CLAP_LIB_SRCS})
     set_target_properties(n3k0dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_compile_definitions(n3k0dsp PRIVATE N3K0_DSP_PURE_ONLY=1)
     target_include_directories(n3k0dsp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -95,7 +104,7 @@ endif()
 
 # 3. CLAP 1.2 DAW / OBS / PipeWire audio plugin (exports clap_entry ONLY; universal SR)
 if(N3K0_BUILD_CLAP AND N3K0_BUILD_LIB)
-    add_library(n3k0_clap MODULE plugins/clap/n3k0_clap.c)
+    add_library(n3k0_clap MODULE ${N3K0_CLAP_PLUGIN_SRCS})
     set_target_properties(n3k0_clap PROPERTIES C_VISIBILITY_PRESET hidden)
     target_compile_definitions(n3k0_clap PRIVATE N3K0_VERSION="${PROJECT_VERSION}")
     if(APPLE)

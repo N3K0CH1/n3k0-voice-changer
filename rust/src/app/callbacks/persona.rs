@@ -13,7 +13,7 @@ use crate::integrations::{valid_base_file, BaseModelDownloader};
 
 use super::super::core::ConfigUndoSnap;
 use super::super::state::{DirtyFlags, StudioController, ToastTone, UiEvent};
-use super::super::{MainWindow, Theme};
+use super::super::{FocusBus, MainWindow, ModalState, PersonaState};
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
@@ -89,7 +89,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_rvc_open_folder_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
             }
@@ -106,7 +106,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_rvc_refresh_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
@@ -123,7 +123,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_rvc_download_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
@@ -133,7 +133,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if let Some(ref dl) = s.rvc_downloader {
                     if dl.is_running() {
                         dl.cancel();
-                        win.set_rvc_dl_btn_text("Cancelling…".into());
+                        win.global::<PersonaState>().set_dl_btn_text("Cancelling…".into());
                         return;
                     }
                 }
@@ -143,9 +143,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let verify_existing = valid_base_file(&vec) && valid_base_file(&fcpe);
                 s.rvc_dl_gen = s.rvc_dl_gen.wrapping_add(1);
                 let dl_gen = s.rvc_dl_gen;
-                win.set_rvc_dl_running(true);
-                win.set_rvc_dl_progress(0.0);
-                win.set_rvc_dl_btn_text("Cancel".into());
+                let per = win.global::<PersonaState>();
+                per.set_dl_running(true);
+                per.set_dl_progress(0.0);
+                per.set_dl_btn_text("Cancel".into());
 
                 let tx_p = s.ui_tx.clone();
                 let wake_p = s.ui_wake.clone();
@@ -170,7 +171,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_rvc_voice_selected(move |idx| {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
@@ -241,7 +242,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_rvc_voice2_selected(move |idx| {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
@@ -252,7 +253,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 } else if ((idx - 1) as usize) < s.rvc_voice2_paths.len() {
                     s.cfg.rvc_voice2_path = s.rvc_voice2_paths[(idx - 1) as usize].to_string_lossy().into_owned();
                 }
-                win.set_rvc_has_voice2(!s.cfg.rvc_voice2_path.is_empty());
+                win.global::<PersonaState>().set_has_voice2(!s.cfg.rvc_voice2_path.is_empty());
                 s.dirty.set(DirtyFlags::PARAMS);
                 s.sync_dirty(&win);
                 if s.cfg.rvc_enable && s.engine_state.is_live() {
@@ -271,8 +272,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let mut s = c.borrow_mut();
                 s.cfg.rvc_voice2_path.clear();
                 s.cfg.rvc_morph = 0.0;
-                win.set_rvc_voice2_idx(0);
-                win.set_rvc_has_voice2(false);
+                let per = win.global::<PersonaState>();
+                per.set_voice2_idx(0);
+                per.set_has_voice2(false);
                 s.send_param("rvc_morph", 0.0);
                 s.dirty.set(DirtyFlags::PARAMS);
                 s.sync_dirty(&win);
@@ -297,7 +299,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 s.send_param("target_hz", s.cfg.effective_engine_target_hz());
                 s.save_current_persona_profile();
                 if s.calib.active {
-                    win.set_cal_warn_text(slint::SharedString::from(s.calib_warning_text()));
+                    win.global::<ModalState>()
+                        .set_cal_warn_text(slint::SharedString::from(s.calib_warning_text()));
                 }
                 s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::PROFILE | DirtyFlags::CHART_PITCH);
                 s.sync_dirty(&win);
@@ -352,12 +355,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_rvc_compute_ep_changed(move |ep| {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
                 s.cfg.rvc_ep = ep.clamp(0, 2);
-                win.set_rvc_compute_ep(s.cfg.rvc_ep);
+                win.global::<PersonaState>().set_compute_ep(s.cfg.rvc_ep);
                 s.send_param("rvc_ep", s.cfg.rvc_ep as f64);
                 if s.cfg.rvc_enable && s.engine_state.is_live() {
                     s.ensure_rvc_loaded_or_disarm(&win, true);
@@ -371,14 +374,14 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_rvc_chunk_changed(move |idx| {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
                 let ci = idx.clamp(0, 3);
                 let ms = [80, 120, 160, 240][ci as usize];
                 s.cfg.rvc_chunk_ms = ms;
-                win.set_rvc_chunk_idx(ci);
+                win.global::<PersonaState>().set_chunk_idx(ci);
                 s.send_param("rvc_chunk_ms", ms as f64);
                 s.sync_signal_chain_idle();
                 s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN);

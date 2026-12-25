@@ -1,0 +1,308 @@
+// Domain Slint Global Stores & View Models for N3K0 Voice Changer
+// Eliminates ~500 lines of pass-through prop drilling through `MainWindow`.
+import { Theme } from "theme.slint";
+
+export struct SliderParam {
+    value: float,
+    text: string,
+    default-val: float,
+    minimum: float,
+    maximum: float,
+    step: float,
+    has-origin: bool,
+    origin: float,
+    has-default-mark: bool,
+}
+
+export struct ToastUi {
+    id: int,
+    text: string,
+    accent: color,
+    text-color: color,
+    action-label: string,
+}
+
+export struct PersonaCardRow {
+    left-idx: int,
+    left-name: string,
+    left-meta: string,
+    has-right: bool,
+    right-idx: int,
+    right-name: string,
+    right-meta: string,
+}
+
+// Focus & modal coordination bus (kept cleanly separated from Theme palette tokens)
+export global FocusBus {
+    in-out property <int> text-input-count: 0;
+    in-out property <bool> param-blurred: false;
+    in-out property <string> focus-owner: "";
+    in-out property <bool> modal-open: false;
+}
+
+// Top Bar, Sidebar Rail, Bottom Dock, Toast Stack & Active Modal State
+export global ShellState {
+    in-out property <image> logo-img;
+    in-out property <string> app-subtitle: "Feminine voice studio";
+    in-out property <int> engine-mode: 0; // 0=Pure DSP, 1=Hybrid, 2=Persona
+    in-out property <int> voice-mode: 0;  // 0=Feminine, 1=Masculine
+    in-out property <bool> monitor-on: false;
+    in-out property <bool> bypassed: false;
+    in-out property <bool> muted: false;
+    in-out property <bool> hud-visible: false;
+    in-out property <bool> compact-mode: false;
+    in-out property <bool> simple-mode: false;
+    in-out property <string> version-label: "v4.2.3";
+    in-out property <int> active-workspace: 0; // 0=Stage..5=System
+
+    // Bottom live dock telemetry
+    in-out property <image> dock-mic-meter-img;
+    in-out property <string> dock-mic-db: "—";
+    in-out property <image> dock-out-meter-img;
+    in-out property <string> dock-out-db: "—";
+    in-out property <string> dock-badge-text: "idle";
+    in-out property <bool> dock-badge-live: false;
+    in-out property <bool> dock-badge-amber: false;
+    in-out property <bool> dock-badge-danger: false;
+    in-out property <string> dock-level-hint: "";
+    in-out property <string> dock-stats-text: "ready";
+    in-out property <string> dock-lat-text: "≈ 85 ms";
+    in-out property <bool> can-undo: false;
+    in-out property <bool> can-redo: false;
+
+    in-out property <[ToastUi]> toasts: [];
+    in-out property <bool> drop-hover: false;
+    in-out property <string> active-modal: "";
+}
+
+// Workspace 1 — Live Stage State
+export global StageState {
+    in-out property <image> power-img;
+    in-out property <string> status-title: "Ready";
+    in-out property <color> status-color: Theme.text;
+    in-out property <string> status-desc: "Press the power button to start transforming your voice.";
+    in-out property <string> vmic-name: "N3K0 Voice Changer Mic";
+    in-out property <string> connected-apps-short: "";
+
+    in-out property <string> preset-name: "Medium";
+    in-out property <bool> preset-modified: false;
+    in-out property <string> light-desc: "Soft and androgynous";
+    in-out property <string> medium-desc: "Natural feminine voice";
+    in-out property <string> strong-desc: "Clearly female and bright";
+    in-out property <[string]> custom-preset-names: [];
+    in-out property <int> custom-preset-idx: -1;
+    in-out property <bool> has-custom-selected: false;
+
+    in-out property <int> pitch-mode: 2; // 0=Off, 1=Fixed, 2=Auto
+    in-out property <SliderParam> formant: {
+        value: 1.19, text: "1.19×", default-val: 1.19,
+        minimum: 0.75, maximum: 1.40, step: 0.01,
+        has-origin: true, origin: 1.0, has-default-mark: true
+    };
+    in-out property <SliderParam> target-hz: {
+        value: 185.0, text: "185 Hz", default-val: 185.0,
+        minimum: 85.0, maximum: 260.0, step: 1.0,
+        has-origin: false, origin: 0.0, has-default-mark: true
+    };
+    in-out property <SliderParam> pitch-st: {
+        value: 0.0, text: "+0.0 st", default-val: 6.0,
+        minimum: -12.0, maximum: 12.0, step: 0.1,
+        has-origin: true, origin: 0.0, has-default-mark: true
+    };
+    in-out property <string> pitch-hint: "";
+    in-out property <int> stage-denoise-choice: 0;
+    in-out property <bool> adapt-enabled: true;
+
+    in-out property <image> pitch-graph-img;
+    in-out property <int> pitch-window-sec: 10;
+    in-out property <color> pitch-in-color: Theme.cyan;
+    in-out property <color> pitch-out-color: Theme.pink-hi;
+    in-out property <bool> pitch-target-hover: false;
+    in-out property <bool> pitch-target-visible: true;
+
+    in-out property <string> prof-pitch-val: "—";
+    in-out property <string> prof-pitch-sub: "learning… 0%";
+    in-out property <float> prof-pitch-prog: 0.0;
+    in-out property <bool> prof-pitch-locked: false;
+    in-out property <string> prof-timbre-val: "—";
+    in-out property <string> prof-timbre-sub: "learning… 0/4 vowels";
+    in-out property <float> prof-timbre-prog: 0.0;
+    in-out property <bool> prof-timbre-locked: false;
+    in-out property <string> prof-applied-val: "+0.0 st";
+    in-out property <string> prof-applied-sub: "pitch shift · timbre 1.00×";
+    in-out property <image> resonance-bar-img;
+    in-out property <image> signal-chain-img;
+}
+
+// Workspace 2 — Voice Studio State
+export global StudioState {
+    in-out property <image> eq-canvas-img;
+    in-out property <image> vowel-space-img;
+    in-out property <image> vocal-weight-img;
+    in-out property <int> eq-hover-idx: -1;
+    in-out property <bool> eq-dragging: false;
+
+    in-out property <SliderParam> body: { value: -3.0, text: "-3.0 dB", default-val: -3.0, minimum: -10.0, maximum: 6.0, step: 0.5, has-origin: true, origin: 0.0, has-default-mark: true };
+    in-out property <SliderParam> eq-pres: { value: 1.5, text: "+1.5 dB", default-val: 1.5, minimum: -6.0, maximum: 6.0, step: 0.5, has-origin: true, origin: 0.0, has-default-mark: true };
+    in-out property <SliderParam> eq-sib: { value: -0.5, text: "-0.5 dB", default-val: -0.5, minimum: -8.0, maximum: 3.0, step: 0.5, has-origin: true, origin: 0.0, has-default-mark: true };
+    in-out property <SliderParam> eq-air: { value: 1.5, text: "+1.5 dB", default-val: 1.5, minimum: -6.0, maximum: 6.0, step: 0.5, has-origin: true, origin: 0.0, has-default-mark: true };
+    in-out property <SliderParam> intonation: { value: 1.25, text: "1.25×", default-val: 1.25, minimum: 0.60, maximum: 1.60, step: 0.01, has-origin: true, origin: 1.0, has-default-mark: true };
+    in-out property <SliderParam> warp: { value: 0.50, text: "50%", default-val: 0.50, minimum: 0.0, maximum: 1.5, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: true };
+    in-out property <string> warp-label: "Female resonance shape";
+    in-out property <SliderParam> light: { value: 0.30, text: "30%", default-val: 0.30, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: true };
+    in-out property <string> light-label: "Lighter voice weight";
+    in-out property <SliderParam> breath: { value: 0.30, text: "30%", default-val: 0.30, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: true };
+    in-out property <SliderParam> fric: { value: 1.00, text: "1.00×", default-val: 1.00, minimum: 0.80, maximum: 1.20, step: 0.01, has-origin: true, origin: 1.0, has-default-mark: true };
+    in-out property <SliderParam> max-st: { value: 8.0, text: "8.0 st", default-val: 8.0, minimum: 0.0, maximum: 12.0, step: 0.5, has-origin: false, origin: 0.0, has-default-mark: true };
+    in-out property <bool> auto-cep: false;
+    in-out property <SliderParam> hnm: { value: 1.0, text: "100%", default-val: 1.0, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
+
+    in-out property <int> denoise-mode: 0;
+    in-out property <SliderParam> denoise: { value: 0.0, text: "0%", default-val: 0.0, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
+    in-out property <bool> neural-polish: false;
+    in-out property <string> neural-polish-sub: "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).";
+    in-out property <bool> auto-gate: true;
+    in-out property <SliderParam> gate: { value: -55.0, text: "-55 dB", default-val: -55.0, minimum: -80.0, maximum: -25.0, step: 1.0, has-origin: false, origin: 0.0, has-default-mark: false };
+    in-out property <bool> auto-level: true;
+    in-out property <SliderParam> comp: { value: 0.28, text: "28%", default-val: 0.28, minimum: 0.0, maximum: 1.0, step: 0.01, has-origin: false, origin: 0.0, has-default-mark: true };
+    in-out property <SliderParam> input-gain: { value: 0.0, text: "+0.0 dB", default-val: 0.0, minimum: -12.0, maximum: 18.0, step: 0.5, has-origin: true, origin: 0.0, has-default-mark: false };
+    in-out property <SliderParam> makeup: { value: 0.0, text: "+0.0 dB", default-val: 0.0, minimum: -12.0, maximum: 12.0, step: 0.5, has-origin: true, origin: 0.0, has-default-mark: false };
+    in-out property <SliderParam> wet: { value: 1.0, text: "100%", default-val: 1.0, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
+}
+
+// Workspace 3 — Persona / RVC v2 State
+export global PersonaState {
+    in-out property <bool> rvc-enable: false;
+    in-out property <string> status-text: "Status: inactive (using Pure DSP)";
+    in-out property <color> status-color: Theme.faint;
+    in-out property <bool> show-unload: false;
+    in-out property <string> base-text: "ContentVec v2 (~378 MB) required once · SwiftF0 neural pitch is already bundled!";
+    in-out property <color> base-color: Theme.amber;
+    in-out property <string> dl-btn-text: "Download ContentVec";
+    in-out property <bool> dl-running: false;
+    in-out property <float> dl-progress: 0.0;
+    in-out property <[string]> voice-names: [];
+    in-out property <[PersonaCardRow]> voice-card-rows: [];
+    in-out property <int> voice-idx: -1;
+    in-out property <string> index-label: "None (optional)";
+    in-out property <[string]> voice2-names: [];
+    in-out property <int> voice2-idx: 0;
+    in-out property <bool> has-voice2: false;
+
+    in-out property <bool> auto-pitch: false;
+    in-out property <SliderParam> pitch-st: { value: 0.0, text: "+0 st", default-val: 0.0, minimum: -24.0, maximum: 24.0, step: 1.0, has-origin: true, origin: 0.0, has-default-mark: false };
+    in-out property <SliderParam> target-hz: { value: 185.0, text: "185 Hz", default-val: 185.0, minimum: 80.0, maximum: 320.0, step: 1.0, has-origin: false, origin: 0.0, has-default-mark: false };
+    in-out property <SliderParam> protect: { value: 0.33, text: "0.33", default-val: 0.33, minimum: 0.0, maximum: 0.5, step: 0.01, has-origin: false, origin: 0.0, has-default-mark: false };
+    in-out property <SliderParam> index-rate: { value: 0.35, text: "35%", default-val: 0.35, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
+    in-out property <SliderParam> rms-mix: { value: 0.25, text: "25%", default-val: 0.25, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
+    in-out property <SliderParam> morph: { value: 0.0, text: "0%", default-val: 0.0, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
+    in-out property <int> compute-ep: 0;
+    in-out property <int> chunk-idx: 2;
+    in-out property <int> speaker-id: 0;
+}
+
+// Workspace 4 — Voice Coach State
+export global CoachState {
+    in-out property <string> notice-text: "";
+    in-out property <bool> show-notice-start: false;
+    in-out property <int> goal-idx: 0;
+    in-out property <bool> auto-bypass: true;
+    in-out property <bool> active: false;
+    in-out property <string> score-text: "In target zone: —";
+    in-out property <string> avg-f0-text: "Avg pitch: —";
+    in-out property <string> avg-vtl-text: "Resonance: —";
+    in-out property <string> duration-text: "00:00";
+    in-out property <image> pitch-corridor-img;
+    in-out property <image> vowel-space-img;
+    in-out property <image> vocal-weight-img;
+    in-out property <int> passage-idx: 0;
+    in-out property <string> passage-text: "";
+    in-out property <string> history-text: "Complete a practice session to track your pitch & resonance progress.";
+}
+
+// Workspace 5 — Test & Audition Lab State
+export global LabState {
+    in-out property <image> waveform-img;
+    in-out property <string> rec-btn-text: "Record 8 s";
+    in-out property <bool> is-recording: false;
+    in-out property <int> record-seconds: 8;
+    in-out property <bool> can-play-wet: false;
+    in-out property <bool> can-play-dry: false;
+    in-out property <bool> playing-wet: false;
+    in-out property <bool> playing-dry: false;
+    in-out property <bool> can-audition: false;
+    in-out property <bool> busy-processing: false;
+    in-out property <string> status-text: "";
+    in-out property <[string]> take-labels: [];
+    in-out property <int> selected-take-idx: -1;
+    in-out property <bool> has-selected-take: false;
+}
+
+// Workspace 6 — System & Integrations State
+export global SystemState {
+    in-out property <bool> is-windows: false;
+    in-out property <bool> vbcable-missing: false;
+    in-out property <bool> vbcable-busy: false;
+    in-out property <float> vbcable-progress: 0.0;
+    in-out property <string> vbcable-status: "";
+    in-out property <[string]> mic-names: [];
+    in-out property <int> mic-idx: 0;
+    in-out property <[string]> mon-names: [];
+    in-out property <int> mon-idx: 0;
+    in-out property <SliderParam> mon-gain: { value: -8.0, text: "-8.0 dB", default-val: -8.0, minimum: -30.0, maximum: 6.0, step: 0.5, has-origin: true, origin: 0.0, has-default-mark: false };
+    in-out property <bool> low-latency: false;
+    in-out property <bool> echo-cancel: false;
+    in-out property <bool> set-default-mic: false;
+    in-out property <string> connected-apps-text: "Connected apps: waiting for live session…";
+
+    in-out property <[string]> theme-labels: [];
+    in-out property <int> theme-idx: 0;
+    in-out property <color> fem-accent-swatch: #8b5cf6;
+    in-out property <color> masc-accent-swatch: #2563eb;
+    in-out property <bool> reduced-motion: false;
+    in-out property <SliderParam> hud-opacity: { value: 0.92, text: "92%", default-val: 0.92, minimum: 0.45, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
+    in-out property <bool> hud-clickthrough: false;
+
+    in-out property <bool> autostart: false;
+    in-out property <bool> tray-enable: true;
+    in-out property <bool> close-to-tray: false;
+    in-out property <bool> global-hotkeys: false;
+    in-out property <bool> osc-enable: false;
+    in-out property <int> osc-port: 9001;
+    in-out property <bool> api-enable: false;
+    in-out property <int> api-port: 18730;
+    in-out property <string> update-text: "Running N3K0 Voice Changer";
+    in-out property <string> update-url: "";
+}
+
+// In-Window Modal State
+export global ModalState {
+    in-out property <int> wiz-step: 0;
+    in-out property <int> wiz-mic-idx: 0;
+    in-out property <int> wiz-room-choice: 0;
+    in-out property <string> wiz-vmic-title: "";
+    in-out property <color> wiz-vmic-color: Theme.green;
+    in-out property <string> wiz-vmic-desc: "";
+
+    in-out property <string> cal-phase-title: "";
+    in-out property <bool> cal-show-quiet: true;
+    in-out property <float> cal-quiet-prog: 0.0;
+    in-out property <string> cal-warn-text: "";
+    in-out property <float> cal-pitch-prog: 0.0;
+    in-out property <string> cal-pitch-pct: "0%";
+    in-out property <int> cal-vbins: 0;
+    in-out property <image> cal-meter-img;
+    in-out property <string> cal-summary: "";
+
+    in-out property <string> diag-report: "";
+    in-out property <bool> diag-copied: false;
+
+    in-out property <string> save-preset-input: "";
+    in-out property <string> share-paste-input: "";
+
+    in-out property <string> accent-modal-title: "Pick Custom Accent Color";
+    in-out property <string> accent-hex-input: "#8b5cf6";
+    in-out property <color> accent-preview-color: #8b5cf6;
+    in-out property <image> accent-sv-img;
+    in-out property <image> accent-hue-img;
+}

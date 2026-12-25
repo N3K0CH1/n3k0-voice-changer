@@ -1,58 +1,10 @@
 // Workspace 3 — Persona / Neural Mode (RVC v2 ONNX + Bundled SwiftF0 + Native FAISS .index + Dual-Voice Morph)
+// Binds directly to `PersonaState` and `ShellState`.
 import { Theme } from "theme.slint";
-import { Card, ParamRow, ScrollBarThumb, Segmented3, Segmented4, StudioButton, StudioCombo, StudioSpinBox, SubCard, ThinBar, ToggleRow } from "components.slint";
-
-export struct PersonaCardRow {
-    left-idx: int,
-    left-name: string,
-    left-meta: string,
-    has-right: bool,
-    right-idx: int,
-    right-name: string,
-    right-meta: string,
-}
+import { PersonaState, ShellState } from "state.slint";
+import { Card, NoticeBanner, ParamRow, PersonaVoiceCard, ScrollPane, SegmentedControl, StudioButton, StudioCombo, StudioSpinBox, SubCard, ThinBar, ToggleRow } from "components.slint";
 
 export component PersonaWorkspace inherits Rectangle {
-    in-out property <bool> rvc-enable: false;
-    in property <string> status-text: "Status: inactive (using Pure DSP)";
-    in property <color> status-color: Theme.faint;
-    in property <bool> show-unload: false;
-    in property <bool> drop-hover: false;
-
-    in property <string> base-text: "ContentVec v2 (~378 MB) required once · SwiftF0 neural pitch is already bundled!";
-    in property <color> base-color: Theme.amber;
-    in property <string> dl-btn-text: "Download ContentVec";
-    in property <bool> dl-running: false;
-    in property <float> dl-progress: 0.0;
-
-    in property <[string]> voice-names: [];
-    in property <[PersonaCardRow]> voice-card-rows: [];
-    in-out property <int> voice-idx: -1;
-    in property <string> index-label: "None (optional)";
-    in property <[string]> voice2-names: [];
-    in-out property <int> voice2-idx: 0;
-    in property <bool> has-voice2: false;
-
-    // Persona tuning sliders
-    in-out property <bool> auto-pitch: false;
-    in-out property <float> pitch-st-val: 0.0;
-    in property <string> pitch-st-txt: "+0 st";
-    in-out property <float> target-hz-val: 185.0;
-    in property <string> target-hz-txt: "185 Hz";
-    in-out property <float> protect-val: 0.33;
-    in property <string> protect-txt: "0.33";
-    in-out property <float> index-rate-val: 0.35;
-    in property <string> index-rate-txt: "35%";
-    in-out property <float> rms-mix-val: 0.25;
-    in property <string> rms-mix-txt: "25%";
-    in-out property <float> morph-val: 0.0;
-    in property <string> morph-txt: "0%";
-
-    in-out property <int> compute-ep: 0; // 0=Auto, 1=CPU, 2=GPU Only
-    in-out property <int> chunk-idx: 2;  // 0=80, 1=120, 2=160, 3=240
-    in-out property <int> speaker-id: 0;
-
-    // Callbacks
     callback enable-toggled(bool);
     callback unload-clicked();
     callback import-clicked();
@@ -72,6 +24,8 @@ export component PersonaWorkspace inherits Rectangle {
     callback chunk-changed(int);
     callback speaker-id-changed(int);
     callback focus-released();
+
+    property <bool> drop-active: ShellState.drop-hover && ShellState.active-workspace == 2;
 
     public function commit-inputs() {
         p-pitch-st.commit();
@@ -105,37 +59,13 @@ export component PersonaWorkspace inherits Rectangle {
     VerticalLayout {
         spacing: 10px;
 
-        // ---- Unmistakable Identity Notice Banner
-        Rectangle {
-            border-radius: 11px;
-            background: Theme.notice-bg;
-            border-width: 1px;
-            border-color: Theme.notice-border;
-
-            VerticalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
-                padding-top: 9px;
-                padding-bottom: 9px;
-                spacing: 2px;
-
-                Text {
-                    text: "Persona / Neural Mode (RVC v2 ONNX) — Different Voice Identity";
-                    font-size: 12.5px;
-                    font-weight: 700;
-                    color: Theme.amber;
-                    wrap: word-wrap;
-                }
-                Text {
-                    text: "Replaces your vocal timbre with a neural voice model (will NOT sound like your own voice). Bundled SwiftF0 pitch + native FAISS .index retrieval included; keep off for Pure DSP.";
-                    font-size: 11px;
-                    color: Theme.muted;
-                    wrap: word-wrap;
-                }
-            }
+        NoticeBanner {
+            title: "Persona / Neural Mode (RVC v2 ONNX) — Different Voice Identity";
+            text: "Replaces your vocal timbre with a neural voice model (will NOT sound like your own voice). Bundled SwiftF0 pitch + native FAISS .index retrieval included; keep off for Pure DSP.";
+            h-pad: 14px;
+            v-pad: 9px;
         }
 
-        // ---- Two-Column Studio Grid
         HorizontalLayout {
             vertical-stretch: 1;
             spacing: 12px;
@@ -157,14 +87,14 @@ export component PersonaWorkspace inherits Rectangle {
                         spacing: 6px;
                         StudioButton { text: "Import .onnx…"; h-pad: 10px; clicked => { root.import-clicked(); } }
                         StudioButton { text: "Folder"; h-pad: 10px; clicked => { root.open-folder-clicked(); } }
-                        StudioButton { text: "↻"; h-pad: 9px; clicked => { root.refresh-clicked(); } }
+                        StudioButton { text: "↻"; a11y-label: "Refresh Persona voices"; h-pad: 9px; clicked => { root.refresh-clicked(); } }
                     }
                 }
 
                 ToggleRow {
                     title: "Enable Persona / Neural Mode (RVC v2)";
                     subtitle: "Routes your mic through the selected RVC v2 .onnx Persona model instead of Pure DSP.";
-                    checked <=> root.rvc-enable;
+                    checked <=> PersonaState.rvc-enable;
                     toggled(v) => { root.enable-toggled(v); }
                 }
 
@@ -173,14 +103,14 @@ export component PersonaWorkspace inherits Rectangle {
                     alignment: space-between;
                     Text {
                         horizontal-stretch: 1;
-                        text: root.status-text;
+                        text: PersonaState.status-text;
                         font-size: 11.2px;
                         font-weight: 600;
-                        color: root.status-color;
+                        color: PersonaState.status-color;
                         wrap: word-wrap;
                         vertical-alignment: center;
                     }
-                    if root.show-unload: StudioButton {
+                    if PersonaState.show-unload: StudioButton {
                         text: "Unload";
                         min-h: 25px;
                         h-pad: 10px;
@@ -189,95 +119,91 @@ export component PersonaWorkspace inherits Rectangle {
                     }
                 }
 
-                // Base models box
                 SubCard {
                     pad: 10px;
                     HorizontalLayout {
                         spacing: 10px;
                         Text {
                             horizontal-stretch: 1;
-                            text: root.base-text;
+                            text: PersonaState.base-text;
                             font-size: 11.2px;
                             font-weight: 600;
-                            color: root.base-color;
+                            color: PersonaState.base-color;
                             wrap: word-wrap;
                             vertical-alignment: center;
                         }
                         StudioButton {
-                            text: root.dl-btn-text;
-                            primary: !root.dl-running;
-                            danger: root.dl-running;
+                            text: PersonaState.dl-btn-text;
+                            primary: !PersonaState.dl-running;
+                            danger: PersonaState.dl-running;
                             h-pad: 12px;
                             clicked => { root.download-clicked(); }
                         }
                     }
-                    if root.dl-running: ThinBar {
-                        progress: root.dl-progress;
+                    if PersonaState.dl-running: ThinBar {
+                        progress: PersonaState.dl-progress;
                     }
                 }
 
-                // Primary Persona selector
                 HorizontalLayout {
                     spacing: 8px;
                     Text { width: 96px; text: "Primary Persona"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
                     StudioCombo {
                         horizontal-stretch: 1;
-                        model: root.voice-names;
-                        current-index <=> root.voice-idx;
+                        a11y-label: "Primary Persona voice";
+                        model: PersonaState.voice-names;
+                        current-index <=> PersonaState.voice-idx;
                         placeholder: "No .onnx Persona voice imported yet";
                         opened => { root.commit-inputs(); root.focus-released(); }
                         selected(i) => { root.voice-selected(i); }
                     }
                 }
 
-                // Feature index row
                 HorizontalLayout {
                     spacing: 8px;
                     Text { width: 96px; text: "Feature index"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
                     Text {
                         horizontal-stretch: 1;
-                        text: root.index-label;
+                        text: PersonaState.index-label;
                         font-size: 11.2px;
                         color: Theme.faint;
                         overflow: elide;
                         vertical-alignment: center;
                     }
                     StudioButton { text: "Browse…"; min-h: 26px; h-pad: 10px; clicked => { root.browse-index-clicked(); } }
-                    StudioButton { text: "×"; min-h: 26px; h-pad: 9px; clicked => { root.clear-index-clicked(); } }
+                    StudioButton { text: "×"; a11y-label: "Clear feature index"; min-h: 26px; h-pad: 9px; clicked => { root.clear-index-clicked(); } }
                 }
 
-                // Morph Voice B row
                 HorizontalLayout {
                     spacing: 8px;
                     Text { width: 96px; text: "Morph Voice B"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
                     StudioCombo {
                         horizontal-stretch: 1;
-                        model: root.voice2-names;
-                        current-index <=> root.voice2-idx;
+                        a11y-label: "Morph Voice B";
+                        model: PersonaState.voice2-names;
+                        current-index <=> PersonaState.voice2-idx;
                         placeholder: "None (single Persona)";
                         opened => { root.commit-inputs(); root.focus-released(); }
                         selected(i) => { root.voice2-selected(i); }
                     }
-                    StudioButton { text: "×"; min-h: 26px; h-pad: 9px; clicked => { root.clear-voice2-clicked(); } }
+                    StudioButton { text: "×"; a11y-label: "Clear Morph Voice B"; min-h: 26px; h-pad: 9px; clicked => { root.clear-voice2-clicked(); } }
                 }
 
-                // 2-Column Voice Card Grid OR Dashed Drop-Zone
+                // 2-Column Accessible Voice Card Grid OR Dashed Drop-Zone
                 Rectangle {
                     vertical-stretch: 1;
                     border-radius: 11px;
-                    background: root.drop-hover ? Theme.accent-lo : Theme.bg;
-                    border-width: root.voice-card-rows.length == 0 ? 0px : 1px;
-                    border-color: root.drop-hover ? Theme.pink-hi : Theme.border;
+                    background: root.drop-active ? Theme.accent-lo : Theme.bg;
+                    border-width: PersonaState.voice-card-rows.length == 0 ? 0px : 1px;
+                    border-color: root.drop-active ? Theme.pink-hi : Theme.border;
                     clip: true;
 
-                    // Crisp dashed perimeter when empty (v3.1 DropZone)
-                    if root.voice-card-rows.length == 0: Rectangle {
+                    if PersonaState.voice-card-rows.length == 0: Rectangle {
                         width: 100%;
                         height: 100%;
                         background: transparent;
-                        property <color> dash-col: root.drop-hover ? Theme.pink-hi : Theme.border-hi;
+                        property <color> dash-col: root.drop-active ? Theme.pink-hi : Theme.border-hi;
 
-                        // Top & bottom dashed edges
                         HorizontalLayout {
                             x: 10px; y: 1px; width: max(0px, parent.width - 20px); height: 2px; spacing: 8px;
                             for i in 18: Rectangle { horizontal-stretch: 1; height: 1.5px; border-radius: 1px; background: dash-col; }
@@ -286,7 +212,6 @@ export component PersonaWorkspace inherits Rectangle {
                             x: 10px; y: parent.height - 2.5px; width: max(0px, parent.width - 20px); height: 2px; spacing: 8px;
                             for i in 18: Rectangle { horizontal-stretch: 1; height: 1.5px; border-radius: 1px; background: dash-col; }
                         }
-                        // Left & right dashed edges
                         VerticalLayout {
                             x: 1px; y: 10px; width: 2px; height: max(0px, parent.height - 20px); spacing: 7px;
                             for i in 8: Rectangle { vertical-stretch: 1; width: 1.5px; border-radius: 1px; background: dash-col; }
@@ -301,12 +226,12 @@ export component PersonaWorkspace inherits Rectangle {
                             spacing: 6px;
                             padding: 18px;
                             Text {
-                                text: root.drop-hover
+                                text: root.drop-active
                                     ? "Release to import Persona voice files"
                                     : "Drop any RVC v2 .onnx voice (or .index / .npy) here";
                                 font-size: 13px;
                                 font-weight: 700;
-                                color: root.drop-hover ? Theme.accent-hi : Theme.text;
+                                color: root.drop-active ? Theme.accent-hi : Theme.text;
                                 horizontal-alignment: center;
                             }
                             Text {
@@ -319,148 +244,45 @@ export component PersonaWorkspace inherits Rectangle {
                         }
                     }
 
-                    if root.voice-card-rows.length > 0: Rectangle {
+                    if PersonaState.voice-card-rows.length > 0: ScrollPane {
                         width: 100%;
                         height: 100%;
-                        background: transparent;
+                        content-pad: 8px;
+                        content-pad-right: 4px;
+                        content-pad-bottom: 0px;
+                        content-spacing: 7px;
+                        background-clicked => { root.commit-inputs(); root.focus-released(); }
 
-                        vlist-flick := Flickable {
-                            width: 100%;
-                            height: 100%;
-                            content-height: vlist.preferred-height + 8px;
-
-                            TouchArea {
-                                width: 100%;
-                                height: max(parent.height, vlist.preferred-height + 8px);
+                        for row in PersonaState.voice-card-rows: HorizontalLayout {
+                            spacing: 7px;
+                            PersonaVoiceCard {
+                                horizontal-stretch: 1;
+                                name: row.left-name;
+                                meta: row.left-meta;
+                                selected: row.left-idx == PersonaState.voice-idx;
                                 clicked => {
                                     root.commit-inputs();
                                     root.focus-released();
+                                    PersonaState.voice-idx = row.left-idx;
+                                    root.voice-selected(row.left-idx);
                                 }
                             }
-
-                            vlist := VerticalLayout {
-                                padding: 8px;
-                                padding-right: 12px;
-                                spacing: 7px;
-                                for row in root.voice-card-rows: HorizontalLayout {
-                                    spacing: 7px;
-
-                                    // Left Voice Card
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                        height: 50px;
-                                        border-radius: 9px;
-                                        border-width: row.left-idx == root.voice-idx ? 1.5px : 1px;
-                                        border-color: row.left-idx == root.voice-idx ? Theme.pink : (l-ta.has-hover ? Theme.border-hi : Theme.border);
-                                        background: row.left-idx == root.voice-idx
-                                            ? @linear-gradient(155deg, Theme.accent-lo 0%, Theme.card-2 100%)
-                                            : (l-ta.has-hover ? Theme.card-2 : Theme.card);
-                                        VerticalLayout {
-                                            padding-left: 10px;
-                                            padding-right: 10px;
-                                            alignment: center;
-                                            spacing: 2px;
-                                            HorizontalLayout {
-                                                alignment: space-between;
-                                                spacing: 6px;
-                                                Text {
-                                                    horizontal-stretch: 1;
-                                                    text: row.left-name;
-                                                    font-size: 12px;
-                                                    font-weight: row.left-idx == root.voice-idx ? 700 : 600;
-                                                    color: row.left-idx == root.voice-idx ? Theme.accent-hi : Theme.text;
-                                                    overflow: elide;
-                                                }
-                                                if row.left-idx == root.voice-idx: Text {
-                                                    text: "Active";
-                                                    font-size: 10px;
-                                                    font-weight: 700;
-                                                    color: Theme.pink-hi;
-                                                }
-                                            }
-                                            Text {
-                                                text: row.left-meta;
-                                                font-size: 10.2px;
-                                                color: Theme.faint;
-                                                overflow: elide;
-                                            }
-                                        }
-                                        l-ta := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => {
-                                                root.commit-inputs();
-                                                root.focus-released();
-                                                root.voice-idx = row.left-idx;
-                                                root.voice-selected(row.left-idx);
-                                            }
-                                        }
-                                    }
-
-                                    // Right Voice Card (or invisible spacer to keep 2-col symmetry)
-                                    if row.has-right: Rectangle {
-                                        horizontal-stretch: 1;
-                                        height: 50px;
-                                        border-radius: 9px;
-                                        border-width: row.right-idx == root.voice-idx ? 1.5px : 1px;
-                                        border-color: row.right-idx == root.voice-idx ? Theme.pink : (r-ta.has-hover ? Theme.border-hi : Theme.border);
-                                        background: row.right-idx == root.voice-idx
-                                            ? @linear-gradient(155deg, Theme.accent-lo 0%, Theme.card-2 100%)
-                                            : (r-ta.has-hover ? Theme.card-2 : Theme.card);
-                                        VerticalLayout {
-                                            padding-left: 10px;
-                                            padding-right: 10px;
-                                            alignment: center;
-                                            spacing: 2px;
-                                            HorizontalLayout {
-                                                alignment: space-between;
-                                                spacing: 6px;
-                                                Text {
-                                                    horizontal-stretch: 1;
-                                                    text: row.right-name;
-                                                    font-size: 12px;
-                                                    font-weight: row.right-idx == root.voice-idx ? 700 : 600;
-                                                    color: row.right-idx == root.voice-idx ? Theme.accent-hi : Theme.text;
-                                                    overflow: elide;
-                                                }
-                                                if row.right-idx == root.voice-idx: Text {
-                                                    text: "Active";
-                                                    font-size: 10px;
-                                                    font-weight: 700;
-                                                    color: Theme.pink-hi;
-                                                }
-                                            }
-                                            Text {
-                                                text: row.right-meta;
-                                                font-size: 10.2px;
-                                                color: Theme.faint;
-                                                overflow: elide;
-                                            }
-                                        }
-                                        r-ta := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => {
-                                                root.commit-inputs();
-                                                root.focus-released();
-                                                root.voice-idx = row.right-idx;
-                                                root.voice-selected(row.right-idx);
-                                            }
-                                        }
-                                    }
-                                    if !row.has-right: Rectangle {
-                                        horizontal-stretch: 1;
-                                        background: transparent;
-                                    }
+                            if row.has-right: PersonaVoiceCard {
+                                horizontal-stretch: 1;
+                                name: row.right-name;
+                                meta: row.right-meta;
+                                selected: row.right-idx == PersonaState.voice-idx;
+                                clicked => {
+                                    root.commit-inputs();
+                                    root.focus-released();
+                                    PersonaState.voice-idx = row.right-idx;
+                                    root.voice-selected(row.right-idx);
                                 }
                             }
-                        }
-
-                        ScrollBarThumb {
-                            x: parent.width - 6px;
-                            y: 4px;
-                            height: max(1px, parent.height - 8px);
-                            viewport-h: vlist-flick.height;
-                            content-h: vlist-flick.content-height;
-                            viewport-y: vlist-flick.content-y;
+                            if !row.has-right: Rectangle {
+                                horizontal-stretch: 1;
+                                background: transparent;
+                            }
                         }
                     }
                 }
@@ -468,20 +290,16 @@ export component PersonaWorkspace inherits Rectangle {
 
             // ---- Right Column: Persona Tuning & Acceleration
             Card {
+                title: "Persona Tuning & Acceleration";
+                subtitle: "saved automatically per voice";
                 horizontal-stretch: 10;
                 pad: 14px;
                 body-spacing: 8px;
 
-                VerticalLayout {
-                    spacing: 1px;
-                    Text { text: "Persona Tuning & Acceleration"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                    Text { text: "saved automatically per voice"; font-size: 10.5px; color: Theme.muted; }
-                }
-
                 ToggleRow {
                     title: "Auto-match pitch to target";
                     subtitle: "Automatically shifts your learned voice pitch to the Target Pitch below.";
-                    checked <=> root.auto-pitch;
+                    checked <=> PersonaState.auto-pitch;
                     toggled(v) => {
                         root.commit-inputs();
                         root.focus-released();
@@ -496,12 +314,12 @@ export component PersonaWorkspace inherits Rectangle {
                     p-pitch-st := ParamRow {
                         width: 100%;
                         height: 26px;
-                        visible: !root.auto-pitch;
-                        enabled: !root.auto-pitch;
+                        visible: !PersonaState.auto-pitch;
+                        enabled: !PersonaState.auto-pitch;
                         focus-tag: "rvc-pitch-param";
-                        label: "Pitch shift"; display-value: root.pitch-st-txt;
-                        value <=> root.pitch-st-val; minimum: -24.0; maximum: 24.0; step: 1.0;
-                        has-origin: true; origin: 0.0; label-width: 132px;
+                        label: "Pitch shift";
+                        param: PersonaState.pitch-st;
+                        label-width: 132px;
                         changed(v) => { root.param-changed("rvc_pitch_st", v); }
                         reset => { root.param-reset("rvc_pitch_st"); }
                         text-submitted(t) => { root.param-text-submitted("rvc_pitch_st", t); }
@@ -510,11 +328,11 @@ export component PersonaWorkspace inherits Rectangle {
                     p-target-hz := ParamRow {
                         width: 100%;
                         height: 26px;
-                        visible: root.auto-pitch;
-                        enabled: root.auto-pitch;
+                        visible: PersonaState.auto-pitch;
+                        enabled: PersonaState.auto-pitch;
                         focus-tag: "rvc-pitch-param";
-                        label: "Target pitch (Auto)"; display-value: root.target-hz-txt;
-                        value <=> root.target-hz-val; minimum: 80.0; maximum: 320.0; step: 1.0;
+                        label: "Target pitch (Auto)";
+                        param: PersonaState.target-hz;
                         label-width: 132px;
                         changed(v) => { root.param-changed("rvc_target_hz", v); }
                         reset => { root.param-reset("rvc_target_hz"); }
@@ -524,37 +342,29 @@ export component PersonaWorkspace inherits Rectangle {
                 }
 
                 p-protect := ParamRow {
-                    label: "Consonant protect"; display-value: root.protect-txt;
-                    value <=> root.protect-val; minimum: 0.0; maximum: 0.5; step: 0.01;
-                    label-width: 132px;
+                    label: "Consonant protect"; param: PersonaState.protect; label-width: 132px;
                     changed(v) => { root.param-changed("rvc_protect", v); }
                     reset => { root.param-reset("rvc_protect"); }
                     text-submitted(t) => { root.param-text-submitted("rvc_protect", t); }
                     focus-released => { root.focus-released(); }
                 }
                 p-index-rate := ParamRow {
-                    label: "Index blend"; display-value: root.index-rate-txt;
-                    value <=> root.index-rate-val; minimum: 0.0; maximum: 1.0; step: 0.05;
-                    label-width: 132px;
+                    label: "Index blend"; param: PersonaState.index-rate; label-width: 132px;
                     changed(v) => { root.param-changed("rvc_index_rate", v); }
                     reset => { root.param-reset("rvc_index_rate"); }
                     text-submitted(t) => { root.param-text-submitted("rvc_index_rate", t); }
                     focus-released => { root.focus-released(); }
                 }
                 p-rms-mix := ParamRow {
-                    label: "Loudness envelope"; display-value: root.rms-mix-txt;
-                    value <=> root.rms-mix-val; minimum: 0.0; maximum: 1.0; step: 0.05;
-                    label-width: 132px;
+                    label: "Loudness envelope"; param: PersonaState.rms-mix; label-width: 132px;
                     changed(v) => { root.param-changed("rvc_rms_mix", v); }
                     reset => { root.param-reset("rvc_rms_mix"); }
                     text-submitted(t) => { root.param-text-submitted("rvc_rms_mix", t); }
                     focus-released => { root.focus-released(); }
                 }
                 p-morph := ParamRow {
-                    label: "Voice A ↔ B morph"; display-value: root.morph-txt;
-                    value <=> root.morph-val; minimum: 0.0; maximum: 1.0; step: 0.05;
-                    enabled: root.has-voice2;
-                    label-width: 132px;
+                    label: "Voice A ↔ B morph"; param: PersonaState.morph;
+                    enabled: PersonaState.has-voice2; label-width: 132px;
                     changed(v) => { root.param-changed("rvc_morph", v); }
                     reset => { root.param-reset("rvc_morph"); }
                     text-submitted(t) => { root.param-text-submitted("rvc_morph", t); }
@@ -566,12 +376,11 @@ export component PersonaWorkspace inherits Rectangle {
                 HorizontalLayout {
                     spacing: 10px;
                     Text { width: 82px; text: "Compute"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                    Segmented3 {
+                    SegmentedControl {
                         horizontal-stretch: 1;
-                        opt0: "Auto";
-                        opt1: "CPU";
-                        opt2: "GPU Only";
-                        selected: root.compute-ep;
+                        a11y-label: "Compute execution provider";
+                        options: ["Auto", "CPU", "GPU Only"];
+                        selected: PersonaState.compute-ep;
                         changed(v) => { root.compute-ep-changed(v); }
                     }
                 }
@@ -579,13 +388,13 @@ export component PersonaWorkspace inherits Rectangle {
                 HorizontalLayout {
                     spacing: 10px;
                     Text { width: 82px; text: "Chunk size"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                    Segmented4 {
+                    SegmentedControl {
                         horizontal-stretch: 1;
-                        opt0: "80 ms";
-                        opt1: "120 ms";
-                        opt2: "160 ms";
-                        opt3: "240 ms";
-                        selected: root.chunk-idx;
+                        a11y-label: "Persona chunk size";
+                        font-size: 11.2px;
+                        seg-height: 28px;
+                        options: ["80 ms", "120 ms", "160 ms", "240 ms"];
+                        selected: PersonaState.chunk-idx;
                         changed(v) => { root.chunk-changed(v); }
                     }
                 }
@@ -596,7 +405,8 @@ export component PersonaWorkspace inherits Rectangle {
                     Text { width: 82px; text: "Speaker ID"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
                     sid-spin := StudioSpinBox {
                         width: 96px;
-                        value <=> root.speaker-id;
+                        a11y-label: "Speaker ID";
+                        value <=> PersonaState.speaker-id;
                         minimum: 0;
                         maximum: 63;
                         changed(v) => { root.speaker-id-changed(v); }

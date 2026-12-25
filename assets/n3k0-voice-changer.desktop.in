@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=N3K0 Voice Changer
+GenericName=Voice Changer
+Comment=Real-time feminine & masculine voice changer with a PipeWire virtual microphone
+Exec=@EXEC@
+Icon=@ICON@
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=voice;changer;microphone;pipewire;female;male;feminine;masculine;
+StartupWMClass=@WMCLASS@

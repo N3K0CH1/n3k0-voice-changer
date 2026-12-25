@@ -10,7 +10,7 @@ use slint::{ComponentHandle, SharedString};
 use crate::audio_sys::open_folder_in_os;
 
 use super::super::state::{DirtyFlags, StudioController, ToastTone, UiEvent, COACH_BANDS, PASSAGES};
-use super::super::{MainWindow, Theme};
+use super::super::{CoachState, FocusBus, LabState, MainWindow};
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     // ---- Coach Callbacks
@@ -64,7 +64,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let mut s = c.borrow_mut();
                 let pi = idx.clamp(0, (PASSAGES.len() - 1) as i32) as usize;
                 s.coach.passage_idx = pi;
-                win.set_coach_passage_text(SharedString::from(PASSAGES[pi].1));
+                win.global::<CoachState>().set_passage_text(SharedString::from(PASSAGES[pi].1));
             }
         });
     }
@@ -88,7 +88,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_lab_open_folder_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
             }
@@ -117,7 +117,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let mut s = c.borrow_mut();
                 s.cfg.record_seconds = secs.clamp(3, 30);
                 if !s.recording_active {
-                    win.set_lab_rec_btn_text(SharedString::from(format!("Record {} s", s.cfg.record_seconds)));
+                    win.global::<LabState>()
+                        .set_rec_btn_text(SharedString::from(format!("Record {} s", s.cfg.record_seconds)));
                 }
                 s.mark_dirty();
             }
@@ -190,7 +191,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_lab_refresh_takes_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<Theme>().get_text_input_count() > 0 {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
                 c.borrow_mut().refresh_takes(&win);

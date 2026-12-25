@@ -26,7 +26,7 @@ use super::core::{ActiveModal, ConfigUndoSnap, EngineState};
 use super::state::{
     CalibState, DirtyFlags, FocusOp, StudioController, ToastTone, UiEvent, COACH_BANDS,
 };
-use super::MainWindow;
+use super::{MainWindow, ModalState, StageState, SystemState};
 
 impl StudioController {
     // ========================================================================
@@ -99,16 +99,17 @@ impl StudioController {
             prev_conf,
             ..Default::default()
         };
-        win.set_cal_phase_title(
+        let ms = win.global::<ModalState>();
+        ms.set_cal_phase_title(
             "Phase 1 of 2 — Room Noise Floor Check (stay quiet for 2 seconds…)".into(),
         );
-        win.set_cal_show_quiet(true);
-        win.set_cal_quiet_prog(0.0);
-        win.set_cal_warn_text(SharedString::from(self.calib_warning_text()));
-        win.set_cal_pitch_prog(0.0);
-        win.set_cal_pitch_pct("0%".into());
-        win.set_cal_vbins(0);
-        win.set_cal_summary(
+        ms.set_cal_show_quiet(true);
+        ms.set_cal_quiet_prog(0.0);
+        ms.set_cal_warn_text(SharedString::from(self.calib_warning_text()));
+        ms.set_cal_pitch_prog(0.0);
+        ms.set_cal_pitch_pct("0%".into());
+        ms.set_cal_vbins(0);
+        ms.set_cal_summary(
             "Measuring ambient room floor… then read the sentence above in your normal speaking voice."
                 .into(),
         );
@@ -132,11 +133,12 @@ impl StudioController {
         } else {
             self.selected_mic_idx
         };
+        let ms = win.global::<ModalState>();
         self.wiz_mic_idx = cur_mic_idx;
-        win.set_wiz_mic_idx(cur_mic_idx);
+        ms.set_wiz_mic_idx(cur_mic_idx);
         self.refresh_devices_async(win, true);
         self.wiz_room_touched = false;
-        win.set_wiz_step(step.clamp(0, 3));
+        ms.set_wiz_step(step.clamp(0, 3));
         // 3-state room choice: 0=Quiet(off), 1=Noisy(GTCRN), -1=Bark DSP active
         let rc = if self.cfg.denoise < 0.02 {
             0
@@ -146,54 +148,58 @@ impl StudioController {
             -1
         };
         self.wiz_room_choice = rc;
-        win.set_wiz_room_choice(rc);
+        ms.set_wiz_room_choice(rc);
         self.refresh_wizard_vmic(win);
         self.set_active_modal(win, ActiveModal::Wizard);
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
     }
 
     pub(super) fn apply_wizard_vmic_ui(&self, win: &MainWindow, present: bool, vm: &str) {
+        let ms = win.global::<ModalState>();
         if IS_WIN {
             if present {
-                win.set_wiz_vmic_title(SharedString::from(format!(
+                ms.set_wiz_vmic_title(SharedString::from(format!(
                     "Virtual audio cable detected: {vm}"
                 )));
-                win.set_wiz_vmic_color(self.pal.green.to_slint());
-                win.set_wiz_vmic_desc(
+                ms.set_wiz_vmic_color(self.pal.green.to_slint());
+                ms.set_wiz_vmic_desc(
                     "Windows virtual routing is ready out of the box. You can also toggle 'Make it the system default mic while live' in System.".into(),
                 );
             } else if self.vbcable_needs_reboot {
-                win.set_wiz_vmic_title(
+                ms.set_wiz_vmic_title(
                     "VB-Cable installed — restart Windows once to finalize".into(),
                 );
-                win.set_wiz_vmic_color(self.pal.amber.to_slint());
-                win.set_wiz_vmic_desc(
+                ms.set_wiz_vmic_color(self.pal.amber.to_slint());
+                ms.set_wiz_vmic_desc(
                     "VB-Cable finished installing. Restart Windows once so Discord, VRChat, and N3K0 can see CABLE Input / Output, or click Re-check if you already restarted.".into(),
                 );
             } else {
-                win.set_wiz_vmic_title("Virtual audio cable not found yet".into());
-                win.set_wiz_vmic_color(self.pal.amber.to_slint());
-                win.set_wiz_vmic_desc(
+                ms.set_wiz_vmic_title("Virtual audio cable not found yet".into());
+                ms.set_wiz_vmic_color(self.pal.amber.to_slint());
+                ms.set_wiz_vmic_desc(
                     "Click 'Install VB-Cable (1-Click)' below to download the official verified VB-Cable driver from vb-audio.com and launch its installer. N3K0 automatically preserves your current Windows default speakers.".into(),
                 );
             }
         } else {
-            win.set_wiz_vmic_title(SharedString::from(format!(
+            ms.set_wiz_vmic_title(SharedString::from(format!(
                 "PipeWire virtual microphone ready: {vm}"
             )));
-            win.set_wiz_vmic_color(self.pal.green.to_slint());
-            win.set_wiz_vmic_desc(
+            ms.set_wiz_vmic_color(self.pal.green.to_slint());
+            ms.set_wiz_vmic_desc(
                 "On Linux (PipeWire), N3K0 creates its virtual microphone automatically the moment you go Live and safely detaches apps like VRChat before closing.".into(),
             );
         }
     }
 
     pub fn refresh_wizard_vmic(&mut self, win: &MainWindow) {
+        let ms = win.global::<ModalState>();
+        let sys = win.global::<SystemState>();
+        let st = win.global::<StageState>();
         if IS_WIN {
             if self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
-                win.set_wiz_vmic_title("Installing VB-Cable…".into());
-                win.set_wiz_vmic_color(self.pal.accent_hi.to_slint());
-                win.set_wiz_vmic_desc(
+                ms.set_wiz_vmic_title("Installing VB-Cable…".into());
+                ms.set_wiz_vmic_color(self.pal.accent_hi.to_slint());
+                ms.set_wiz_vmic_desc(
                     "VB-Cable setup is in progress. Approve the Windows administrator prompt and follow the installer dialog — your default speakers will be preserved automatically.".into(),
                 );
                 return;
@@ -204,20 +210,20 @@ impl StudioController {
             if present {
                 self.vbcable_needs_reboot = false;
                 if self.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady) {
-                    win.set_vbcable_status("".into());
-                    win.set_vbcable_progress(0.0);
+                    sys.set_vbcable_status("".into());
+                    sys.set_vbcable_progress(0.0);
                 }
             }
             self.vbcable_missing = !self.demo_mode && !present;
-            win.set_vbcable_missing(self.vbcable_missing);
-            win.set_vmic_name(SharedString::from(vm.as_str()));
+            sys.set_vbcable_missing(self.vbcable_missing);
+            st.set_vmic_name(SharedString::from(vm.as_str()));
             self.apply_wizard_vmic_ui(win, present, &vm);
         } else {
             let vm = virtual_mic_desc();
             self.vmic_display = vm.clone();
             self.vbcable_missing = false;
-            win.set_vbcable_missing(false);
-            win.set_vmic_name(SharedString::from(vm.as_str()));
+            sys.set_vbcable_missing(false);
+            st.set_vmic_name(SharedString::from(vm.as_str()));
             self.apply_wizard_vmic_ui(win, true, &vm);
         }
     }
@@ -233,13 +239,15 @@ impl StudioController {
         self.vbcable_last_outcome = None;
         self.vbcable_setup_gen = self.vbcable_setup_gen.wrapping_add(1);
         let setup_gen = self.vbcable_setup_gen;
-        win.set_vbcable_busy(true);
-        win.set_vbcable_progress(0.05);
-        win.set_vbcable_status("Preparing official VB-Cable download…".into());
+        let sys = win.global::<SystemState>();
+        sys.set_vbcable_busy(true);
+        sys.set_vbcable_progress(0.05);
+        sys.set_vbcable_status("Preparing official VB-Cable download…".into());
         if self.active_modal == ActiveModal::Wizard {
-            win.set_wiz_vmic_title("Installing VB-Cable…".into());
-            win.set_wiz_vmic_color(self.pal.accent_hi.to_slint());
-            win.set_wiz_vmic_desc(
+            let ms = win.global::<ModalState>();
+            ms.set_wiz_vmic_title("Installing VB-Cable…".into());
+            ms.set_wiz_vmic_color(self.pal.accent_hi.to_slint());
+            ms.set_wiz_vmic_desc(
                 "Downloading and verifying VB-Cable from vb-audio.com. Approve the administrator prompt when it appears — N3K0 preserves your default speakers automatically.".into(),
             );
         }
@@ -308,7 +316,8 @@ impl StudioController {
         self.push_undo_snapshot(before, after, win);
         self.push_all_params_to_engine();
         if self.calib.active {
-            win.set_cal_warn_text(SharedString::from(self.calib_warning_text()));
+            win.global::<ModalState>()
+                .set_cal_warn_text(SharedString::from(self.calib_warning_text()));
         }
         self.set_custom_preset_sel(win, -1);
         self.dirty.set(DirtyFlags::ALL);
@@ -509,14 +518,15 @@ impl StudioController {
         };
         self.accent_staged_hex = hex.clone();
         self.accent_hsv = hex_to_hsv(&hex);
-        win.set_accent_modal_title(SharedString::from(if mode == MODE_MASC {
+        let ms = win.global::<ModalState>();
+        ms.set_accent_modal_title(SharedString::from(if mode == MODE_MASC {
             "Pick Masculine Custom Accent"
         } else {
             "Pick Feminine Custom Accent"
         }));
-        win.set_accent_hex_input(SharedString::from(hex.as_str()));
+        ms.set_accent_hex_input(SharedString::from(hex.as_str()));
         if let Some(col) = parse_hex(&hex) {
-            win.set_accent_preview_color(col.to_slint());
+            ms.set_accent_preview_color(col.to_slint());
         }
         self.set_active_modal(win, ActiveModal::Accent);
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
@@ -535,7 +545,7 @@ impl StudioController {
             &self.warnings_log,
         );
         self.set_diag_report(win, rep);
-        win.set_diag_copied(false);
+        win.global::<ModalState>().set_diag_copied(false);
         self.set_active_modal(win, ActiveModal::Diag);
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
     }
