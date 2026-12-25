@@ -37,13 +37,16 @@
 #include "src/n3k0_win_audio.h"
 #endif
 
-/* Async-signal-safe active session pointer for SIGINT/SIGTERM only */
+/* Async-signal-safe active session pointer & inflight counter for SIGINT/SIGTERM */
 static N3k0Session *volatile g_cli_sig_sess = NULL;
+static int g_cli_sig_inflight = 0;
 
 static void handle_sig(int sig) {
     (void)sig;
-    N3k0Session *s = __atomic_load_n(&g_cli_sig_sess, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_cli_sig_inflight, 1, __ATOMIC_SEQ_CST);
+    N3k0Session *s = __atomic_load_n(&g_cli_sig_sess, __ATOMIC_SEQ_CST);
     if (s) n3k0_session_signal_stop(s);
+    __atomic_fetch_sub(&g_cli_sig_inflight, 1, __ATOMIC_RELEASE);
 }
 
 /* ------------------------------------------------------------------ */
@@ -586,9 +589,12 @@ int main(int argc, char **argv) {
 #endif
     n3k0_session_request_stop(sess);
     if (th_in_ok) pthread_join(th_in, NULL);
+    __atomic_store_n(&g_cli_sig_sess, NULL, __ATOMIC_SEQ_CST);
     signal(SIGINT, SIG_DFL);
     signal(SIGTERM, SIG_DFL);
-    __atomic_store_n(&g_cli_sig_sess, NULL, __ATOMIC_RELEASE);
+#ifdef _WIN32
+    while (__atomic_load_n(&g_cli_sig_inflight, __ATOMIC_ACQUIRE) != 0) Sleep(1);
+#endif
     n3k0_session_destroy(sess);
     if (f0dump) fclose(f0dump);
     return rc;

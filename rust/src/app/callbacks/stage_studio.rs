@@ -271,7 +271,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         }
                         "set_default_mic" => {
                             s.cfg.set_default_mic = on;
-                            if matches!(s.engine_state, EngineState::Live | EngineState::Reconnecting) {
+                            if !s.demo_mode
+                                && matches!(s.engine_state, EngineState::Live | EngineState::Reconnecting)
+                            {
                                 if on && s.engine_state.is_live() {
                                     let target = active_virtual_mic_target();
                                     if target.is_empty() {

@@ -16,7 +16,7 @@ pub mod osc;
 pub mod tray;
 pub mod updater;
 
-pub use diagnostics::{build_diagnostics_report, redact_sensitive};
+pub use diagnostics::{build_diagnostics_report, redact_sensitive, redact_sensitive_with_env};
 pub use hotkeys::{parse_hotkey_binding, GlobalHotkeyManager, HotkeyAction};
 pub use http_api::{LocalApiServer, OBS_OVERLAY_HTML};
 pub use lock::InstanceLock;

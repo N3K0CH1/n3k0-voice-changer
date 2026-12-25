@@ -125,6 +125,9 @@ fn live_pipewire_gui_and_ipc_smoke() {
     }
     assert!(ready, "isolated dummy mic '{dummy_src}' failed to register in PipeWire");
 
+    let app_log_path = tmp.path().join("app.log");
+    let app_log_out = fs::File::create(&app_log_path).expect("create app.log");
+    let app_log_err = app_log_out.try_clone().expect("clone app.log");
     let mut app = ChildGuard::new(
         Command::new(app_bin)
             .current_dir(repo_root())
@@ -132,8 +135,8 @@ fn live_pipewire_gui_and_ipc_smoke() {
             .env("XDG_DATA_HOME", tmp.path().join("data"))
             .env("N3K0_IPC_NAME", &ipc_name)
             .env("N3K0_VIRTUAL_PREFIX", &prefix)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stdout(Stdio::from(app_log_out))
+            .stderr(Stdio::from(app_log_err))
             .spawn()
             .expect("spawn n3k0-voice-changer"),
     );
@@ -163,7 +166,11 @@ fn live_pipewire_gui_and_ipc_smoke() {
         }
         thread::sleep(Duration::from_millis(100));
     }
-    assert!(st.get("version").is_some(), "IPC unreachable (status={st})");
+    assert!(
+        st.get("version").is_some(),
+        "IPC unreachable (status={st})\napp.log:\n{}",
+        fs::read_to_string(&app_log_path).unwrap_or_default()
+    );
 
     // Start live engine
     assert_eq!(run_ctl(&["start"]).0, Some(0));

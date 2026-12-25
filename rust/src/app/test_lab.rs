@@ -218,6 +218,9 @@ impl StudioController {
         self.last_dry = dry.clone();
         self.wav_peaks_gen = self.wav_peaks_gen.wrapping_add(1);
         let gen = self.wav_peaks_gen;
+        self.waveform.wet_peaks.clear();
+        self.waveform.dry_peaks.clear();
+        self.waveform.duration_s = 0.0;
         self.waveform.playhead = 0.0;
         self.waveform.playing_original = false;
         self.waveform.dragging = false;

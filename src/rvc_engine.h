@@ -255,6 +255,7 @@ typedef struct {
     float job_f0[RVC_MAX_FRAMES];
     int job_n16;
     int job_chunk_ms;
+    uint32_t job_gen;
     RvcCtl job_ctl;
     float done_out48[2][RVC_MAX_CHUNK48];
     int done_n48[2];
@@ -1824,7 +1825,7 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
         st = api->GetTensorMutableData(vec_out, (void **)&vdata);
     if (st || !vdata ||
         (vet != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && vet != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) ||
-        vnd != 3 || vdims[0] != 1 || vdims[1] <= 0 || vdims[2] != r->vec_dim)
+        vnd != 3 || vdims[0] != 1 || vdims[1] <= 0 || vdims[1] > 65536 || vdims[2] != r->vec_dim)
         goto run_fail;
 
     int T_vec = (int)vdims[1];
@@ -1874,7 +1875,7 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
                 OrtStatus *s3 = !s2 ? api->GetDimensionsCount(fi, &fnd) : NULL;
                 OrtStatus *s4 = (!s2 && !s3 && fnd == 3) ? api->GetDimensions(fi, fdims, 3) : NULL;
                 OrtStatus *s5 = (!s2 && !s3 && !s4 && fet == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
-                                 fdims[0] == 1 && fdims[1] > 0 && fdims[2] == RVC_FCPE_BINS)
+                                 fdims[0] == 1 && fdims[1] > 0 && fdims[1] <= 65536 && fdims[2] == RVC_FCPE_BINS)
                                     ? api->GetTensorMutableData(fcpe_out, (void **)&sal)
                                     : NULL;
                 if (!s2 && !s3 && !s4 && !s5 && sal) {
@@ -1958,7 +1959,8 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
                 OrtStatus *p5 = (!p2 && !p3 && !p4 && !c2 && !c3 && !c4 &&
                                  pet == ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE &&
                                  cet == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
-                                 pdims[0] == 1 && pdims[1] > 1 && cdims[0] == 1 && cdims[1] == pdims[1])
+                                 pdims[0] == 1 && pdims[1] > 1 && pdims[1] <= 65536 && cdims[0] == 1 &&
+                                 cdims[1] == pdims[1])
                                     ? api->GetTensorMutableData(s_outs[0], (void **)&p_hz)
                                     : NULL;
                 OrtStatus *c5 = (!p5 && p_hz) ? api->GetTensorMutableData(s_outs[1], (void **)&p_conf) : NULL;
@@ -2391,13 +2393,15 @@ static void *rvc_worker_loop(void *arg) {
             last_seq = jseq;
             int n16 = r->job_n16;
             int chunk_ms = r->job_chunk_ms;
+            uint32_t my_gen = r->job_gen;
             RvcCtl ctl = r->job_ctl;
-            uint32_t my_gen = __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE);
             if (n16 > RVC_MAX_IN16) n16 = RVC_MAX_IN16;
             if (n16 < 0) n16 = 0;
             memcpy(local_in, r->job_in16, (size_t)n16 * sizeof(float));
             memcpy(local_f0, r->job_f0, sizeof(local_f0));
             __atomic_store_n(&r->job_consumed_seq, jseq, __ATOMIC_RELEASE);
+
+            if (my_gen != __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE)) continue;
 
             if (my_gen != r->worker_gen) {
                 memset(r->sola_tail, 0, sizeof(r->sola_tail));
@@ -2554,7 +2558,8 @@ static void rvc_request_load_async2(RvcEngine *r, const char *voice, const char 
                                     const char *index, const char *voice2, int ep_pref) {
     __atomic_store_n(&r->ready, 0, __ATOMIC_RELEASE);
     rvc_ensure_workers(r);
-    if (!__atomic_load_n(&r->ctrl_started, __ATOMIC_ACQUIRE)) {
+    if (!__atomic_load_n(&r->ctrl_started, __ATOMIC_ACQUIRE) ||
+        (r->use_async && !__atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE))) {
         if (!r->use_async) {
             rvc_load_sync2(r, voice, vec, fcpe, index, voice2, ep_pref);
         } else {
@@ -2812,6 +2817,7 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                             memcpy(r->job_f0, wf0, sizeof(wf0));
                             r->job_n16 = win16;
                             r->job_chunk_ms = use_ms;
+                            r->job_gen = cur_gen;
                             r->job_ctl = *ctl;
                             uint32_t nseq = jseq + 1u;
                             if (nseq == 0u) nseq = 1u;

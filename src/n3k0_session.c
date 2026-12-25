@@ -225,7 +225,7 @@ static void wav_ensure_thread_locked(WavRec *w) {
 static void wav_wait_push_idle(N3k0Session *s) {
     while (__atomic_load_n(&s->wav_pushing, __ATOMIC_SEQ_CST) != 0) {
 #ifdef _WIN32
-        Sleep(0);
+        Sleep(1);
 #else
         usleep(50);
 #endif
@@ -265,6 +265,8 @@ static void wav_start_one(N3k0Session *s, WavRec *w, const char *path) {
     }
     wav_write_header(fp, 0);
     pthread_mutex_lock(&w->lock);
+    __atomic_fetch_and(&s->wav_active_mask, ~w->bit, __ATOMIC_SEQ_CST);
+    wav_wait_push_idle(s);
     FILE *old = w->fp;
     uint32_t old_bytes = w->data_bytes;
     w->fp = fp;

@@ -102,6 +102,7 @@ typedef struct {
     uint32_t done_seq;     /* atomic: worker writes == job_seq after filling work_out */
     uint32_t expected_seq; /* RT-owned */
     int out48_valid;
+    int work_ok;           /* worker-written before done_seq RELEASE, RT-read after done_seq ACQUIRE */
     float work_in[NP_WIN16];
     float work_out[NP_HOP48];
 
@@ -338,7 +339,7 @@ static void *np_worker_loop(void *arg) {
                 np->gpeak = 0.05f;
                 np->worker_gen = rgen;
             }
-            (void)np_infer_into(np, np->work_in, np->work_out, 0);
+            np->work_ok = np_infer_into(np, np->work_in, np->work_out, 0);
             __atomic_store_n(&np->done_seq, jseq, __ATOMIC_RELEASE);
             continue;
         }
@@ -652,7 +653,7 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
                     if (__atomic_load_n(&np->worker_started, __ATOMIC_ACQUIRE)) {
                         /* Wait-free SPSC harvest + submit (zero mutex locks on RT audio thread) */
                         uint32_t dseq = __atomic_load_n(&np->done_seq, __ATOMIC_ACQUIRE);
-                        if (np->expected_seq != 0u && dseq == np->expected_seq) {
+                        if (np->expected_seq != 0u && dseq == np->expected_seq && np->work_ok) {
                             memcpy(np->out48, np->work_out, sizeof(np->out48));
                             np->out48_valid = 1;
                         } else {

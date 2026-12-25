@@ -127,13 +127,31 @@ impl PersonaUndoSnap {
     }
 
     pub fn apply_to(&self, cfg: &mut AppConfig) {
-        cfg.rvc_pitch_st = self.rvc_pitch_st;
-        cfg.rvc_auto_pitch = self.rvc_auto_pitch;
-        cfg.rvc_target_hz = self.rvc_target_hz;
-        cfg.rvc_protect = self.rvc_protect;
-        cfg.rvc_index_rate = self.rvc_index_rate;
-        cfg.rvc_rms_mix = self.rvc_rms_mix;
-        cfg.rvc_morph = self.rvc_morph;
+        self.apply_with_peer(None, cfg);
+    }
+
+    pub fn apply_with_peer(&self, peer: Option<&Self>, cfg: &mut AppConfig) {
+        if peer.is_none_or(|p| self.rvc_pitch_st != p.rvc_pitch_st) {
+            cfg.rvc_pitch_st = self.rvc_pitch_st;
+        }
+        if peer.is_none_or(|p| self.rvc_auto_pitch != p.rvc_auto_pitch) {
+            cfg.rvc_auto_pitch = self.rvc_auto_pitch;
+        }
+        if peer.is_none_or(|p| self.rvc_target_hz != p.rvc_target_hz) {
+            cfg.rvc_target_hz = self.rvc_target_hz;
+        }
+        if peer.is_none_or(|p| self.rvc_protect != p.rvc_protect) {
+            cfg.rvc_protect = self.rvc_protect;
+        }
+        if peer.is_none_or(|p| self.rvc_index_rate != p.rvc_index_rate) {
+            cfg.rvc_index_rate = self.rvc_index_rate;
+        }
+        if peer.is_none_or(|p| self.rvc_rms_mix != p.rvc_rms_mix) {
+            cfg.rvc_rms_mix = self.rvc_rms_mix;
+        }
+        if peer.is_none_or(|p| self.rvc_morph != p.rvc_morph) {
+            cfg.rvc_morph = self.rvc_morph;
+        }
     }
 }
 
@@ -178,25 +196,45 @@ impl ConfigUndoSnap {
     }
 
     pub fn apply_with_peer(&self, peer: Option<&Self>, cfg: &mut AppConfig) {
-        cfg.preset = self.preset.clone();
-        for (k, v) in &self.params {
-            cfg.set_param(k, *v);
+        if peer.is_none_or(|p| self.preset != p.preset) {
+            cfg.preset = self.preset.clone();
         }
-        cfg.pitch_mode = self.pitch_mode;
-        cfg.auto_formant = self.auto_formant;
-        cfg.auto_cep = self.auto_cep;
-        cfg.neural_polish = self.neural_polish;
-        cfg.auto_gate = self.auto_gate;
-        cfg.auto_level = self.auto_level;
-        cfg.set_param("denoise", self.denoise);
-        cfg.set_param("gate", self.gate);
-        cfg.denoise_mode = self.denoise_mode;
+        for (k, v) in &self.params {
+            if peer.is_none_or(|p| p.params.get(k) != Some(v)) {
+                cfg.set_param(k, *v);
+            }
+        }
+        if peer.is_none_or(|p| self.pitch_mode != p.pitch_mode) {
+            cfg.pitch_mode = self.pitch_mode;
+        }
+        if peer.is_none_or(|p| self.auto_formant != p.auto_formant) {
+            cfg.auto_formant = self.auto_formant;
+        }
+        if peer.is_none_or(|p| self.auto_cep != p.auto_cep) {
+            cfg.auto_cep = self.auto_cep;
+        }
+        if peer.is_none_or(|p| self.neural_polish != p.neural_polish) {
+            cfg.neural_polish = self.neural_polish;
+        }
+        if peer.is_none_or(|p| self.auto_gate != p.auto_gate) {
+            cfg.auto_gate = self.auto_gate;
+        }
+        if peer.is_none_or(|p| self.auto_level != p.auto_level) {
+            cfg.auto_level = self.auto_level;
+        }
+        if peer.is_none_or(|p| self.denoise != p.denoise) {
+            cfg.set_param("denoise", self.denoise);
+        }
+        if peer.is_none_or(|p| self.gate != p.gate) {
+            cfg.set_param("gate", self.gate);
+        }
+        if peer.is_none_or(|p| self.denoise_mode != p.denoise_mode) {
+            cfg.denoise_mode = self.denoise_mode;
+        }
         if peer.is_none_or(|p| self.rvc_enable != p.rvc_enable) {
             cfg.rvc_enable = self.rvc_enable;
         }
-        if peer.is_none_or(|p| self.persona != p.persona) {
-            self.persona.apply_to(cfg);
-        }
+        self.persona.apply_with_peer(peer.map(|p| &p.persona), cfg);
     }
 }
 
@@ -231,7 +269,10 @@ pub enum UndoApplied {
         engine_key: &'static str,
         engine_val: f64,
     },
-    FullSnapshot,
+    FullSnapshot {
+        persona_changed: bool,
+        rvc_enable_changed: bool,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -369,8 +410,13 @@ impl UndoHistory {
                 })
             }
             UndoEntry::Snapshot { before, after } => {
+                let persona_changed = before.persona != after.persona;
+                let rvc_enable_changed = before.rvc_enable != after.rvc_enable;
                 before.apply_with_peer(Some(&after), cfg);
-                Some(UndoApplied::FullSnapshot)
+                Some(UndoApplied::FullSnapshot {
+                    persona_changed,
+                    rvc_enable_changed,
+                })
             }
         }
     }
@@ -400,8 +446,13 @@ impl UndoHistory {
                 })
             }
             UndoEntry::Snapshot { before, after } => {
+                let persona_changed = before.persona != after.persona;
+                let rvc_enable_changed = before.rvc_enable != after.rvc_enable;
                 after.apply_with_peer(Some(&before), cfg);
-                Some(UndoApplied::FullSnapshot)
+                Some(UndoApplied::FullSnapshot {
+                    persona_changed,
+                    rvc_enable_changed,
+                })
             }
         }
     }
@@ -940,7 +991,13 @@ mod tests {
         assert_eq!(undo.len(), 2);
 
         // Undo snapshot restores ALL DSP + Persona flags cleanly
-        assert_eq!(undo.undo(&mut cfg), Some(UndoApplied::FullSnapshot));
+        assert_eq!(
+            undo.undo(&mut cfg),
+            Some(UndoApplied::FullSnapshot {
+                persona_changed: true,
+                rvc_enable_changed: false,
+            })
+        );
         assert_eq!(cfg.pitch_mode, PITCH_AUTO);
         assert!(cfg.auto_formant);
         assert!(!cfg.neural_polish);
@@ -960,7 +1017,13 @@ mod tests {
         // Redo replays both cleanly
         assert!(undo.redo(&mut cfg).is_some());
         assert!((cfg.formant - 1.26).abs() < 1e-6);
-        assert_eq!(undo.redo(&mut cfg), Some(UndoApplied::FullSnapshot));
+        assert_eq!(
+            undo.redo(&mut cfg),
+            Some(UndoApplied::FullSnapshot {
+                persona_changed: true,
+                rvc_enable_changed: false,
+            })
+        );
         assert_eq!(cfg.pitch_mode, PITCH_FIXED);
         assert!(cfg.neural_polish);
         assert!((cfg.rvc_pitch_st - 5.5).abs() < 1e-6);

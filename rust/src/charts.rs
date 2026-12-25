@@ -788,6 +788,7 @@ impl PitchGraphState {
             pr - ((age / self.span_s) as f32) * pw
         };
 
+        let mut any_visible = false;
         for (is_out, col, width, glow) in [
             (false, pal.input_col, 2.0f32, false),
             (true, pal.accent2_hi, 2.7f32, true),
@@ -799,8 +800,9 @@ impl PitchGraphState {
             for &(t, fi, fo) in &self.points {
                 let age = now.duration_since(t).as_secs_f64();
                 let v = if is_out { fo } else { fi };
+                let valid = v.is_finite() && v > 0.0;
                 if age > self.span_s {
-                    if v > 0.0 && age <= self.span_s + 0.4 {
+                    if valid && age <= self.span_s + 0.4 {
                         prev_out_of_win = Some((age, v));
                     } else {
                         prev_out_of_win = None;
@@ -811,10 +813,10 @@ impl PitchGraphState {
                 let gap = last_t
                     .map(|lt| t.saturating_duration_since(lt).as_secs_f64() > 0.28)
                     .unwrap_or(false);
-                if (v <= 0.0 || gap) && !cur.is_empty() {
+                if (!valid || gap) && !cur.is_empty() {
                     segs.push(std::mem::take(&mut cur));
                 }
-                if v <= 0.0 {
+                if !valid {
                     prev_out_of_win = None;
                     last_t = Some(t);
                     continue;
@@ -832,6 +834,7 @@ impl PitchGraphState {
                 }
                 let xx = x_of(t).clamp(px, pr);
                 cur.push((xx, Self::y_of(v, py, ph)));
+                any_visible = true;
                 last_t = Some(t);
             }
             if !cur.is_empty() {
@@ -960,7 +963,7 @@ impl PitchGraphState {
             );
         }
 
-        if self.points.is_empty() || self.points.iter().all(|&(_, fi, _)| fi <= 0.0) {
+        if !any_visible {
             let msg = if self.live {
                 "Speak to see your live pitch spline"
             } else {

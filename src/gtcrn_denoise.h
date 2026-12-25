@@ -290,18 +290,19 @@ static void *gtcrn_worker_loop(void *arg) {
     return NULL;
 }
 
-static void gtcrn_start_worker_if_pipe(GtcrnDenoiser *g) {
-    if (!g->use_pipe || __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE)) return;
+static int gtcrn_start_worker_if_pipe(GtcrnDenoiser *g) {
+    if (!g->use_pipe || __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE)) return 0;
 #ifdef __linux__
     g->work_ev_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (g->work_ev_fd < 0) return;
+    if (g->work_ev_fd < 0) return -1;
 #elif defined(_WIN32)
     g->work_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
-    if (!g->work_ev) return;
+    if (!g->work_ev) return -1;
 #endif
     __atomic_store_n(&g->work_stop, 0, __ATOMIC_RELEASE);
     if (pthread_create(&g->work_th, NULL, gtcrn_worker_loop, g) == 0) {
         __atomic_store_n(&g->work_started, 1, __ATOMIC_RELEASE);
+        return 0;
     } else {
 #ifdef __linux__
         close(g->work_ev_fd);
@@ -310,6 +311,7 @@ static void gtcrn_start_worker_if_pipe(GtcrnDenoiser *g) {
         CloseHandle(g->work_ev);
         g->work_ev = NULL;
 #endif
+        return -1;
     }
 }
 
@@ -392,7 +394,16 @@ static int gtcrn_load_session(GtcrnDenoiser *g) {
         return -1;
     }
     gtcrn_reset(g);
-    gtcrn_start_worker_if_pipe(g);
+    if (g->use_pipe && gtcrn_start_worker_if_pipe(g) != 0) {
+        n3k0_logf(N3K0_LOG_WARN, "GTCRN async worker creation failed; falling back to Bark DSP");
+        g->api->ReleaseSession(g->sess);
+        g->api->ReleaseSessionOptions(g->opts);
+        g->sess = NULL;
+        g->opts = NULL;
+        n3k0_ort_release();
+        __atomic_store_n(&g->init_tried, 1, __ATOMIC_RELEASE);
+        return -1;
+    }
     __atomic_store_n(&g->available, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g->init_tried, 1, __ATOMIC_RELEASE);
     n3k0_logf(N3K0_LOG_INFO, "Neural Denoiser ready (GTCRN, 16ms hop, 48kHz HF-preserving%s)",

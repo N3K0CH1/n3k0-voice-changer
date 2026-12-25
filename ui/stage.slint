@@ -118,6 +118,7 @@ export component StageWorkspace inherits Rectangle {
 
                         accessible-role: button;
                         accessible-label: "Start or stop voice changer (" + StageState.status-title + ")";
+                        accessible-action-default => { root.toggle-power(); }
                     }
 
                     VerticalLayout {
@@ -199,7 +200,8 @@ export component StageWorkspace inherits Rectangle {
                     spacing: 8px;
                     PresetCard {
                         horizontal-stretch: 1;
-                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 64px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
+                        compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
+                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 58px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
                         name: "Light";
                         desc: StageState.light-desc;
                         dots: 1;
@@ -210,7 +212,8 @@ export component StageWorkspace inherits Rectangle {
                     }
                     PresetCard {
                         horizontal-stretch: 1;
-                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 64px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
+                        compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
+                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 58px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
                         name: "Medium";
                         desc: StageState.medium-desc;
                         dots: 2;
@@ -221,7 +224,8 @@ export component StageWorkspace inherits Rectangle {
                     }
                     PresetCard {
                         horizontal-stretch: 1;
-                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 64px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
+                        compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
+                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 58px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
                         name: "Strong";
                         desc: StageState.strong-desc;
                         dots: 3;

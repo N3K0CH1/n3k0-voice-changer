@@ -60,13 +60,13 @@ main() {
   fi
 
   # Strictly verify SHA-256 checksum for exact $ASSET before touching existing install
-  if [[ ! -f "$TMP/$SUM_ASSET" ]]; then
-    echo "ERROR: release checksum file (${SUM_ASSET}) missing; aborting install." >&2
+  if [[ ! -f "$TMP/$ASSET" || ! -f "$TMP/$SUM_ASSET" ]]; then
+    echo "ERROR: release archive (${ASSET}) or checksum file (${SUM_ASSET}) missing; aborting install." >&2
     exit 1
   fi
   local EXPECTED_HASH
   EXPECTED_HASH="$(awk -v a="$ASSET" '
-    NF == 2 && ($2 == a || $2 == "*" a) && $1 ~ /^[0-9a-fA-F]{64}$/ {
+    NF == 2 && ($2 == a || $2 == "*" a) && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {
       print tolower($1); c++
     }
     END { if (c != 1) exit 1 }
@@ -88,13 +88,16 @@ main() {
 
   tar -tzf "$TMP/$ASSET" >/dev/null
   mkdir -p "$TMP/extract" "$INSTALL_DIR"
-  tar -xzf "$TMP/$ASSET" --strip-components=1 -C "$TMP/extract"
+  tar -xzf "$TMP/$ASSET" --no-same-owner --strip-components=1 -C "$TMP/extract"
 
-  # Validate extracted binaries & installer BEFORE wiping existing install
-  if [[ ! -x "$TMP/extract/n3k0-voice-changer" || ! -x "$TMP/extract/install.sh" ]]; then
-    echo "ERROR: archive is missing required executable n3k0-voice-changer or install.sh; existing install untouched." >&2
-    exit 1
-  fi
+  # Validate extracted binaries & scripts BEFORE wiping existing install
+  local req
+  for req in n3k0-voice-changer install.sh launch.sh; do
+    if [[ ! -f "$TMP/extract/$req" || ! -x "$TMP/extract/$req" || -L "$TMP/extract/$req" ]]; then
+      echo "ERROR: archive is missing required executable ${req}; existing install untouched." >&2
+      exit 1
+    fi
+  done
 
   # Clean managed files & legacy v3 Python runtime (preserving user models/ inside $INSTALL_DIR/models if any)
   rm -rf "$INSTALL_DIR/.venv" "$INSTALL_DIR/n3k0vc" "$INSTALL_DIR/app.py" "$INSTALL_DIR/requirements.txt" \
@@ -102,7 +105,9 @@ main() {
          "$INSTALL_DIR/tests" "$INSTALL_DIR/calibration" "$INSTALL_DIR/docs" \
          "$INSTALL_DIR/bin" "$INSTALL_DIR/plugins" "$INSTALL_DIR/packaging" "$INSTALL_DIR/installer" \
          "$INSTALL_DIR/ort" "$INSTALL_DIR/voicechanger_engine" \
-         "$INSTALL_DIR/n3k0-voice-changer" "$INSTALL_DIR/n3k0vc-ctl" "$INSTALL_DIR/N3K0VoiceChanger.clap"
+         "$INSTALL_DIR/n3k0-voice-changer" "$INSTALL_DIR/n3k0vc-ctl" "$INSTALL_DIR/N3K0VoiceChanger.clap" \
+         "$INSTALL_DIR/install.sh" "$INSTALL_DIR/launch.sh" "$INSTALL_DIR/LICENSE" \
+         "$INSTALL_DIR/THIRD_PARTY_LICENSES.md" "$INSTALL_DIR/README.md"
   cp -a "$TMP/extract/." "$INSTALL_DIR/"
 
   echo "Installing desktop entry..."

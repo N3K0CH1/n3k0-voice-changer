@@ -77,6 +77,16 @@ impl StudioController {
         self.mark_dirty();
     }
 
+    pub fn clear_chart_hovers(&mut self, win: &MainWindow) {
+        self.signal_chain.hover = -1;
+        self.pitch_graph.hover = None;
+        self.coach_pitch_graph.hover = None;
+        self.eq_canvas.hover_idx = -1;
+        self.waveform.hover_x = None;
+        win.global::<super::StageState>().set_pitch_target_hover(false);
+        win.global::<StudioState>().set_eq_hover_idx(-1);
+    }
+
     pub fn switch_workspace(&mut self, win: &MainWindow, idx: i32) {
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
         let w = idx.clamp(0, 5);
@@ -91,13 +101,7 @@ impl StudioController {
             self.finish_coach_session(win);
         }
         // Clear any stale chart hover indicators when leaving the active workspace
-        self.signal_chain.hover = -1;
-        self.pitch_graph.hover = None;
-        self.coach_pitch_graph.hover = None;
-        self.eq_canvas.hover_idx = -1;
-        self.waveform.hover_x = None;
-        win.global::<super::StageState>().set_pitch_target_hover(false);
-        win.global::<StudioState>().set_eq_hover_idx(-1);
+        self.clear_chart_hovers(win);
         self.cfg.last_workspace = w;
         win.global::<ShellState>().set_active_workspace(w);
         self.send_param("spectrum", if w == 1 { 1.0 } else { 0.0 });
@@ -115,6 +119,7 @@ impl StudioController {
 
     pub fn toggle_compact(&mut self, win: &MainWindow) {
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
+        self.clear_chart_hovers(win);
         self.cfg.compact_mode = !self.cfg.compact_mode;
         win.global::<ShellState>()
             .set_compact_mode(self.cfg.compact_mode);
@@ -1095,23 +1100,25 @@ impl StudioController {
             w.shutdown();
         }
         self.aec.close();
-        self.restore_default_source_if_needed();
-        if !IS_WIN {
-            let fallback = if !self.cfg.prev_default_source.is_empty()
-                && !is_own_virtual_mic(&self.cfg.prev_default_source)
-            {
-                self.cfg.prev_default_source.clone()
-            } else {
-                self.sources
-                    .first()
-                    .map(|d| d.name.clone())
-                    .unwrap_or_default()
-            };
-            if detach_virtual_clients(&fallback) > 0 {
-                thread::sleep(Duration::from_millis(200));
+        if !self.demo_mode {
+            self.restore_default_source_if_needed();
+            if !IS_WIN {
+                let fallback = if !self.cfg.prev_default_source.is_empty()
+                    && !is_own_virtual_mic(&self.cfg.prev_default_source)
+                {
+                    self.cfg.prev_default_source.clone()
+                } else {
+                    self.sources
+                        .first()
+                        .map(|d| d.name.clone())
+                        .unwrap_or_default()
+                };
+                if detach_virtual_clients(&fallback) > 0 {
+                    thread::sleep(Duration::from_millis(200));
+                }
             }
+            self.vmic.close();
         }
-        self.vmic.close();
 
         if let Some(mut h) = self.hotkeys.take() {
             h.stop();

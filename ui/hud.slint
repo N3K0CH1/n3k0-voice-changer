@@ -63,7 +63,7 @@ export component MiniHudWindow inherits Window {
                 Rectangle {
                     width: 11px;
                     height: 11px;
-                    y: 12px;
+                    y: (parent.height - self.height) / 2;
                     border-radius: 5.5px;
                     background: root.dot-color;
                 }
@@ -88,6 +88,8 @@ export component MiniHudWindow inherits Window {
                 }
 
                 ChipButton {
+                    height: 25px;
+                    y: (parent.height - self.height) / 2;
                     text: "Mute";
                     a11y-label: "Toggle mute";
                     checked: root.muted;
@@ -97,6 +99,8 @@ export component MiniHudWindow inherits Window {
                     clicked => { root.toggle-mute(); }
                 }
                 ChipButton {
+                    height: 25px;
+                    y: (parent.height - self.height) / 2;
                     text: "A/B";
                     a11y-label: "Toggle A/B bypass";
                     checked: root.bypassed;
@@ -106,6 +110,8 @@ export component MiniHudWindow inherits Window {
                     clicked => { root.toggle-bypass(); }
                 }
                 ChipButton {
+                    height: 25px;
+                    y: (parent.height - self.height) / 2;
                     text: "Mon";
                     a11y-label: "Toggle headphone monitor";
                     checked: root.monitor-on;
@@ -114,6 +120,8 @@ export component MiniHudWindow inherits Window {
                     clicked => { root.toggle-monitor(); }
                 }
                 ChipButton {
+                    height: 25px;
+                    y: (parent.height - self.height) / 2;
                     text: "1";
                     a11y-label: "Light preset";
                     checked: root.preset-name == "Light";
@@ -122,6 +130,8 @@ export component MiniHudWindow inherits Window {
                     clicked => { root.preset-clicked("Light"); }
                 }
                 ChipButton {
+                    height: 25px;
+                    y: (parent.height - self.height) / 2;
                     text: "2";
                     a11y-label: "Medium preset";
                     checked: root.preset-name == "Medium";
@@ -130,6 +140,8 @@ export component MiniHudWindow inherits Window {
                     clicked => { root.preset-clicked("Medium"); }
                 }
                 ChipButton {
+                    height: 25px;
+                    y: (parent.height - self.height) / 2;
                     text: "3";
                     a11y-label: "Strong preset";
                     checked: root.preset-name == "Strong";
@@ -138,15 +150,21 @@ export component MiniHudWindow inherits Window {
                     clicked => { root.preset-clicked("Strong"); }
                 }
                 ChipButton {
+                    height: 25px;
+                    y: (parent.height - self.height) / 2;
                     text: "⤢";
                     a11y-label: "Show main window";
+                    checkable: false;
                     min-h: 25px;
                     h-pad: 7px;
                     clicked => { root.show-main(); }
                 }
                 ChipButton {
+                    height: 25px;
+                    y: (parent.height - self.height) / 2;
                     text: "×";
                     a11y-label: "Close Mini-HUD";
+                    checkable: false;
                     min-h: 25px;
                     h-pad: 7px;
                     clicked => { root.close-hud(); }

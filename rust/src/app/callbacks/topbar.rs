@@ -89,8 +89,14 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             s.refresh_status_snapshot();
                             s.mark_dirty();
                         }
-                        2 if !s.set_rvc_enabled(&win, true) => {
-                            s.switch_workspace(&win, 2);
+                        2 => {
+                            let before = ConfigUndoSnap::capture(&s.cfg);
+                            if s.set_rvc_enabled(&win, true) {
+                                let after = ConfigUndoSnap::capture(&s.cfg);
+                                s.push_undo_snapshot(before, after, &win);
+                            } else {
+                                s.switch_workspace(&win, 2);
+                            }
                         }
                         _ => {}
                     }
@@ -286,8 +292,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                 s.switch_voice_mode(&win, nm);
                             }
                             "p" => {
+                                let before = ConfigUndoSnap::capture(&s.cfg);
                                 let n = !s.cfg.rvc_enable;
-                                let _ = s.set_rvc_enabled(&win, n);
+                                if s.set_rvc_enabled(&win, n) {
+                                    let after = ConfigUndoSnap::capture(&s.cfg);
+                                    s.push_undo_snapshot(before, after, &win);
+                                }
                             }
                             _ => {}
                         }
@@ -331,17 +341,15 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         return;
                     }
                     s.mic_gate_dragging = true;
+                    s.dock_gate_drag_before = Some(ConfigUndoSnap::capture(&s.cfg));
                 } else if !s.mic_gate_dragging {
                     return;
                 }
                 let db = meter_x_to_gate_db(x, ww);
                 if s.cfg.auto_gate {
-                    let before = super::super::core::ConfigUndoSnap::capture(&s.cfg);
                     s.cfg.auto_gate = false;
                     s.send_param("auto_gate", 0.0);
                     s.on_param_changed(&win, "gate", db, false);
-                    let after = super::super::core::ConfigUndoSnap::capture(&s.cfg);
-                    s.push_undo_snapshot(before, after, &win);
                     s.push_toast(
                         &win,
                         &format!("Manual noise gate: {db:.0} dB (auto-gate turned off)"),
@@ -352,15 +360,33 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     s.mark_dirty();
                     s.sync_dirty(&win);
                 } else {
-                    s.on_param_changed(&win, "gate", db, true);
+                    s.on_param_changed(&win, "gate", db, false);
                 }
             }
         });
     }
     {
         let c = ctrl.clone();
+        let w = win.as_weak();
         win.on_dock_mic_clear_clip(move || {
-            c.borrow_mut().mic_gate_dragging = false;
+            let mut s = c.borrow_mut();
+            s.mic_gate_dragging = false;
+            if let Some(before) = s.dock_gate_drag_before.take() {
+                if let Some(win) = w.upgrade() {
+                    let after = ConfigUndoSnap::capture(&s.cfg);
+                    if before.auto_gate != after.auto_gate {
+                        s.push_undo_snapshot(before, after, &win);
+                    } else if (before.gate - after.gate).abs() > 1e-6 {
+                        s.undo.push(super::super::core::UndoEntry::Param {
+                            key: "gate".into(),
+                            before: before.gate,
+                            after: after.gate,
+                            at: std::time::Instant::now(),
+                        });
+                        s.sync_undo_buttons(&win);
+                    }
+                }
+            }
         });
     }
     {

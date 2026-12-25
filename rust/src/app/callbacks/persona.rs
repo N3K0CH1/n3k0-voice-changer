@@ -25,7 +25,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
-                let _ = c.borrow_mut().set_rvc_enabled(&win, on);
+                let mut s = c.borrow_mut();
+                let before = ConfigUndoSnap::capture(&s.cfg);
+                if s.set_rvc_enabled(&win, on) {
+                    let after = ConfigUndoSnap::capture(&s.cfg);
+                    s.push_undo_snapshot(before, after, &win);
+                }
             }
         });
     }
@@ -179,11 +184,14 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 }
                 let mut s = c.borrow_mut();
                 if idx >= 0 && (idx as usize) < s.rvc_voices.len() {
+                    let vp = s.rvc_voices[idx as usize].to_string_lossy().into_owned();
+                    if vp == s.cfg.rvc_voice_path && !s.rvc_load_error {
+                        return;
+                    }
                     s.save_current_persona_profile();
                     s.undo.drop_rvc_entries();
                     s.sync_undo_buttons(&win);
                     s.rvc_load_error = false;
-                    let vp = s.rvc_voices[idx as usize].to_string_lossy().into_owned();
                     s.cfg.rvc_voice_path = vp.clone();
                     s.restore_persona_profile(&vp);
                     s.refresh_rvc_models(&win);

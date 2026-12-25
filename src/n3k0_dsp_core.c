@@ -55,7 +55,7 @@ void n3k0_log_set_cb(N3k0LogFn fn, void *user) {
     if (prev_fn && (prev_fn != fn || prev_user != user)) {
         while (__atomic_load_n(&g_n3k0_log_inflight, __ATOMIC_ACQUIRE) != 0) {
 #ifdef _WIN32
-            Sleep(0);
+            Sleep(1);
 #else
             usleep(50);
 #endif

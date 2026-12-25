@@ -182,6 +182,15 @@ impl StudioController {
         let ms = win.global::<ModalState>();
         let sys = win.global::<SystemState>();
         let st = win.global::<StageState>();
+        if self.demo_mode {
+            let vm = virtual_mic_desc();
+            self.vmic_display = vm.clone();
+            self.vbcable_missing = false;
+            sys.set_vbcable_missing(false);
+            st.set_vmic_name(SharedString::from(vm.as_str()));
+            self.apply_wizard_vmic_ui(win, true, &vm);
+            return;
+        }
         if IS_WIN {
             if self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
                 ms.set_wiz_vmic_title("Installing VB-Cable…".into());

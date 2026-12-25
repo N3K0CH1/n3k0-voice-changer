@@ -909,9 +909,21 @@ mod tests {
 
         let r_bad_req = send_raw(b"GET /status\r\nHost: 127.0.0.1\r\n\r\n");
         assert!(r_bad_req.contains("400"), "2-token request line must return 400, got: {r_bad_req}");
+
+        let r_nocolon = send_raw(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\nBadHeaderLine\r\n\r\n");
+        assert!(r_nocolon.contains("400"), "header without colon must return 400, got: {r_nocolon}");
+
+        let r_plus_cl = send_raw(b"POST /cmd HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: +6\r\n\r\ntoggle");
+        assert!(r_plus_cl.contains("400"), "Content-Length with '+' must return 400, got: {r_plus_cl}");
+
+        let upper_origin_req = format!(
+            "POST /cmd HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: HTTP://LOCALHOST:{port}\r\nContent-Length: 6\r\nConnection: close\r\n\r\ntoggle"
+        );
+        let r_upper_origin = send_raw(upper_origin_req.as_bytes());
+        assert!(r_upper_origin.contains("200"), "uppercase localhost Origin must be accepted, got: {r_upper_origin}");
         api.stop();
 
-        // 2. OSC iterative #bundle depth cap, bracket depth cap, and packet-size cap
+        // 2. OSC iterative #bundle depth cap, bracket depth cap, non-',' rosc bypass guard & packet-size cap
         let mut deep_bundle = b"/n3k0/toggle\0\0\0\0,\0\0\0".to_vec();
         for _ in 0..12 {
             let mut wrap = Vec::with_capacity(20 + deep_bundle.len());
@@ -930,6 +942,15 @@ mod tests {
             crate::integrations::parse_osc_packets(deep_brackets).is_empty(),
             "3-level OSC array nesting must be rejected before rosc decode"
         );
+        // Pass 2 security regression: non-',' prefix must NOT bypass osc_leaf_is_safe into rosc::decode_udp!
+        let mut bad_prefix_brackets = b"/a\0\0X".to_vec();
+        bad_prefix_brackets.extend(std::iter::repeat_n(b'[', 100));
+        bad_prefix_brackets.extend(std::iter::repeat_n(b']', 100));
+        bad_prefix_brackets.extend_from_slice(b"\0\0\0");
+        assert!(
+            crate::integrations::parse_osc_packets(&bad_prefix_brackets).is_empty(),
+            "non-',' type-tag prefix must be rejected before rosc decode"
+        );
         let oversized = vec![0u8; 5000];
         assert!(crate::integrations::parse_osc_packets(&oversized).is_empty());
         let valid_msg = b"/n3k0/toggle\0\0\0\0,\0\0\0";
@@ -937,7 +958,7 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].0, "/n3k0/toggle");
 
-        // 3. UndoHistory coalesced no-op pop & drop_rvc_entries
+        // 3. UndoHistory coalesced no-op pop, drop_rvc_entries & full field-by-field diffing
         use crate::app::core::{ConfigUndoSnap, UndoApplied, UndoEntry, UndoHistory};
         let mut h = UndoHistory::default();
         let now = std::time::Instant::now();
@@ -958,16 +979,53 @@ mod tests {
         let s_rvc_b = ConfigUndoSnap::capture(&cfg_rvc);
         h.push_snapshot(s_rvc_a, s_rvc_b);
         h.drop_rvc_entries();
-        // Simulate switching to Voice B with different rvc_pitch before undoing pure-DSP snapshot
+        // Simulate switching to Voice B & enabling Hybrid FlashSR before undoing pure-DSP snapshot
         cfg_dsp.rvc_pitch_st = -3.5;
+        cfg_dsp.neural_polish = true;
         assert!(h.can_undo(), "pure-DSP snapshot should survive drop_rvc_entries");
         let kept = h.undo(&mut cfg_dsp).expect("pure-DSP entry");
-        assert_eq!(kept, UndoApplied::FullSnapshot);
+        assert_eq!(
+            kept,
+            UndoApplied::FullSnapshot {
+                persona_changed: false,
+                rvc_enable_changed: false,
+            }
+        );
         assert!(
             (cfg_dsp.rvc_pitch_st - (-3.5)).abs() < 1e-6,
             "pure-DSP undo must not clobber Voice B's rvc_pitch_st"
         );
+        assert!(
+            cfg_dsp.neural_polish,
+            "field-by-field diff undo must not clobber unrelated neural_polish flag"
+        );
         assert!(!h.can_undo(), "all RVC/Persona undo entries should have been dropped");
+
+        // 4. Cross-platform Unicode case-insensitive redaction (Windows home/user paths)
+        let uni_red = crate::integrations::redact_sensitive_with_env(
+            r"failed opening c:\users\jürgen\Music\take.wav and D:\cache\JÜRGEN\tmp",
+            &[r"C:\Users\Jürgen"],
+            &["Jürgen"],
+            true,
+        );
+        assert_eq!(uni_red, r"failed opening <HOME>\Music\take.wav and D:\cache\<USER>\tmp");
+
+        // 5. Concurrent save_config serialization & stale-generation skip
+        let dir = std::env::temp_dir().join(format!("n3k0-save-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = crate::config::AppPaths::with_override_dir(&dir);
+        let g_old = crate::config::next_save_config_gen();
+        let cfg_new = AppConfig { formant: 1.27, ..AppConfig::default() };
+        crate::config::save_config(&paths, &cfg_new).expect("save newer config");
+        let cfg_stale = AppConfig { formant: 0.91, ..AppConfig::default() };
+        crate::config::save_config_with_gen(&paths, &cfg_stale, Some(g_old))
+            .expect("stale gen should no-op cleanly");
+        let loaded = crate::config::load_config(&paths);
+        assert!(
+            (loaded.formant - 1.27).abs() < 1e-6,
+            "stale save generation must not overwrite newer config.json"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

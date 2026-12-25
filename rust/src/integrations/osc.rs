@@ -48,7 +48,7 @@ fn osc_leaf_is_safe(leaf: &[u8]) -> bool {
     };
     let next = (nul1 + 4) & !3;
     if next >= leaf.len() || leaf[next] != b',' {
-        return true; // address-only message (no type tag string)
+        return false;
     }
     let Some(rel_nul) = leaf[next..].iter().position(|&b| b == 0) else {
         return false;
@@ -108,7 +108,7 @@ pub fn parse_osc_packets(data: &[u8]) -> Vec<(String, Vec<OscArg>)> {
                     slice[pos + 3],
                 ]) as usize;
                 pos += 4;
-                if sz == 0 || sz > slice.len().saturating_sub(pos) {
+                if sz == 0 || (sz & 3) != 0 || sz > slice.len().saturating_sub(pos) {
                     break;
                 }
                 elems.push(&slice[pos..pos + sz]);
@@ -150,35 +150,73 @@ pub fn parse_osc_packets(data: &[u8]) -> Vec<(String, Vec<OscArg>)> {
 
 pub type OscCallback = Arc<dyn Fn(String, Vec<OscArg>) + Send + Sync>;
 
-pub struct VrchatOscListener {
-    callback: OscCallback,
+struct ActiveOscServer {
     port: Arc<AtomicU16>,
-    stop: Option<Arc<AtomicBool>>,
+    stop: Arc<AtomicBool>,
     #[cfg(unix)]
     wake_wr: std::os::unix::io::RawFd,
     thread: Option<JoinHandle<()>>,
+}
+
+impl ActiveOscServer {
+    fn shutdown(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        #[cfg(unix)]
+        if self.wake_wr >= 0 {
+            let b: u8 = 1;
+            unsafe {
+                let _ = libc::write(self.wake_wr, &b as *const u8 as *const libc::c_void, 1);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let p = self.port.load(Ordering::Acquire);
+            if p > 0 {
+                if let Ok(poke) = std::net::UdpSocket::bind(("127.0.0.1", 0)) {
+                    let _ = poke.send_to(&[], ("127.0.0.1", p));
+                }
+            }
+        }
+        if let Some(th) = self.thread.take() {
+            let _ = th.join();
+        }
+        #[cfg(unix)]
+        if self.wake_wr >= 0 {
+            unsafe {
+                libc::close(self.wake_wr);
+            }
+            self.wake_wr = -1;
+        }
+        self.port.store(0, Ordering::Release);
+    }
+}
+
+pub struct VrchatOscListener {
+    callback: OscCallback,
+    active: Option<ActiveOscServer>,
 }
 
 impl VrchatOscListener {
     pub fn new(callback: OscCallback) -> Self {
         Self {
             callback,
-            port: Arc::new(AtomicU16::new(0)),
-            stop: None,
-            #[cfg(unix)]
-            wake_wr: -1,
-            thread: None,
+            active: None,
         }
     }
 
     pub fn port(&self) -> u16 {
-        self.port.load(Ordering::Acquire)
+        self.active
+            .as_ref()
+            .map(|a| a.port.load(Ordering::Acquire))
+            .unwrap_or(0)
     }
 
-    /// Binds new UDP port first; preserves existing listener if bind fails.
+    /// Builds and spawns the new UDP listener FIRST; preserves existing listener on any failure.
     pub fn start(&mut self, port: u16) -> bool {
-        if self.thread.is_some() && port > 0 && self.port() == port {
-            return true;
+        if let Some(ref a) = self.active {
+            if port > 0 && a.port.load(Ordering::Acquire) == port {
+                return true;
+            }
         }
         let sock = match std::net::UdpSocket::bind(("127.0.0.1", port)) {
             Ok(s) => s,
@@ -191,8 +229,6 @@ impl VrchatOscListener {
         #[cfg(windows)]
         let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(250)));
         let bound_port = sock.local_addr().map(|a| a.port()).unwrap_or(port);
-
-        self.stop();
 
         #[cfg(unix)]
         let (wake_rd, wake_wr) = {
@@ -217,10 +253,9 @@ impl VrchatOscListener {
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = stop.clone();
-        let port_bg = self.port.clone();
+        let port_arc = Arc::new(AtomicU16::new(bound_port));
+        let port_bg = port_arc.clone();
         let cb = self.callback.clone();
-        // Publish bound_port BEFORE spawning so an early thread error-exit cannot be overwritten!
-        self.port.store(bound_port, Ordering::Release);
         let th = match thread::Builder::new()
             .name("n3k0-osc".into())
             .spawn(move || {
@@ -296,51 +331,27 @@ impl VrchatOscListener {
                     libc::close(wake_rd);
                     libc::close(wake_wr);
                 }
-                self.port.store(0, Ordering::Release);
                 return false;
             }
         };
 
-        self.stop = Some(stop);
-        #[cfg(unix)]
-        {
-            self.wake_wr = wake_wr;
+        let next = ActiveOscServer {
+            port: port_arc,
+            stop,
+            #[cfg(unix)]
+            wake_wr,
+            thread: Some(th),
+        };
+        if let Some(old) = self.active.replace(next) {
+            old.shutdown();
         }
-        self.thread = Some(th);
         true
     }
 
     pub fn stop(&mut self) {
-        if let Some(s) = self.stop.take() {
-            s.store(true, Ordering::SeqCst);
+        if let Some(old) = self.active.take() {
+            old.shutdown();
         }
-        #[cfg(unix)]
-        if self.wake_wr >= 0 {
-            let b: u8 = 1;
-            unsafe {
-                let _ = libc::write(self.wake_wr, &b as *const u8 as *const libc::c_void, 1);
-            }
-        }
-        #[cfg(windows)]
-        {
-            let p = self.port.load(Ordering::Acquire);
-            if p > 0 {
-                if let Ok(poke) = std::net::UdpSocket::bind(("127.0.0.1", 0)) {
-                    let _ = poke.send_to(&[], ("127.0.0.1", p));
-                }
-            }
-        }
-        if let Some(th) = self.thread.take() {
-            let _ = th.join();
-        }
-        #[cfg(unix)]
-        if self.wake_wr >= 0 {
-            unsafe {
-                libc::close(self.wake_wr);
-            }
-            self.wake_wr = -1;
-        }
-        self.port.store(0, Ordering::Release);
     }
 }
 

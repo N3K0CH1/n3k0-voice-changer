@@ -135,71 +135,87 @@ fn find_substr(haystack: &str, needle: &str, case_insensitive: bool) -> Option<(
     None
 }
 
-/// Strip local home paths and OS usernames from diagnostic lines before sharing.
-pub fn redact_sensitive(text: &str) -> String {
+/// Strip explicit home paths, OS usernames, and MAC addresses from diagnostic lines.
+pub fn redact_sensitive_with_env(
+    text: &str,
+    homes: &[&str],
+    users: &[&str],
+    case_insensitive: bool,
+) -> String {
     let mut out = text.to_string();
-    for env_h in ["HOME", "USERPROFILE"] {
-        if let Ok(home) = std::env::var(env_h) {
-            let trimmed = home.trim();
-            if trimmed.len() > 1 {
-                out = if cfg!(windows) {
-                    replace_case_insensitive_unicode(&out, trimmed, "<HOME>")
+    for home in homes {
+        let trimmed = home.trim();
+        if trimmed.len() > 1 {
+            out = if case_insensitive {
+                replace_case_insensitive_unicode(&out, trimmed, "<HOME>")
+            } else {
+                out.replace(trimmed, "<HOME>")
+            };
+            let slash = trimmed.replace('\\', "/");
+            if slash != trimmed {
+                out = if case_insensitive {
+                    replace_case_insensitive_unicode(&out, &slash, "<HOME>")
                 } else {
-                    out.replace(trimmed, "<HOME>")
+                    out.replace(&slash, "<HOME>")
                 };
-                let slash = trimmed.replace('\\', "/");
-                if slash != trimmed {
-                    out = if cfg!(windows) {
-                        replace_case_insensitive_unicode(&out, &slash, "<HOME>")
-                    } else {
-                        out.replace(&slash, "<HOME>")
-                    };
-                }
             }
         }
     }
-    for env_k in ["USER", "USERNAME", "LOGNAME"] {
-        if let Ok(u) = std::env::var(env_k) {
-            let trimmed = u.trim();
-            if trimmed.len() >= 2 {
-                for sep in ['/', '\\'] {
-                    let pat = format!("{sep}{trimmed}");
-                    let mut rebuilt = String::with_capacity(out.len());
-                    let mut rest = out.as_str();
-                    while let Some((idx, after)) = find_substr(rest, &pat, cfg!(windows)) {
-                        let end_ok = rest[after..].chars().next().is_none_or(|c| {
-                            matches!(
-                                c,
-                                '/' | '\\'
-                                    | ' '
-                                    | ':'
-                                    | ';'
-                                    | ','
-                                    | '\''
-                                    | '"'
-                                    | ')'
-                                    | ']'
-                                    | '\n'
-                                    | '\r'
-                            )
-                        });
-                        rebuilt.push_str(&rest[..idx]);
-                        if end_ok {
-                            rebuilt.push(sep);
-                            rebuilt.push_str("<USER>");
-                            rest = &rest[after..];
-                        } else {
-                            rebuilt.push_str(&rest[idx..after]);
-                            rest = &rest[after..];
-                        }
+    for u in users {
+        let trimmed = u.trim();
+        if trimmed.len() >= 2 {
+            for sep in ['/', '\\'] {
+                let pat = format!("{sep}{trimmed}");
+                let mut rebuilt = String::with_capacity(out.len());
+                let mut rest = out.as_str();
+                while let Some((idx, after)) = find_substr(rest, &pat, case_insensitive) {
+                    let end_ok = rest[after..].chars().next().is_none_or(|c| {
+                        matches!(
+                            c,
+                            '/' | '\\'
+                                | ' '
+                                | ':'
+                                | ';'
+                                | ','
+                                | '\''
+                                | '"'
+                                | ')'
+                                | ']'
+                                | '\n'
+                                | '\r'
+                        )
+                    });
+                    rebuilt.push_str(&rest[..idx]);
+                    if end_ok {
+                        rebuilt.push(sep);
+                        rebuilt.push_str("<USER>");
+                        rest = &rest[after..];
+                    } else {
+                        rebuilt.push_str(&rest[idx..after]);
+                        rest = &rest[after..];
                     }
-                    rebuilt.push_str(rest);
-                    out = rebuilt;
                 }
+                rebuilt.push_str(rest);
+                out = rebuilt;
             }
         }
     }
     redact_mac_addresses(&out)
+}
+
+/// Strip local home paths and OS usernames from diagnostic lines before sharing.
+pub fn redact_sensitive(text: &str) -> String {
+    let homes_owned: Vec<String> = ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .collect();
+    let users_owned: Vec<String> = ["USER", "USERNAME", "LOGNAME"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .collect();
+    let homes: Vec<&str> = homes_owned.iter().map(String::as_str).collect();
+    let users: Vec<&str> = users_owned.iter().map(String::as_str).collect();
+    redact_sensitive_with_env(text, &homes, &users, cfg!(windows))
 }
 
 /// Redact Bluetooth / network MAC addresses (e.g. `bluez_input.AA_BB_CC_DD_EE_FF` or `AA:BB:CC:DD:EE:FF`).

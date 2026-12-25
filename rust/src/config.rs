@@ -1604,9 +1604,33 @@ pub fn load_config(paths: &AppPaths) -> AppConfig {
     }
 }
 
-pub fn save_config(paths: &AppPaths, cfg: &AppConfig) -> std::io::Result<()> {
+static SAVE_CONFIG_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+static SAVE_CONFIG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static SAVE_CONFIG_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn next_save_config_gen() -> u64 {
+    SAVE_CONFIG_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
+}
+
+/// Atomically writes `config.json` serialized across UI and background worker threads.
+/// If `min_gen` is `Some(g)` and a newer save generation has already been scheduled, skips the stale write.
+pub fn save_config_with_gen(
+    paths: &AppPaths,
+    cfg: &AppConfig,
+    min_gen: Option<u64>,
+) -> std::io::Result<()> {
+    let lock = SAVE_CONFIG_LOCK.get_or_init(|| std::sync::Mutex::new(()));
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(g) = min_gen {
+        if g < SAVE_CONFIG_GEN.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
+    }
     fs::create_dir_all(&paths.config_dir)?;
-    let tmp = paths.config_path.with_extension("tmp");
+    let seq = SAVE_CONFIG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = paths
+        .config_dir
+        .join(format!("config.{}.{seq}.tmp", std::process::id()));
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let write_res = (|| -> std::io::Result<()> {
@@ -1624,6 +1648,11 @@ pub fn save_config(paths: &AppPaths, cfg: &AppConfig) -> std::io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+pub fn save_config(paths: &AppPaths, cfg: &AppConfig) -> std::io::Result<()> {
+    let g = next_save_config_gen();
+    save_config_with_gen(paths, cfg, Some(g))
 }
 
 /// Encode a preset payload into a Discord-pasteable `n3k0://preset/...` share code.

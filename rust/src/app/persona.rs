@@ -179,7 +179,11 @@ impl StudioController {
             .map(|i| i as i32)
             .unwrap_or(if self.rvc_voices.is_empty() { -1 } else { 0 });
         if vidx >= 0 && self.cfg.rvc_voice_path.is_empty() {
-            self.cfg.rvc_voice_path = self.rvc_voices[vidx as usize].to_string_lossy().into_owned();
+            let vp = self.rvc_voices[vidx as usize].to_string_lossy().into_owned();
+            self.cfg.rvc_voice_path = vp.clone();
+            self.restore_persona_profile(&vp);
+            self.dirty.set(DirtyFlags::PARAMS_RVC);
+            self.mark_dirty();
         }
         per.set_voice_idx(vidx);
 

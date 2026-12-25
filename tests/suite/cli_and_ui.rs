@@ -230,3 +230,44 @@ fn ctl_help_and_offline_status() {
         "expected 'not running' message, got:\n{combined}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn install_linux_sh_checksum_validator_is_strict_and_portable() {
+    let script = fs::read_to_string(repo_root().join("install-linux.sh"))
+        .expect("read install-linux.sh");
+    assert!(
+        script.contains("length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/"),
+        "install-linux.sh must use mawk-portable length($1)==64 check (no {{64}} regex interval)"
+    );
+    let awk_prog = r#"
+        NF == 2 && ($2 == a || $2 == "*" a) && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {
+            print tolower($1); c++
+        }
+        END { if (c != 1) exit 1 }
+    "#;
+    let asset = "n3k0-voice-changer-linux.tar.gz";
+    let hex64 = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    let upper64 = hex64.to_ascii_uppercase();
+
+    let run_awk = |content: &str| -> (bool, String) {
+        let mut child = Command::new("awk")
+            .args(["-v", &format!("a={asset}"), awk_prog])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn awk");
+        use std::io::Write;
+        child.stdin.as_mut().unwrap().write_all(content.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+
+    assert_eq!(run_awk(&format!("{hex64}  {asset}\n")), (true, hex64.to_string()));
+    assert_eq!(run_awk(&format!("{upper64} *{asset}\n")), (true, hex64.to_string()));
+    assert!(!run_awk(&format!("{hex64}  other.tar.gz\n")).0);
+    assert!(!run_awk(&format!("{}  {asset}\n", &hex64[..63])).0);
+    assert!(!run_awk(&format!("{hex64}0  {asset}\n")).0);
+    assert!(!run_awk(&format!("{}z  {asset}\n", &hex64[..63])).0);
+    assert!(!run_awk(&format!("{hex64}  {asset}\n{hex64}  {asset}\n")).0);
+}

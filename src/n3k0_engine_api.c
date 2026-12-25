@@ -171,7 +171,7 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
         pthread_mutex_unlock(&h->cb_lock);
         while (__atomic_load_n(&h->cb_inflight, __ATOMIC_ACQUIRE) != 0) {
 #ifdef _WIN32
-            Sleep(0);
+            Sleep(1);
 #else
             usleep(50);
 #endif
@@ -195,7 +195,7 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
         n3k0_session_destroy(h->sess);
         while (__atomic_load_n(&h->cb_inflight, __ATOMIC_ACQUIRE) != 0) {
 #ifdef _WIN32
-            Sleep(0);
+            Sleep(1);
 #else
             usleep(50);
 #endif
@@ -232,7 +232,7 @@ void n3k0_host_stop(N3k0Host *h) {
     }
     while (__atomic_load_n(&h->cb_inflight, __ATOMIC_ACQUIRE) != 0) {
 #ifdef _WIN32
-        Sleep(0);
+        Sleep(1);
 #else
         usleep(50);
 #endif

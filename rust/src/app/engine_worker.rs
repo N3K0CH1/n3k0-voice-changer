@@ -15,7 +15,7 @@ use crate::audio_sys::{
     is_own_virtual_mic, list_devices, restore_default_capture_target, set_default_source,
     virtual_mic_display_name, AudioDevice, EchoCancel, VirtualMic,
 };
-use crate::config::{echo_mic, save_config, virtual_sink, AppConfig, AppPaths, IS_WIN};
+use crate::config::{echo_mic, virtual_sink, AppConfig, AppPaths, IS_WIN};
 use crate::engine_ffi::{EngineHost, HostStartConfig};
 
 use super::state::UiEvent;
@@ -62,6 +62,7 @@ pub enum WorkerJob {
         dst_dir: PathBuf,
     },
     SaveConfig {
+        gen: u64,
         paths: Box<AppPaths>,
         cfg: Box<AppConfig>,
     },
@@ -217,8 +218,9 @@ fn worker_loop(
                 WorkerJob::SyncSavedDefault(next) => {
                     saved_prev_default = next;
                 }
-                WorkerJob::SaveConfig { paths, cfg } => {
-                    let res = save_config(&paths, &cfg).map_err(|e| e.to_string());
+                WorkerJob::SaveConfig { gen, paths, cfg } => {
+                    let res = crate::config::save_config_with_gen(&paths, &cfg, Some(gen))
+                        .map_err(|e| e.to_string());
                     let _ = ui_tx.send(UiEvent::Worker(WorkerResult::ConfigSaveResult(res)));
                     wake();
                 }
@@ -523,11 +525,32 @@ fn worker_loop(
                         prev_default_saved = Some(cur_def);
                     }
                 }
+                let fallback_saved = prev_default_saved
+                    .as_deref()
+                    .or_else(|| {
+                        saved_prev_default
+                            .as_deref()
+                            .filter(|s| !s.is_empty() && !is_own_virtual_mic(s))
+                    })
+                    .or_else(|| {
+                        (!spec.prev_default_source.is_empty()
+                            && !is_own_virtual_mic(&spec.prev_default_source))
+                        .then_some(spec.prev_default_source.as_str())
+                    })
+                    .map(str::to_string);
+
                 if spec.set_default_mic
                     && !vmic_target.is_empty()
                     && set_default_source(&vmic_target).is_ok()
                 {
                     switched_default_mic = true;
+                    // Record immediately BEFORE EngineHost::start() so any superseding Stop/Shutdown
+                    // reliably restores the original default mic even if Start fails!
+                    saved_prev_default = Some(fallback_saved.clone().unwrap_or_default());
+                } else if !IS_WIN {
+                    if let Some(ref prev) = prev_default_saved {
+                        saved_prev_default = Some(prev.clone());
+                    }
                 }
 
                 let out_dev = if IS_WIN {
@@ -554,21 +577,9 @@ fn worker_loop(
                     params: spec.params,
                 };
 
-                let fallback_saved = prev_default_saved
-                    .as_deref()
-                    .or_else(|| {
-                        saved_prev_default
-                            .as_deref()
-                            .filter(|s| !s.is_empty() && !is_own_virtual_mic(s))
-                    })
-                    .or_else(|| {
-                        (!spec.prev_default_source.is_empty()
-                            && !is_own_virtual_mic(&spec.prev_default_source))
-                        .then_some(spec.prev_default_source.as_str())
-                    })
-                    .map(str::to_string);
-
                 let res = EngineHost::start(&start_cfg).map(Arc::new);
+                let reported_prev_default = prev_default_saved
+                    .or_else(|| switched_default_mic.then(|| fallback_saved.clone()).flatten());
                 match &res {
                     Ok(h) => {
                         if latest_gen.load(Ordering::Acquire) != spec.gen {
@@ -584,16 +595,12 @@ fn worker_loop(
                             return true;
                         }
                         active_host = Some(h.clone());
-                        if switched_default_mic {
-                            saved_prev_default = Some(fallback_saved.unwrap_or_default());
-                        } else if let Some(ref prev) = prev_default_saved {
-                            saved_prev_default = Some(prev.clone());
-                        }
                     }
                     Err(_) => {
                         aec.close();
                         if latest_gen.load(Ordering::Acquire) != spec.gen {
-                            // Superseded by a newer Start/Stop job — let the newer job own vmic & default mic!
+                            // Superseded by a newer Start/Stop/Shutdown job — saved_prev_default is
+                            // already populated above so the newer job restores the default mic.
                             return true;
                         }
                         if !spec.is_reconnect {
@@ -611,19 +618,13 @@ fn worker_loop(
                                 }
                             }
                             vmic.close();
-                        } else if switched_default_mic {
-                            saved_prev_default = Some(fallback_saved.unwrap_or_default());
-                        } else if !IS_WIN {
-                            if let Some(ref prev) = prev_default_saved {
-                                saved_prev_default = Some(prev.clone());
-                            }
                         }
                     }
                 }
                 let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Started {
                     gen: spec.gen,
                     res,
-                    prev_default_saved,
+                    prev_default_saved: reported_prev_default,
                     switched_default_mic,
                     used_fallback_mic,
                     aec_warn,

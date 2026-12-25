@@ -328,4 +328,14 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     render_and_assert_nonblank(&sw_win, &win, &ctrl, 450, 720, "calib_modal_compact");
     press_key(&sw_win, Key::Escape.into());
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
+
+    // Engine mode switch snapshot + Undo/Redo regression
+    win.invoke_toggle_compact();
+    win.invoke_engine_mode_selected(1); // Hybrid FlashSR
+    assert!(ctrl.borrow().cfg.neural_polish, "engine_mode_selected(1) should enable neural_polish");
+    assert!(win.global::<ShellState>().get_can_undo(), "engine mode switch must record undo snapshot");
+    win.invoke_undo_clicked();
+    assert!(!ctrl.borrow().cfg.neural_polish, "undo should restore neural_polish=false");
+    win.invoke_redo_clicked();
+    assert!(ctrl.borrow().cfg.neural_polish, "redo should restore neural_polish=true");
 }

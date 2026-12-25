@@ -148,7 +148,9 @@ component RailItem inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.label;
+    accessible-checkable: true;
     accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
 }
 
 export component MainWindow inherits Window {
@@ -642,6 +644,7 @@ export component MainWindow inherits Window {
                         ChipButton {
                             text: "▾";
                             a11y-label: "Monitor output and volume";
+                            checkable: false;
                             min-h: 29px;
                             h-pad: 7px;
                             clicked => {
@@ -739,6 +742,7 @@ export component MainWindow inherits Window {
 
                         accessible-role: button;
                         accessible-label: "Version and updates " + ShellState.version-label;
+                        accessible-action-default => { root.version-clicked(); }
                     }
                 }
 
@@ -1235,6 +1239,7 @@ export component MainWindow inherits Window {
 
                     if t.action-label != "": ChipButton {
                         text: t.action-label;
+                        checkable: false;
                         in-modal: true;
                         focus-tag: "toast";
                         min-h: 24px;
@@ -1278,6 +1283,7 @@ export component MainWindow inherits Window {
 
                         accessible-role: button;
                         accessible-label: "Dismiss notification";
+                        accessible-action-default => { root.toast-dismiss(t.id); }
                     }
                 }
             }

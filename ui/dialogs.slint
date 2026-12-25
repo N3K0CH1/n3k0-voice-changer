@@ -513,6 +513,7 @@ export component DiagnosticsModal inherits Rectangle {
                 content-height: max(self.height, rep-ti.preferred-height + 20px);
                 rep-ti := TextInput {
                     accessible-label: "Sanitized diagnostics report";
+                    changed has-focus => { if self.has-focus { FocusBus.focus-owner = ""; } }
                     x: 12px;
                     y: 10px;
                     width: max(1px, parent.width - 28px);
@@ -602,6 +603,7 @@ export component SavePresetModal inherits Rectangle {
             border-color: name-ti.has-focus ? Theme.pink-hi : Theme.border-hi;
             name-ti := TextInput {
                 accessible-label: "Custom preset name";
+                changed has-focus => { if self.has-focus { FocusBus.focus-owner = ""; } }
                 x: 10px;
                 width: parent.width - 20px;
                 height: parent.height;
@@ -645,7 +647,7 @@ export component SharePresetModal inherits Rectangle {
         paste-ti.focus();
     }
 
-    ModalDialog {
+    share-dlg := ModalDialog {
         max-w: 470px;
         max-h: 270px;
         margin: 32px;
@@ -663,10 +665,32 @@ export component SharePresetModal inherits Rectangle {
         }
 
         HorizontalLayout {
-            spacing: 8px;
-            StudioButton { in-modal: true; horizontal-stretch: 1; text: "Copy Share Code"; primary: true; clicked => { root.copy-share-code(); } }
-            StudioButton { in-modal: true; horizontal-stretch: 1; text: "Export JSON…"; clicked => { root.export-json(); } }
-            StudioButton { in-modal: true; horizontal-stretch: 1; text: "Import JSON…"; clicked => { root.import-json(); } }
+            spacing: share-dlg.card-width < 430px ? 6px : 8px;
+            StudioButton {
+                in-modal: true;
+                horizontal-stretch: 1;
+                h-pad: share-dlg.card-width < 430px ? 8px : 12px;
+                font-size: share-dlg.card-width < 430px ? 11.2px : 12px;
+                text: share-dlg.card-width < 430px ? "Copy Code" : "Copy Share Code";
+                primary: true;
+                clicked => { root.copy-share-code(); }
+            }
+            StudioButton {
+                in-modal: true;
+                horizontal-stretch: 1;
+                h-pad: share-dlg.card-width < 430px ? 8px : 12px;
+                font-size: share-dlg.card-width < 430px ? 11.2px : 12px;
+                text: "Export JSON…";
+                clicked => { root.export-json(); }
+            }
+            StudioButton {
+                in-modal: true;
+                horizontal-stretch: 1;
+                h-pad: share-dlg.card-width < 430px ? 8px : 12px;
+                font-size: share-dlg.card-width < 430px ? 11.2px : 12px;
+                text: "Import JSON…";
+                clicked => { root.import-json(); }
+            }
         }
 
         HorizontalLayout {
@@ -680,6 +704,7 @@ export component SharePresetModal inherits Rectangle {
                 border-color: paste-ti.has-focus ? Theme.pink-hi : Theme.border-hi;
                 paste-ti := TextInput {
                     accessible-label: "Preset share code";
+                    changed has-focus => { if self.has-focus { FocusBus.focus-owner = ""; } }
                     x: 10px;
                     width: parent.width - 20px;
                     height: parent.height;
@@ -842,8 +867,8 @@ export component AccentPickerModal inherits Rectangle {
             }
 
             accessible-role: slider;
-            accessible-label: "Accent hue";
-            accessible-value: round(ModalState.accent-h) + " deg";
+            accessible-label: "Accent hue (degrees)";
+            accessible-value: round(ModalState.accent-h);
             accessible-value-minimum: 0.0;
             accessible-value-maximum: 360.0;
             accessible-value-step: 10.0;
@@ -895,7 +920,12 @@ export component AccentPickerModal inherits Rectangle {
 
                 accessible-role: button;
                 accessible-label: "Accent color " + sw.hex;
+                accessible-checkable: true;
                 accessible-checked: ModalState.accent-hex-input == sw.hex;
+                accessible-action-default => {
+                    ModalState.accent-hex-input = sw.hex;
+                    root.swatch-clicked(sw.hex);
+                }
             }
         }
 
@@ -918,6 +948,7 @@ export component AccentPickerModal inherits Rectangle {
                 border-color: hex-ti.has-focus ? Theme.pink-hi : Theme.border-hi;
                 hex-ti := TextInput {
                     accessible-label: "Hex accent color";
+                    changed has-focus => { if self.has-focus { FocusBus.focus-owner = ""; } }
                     x: 10px;
                     width: parent.width - 20px;
                     height: parent.height;

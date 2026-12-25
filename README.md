@@ -39,9 +39,9 @@
 
 ## 🌟 What's New in v4.2
 
-- **1-Click Windows Virtual Mic Setup & Automatic Speaker Protection (`rust/src/win_audio.rs`, `ui/`):** No more hunting for zips or losing PC sound after driver setup — on Windows, N3K0's Setup Wizard, Live Stage, and System tab now offer **1-Click Install VB-Cable** (user-initiated HTTPS download of official unmodified `VBCABLE_Driver_Pack46.zip` directly from `vb-audio.com`, SHA-256 verified, ZIP-slip hardened, with clear VB-Audio donationware attribution). N3K0 snapshots your Windows default playback & capture endpoints before launching VB-Audio's setup and **automatically restores your original speakers/headphones** if Windows switches them to `CABLE Input`!
+- **1-Click Windows Virtual Mic Setup & Automatic Speaker Protection (`rust/src/vbcable/`, `rust/src/audio_sys/windows.rs`, `ui/`):** No more hunting for zips or losing PC sound after driver setup — on Windows, N3K0's Setup Wizard, Live Stage, and System tab now offer **1-Click Install VB-Cable** (user-initiated HTTPS download of official unmodified `VBCABLE_Driver_Pack46.zip` directly from `vb-audio.com`, SHA-256 verified, ZIP-slip hardened, with clear VB-Audio donationware attribution). N3K0 snapshots your Windows default playback & capture endpoints before launching VB-Audio's setup and **automatically restores your original speakers/headphones** if Windows switches them to `CABLE Input`!
 - **Windows Support for *"Make it the system default mic while live"* (`rust/src/audio_sys/`, `ui/system.slint`):** Added native Windows Core Audio `IMMDeviceEnumerator` + `IPolicyConfig` (with `IPolicyConfigVista` fallback) default-device control across `eConsole`, `eMultimedia`, and `eCommunications` roles — automatically switching Windows' default mic to your virtual cable while live, restoring your real mic on stop or crash recovery, and keeping the microphone dropdown pinned to your physical mic on live device refreshes.
-- **Hardened Windows WASAPI Feedback-Loop & AEC3 Loopback Guards (`src/n3k0_session.h`, `voicechanger_engine.c`, `src/n3k0_engine_api.c`):** Added C11 virtual-capture rejection and resolved `ma_device_id` monitor/output collision guards on Windows, pinned WASAPI AEC3 loopback (`dev_loop`) strictly to a real non-virtual speaker endpoint (never `CABLE Input`) with corrected delay estimation and disconnect recovery, and prevented Test Lab playback from ever routing into `CABLE Input`.
+- **Hardened Windows WASAPI Feedback-Loop & AEC3 Loopback Guards (`src/n3k0_win_audio.c`, `src/n3k0_session.c`, `voicechanger_engine.c`, `src/n3k0_engine_api.c`):** Added C11 virtual-capture rejection and resolved `ma_device_id` monitor/output collision guards on Windows, pinned WASAPI AEC3 loopback (`dev_loop`) strictly to a real non-virtual speaker endpoint (never `CABLE Input`) with corrected delay estimation and disconnect recovery, and prevented Test Lab playback from ever routing into `CABLE Input`.
 
 ---
 
@@ -333,9 +333,10 @@ crates/                    Standalone lightweight workspace crates:
   n3k0vc-ctl/                ~0.6 MB remote CLI controller for Wayland hotkeys & Stream Deck
 rust/src/                  Native Rust Studio frontend & backend:
   main.rs / lib.rs           binary entrypoint, crate root & unit/security/WCAG/FFI tests (`mod tests`)
-  app/                       modular reactive Slint controller (`core`, `state`, `engine_worker`, `engine_coord`, `ui_sync`, `commands`, `integration_hub`, `persona`, `test_lab`, `modals`, `demo`, `headless`, `callbacks/*`)
+  app/                       modular reactive Slint controller (`core`, `state`, `engine_worker`, `engine_coord`, `ui_sync`, `integration_hub`, `persona`, `test_lab`, `modals`, `demo`, `headless`, `callbacks/*`)
   engine_ffi.rs              safe Rust wrapper around in-process C11 N3k0EngineHost ABI & wait-free telemetry
   audio_sys/                 PipeWire/PulseAudio virtual mic & WebRTC AEC (`linux.rs`), WASAPI routing (`windows.rs`), pure-Rust symphonia decoding (`codecs.rs`) & audition (`player.rs`)
+  vbcable/                   1-Click Windows VB-Cable downloader, SHA-256 verifier & ZIP-slip-hardened extractor (`mod.rs`, `zip.rs`)
   charts.rs                  HiDPI tiny-skia + ab_glyph + fontdb vector charts with glyph/layer caching & HSV picker
   theme.rs                   6 WCAG-verified color palettes (Midnight, Abyss, Daylight, OLED, High-Contrast, Custom)
   config.rs                  v3/v4 schema-compatible config, presets, share codes, .n3k0profile backup/restore

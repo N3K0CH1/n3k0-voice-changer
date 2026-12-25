@@ -109,6 +109,7 @@ impl LocalApiServer {
             Ok(l) => l,
             Err(_) => return false,
         };
+        #[cfg(unix)]
         if listener.set_nonblocking(true).is_err() {
             return false;
         }
@@ -364,49 +365,56 @@ fn handle_http_conn(
         if line.is_empty() {
             break;
         }
-        if let Some((k, v)) = line.split_once(':') {
-            let kl = k.trim().to_ascii_lowercase();
-            let vt = v.trim();
-            match kl.as_str() {
-                "host" => {
-                    if host.is_some() || vt.is_empty() {
-                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"invalid_host"}"#);
-                        return;
-                    }
-                    host = Some(vt.to_string());
-                }
-                "origin" => {
-                    if origin.is_some() || vt.is_empty() {
-                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"invalid_origin"}"#);
-                        return;
-                    }
-                    origin = Some(vt.trim_end_matches('/').to_string());
-                }
-                "sec-fetch-site" => {
-                    if sec_site.is_some() || vt.is_empty() {
-                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"invalid_sec_fetch_site"}"#);
-                        return;
-                    }
-                    sec_site = Some(vt.to_ascii_lowercase());
-                }
-                "transfer-encoding" => {
-                    send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"unsupported_transfer_encoding"}"#);
+        let Some((k, v)) = line.split_once(':') else {
+            send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"malformed_header"}"#);
+            return;
+        };
+        let kl = k.trim().to_ascii_lowercase();
+        let vt = v.trim();
+        match kl.as_str() {
+            "host" => {
+                if host.is_some() || vt.is_empty() {
+                    send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"invalid_host"}"#);
                     return;
                 }
-                "content-length" => {
-                    if content_len.is_some() {
-                        send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"duplicate_content_length"}"#);
-                        return;
-                    }
+                host = Some(vt.to_string());
+            }
+            "origin" => {
+                if origin.is_some() || vt.is_empty() {
+                    send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"invalid_origin"}"#);
+                    return;
+                }
+                origin = Some(vt.trim_end_matches('/').to_ascii_lowercase());
+            }
+            "sec-fetch-site" => {
+                if sec_site.is_some() || vt.is_empty() {
+                    send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"invalid_sec_fetch_site"}"#);
+                    return;
+                }
+                sec_site = Some(vt.to_ascii_lowercase());
+            }
+            "transfer-encoding" => {
+                send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"unsupported_transfer_encoding"}"#);
+                return;
+            }
+            "content-length" => {
+                if content_len.is_some() {
+                    send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false,"error":"duplicate_content_length"}"#);
+                    return;
+                }
+                if !vt.is_empty() && vt.bytes().all(|b| b.is_ascii_digit()) {
                     if let Ok(n) = vt.parse::<usize>() {
                         content_len = Some(n);
                     } else {
                         send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false}"#);
                         return;
                     }
+                } else {
+                    send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false}"#);
+                    return;
                 }
-                _ => {}
             }
+            _ => {}
         }
     }
 

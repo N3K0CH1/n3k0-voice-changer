@@ -733,14 +733,16 @@ impl StudioController {
                     }
                     return;
                 }
-                if let Some(prev) = prev_default_saved {
-                    self.default_mic_guard.record_original(&prev);
-                    self.cfg.prev_default_source = prev;
-                    self.mark_dirty();
-                    self.flush_save(true);
-                }
-                if switched_default_mic && (res.is_ok() || is_reconnect) {
-                    self.prev_default_restored = false;
+                if res.is_ok() || is_reconnect {
+                    if let Some(prev) = prev_default_saved {
+                        self.default_mic_guard.record_original(&prev);
+                        self.cfg.prev_default_source = prev;
+                        self.mark_dirty();
+                        self.flush_save(true);
+                    }
+                    if switched_default_mic {
+                        self.prev_default_restored = false;
+                    }
                 }
                 if let Some(w) = aec_warn {
                     self.log_warn(w);
@@ -1037,11 +1039,19 @@ impl StudioController {
                 self.send_param(engine_key, engine_val);
                 self.save_current_persona_profile();
             }
-            UndoApplied::FullSnapshot => {
+            UndoApplied::FullSnapshot {
+                persona_changed,
+                rvc_enable_changed,
+            } => {
                 self.push_all_params_to_engine();
-                self.save_current_persona_profile();
-                if self.cfg.rvc_enable && self.engine_state.is_live() {
-                    self.ensure_rvc_loaded_or_disarm(win, false);
+                if persona_changed {
+                    self.save_current_persona_profile();
+                }
+                if rvc_enable_changed && self.cfg.rvc_enable {
+                    self.rvc_load_error = false;
+                    if self.engine_state.is_live() {
+                        self.ensure_rvc_loaded_or_disarm(win, false);
+                    }
                 }
             }
         }

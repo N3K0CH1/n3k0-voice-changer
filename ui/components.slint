@@ -213,6 +213,7 @@ export component ChipButton inherits Rectangle {
     in property <bool> in-modal: false;
     in property <bool> tab-focusable: true;
     in property <string> focus-tag: "";
+    in property <bool> checkable: true;
     in property <length> font-size: 11.5px;
     in property <length> h-pad: 10px;
     in property <length> min-h: 27px;
@@ -272,6 +273,7 @@ export component ChipButton inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.a11y-label != "" ? root.a11y-label : root.text;
+    accessible-checkable: root.checkable;
     accessible-checked: root.checked;
     accessible-enabled: root.enabled;
     accessible-action-default => {
@@ -388,6 +390,7 @@ export component ToggleSwitch inherits Rectangle {
     accessible-role: switch;
     accessible-label: root.a11y-label;
     accessible-description: root.a11y-desc;
+    accessible-checkable: true;
     accessible-checked: root.checked;
     accessible-enabled: root.enabled;
     accessible-action-default => {
@@ -926,8 +929,15 @@ export component SegmentedControl inherits Rectangle {
             background: root.selected != idx && seg-ta.has-hover ? Theme.card-2 : transparent;
             accessible-role: tab;
             accessible-label: item;
-            accessible-checked: root.selected == idx;
+            accessible-item-index: idx;
+            accessible-item-selectable: true;
+            accessible-item-selected: root.selected == idx;
             accessible-enabled: root.enabled;
+            accessible-action-default => {
+                if root.enabled && root.selected != idx {
+                    root.changed(idx);
+                }
+            }
             Text {
                 text: item;
                 font-size: root.font-size;
@@ -951,6 +961,8 @@ export component SegmentedControl inherits Rectangle {
 
     accessible-role: tab-list;
     accessible-label: root.a11y-label;
+    accessible-item-count: root.options.length;
+    accessible-delegate-focus: root.selected;
     accessible-value: (root.selected >= 0 && root.selected < root.options.length) ? root.options[root.selected] : "";
     accessible-enabled: root.enabled;
 }
@@ -1063,6 +1075,9 @@ export component StudioCombo inherits Rectangle {
         pop-fs := FocusScope {
             width: 100%;
             height: 100%;
+            accessible-role: list;
+            accessible-item-count: root.model.length;
+            accessible-delegate-focus: root.popup-hi;
             function scroll-hi-into-view() {
                 if root.model.length == 0 { return; }
                 root.popup-hi = clamp(root.popup-hi, 0, root.model.length - 1);
@@ -1131,8 +1146,6 @@ export component StudioCombo inherits Rectangle {
                     width: 100%;
                     height: 100%;
                     content-height: root.model.length * 30px + 8px;
-                    accessible-role: list;
-                    accessible-item-count: root.model.length;
                     VerticalLayout {
                         padding: 4px;
                         padding-right: root.model.length > 8 ? 10px : 4px;
@@ -1206,10 +1219,13 @@ export component StudioCombo inherits Rectangle {
     accessible-role: combobox;
     accessible-label: root.a11y-label != "" ? root.a11y-label : root.placeholder;
     accessible-value: root.current-text;
+    accessible-expandable: true;
+    accessible-expanded: popup.is-open;
     accessible-enabled: root.enabled;
     accessible-action-expand => {
         if root.enabled && root.model.length > 0 {
             root.opened();
+            fs.focus();
             root.popup-hi = clamp(root.current-index, 0, root.model.length - 1);
             popup.show();
         }
@@ -1412,7 +1428,7 @@ export component StudioSpinBox inherits Rectangle {
 
     accessible-role: spinbox;
     accessible-label: root.a11y-label;
-    accessible-value: root.value + root.suffix;
+    accessible-value: root.value;
     accessible-value-minimum: root.minimum;
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step;
@@ -1448,7 +1464,7 @@ export component ThinBar inherits Rectangle {
     accessible-role: progress-indicator;
     accessible-value-minimum: 0.0;
     accessible-value-maximum: 1.0;
-    accessible-value: round(clamp(root.progress, 0.0, 1.0) * 100.0) + "%";
+    accessible-value: clamp(root.progress, 0.0, 1.0);
 }
 
 export component PresetCard inherits Rectangle {
@@ -1458,6 +1474,7 @@ export component PresetCard inherits Rectangle {
     in property <int> shortcut: 2;
     in property <bool> selected: false;
     in property <bool> modified: false;
+    in property <bool> compact: false;
     in property <string> focus-tag: "";
     in property <length> card-min-h: 92px;
     callback clicked();
@@ -1485,8 +1502,8 @@ export component PresetCard inherits Rectangle {
     }
 
     VerticalLayout {
-        padding: 10px;
-        spacing: 4px;
+        padding: root.compact ? 6px : 10px;
+        spacing: root.compact ? 2px : 4px;
         HorizontalLayout {
             alignment: space-between;
             HorizontalLayout {
@@ -1518,7 +1535,7 @@ export component PresetCard inherits Rectangle {
         }
         Text {
             text: root.name;
-            font-size: 13.5px;
+            font-size: root.compact ? 12.5px : 13.5px;
             font-weight: 700;
             color: Theme.text;
         }
@@ -1526,7 +1543,8 @@ export component PresetCard inherits Rectangle {
             text: root.desc;
             font-size: 10.5px;
             color: Theme.muted;
-            wrap: word-wrap;
+            wrap: root.compact ? no-wrap : word-wrap;
+            overflow: elide;
         }
     }
 
@@ -1537,6 +1555,7 @@ export component PresetCard inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.name + " preset";
+    accessible-checkable: true;
     accessible-checked: root.selected;
     accessible-action-default => { root.clicked(); }
 }
@@ -1629,6 +1648,7 @@ export component NoticeBanner inherits Rectangle {
             clicked => { root.primary-clicked(); }
         }
         if root.link-label != "": LinkButton {
+            y: (parent.height - self.height) / 2;
             text: root.link-label;
             font-size: 11px;
             focus-tag: root.focus-tag;
@@ -1816,6 +1836,7 @@ export component PersonaVoiceCard inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.name + " persona voice";
+    accessible-checkable: true;
     accessible-checked: root.selected;
     accessible-action-default => { root.clicked(); }
 }

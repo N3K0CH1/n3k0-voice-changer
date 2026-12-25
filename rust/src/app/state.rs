@@ -520,9 +520,10 @@ pub struct StudioController {
     pub power_hover: bool,
     pub last_level_hint: String,
 
-    // Undo/Redo & EQ drag
+    // Undo/Redo & EQ/Gate drag
     pub undo: UndoHistory,
     pub eq_drag_start_val: Option<(String, f64)>,
+    pub dock_gate_drag_before: Option<ConfigUndoSnap>,
 
     // Coach & Calibration
     pub coach: CoachState,
@@ -730,6 +731,7 @@ impl StudioController {
             last_level_hint: String::new(),
             undo: UndoHistory::default(),
             eq_drag_start_val: None,
+            dock_gate_drag_before: None,
             coach,
             calib: CalibState::default(),
             wiz_room_touched: false,
@@ -870,6 +872,9 @@ impl StudioController {
     }
 
     pub fn mark_dirty(&mut self) {
+        if self.demo_mode {
+            return;
+        }
         self.config_dirty = true;
         (self.ui_wake)();
     }
@@ -881,7 +886,9 @@ impl StudioController {
         if force || self.last_save.elapsed() >= Duration::from_millis(600) {
             if !force {
                 if let Some(ref w) = self.worker {
+                    let gen = crate::config::next_save_config_gen();
                     if w.send(super::engine_worker::WorkerJob::SaveConfig {
+                        gen,
                         paths: Box::new(self.paths.clone()),
                         cfg: Box::new(self.cfg.clone()),
                     }) {
