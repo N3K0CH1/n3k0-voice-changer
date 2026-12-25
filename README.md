@@ -92,7 +92,7 @@ cd n3k0-voice-changer
 
 ---
 
-## 🎚️ Choose Your Processing Mode
+## 🔊 Choose Your Processing Mode
 
 Switch cleanly between all three processing engines from the top command bar — no restarts required:
 
@@ -106,7 +106,7 @@ Switch cleanly between all three processing engines from the top command bar —
 
 ---
 
-## 🖼️ Studio Workspaces & Themes
+## 🎨 Studio Workspaces & Themes
 
 Six purpose-built workspaces and six WCAG-verified themes (*Midnight Studio*, *Deep Abyss*, *Studio Daylight*, *Pure OLED*, *High Contrast AAA*, and *Custom HSV Accent*):
 
@@ -179,7 +179,7 @@ Six purpose-built workspaces and six WCAG-verified themes (*Midnight Studio*, *D
 
 ---
 
-## 🎛️ How It Works
+## 🔬 How It Works
 
 ```mermaid
 flowchart LR
@@ -295,7 +295,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 
 ---
 
-## ⌨️ Keyboard Shortcuts
+## 🎹 Keyboard Shortcuts
 
 | Shortcut | Action |
 |---|---|
