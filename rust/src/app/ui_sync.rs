@@ -19,6 +19,7 @@ use crate::engine_ffi::FullTelemetry;
 use crate::integrations::TrayState;
 use crate::theme::{parse_hex, resolve_palette, Rgba, ThemePalette, THEME_CHOICES};
 
+use super::core::{ActiveModal, EngineState};
 use super::state::{DirtyFlags, StudioController};
 use super::{MainWindow, Theme};
 
@@ -235,8 +236,8 @@ impl StudioController {
 
         if (bits & (DirtyFlags::PARAMS_SHELL | DirtyFlags::PARAMS_STAGE_DSP | DirtyFlags::PARAMS_STUDIO_TONE)) != 0 {
             win.set_preset_modified(self.cfg.is_preset_modified());
-            win.set_can_undo(self.undo_pos > 0);
-            win.set_can_redo(self.undo_pos < self.undo_stack.len());
+            win.set_can_undo(self.undo.can_undo());
+            win.set_can_redo(self.undo.can_redo());
         }
 
         // Stage & Pitch / Core DSP params
@@ -373,7 +374,7 @@ impl StudioController {
             self.sync_signal_chain_idle();
         }
 
-        if self.engine_state != "live"
+        if !self.engine_state.is_live()
             && (bits & (DirtyFlags::PARAMS_STAGE_DSP | DirtyFlags::PARAMS_RVC | DirtyFlags::PARAMS_SYSTEM | DirtyFlags::PARAMS_SHELL)) != 0
         {
             win.set_dock_lat_text(SharedString::from(format!(
@@ -436,7 +437,7 @@ impl StudioController {
             self.pitch_graph.singing_grid = next_sing;
             self.dirty.set(DirtyFlags::CHART_PITCH);
         }
-        let live = self.engine_state == "live";
+        let live = self.engine_state.is_live();
         let next_badge = if self.cfg.rvc_enable {
             "RVC v2"
         } else if self.cfg.pitch_mode == PITCH_OFF || (live && self.last_tel.backend == 0) {
@@ -472,10 +473,9 @@ impl StudioController {
         self.custom_names_cache = names.clone();
         let slint_names: Vec<SharedString> = names.iter().map(|s| SharedString::from(s.as_str())).collect();
         win.set_custom_preset_names(ModelRc::new(VecModel::from(slint_names)));
-        let idx = win.get_custom_preset_idx();
+        let idx = self.custom_preset_idx;
         if idx < 0 || (idx as usize) >= self.custom_names_cache.len() {
-            win.set_custom_preset_idx(-1);
-            win.set_has_custom_selected(false);
+            self.set_custom_preset_sel(win, -1);
         } else {
             win.set_has_custom_selected(true);
         }
@@ -490,26 +490,42 @@ impl StudioController {
         };
         win.set_vmic_name(SharedString::from(vm_name));
 
-        let (title, col, desc) = match self.engine_state.as_str() {
-            "live" if self.muted => (
+        let (title, col, desc) = match self.engine_state {
+            EngineState::Live if self.muted => (
                 "Muted",
                 p.red.to_slint(),
                 "Virtual mic is outputting silence. Click Mute (U) to unmute.",
             ),
-            "live" if self.bypass => (
+            EngineState::Live if self.bypass => (
                 "Bypassed",
                 p.amber.to_slint(),
                 "Passing through your original voice cleanly (A/B comparison).",
             ),
-            "live" => (
+            EngineState::Live => (
                 "Live",
                 p.green.to_slint(),
                 "Select the virtual mic in Discord, OBS, your browser…",
             ),
-            "starting" => ("Starting…", p.amber.to_slint(), "Initializing live audio stream and virtual mic…"),
-            "reconnecting" => ("Reconnecting…", p.amber.to_slint(), "Audio device lost — re-linking automatically…"),
-            "error" => ("Audio Error", p.red.to_slint(), "Could not start audio stream. Check Microphone in System."),
-            _ => ("Ready", p.text.to_slint(), "Press the power button (Space) to go live."),
+            EngineState::Starting => (
+                "Starting…",
+                p.amber.to_slint(),
+                "Initializing live audio stream and virtual mic…",
+            ),
+            EngineState::Reconnecting => (
+                "Reconnecting…",
+                p.amber.to_slint(),
+                "Audio device lost — re-linking automatically…",
+            ),
+            EngineState::Error => (
+                "Audio Error",
+                p.red.to_slint(),
+                "Could not start audio stream. Check Microphone in System.",
+            ),
+            EngineState::Stopped | EngineState::Stopping => (
+                "Ready",
+                p.text.to_slint(),
+                "Press the power button (Space) to go live.",
+            ),
         };
         win.set_status_title(SharedString::from(title));
         win.set_status_color(col);
@@ -522,7 +538,7 @@ impl StudioController {
         };
         win.set_connected_apps_short(SharedString::from(apps_short));
         win.set_sys_connected_apps_text(SharedString::from(if self.connected_apps.is_empty() {
-            if self.engine_state == "live" {
+            if self.engine_state.is_live() {
                 "Connected apps: ready (select virtual mic in Discord / OBS / VRChat)".to_string()
             } else {
                 "Connected apps: waiting for live session…".to_string()
@@ -543,7 +559,7 @@ impl StudioController {
     }
 
     pub fn sync_signal_chain_idle(&mut self) {
-        let live = self.engine_state == "live";
+        let live = self.engine_state.is_live();
         self.signal_chain.bypassed = self.bypass;
         self.signal_chain.muted = self.muted;
         let lat_est = if self.cfg.rvc_enable {
@@ -635,7 +651,7 @@ impl StudioController {
     }
 
     pub fn sync_profile_display(&mut self, win: &MainWindow) {
-        let live = self.engine_state == "live";
+        let live = self.engine_state.is_live();
         let f0_est = if live && self.last_tel.f0_est_hz > 0.0 {
             self.last_tel.f0_est_hz
         } else {
@@ -768,14 +784,14 @@ impl StudioController {
 
         let p = &self.pal;
         let dpr = win.window().scale_factor().max(1.0);
-        let live = self.engine_state == "live";
+        let live = self.engine_state.is_live();
         let ws = self.cfg.last_workspace;
 
         if self.dirty.take(DirtyFlags::CHART_POWER) {
             win.set_power_img(render_power_button_hidpi(
                 88,
                 dpr,
-                &self.engine_state,
+                self.engine_state.as_str(),
                 self.power_phase,
                 self.power_level,
                 self.power_hover,
@@ -947,7 +963,7 @@ impl StudioController {
             ));
         }
 
-        if win.get_active_modal().as_str() == "accent" && self.dirty.take(DirtyFlags::CHART_ACCENT) {
+        if self.active_modal == ActiveModal::Accent && self.dirty.take(DirtyFlags::CHART_ACCENT) {
             let (h, s, v) = self.accent_hsv;
             win.set_accent_sv_img(render_hsv_sv_box_hidpi(404, 136, dpr, h, s, v));
             win.set_accent_hue_img(render_hsv_hue_bar_hidpi(404, 20, dpr, h));
@@ -981,7 +997,7 @@ impl StudioController {
     }
 
     pub fn build_status_value(&self) -> Value {
-        let live = self.engine_state == "live";
+        let live = self.engine_state.is_live();
         let f0_in = if live { self.last_tel.f0_hz } else { 0.0 };
         let f0_out = if live {
             self.effective_output_f0(&self.last_tel)
@@ -990,7 +1006,7 @@ impl StudioController {
         };
         json!({
             "version": VERSION,
-            "state": self.engine_state,
+            "state": self.engine_state.as_str(),
             "live": live,
             "mode": if self.cfg.voice_mode == MODE_MASC { "Masculine" } else { "Feminine" },
             "preset": self.cfg.preset,
@@ -1019,14 +1035,14 @@ impl StudioController {
         let hud_open = self.hud_is_open();
         if let Some(ref mut tr) = self.tray {
             tr.update(TrayState {
-                live: self.engine_state == "live",
+                live: self.engine_state.is_live(),
                 bypass: self.bypass,
                 muted: self.muted,
                 monitor: self.cfg.mon_enable,
                 masc: self.cfg.voice_mode == MODE_MASC,
                 hud_visible: hud_open,
                 preset: self.cfg.preset.clone(),
-                error: self.engine_state == "error",
+                error: self.engine_state == EngineState::Error,
             });
         }
     }
@@ -1035,7 +1051,7 @@ impl StudioController {
         let Some(ref hud) = self.hud_win else {
             return;
         };
-        let live = self.engine_state == "live";
+        let live = self.engine_state.is_live();
         let mode_s = if self.cfg.voice_mode == MODE_MASC {
             "Masculine"
         } else {
@@ -1056,9 +1072,14 @@ impl StudioController {
         hud.set_monitor_on(self.cfg.mon_enable);
 
         let p = &self.pal;
-        let dot = if self.muted || self.engine_state == "error" {
+        let dot = if self.muted || self.engine_state == EngineState::Error {
             p.red.to_slint()
-        } else if self.bypass || self.engine_state == "starting" || self.engine_state == "reconnecting" {
+        } else if self.bypass
+            || matches!(
+                self.engine_state,
+                EngineState::Starting | EngineState::Reconnecting
+            )
+        {
             p.amber.to_slint()
         } else if live {
             p.green.to_slint()
@@ -1074,11 +1095,11 @@ impl StudioController {
         };
         let sub = if self.muted {
             "Muted".to_string()
-        } else if self.engine_state == "starting" {
+        } else if self.engine_state == EngineState::Starting {
             "Starting…".to_string()
-        } else if self.engine_state == "reconnecting" {
+        } else if self.engine_state == EngineState::Reconnecting {
             "Reconnecting…".to_string()
-        } else if self.engine_state == "error" {
+        } else if self.engine_state == EngineState::Error {
             "Engine error".to_string()
         } else if live && self.bypass {
             "Bypassed (original voice)".to_string()

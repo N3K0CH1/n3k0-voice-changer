@@ -12,15 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::config::{AppPaths, RVC_BASE_DOWNLOADS, RVC_FCPE_FILENAME, RVC_VEC_FILENAME, VERSION};
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut s, "{b:02x}");
-    }
-    s
-}
+use n3k0_ipc::hex_lower;
 
 pub fn build_http_agent(
     recv_timeout_secs: u64,

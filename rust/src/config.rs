@@ -35,6 +35,241 @@ pub const MODE_MASC: i32 = 1;
 pub const DENOISE_BARK: i32 = 0;
 pub const DENOISE_GTCRN: i32 = 1;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum VoiceMode {
+    #[default]
+    Feminine = 0,
+    Masculine = 1,
+}
+
+impl VoiceMode {
+    pub const fn from_i32(v: i32) -> Self {
+        if v == MODE_MASC {
+            Self::Masculine
+        } else {
+            Self::Feminine
+        }
+    }
+
+    pub const fn as_i32(self) -> i32 {
+        self as i32
+    }
+
+    pub const fn key_str(self) -> &'static str {
+        match self {
+            Self::Feminine => "0",
+            Self::Masculine => "1",
+        }
+    }
+
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Feminine => Self::Masculine,
+            Self::Masculine => Self::Feminine,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum PitchMode {
+    Off = 0,
+    Fixed = 1,
+    #[default]
+    Auto = 2,
+}
+
+impl PitchMode {
+    pub const fn from_i32(v: i32) -> Self {
+        match v {
+            0 => Self::Off,
+            1 => Self::Fixed,
+            _ => Self::Auto,
+        }
+    }
+
+    pub const fn as_i32(self) -> i32 {
+        self as i32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum DenoiseMode {
+    #[default]
+    Bark = 0,
+    Gtcrn = 1,
+}
+
+impl DenoiseMode {
+    pub const fn from_i32(v: i32) -> Self {
+        if v == DENOISE_GTCRN {
+            Self::Gtcrn
+        } else {
+            Self::Bark
+        }
+    }
+
+    pub const fn as_i32(self) -> i32 {
+        self as i32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum EngineMode {
+    #[default]
+    PureDsp = 0,
+    Hybrid = 1,
+    Persona = 2,
+}
+
+impl EngineMode {
+    pub const fn from_i32(v: i32) -> Self {
+        match v {
+            1 => Self::Hybrid,
+            2 => Self::Persona,
+            _ => Self::PureDsp,
+        }
+    }
+
+    pub const fn as_i32(self) -> i32 {
+        self as i32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum Workspace {
+    #[default]
+    Stage = 0,
+    Studio = 1,
+    Persona = 2,
+    Coach = 3,
+    TestLab = 4,
+    System = 5,
+}
+
+impl Workspace {
+    pub const fn from_i32(v: i32) -> Option<Self> {
+        match v {
+            0 => Some(Self::Stage),
+            1 => Some(Self::Studio),
+            2 => Some(Self::Persona),
+            3 => Some(Self::Coach),
+            4 => Some(Self::TestLab),
+            5 => Some(Self::System),
+            _ => None,
+        }
+    }
+
+    pub const fn from_i32_clamped(v: i32) -> Self {
+        match v {
+            1 => Self::Studio,
+            2 => Self::Persona,
+            3 => Self::Coach,
+            4 => Self::TestLab,
+            5.. => Self::System,
+            _ => Self::Stage,
+        }
+    }
+
+    pub const fn as_i32(self) -> i32 {
+        self as i32
+    }
+}
+
+/// Typed per-voice-mode profile snapshot (100% wire-compatible with v3/v4 `mode_profiles` JSON).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModeProfile {
+    pub preset: Option<String>,
+    pub pitch_mode: Option<PitchMode>,
+    pub auto_formant: Option<bool>,
+    pub auto_cep: Option<bool>,
+    pub params: BTreeMap<String, f64>,
+}
+
+impl ModeProfile {
+    pub fn capture(cfg: &AppConfig) -> Self {
+        let mut params = BTreeMap::new();
+        for &pk in PRESET_KEYS {
+            params.insert(pk.to_string(), cfg.get_param(pk));
+        }
+        Self {
+            preset: Some(cfg.preset.clone()),
+            pitch_mode: Some(cfg.pitch_mode_enum()),
+            auto_formant: Some(cfg.auto_formant),
+            auto_cep: Some(cfg.auto_cep),
+            params,
+        }
+    }
+
+    pub fn from_json(val: &Value) -> Option<Self> {
+        let Value::Object(obj) = val else {
+            return None;
+        };
+        let preset = obj.get("preset").and_then(|v| v.as_str()).map(ToString::to_string);
+        let pitch_mode = obj
+            .get("pitch_mode")
+            .and_then(|v| v.as_i64())
+            .map(|pm| PitchMode::from_i32((pm as i32).clamp(0, 2)));
+        let auto_formant = obj.get("auto_formant").and_then(|v| v.as_bool());
+        let auto_cep = obj.get("auto_cep").and_then(|v| v.as_bool());
+        let mut params = BTreeMap::new();
+        for &pk in PRESET_KEYS {
+            if let Some(fv) = obj.get(pk).and_then(|v| v.as_f64()).filter(|x| x.is_finite()) {
+                params.insert(pk.to_string(), fv);
+            }
+        }
+        Some(Self {
+            preset,
+            pitch_mode,
+            auto_formant,
+            auto_cep,
+            params,
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut snap = Map::new();
+        if let Some(ref p) = self.preset {
+            snap.insert("preset".into(), Value::String(p.clone()));
+        }
+        if let Some(pm) = self.pitch_mode {
+            snap.insert("pitch_mode".into(), Value::from(pm.as_i32()));
+        }
+        if let Some(af) = self.auto_formant {
+            snap.insert("auto_formant".into(), Value::Bool(af));
+        }
+        if let Some(ac) = self.auto_cep {
+            snap.insert("auto_cep".into(), Value::Bool(ac));
+        }
+        for (k, v) in &self.params {
+            snap.insert(k.clone(), Value::from(*v));
+        }
+        Value::Object(snap)
+    }
+
+    pub fn apply_to(&self, cfg: &mut AppConfig) {
+        if let Some(ref pn) = self.preset {
+            cfg.preset = pn.clone();
+        }
+        if let Some(pm) = self.pitch_mode {
+            cfg.pitch_mode = pm.as_i32();
+        }
+        if let Some(af) = self.auto_formant {
+            cfg.auto_formant = af;
+        }
+        if let Some(ac) = self.auto_cep {
+            cfg.auto_cep = ac;
+        }
+        for (pk, fv) in &self.params {
+            cfg.set_param(pk, *fv);
+        }
+    }
+}
+
 pub const RVC_VEC_FILENAME: &str = "vec-768-layer-12.onnx";
 pub const RVC_FCPE_FILENAME: &str = "fcpe.onnx";
 
@@ -840,6 +1075,44 @@ impl AppConfig {
     pub fn is_preset_modified(&self) -> bool {
         let p = preset_by_name(self.voice_mode, &self.preset);
         p.values.iter().any(|(k, v)| (self.get_param(k) - *v).abs() > 1e-3)
+    }
+
+    pub fn voice_mode_enum(&self) -> VoiceMode {
+        VoiceMode::from_i32(self.voice_mode)
+    }
+
+    pub fn pitch_mode_enum(&self) -> PitchMode {
+        PitchMode::from_i32(self.pitch_mode)
+    }
+
+    pub fn denoise_mode_enum(&self) -> DenoiseMode {
+        DenoiseMode::from_i32(self.denoise_mode)
+    }
+
+    pub fn engine_mode(&self) -> EngineMode {
+        if self.rvc_enable {
+            EngineMode::Persona
+        } else if self.neural_polish {
+            EngineMode::Hybrid
+        } else {
+            EngineMode::PureDsp
+        }
+    }
+
+    pub fn workspace(&self) -> Workspace {
+        Workspace::from_i32_clamped(self.last_workspace)
+    }
+
+    pub fn save_mode_profile(&mut self, mode: VoiceMode) {
+        let prof = ModeProfile::capture(self);
+        self.mode_profiles
+            .insert(mode.key_str().to_string(), prof.to_json());
+    }
+
+    pub fn load_mode_profile(&self, mode: VoiceMode) -> Option<ModeProfile> {
+        self.mode_profiles
+            .get(mode.key_str())
+            .and_then(ModeProfile::from_json)
     }
 
     pub fn effective_engine_target_hz(&self) -> f64 {

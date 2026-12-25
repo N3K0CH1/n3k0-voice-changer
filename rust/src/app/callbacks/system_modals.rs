@@ -16,11 +16,29 @@ use crate::config::{
 use crate::integrations::check_github_updates;
 use crate::theme::{parse_hex, THEME_CHOICES};
 
+use super::super::core::{ActiveModal, EngineState};
 use super::super::flush_window_ops;
-use super::super::state::{DirtyFlags, StudioController, ToastTone, UiEvent};
+use super::super::state::{DirtyFlags, FocusOp, StudioController, ToastTone, UiEvent};
 use super::super::{MainWindow, Theme};
+use super::run_ctrl;
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
+    // ---- Rust-authoritative modal & wizard selection sync
+    {
+        let c = ctrl.clone();
+        win.on_active_modal_changed(move |modal_id| {
+            if let Ok(mut s) = c.try_borrow_mut() {
+                s.active_modal = ActiveModal::from_str_id(modal_id.as_str());
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        win.on_wiz_mic_selected(move |idx| {
+            c.borrow_mut().wiz_mic_idx = idx;
+        });
+    }
+
     // ---- System Devices & Theme
     {
         let c = ctrl.clone();
@@ -39,15 +57,17 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_mic_selected(move |idx| {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                if idx >= 0 && (idx as usize) < s.sources.len() {
-                    let next = s.sources[idx as usize].name.clone();
-                    if next != s.cfg.input_device {
-                        s.cfg.input_device = next;
-                        s.mark_dirty();
-                        s.restart_engine_if_live(&win);
+                run_ctrl(&win, &c, |s| {
+                    s.selected_mic_idx = idx;
+                    if idx >= 0 && (idx as usize) < s.sources.len() {
+                        let next = s.sources[idx as usize].name.clone();
+                        if next != s.cfg.input_device {
+                            s.cfg.input_device = next;
+                            s.mark_dirty();
+                            s.restart_engine_if_live(&win);
+                        }
                     }
-                }
+                });
             }
         });
     }
@@ -56,15 +76,17 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_mon_selected(move |idx| {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                if idx >= 0 && (idx as usize) < s.sinks.len() {
-                    let next = s.sinks[idx as usize].name.clone();
-                    if next != s.cfg.monitor_device {
-                        s.cfg.monitor_device = next;
-                        s.mark_dirty();
-                        s.restart_engine_if_live(&win);
+                run_ctrl(&win, &c, |s| {
+                    s.selected_mon_idx = idx;
+                    if idx >= 0 && (idx as usize) < s.sinks.len() {
+                        let next = s.sinks[idx as usize].name.clone();
+                        if next != s.cfg.monitor_device {
+                            s.cfg.monitor_device = next;
+                            s.mark_dirty();
+                            s.restart_engine_if_live(&win);
+                        }
                     }
-                }
+                });
             }
         });
     }
@@ -88,7 +110,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_pick_accent_clicked(move |mode| {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                c.borrow_mut().open_accent_picker(&win, mode);
+                run_ctrl(&win, &c, |s| s.open_accent_picker(&win, mode));
             }
         });
     }
@@ -173,7 +195,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_open_wizard_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                c.borrow_mut().open_setup_wizard(&win);
+                run_ctrl(&win, &c, |s| s.open_setup_wizard(&win));
             }
         });
     }
@@ -183,7 +205,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_open_diagnostics_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                c.borrow_mut().open_diagnostics(&win);
+                run_ctrl(&win, &c, |s| s.open_diagnostics(&win));
             }
         });
     }
@@ -290,10 +312,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<Theme>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
-                if c.borrow().demo_mode {
+                let (demo, url) = {
+                    let s = c.borrow();
+                    (s.demo_mode, s.update_url.clone())
+                };
+                if demo {
                     return;
                 }
-                let url = win.get_update_url().to_string();
                 if url.starts_with("https://github.com/") {
                     let _ = webbrowser::open(&url);
                 }
@@ -304,8 +329,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     // ---- Setup Wizard (3-state room choice!)
     {
         let c = ctrl.clone();
-        win.on_wiz_room_choice_changed(move |_choice| {
-            c.borrow_mut().wiz_room_touched = true;
+        win.on_wiz_room_choice_changed(move |choice| {
+            let mut s = c.borrow_mut();
+            s.wiz_room_choice = choice;
+            s.wiz_room_touched = true;
         });
     }
     {
@@ -337,7 +364,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_open_vmic_setup_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                c.borrow_mut().open_setup_wizard_at_step(&win, 1);
+                run_ctrl(&win, &c, |s| s.open_setup_wizard_at_step(&win, 1));
             }
         });
     }
@@ -347,7 +374,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if c.borrow().demo_mode {
                 return;
             }
-            let _ = webbrowser::open(crate::win_audio::VBCABLE_HOME_URL);
+            let _ = webbrowser::open(crate::vbcable::VBCABLE_HOME_URL);
         });
     }
     {
@@ -355,52 +382,55 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_wiz_finish(move |launch_calib| {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                let old_mic = s.cfg.input_device.clone();
-                let mic_idx = win.get_wiz_mic_idx();
-                if mic_idx >= 0 && (mic_idx as usize) < s.sources.len() {
-                    s.cfg.input_device = s.sources[mic_idx as usize].name.clone();
-                    win.set_sys_mic_idx(mic_idx);
-                }
-                let mic_changed = old_mic != s.cfg.input_device;
-                if s.wiz_room_touched {
-                    match win.get_wiz_room_choice() {
-                        1 => {
-                            s.cfg.denoise_mode = DENOISE_GTCRN;
-                            s.cfg.denoise = 0.85;
-                        }
-                        0 => {
-                            s.cfg.denoise = 0.0;
-                        }
-                        _ => {}
+                run_ctrl(&win, &c, |s| {
+                    let old_mic = s.cfg.input_device.clone();
+                    let mic_idx = s.wiz_mic_idx;
+                    if mic_idx >= 0 && (mic_idx as usize) < s.sources.len() {
+                        s.cfg.input_device = s.sources[mic_idx as usize].name.clone();
+                        s.selected_mic_idx = mic_idx;
+                        win.set_sys_mic_idx(mic_idx);
                     }
-                }
-                if launch_calib {
-                    s.cfg.auto_formant = true;
-                    s.cfg.pitch_mode = PITCH_AUTO;
-                }
-                s.cfg.first_run_done = true;
-                win.set_active_modal("".into());
-                win.invoke_focus_shortcuts();
-                s.push_all_params_to_engine();
-                s.dirty.set(DirtyFlags::ALL);
-                s.sync_dirty(&win);
-                s.mark_dirty();
-                let active_or_booting =
-                    s.engine.is_some() || s.engine_state == "starting" || s.reconnect.active;
-                if mic_changed && active_or_booting {
-                    s.restart_engine_if_live(&win);
+                    let mic_changed = old_mic != s.cfg.input_device;
+                    if s.wiz_room_touched {
+                        match s.wiz_room_choice {
+                            1 => {
+                                s.cfg.denoise_mode = DENOISE_GTCRN;
+                                s.cfg.denoise = 0.85;
+                            }
+                            0 => {
+                                s.cfg.denoise = 0.0;
+                            }
+                            _ => {}
+                        }
+                    }
                     if launch_calib {
-                        s.pending_wizard_calib = true;
+                        s.cfg.auto_formant = true;
+                        s.cfg.pitch_mode = PITCH_AUTO;
                     }
-                } else if launch_calib {
-                    if s.engine_state != "live" {
-                        s.pending_wizard_calib = true;
-                        s.start_engine(&win);
-                    } else {
-                        s.open_calibration(&win);
+                    s.cfg.first_run_done = true;
+                    s.set_active_modal(&win, ActiveModal::None);
+                    s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                    s.push_all_params_to_engine();
+                    s.dirty.set(DirtyFlags::ALL);
+                    s.sync_dirty(&win);
+                    s.mark_dirty();
+                    let active_or_booting = s.engine.is_some()
+                        || s.engine_state == EngineState::Starting
+                        || s.reconnect.active;
+                    if mic_changed && active_or_booting {
+                        s.restart_engine_if_live(&win);
+                        if launch_calib {
+                            s.pending_wizard_calib = true;
+                        }
+                    } else if launch_calib {
+                        if !s.engine_state.is_live() {
+                            s.pending_wizard_calib = true;
+                            s.start_engine(&win);
+                        } else {
+                            s.open_calibration(&win);
+                        }
                     }
-                }
+                });
             }
         });
     }
@@ -409,11 +439,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_wiz_skip(move || {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                s.cfg.first_run_done = true;
-                win.set_active_modal("".into());
-                win.invoke_focus_shortcuts();
-                s.mark_dirty();
+                run_ctrl(&win, &c, |s| {
+                    s.cfg.first_run_done = true;
+                    s.set_active_modal(&win, ActiveModal::None);
+                    s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                    s.mark_dirty();
+                });
             }
         });
     }
@@ -424,7 +455,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_cal_restart(move || {
             if let Some(win) = w.upgrade() {
-                c.borrow_mut().open_calibration(&win);
+                run_ctrl(&win, &c, |s| s.open_calibration(&win));
             }
         });
     }
@@ -433,20 +464,18 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_cal_cancel(move || {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                let had_prev = s.calib.prev_f0 > 50.0 || s.calib.prev_timbre > 400.0;
-                s.cfg.f0_est = s.calib.prev_f0;
-                s.cfg.timbre_est = s.calib.prev_timbre;
-                s.cfg.h12_est = s.calib.prev_h12;
-                s.cfg.profile_conf = s.calib.prev_conf;
-                s.calib.active = false;
-                win.set_active_modal("".into());
-                win.invoke_focus_shortcuts();
-                s.dirty.set(DirtyFlags::PROFILE);
-                s.sync_dirty(&win);
-                if had_prev && s.engine.is_some() {
-                    s.restart_engine_if_live(&win);
-                }
+                run_ctrl(&win, &c, |s| {
+                    let had_prev = s.calib.prev_f0 > 50.0 || s.calib.prev_timbre > 400.0;
+                    s.calib.restore_previous_profile(&mut s.cfg);
+                    s.calib.active = false;
+                    s.set_active_modal(&win, ActiveModal::None);
+                    s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                    s.dirty.set(DirtyFlags::PROFILE);
+                    s.sync_dirty(&win);
+                    if had_prev && s.engine.is_some() {
+                        s.restart_engine_if_live(&win);
+                    }
+                });
             }
         });
     }
@@ -455,52 +484,65 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_cal_apply(move || {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                let measured = s.calib.f0 > 50.0 || s.calib.vtl > 400.0;
-                if measured {
-                    if s.calib.f0 > 50.0 { s.cfg.f0_est = s.calib.f0; }
-                    if s.calib.vtl > 400.0 { s.cfg.timbre_est = s.calib.vtl; }
-                    if s.calib.h12 != 0.0 { s.cfg.h12_est = Some(s.calib.h12); }
-                    if s.calib.conf > 0.0 { s.cfg.profile_conf = s.calib.conf; }
-                    s.calib.active = false;
-                    win.set_active_modal("".into());
-                    win.invoke_focus_shortcuts();
-                    s.dirty.set(DirtyFlags::PROFILE);
-                    s.sync_dirty(&win);
-                    s.mark_dirty();
-                    s.push_toast(&win, "Saved calibrated voice baseline!", ToastTone::Green, 2800);
-                } else {
-                    let had_prev = s.calib.prev_f0 > 50.0 || s.calib.prev_timbre > 400.0;
-                    s.cfg.f0_est = s.calib.prev_f0;
-                    s.cfg.timbre_est = s.calib.prev_timbre;
-                    s.cfg.h12_est = s.calib.prev_h12;
-                    s.cfg.profile_conf = s.calib.prev_conf;
-                    s.calib.active = false;
-                    win.set_active_modal("".into());
-                    win.invoke_focus_shortcuts();
-                    s.dirty.set(DirtyFlags::PROFILE);
-                    s.sync_dirty(&win);
-                    if had_prev && s.engine.is_some() {
-                        s.restart_engine_if_live(&win);
+                run_ctrl(&win, &c, |s| {
+                    let measured = s.calib.f0 > 50.0 || s.calib.vtl > 400.0;
+                    if measured {
+                        if s.calib.f0 > 50.0 {
+                            s.cfg.f0_est = s.calib.f0;
+                        }
+                        if s.calib.vtl > 400.0 {
+                            s.cfg.timbre_est = s.calib.vtl;
+                        }
+                        if s.calib.h12 != 0.0 {
+                            s.cfg.h12_est = Some(s.calib.h12);
+                        }
+                        if s.calib.conf > 0.0 {
+                            s.cfg.profile_conf = s.calib.conf;
+                        }
+                        s.calib.active = false;
+                        s.set_active_modal(&win, ActiveModal::None);
+                        s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                        s.dirty.set(DirtyFlags::PROFILE);
+                        s.sync_dirty(&win);
+                        s.mark_dirty();
+                        s.push_toast(
+                            &win,
+                            "Saved calibrated voice baseline!",
+                            ToastTone::Green,
+                            2800,
+                        );
+                    } else {
+                        let had_prev = s.calib.prev_f0 > 50.0 || s.calib.prev_timbre > 400.0;
+                        s.calib.restore_previous_profile(&mut s.cfg);
+                        s.calib.active = false;
+                        s.set_active_modal(&win, ActiveModal::None);
+                        s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                        s.dirty.set(DirtyFlags::PROFILE);
+                        s.sync_dirty(&win);
+                        if had_prev && s.engine.is_some() {
+                            s.restart_engine_if_live(&win);
+                        }
+                        s.push_toast(
+                            &win,
+                            "No speech captured — kept previous voice profile",
+                            ToastTone::Amber,
+                            3200,
+                        );
                     }
-                    s.push_toast(
-                        &win,
-                        "No speech captured — kept previous voice profile",
-                        ToastTone::Amber,
-                        3200,
-                    );
-                }
+                });
             }
         });
     }
 
     // ---- Diagnostics Modal (async save dialog)
     {
+        let c = ctrl.clone();
         let w = win.as_weak();
         win.on_diag_copy(move || {
             if let Some(win) = w.upgrade() {
+                let text = c.borrow().diag_report.clone();
                 if let Ok(mut cb) = arboard::Clipboard::new() {
-                    let _ = cb.set_text(win.get_diag_report().to_string());
+                    let _ = cb.set_text(text);
                 }
                 win.set_diag_copied(true);
             }
@@ -541,19 +583,19 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if clean.is_empty() {
                     return;
                 }
-                let mut s = c.borrow_mut();
-                let mkey = s.cfg.voice_mode.to_string();
-                let snap = s.cfg.preset_param_snapshot();
-                s.cfg.custom_presets.entry(mkey).or_default().insert(clean.clone(), snap);
-                win.set_active_modal("".into());
-                win.invoke_focus_shortcuts();
-                s.sync_custom_presets_ui(&win);
-                if let Some(pos) = s.custom_names_cache.iter().position(|n| n == &clean) {
-                    win.set_custom_preset_idx(pos as i32);
-                    win.set_has_custom_selected(true);
-                }
-                s.push_toast(&win, &format!("Saved custom preset '{clean}'"), ToastTone::Green, 2400);
-                s.mark_dirty();
+                run_ctrl(&win, &c, |s| {
+                    let mkey = s.cfg.voice_mode.to_string();
+                    let snap = s.cfg.preset_param_snapshot();
+                    s.cfg.custom_presets.entry(mkey).or_default().insert(clean.clone(), snap);
+                    s.set_active_modal(&win, ActiveModal::None);
+                    s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                    s.sync_custom_presets_ui(&win);
+                    if let Some(pos) = s.custom_names_cache.iter().position(|n| n == &clean) {
+                        s.set_custom_preset_sel(&win, pos as i32);
+                    }
+                    s.push_toast(&win, &format!("Saved custom preset '{clean}'"), ToastTone::Green, 2400);
+                    s.mark_dirty();
+                });
             }
         });
     }
@@ -593,18 +635,19 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_share_apply_code(move |code| {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                if let Some(val) = decode_share_code(code.as_str()) {
-                    if s.apply_imported_preset_payload(&win, &val) {
-                        win.set_active_modal("".into());
-                        win.invoke_focus_shortcuts();
-                        s.push_toast(&win, "Imported preset from share code!", ToastTone::Green, 2800);
+                run_ctrl(&win, &c, |s| {
+                    if let Some(val) = decode_share_code(code.as_str()) {
+                        if s.apply_imported_preset_payload(&win, &val) {
+                            s.set_active_modal(&win, ActiveModal::None);
+                            s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                            s.push_toast(&win, "Imported preset from share code!", ToastTone::Green, 2800);
+                        } else {
+                            s.push_toast(&win, "Invalid share code (missing preset parameters)", ToastTone::Amber, 3200);
+                        }
                     } else {
-                        s.push_toast(&win, "Invalid share code (missing preset parameters)", ToastTone::Amber, 3200);
+                        s.push_toast(&win, "Invalid share code (expected n3k0://preset/…)", ToastTone::Amber, 3200);
                     }
-                } else {
-                    s.push_toast(&win, "Invalid share code (expected n3k0://preset/…)", ToastTone::Amber, 3200);
-                }
+                });
             }
         });
     }
@@ -717,25 +760,26 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_accent_apply(move || {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                let hex = s.accent_staged_hex.trim().to_string();
-                let Some(col) = (hex.len() == 7).then(|| parse_hex(&hex)).flatten() else {
-                    s.push_toast(&win, "Enter a valid #RRGGBB hex color (e.g. #ec4899)", ToastTone::Amber, 2800);
-                    return;
-                };
-                let normalized = col.to_hex();
-                if s.accent_edit_mode == MODE_MASC {
-                    s.cfg.custom_accent_masc = normalized;
-                } else {
-                    s.cfg.custom_accent_fem = normalized;
-                }
-                s.cfg.theme_name = "custom".into();
-                win.set_active_modal("".into());
-                win.invoke_focus_shortcuts();
-                s.apply_theme(&win);
-                s.dirty.set(DirtyFlags::ALL);
-                s.sync_dirty(&win);
-                s.mark_dirty();
+                run_ctrl(&win, &c, |s| {
+                    let hex = s.accent_staged_hex.trim().to_string();
+                    let Some(col) = (hex.len() == 7).then(|| parse_hex(&hex)).flatten() else {
+                        s.push_toast(&win, "Enter a valid #RRGGBB hex color (e.g. #ec4899)", ToastTone::Amber, 2800);
+                        return;
+                    };
+                    let normalized = col.to_hex();
+                    if s.accent_edit_mode == MODE_MASC {
+                        s.cfg.custom_accent_masc = normalized;
+                    } else {
+                        s.cfg.custom_accent_fem = normalized;
+                    }
+                    s.cfg.theme_name = "custom".into();
+                    s.set_active_modal(&win, ActiveModal::None);
+                    s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                    s.apply_theme(&win);
+                    s.dirty.set(DirtyFlags::ALL);
+                    s.sync_dirty(&win);
+                    s.mark_dirty();
+                });
             }
         });
     }

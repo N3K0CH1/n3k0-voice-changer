@@ -14,8 +14,10 @@ use crate::audio_sys::{
 use crate::charts::EQ_BANDS;
 use crate::config::{DENOISE_BARK, DENOISE_GTCRN, IS_WIN, PITCH_AUTO};
 
+use super::super::core::{apply_custom_preset_by_name, ConfigUndoSnap, EngineState};
 use super::super::state::{DirtyFlags, StudioController, ToastTone, UndoEntry};
 use super::super::{MainWindow, Theme};
+use super::run_ctrl;
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
@@ -24,7 +26,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_preset_clicked(move |name| {
             if let Some(win) = w.upgrade() {
                 win.invoke_cancel_edits_and_refocus();
-                c.borrow_mut().apply_preset(&win, name.as_str());
+                run_ctrl(&win, &c, |s| s.apply_preset(&win, name.as_str()));
             }
         });
     }
@@ -36,36 +38,27 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<Theme>().get_text_input_count() > 0 {
                     win.invoke_cancel_edits_and_refocus();
                 }
-                let mut s = c.borrow_mut();
+                let mut guard = c.borrow_mut();
+                let s = &mut *guard;
                 if idx >= 0 && (idx as usize) < s.custom_names_cache.len() {
                     let pname = s.custom_names_cache[idx as usize].clone();
-                    let mkey = s.cfg.voice_mode.to_string();
-                    if let Some(vals) = s.cfg.custom_presets.get(&mkey).and_then(|m| m.get(&pname)).cloned() {
-                        let before = s.cfg.preset_param_snapshot();
-                        let bp = s.cfg.preset.clone();
-                        for (k, v) in vals {
-                            s.cfg.set_param(&k, v);
-                        }
-                        let after = s.cfg.preset_param_snapshot();
-                        let ap = s.cfg.preset.clone();
-                        s.push_undo(
-                            UndoEntry::Snapshot {
-                                before,
-                                after,
-                                before_preset: bp,
-                                after_preset: ap,
-                                before_pitch_mode: None,
-                                after_pitch_mode: None,
-                                before_auto_formant: None,
-                                after_auto_formant: None,
-                            },
-                            &win,
-                        );
+                    if apply_custom_preset_by_name(&mut s.cfg, &mut s.undo, &pname).is_some() {
+                        s.sync_undo_buttons(&win);
                         s.push_all_params_to_engine();
-                        win.set_has_custom_selected(true);
-                        s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::PROFILE | DirtyFlags::ALL_CHARTS | DirtyFlags::HUD);
+                        s.set_custom_preset_sel(&win, idx);
+                        s.dirty.set(
+                            DirtyFlags::PARAMS
+                                | DirtyFlags::PROFILE
+                                | DirtyFlags::ALL_CHARTS
+                                | DirtyFlags::HUD,
+                        );
                         s.sync_dirty(&win);
-                        s.push_toast(&win, &format!("Loaded custom preset '{pname}'"), ToastTone::Green, 2200);
+                        s.push_toast(
+                            &win,
+                            &format!("Loaded custom preset '{pname}'"),
+                            ToastTone::Green,
+                            2200,
+                        );
                         s.mark_dirty();
                     }
                 }
@@ -81,14 +74,14 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
-                let idx = win.get_custom_preset_idx();
+                let idx = s.custom_preset_idx;
                 if idx >= 0 && (idx as usize) < s.custom_names_cache.len() {
                     let pname = s.custom_names_cache[idx as usize].clone();
                     let mkey = s.cfg.voice_mode.to_string();
                     if let Some(map) = s.cfg.custom_presets.get_mut(&mkey) {
                         map.remove(&pname);
                     }
-                    win.set_custom_preset_idx(-1);
+                    s.set_custom_preset_sel(&win, -1);
                     s.sync_custom_presets_ui(&win);
                     s.push_toast(&win, &format!("Deleted custom preset '{pname}'"), ToastTone::Muted, 2200);
                     s.mark_dirty();
@@ -103,7 +96,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
                 let mut s = c.borrow_mut();
+                let before = ConfigUndoSnap::capture(&s.cfg);
                 s.cfg.pitch_mode = mode.clamp(0, 2);
+                let after = ConfigUndoSnap::capture(&s.cfg);
+                s.push_undo_snapshot(before, after, &win);
                 s.send_param("pitch_mode", s.cfg.pitch_mode as f64);
                 if s.calib.active {
                     win.set_cal_warn_text(SharedString::from(s.calib_warning_text()));
@@ -148,6 +144,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
                 let mut s = c.borrow_mut();
+                let before = ConfigUndoSnap::capture(&s.cfg);
                 match choice {
                     0 => {
                         s.cfg.denoise = 0.0;
@@ -167,6 +164,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     }
                     _ => {}
                 }
+                let after = ConfigUndoSnap::capture(&s.cfg);
+                s.push_undo_snapshot(before, after, &win);
                 s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN);
                 s.sync_dirty(&win);
                 s.mark_dirty();
@@ -185,12 +184,15 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     win.invoke_commit_and_refocus();
                 }
                 let mut s = c.borrow_mut();
+                let before = ConfigUndoSnap::capture(&s.cfg);
                 s.cfg.denoise_mode = if mode == DENOISE_GTCRN { DENOISE_GTCRN } else { DENOISE_BARK };
                 s.send_param("denoise_mode", s.cfg.denoise_mode as f64);
                 if s.cfg.denoise_mode == DENOISE_GTCRN && s.cfg.denoise < 0.05 {
                     s.cfg.denoise = 0.85;
                     s.send_param("denoise", 0.85);
                 }
+                let after = ConfigUndoSnap::capture(&s.cfg);
+                s.push_undo_snapshot(before, after, &win);
                 s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN);
                 s.sync_dirty(&win);
                 let col = if s.cfg.denoise_mode == DENOISE_GTCRN { ToastTone::Pink } else { ToastTone::Text };
@@ -212,138 +214,149 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<Theme>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
-                let mut s = c.borrow_mut();
-                match key.as_str() {
-                    "auto_formant" => {
-                        s.cfg.auto_formant = on;
-                        s.send_param("auto_formant", if on { 1.0 } else { 0.0 });
-                        if s.calib.active {
-                            win.set_cal_warn_text(SharedString::from(s.calib_warning_text()));
+                run_ctrl(&win, &c, |s| {
+                    let before_dsp = matches!(
+                        key.as_str(),
+                        "auto_formant" | "auto_cep" | "neural_polish" | "auto_gate" | "auto_level"
+                    )
+                    .then(|| ConfigUndoSnap::capture(&s.cfg));
+                    match key.as_str() {
+                        "auto_formant" => {
+                            s.cfg.auto_formant = on;
+                            s.send_param("auto_formant", if on { 1.0 } else { 0.0 });
+                            if s.calib.active {
+                                win.set_cal_warn_text(SharedString::from(s.calib_warning_text()));
+                            }
+                            s.dirty.set(DirtyFlags::PROFILE | DirtyFlags::COACH);
                         }
-                        s.dirty.set(DirtyFlags::PROFILE | DirtyFlags::COACH);
-                    }
-                    "auto_cep" => {
-                        s.cfg.auto_cep = on;
-                        s.send_param("auto_cep", if on { 1.0 } else { 0.0 });
-                    }
-                    "neural_polish" => {
-                        s.cfg.neural_polish = on;
-                        if on {
-                            s.np_warned = false;
-                            win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
+                        "auto_cep" => {
+                            s.cfg.auto_cep = on;
+                            s.send_param("auto_cep", if on { 1.0 } else { 0.0 });
                         }
-                        s.send_param("neural_polish", if on { 1.0 } else { 0.0 });
-                        s.dirty.set(DirtyFlags::HUD | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO_EQ);
-                    }
-                    "auto_gate" => {
-                        s.cfg.auto_gate = on;
-                        s.send_param("auto_gate", if on { 1.0 } else { 0.0 });
-                        s.dirty.set(DirtyFlags::CHART_DOCK);
-                    }
-                    "auto_level" => {
-                        s.cfg.auto_level = on;
-                        s.send_param("auto_level", if on { 1.0 } else { 0.0 });
-                    }
-                    "low_latency" => {
-                        s.cfg.low_latency = on;
-                        s.restart_engine_if_live(&win);
-                    }
-                    "echo_cancel" => {
-                        s.cfg.echo_cancel = on;
-                        s.restart_engine_if_live(&win);
-                    }
-                    "set_default_mic" => {
-                        s.cfg.set_default_mic = on;
-                        if matches!(s.engine_state.as_str(), "live" | "reconnecting") {
-                            if on && s.engine_state == "live" {
-                                let target = active_virtual_mic_target();
-                                if target.is_empty() {
-                                    s.push_toast(
-                                        &win,
-                                        "Could not find virtual microphone endpoint to set as default",
-                                        ToastTone::Amber,
-                                        3400,
-                                    );
-                                } else {
-                                    let cur = default_device_fresh("sources");
-                                    if !cur.is_empty() && !is_own_virtual_mic(&cur) {
-                                        s.cfg.prev_default_source = cur;
-                                        s.mark_dirty();
-                                        s.flush_save(true);
+                        "neural_polish" => {
+                            s.cfg.neural_polish = on;
+                            if on {
+                                s.np_warned = false;
+                                win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
+                            }
+                            s.send_param("neural_polish", if on { 1.0 } else { 0.0 });
+                            s.dirty.set(DirtyFlags::HUD | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO_EQ);
+                        }
+                        "auto_gate" => {
+                            s.cfg.auto_gate = on;
+                            s.send_param("auto_gate", if on { 1.0 } else { 0.0 });
+                            s.dirty.set(DirtyFlags::CHART_DOCK);
+                        }
+                        "auto_level" => {
+                            s.cfg.auto_level = on;
+                            s.send_param("auto_level", if on { 1.0 } else { 0.0 });
+                        }
+                        "low_latency" => {
+                            s.cfg.low_latency = on;
+                            s.restart_engine_if_live(&win);
+                        }
+                        "echo_cancel" => {
+                            s.cfg.echo_cancel = on;
+                            s.restart_engine_if_live(&win);
+                        }
+                        "set_default_mic" => {
+                            s.cfg.set_default_mic = on;
+                            if matches!(s.engine_state, EngineState::Live | EngineState::Reconnecting) {
+                                if on && s.engine_state.is_live() {
+                                    let target = active_virtual_mic_target();
+                                    if target.is_empty() {
+                                        s.push_toast(
+                                            &win,
+                                            "Could not find virtual microphone endpoint to set as default",
+                                            ToastTone::Amber,
+                                            3400,
+                                        );
+                                    } else {
+                                        let cur = default_device_fresh("sources");
+                                        if !cur.is_empty() && !is_own_virtual_mic(&cur) {
+                                            s.default_mic_guard.record_original(&cur);
+                                            s.cfg.prev_default_source = cur;
+                                            s.mark_dirty();
+                                            s.flush_save(true);
+                                        }
+                                        if set_default_source(&target).is_ok() {
+                                            s.prev_default_restored = false;
+                                            let saved = s.valid_prev_default_source();
+                                            s.sync_worker_saved_default(Some(saved));
+                                        } else {
+                                            s.push_toast(
+                                                &win,
+                                                "Could not switch system default microphone",
+                                                ToastTone::Amber,
+                                                3200,
+                                            );
+                                        }
                                     }
-                                    if set_default_source(&target).is_ok() {
-                                        s.prev_default_restored = false;
-                                        let saved = s.valid_prev_default_source();
-                                        s.sync_worker_saved_default(Some(saved));
+                                } else if !on {
+                                    s.restore_default_source_if_needed();
+                                }
+                            }
+                        }
+                        "reduced_motion" => {
+                            s.cfg.reduced_motion = on;
+                            s.apply_theme(&win);
+                        }
+                        "hud_clickthrough" => {
+                            s.cfg.hud_clickthrough = on;
+                            s.apply_hud_clickthrough();
+                        }
+                        "autostart" => s.cfg.autostart = on,
+                        "tray" => {
+                            s.cfg.tray = on;
+                            if on {
+                                s.start_tray();
+                            } else if let Some(mut tr) = s.tray.take() {
+                                tr.stop();
+                            }
+                        }
+                        "close_to_tray" => s.cfg.close_to_tray = on,
+                        "global_hotkeys" => {
+                            if on {
+                                s.start_hotkeys();
+                                if s.hotkeys.is_some() {
+                                    s.cfg.global_hotkeys = true;
+                                } else {
+                                    s.cfg.global_hotkeys = false;
+                                    win.set_global_hotkeys(false);
+                                    if !IS_WIN {
+                                        s.push_toast(
+                                            &win,
+                                            "On Wayland, bind compositor shortcuts to `n3k0vc-ctl`",
+                                            ToastTone::Muted,
+                                            3400,
+                                        );
                                     } else {
                                         s.push_toast(
                                             &win,
-                                            "Could not switch system default microphone",
+                                            "Could not register Windows global hotkeys (shortcut conflict)",
                                             ToastTone::Amber,
-                                            3200,
+                                            3400,
                                         );
                                     }
                                 }
-                            } else if !on {
-                                s.restore_default_source_if_needed();
-                            }
-                        }
-                    }
-                    "reduced_motion" => {
-                        s.cfg.reduced_motion = on;
-                        s.apply_theme(&win);
-                    }
-                    "hud_clickthrough" => {
-                        s.cfg.hud_clickthrough = on;
-                        s.apply_hud_clickthrough();
-                    }
-                    "autostart" => s.cfg.autostart = on,
-                    "tray" => {
-                        s.cfg.tray = on;
-                        if on {
-                            s.start_tray();
-                        } else if let Some(mut tr) = s.tray.take() {
-                            tr.stop();
-                        }
-                    }
-                    "close_to_tray" => s.cfg.close_to_tray = on,
-                    "global_hotkeys" => {
-                        if on {
-                            s.start_hotkeys();
-                            if s.hotkeys.is_some() {
-                                s.cfg.global_hotkeys = true;
                             } else {
                                 s.cfg.global_hotkeys = false;
-                                win.set_global_hotkeys(false);
-                                if !IS_WIN {
-                                    s.push_toast(
-                                        &win,
-                                        "On Wayland, bind compositor shortcuts to `n3k0vc-ctl`",
-                                        ToastTone::Muted,
-                                        3400,
-                                    );
-                                } else {
-                                    s.push_toast(
-                                        &win,
-                                        "Could not register Windows global hotkeys (shortcut conflict)",
-                                        ToastTone::Amber,
-                                        3400,
-                                    );
+                                if let Some(mut hk) = s.hotkeys.take() {
+                                    hk.stop();
                                 }
                             }
-                        } else {
-                            s.cfg.global_hotkeys = false;
-                            if let Some(mut hk) = s.hotkeys.take() {
-                                hk.stop();
-                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
-                }
-                s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN);
-                s.sync_dirty(&win);
-                s.refresh_status_snapshot();
-                s.mark_dirty();
+                    if let Some(before) = before_dsp {
+                        let after = ConfigUndoSnap::capture(&s.cfg);
+                        s.push_undo_snapshot(before, after, &win);
+                    }
+                    s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN);
+                    s.sync_dirty(&win);
+                    s.refresh_status_snapshot();
+                    s.mark_dirty();
+                });
             }
         });
     }
@@ -458,7 +471,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<Theme>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
-                c.borrow_mut().open_calibration(&win);
+                run_ctrl(&win, &c, |s| s.open_calibration(&win));
             }
         });
     }
@@ -524,53 +537,55 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<Theme>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
-                let mut s = c.borrow_mut();
-                if let Some(stage_id) = s.signal_chain.hit_stage(x, y, ww, hh) {
-                    match stage_id {
-                        "mic" | "aec" | "out" => s.switch_workspace(&win, 5),
-                        "polish" => {
-                            if s.cfg.rvc_enable {
+                run_ctrl(&win, &c, |s| {
+                    if let Some(stage_id) = s.signal_chain.hit_stage(x, y, ww, hh) {
+                        match stage_id {
+                            "mic" | "aec" | "out" => s.switch_workspace(&win, 5),
+                            "polish" => {
+                                if s.cfg.rvc_enable {
+                                    s.push_toast(
+                                        &win,
+                                        "FlashSR is bypassed while Persona Mode is active — switch to Hybrid or Pure DSP to use it",
+                                        ToastTone::Amber,
+                                        3000,
+                                    );
+                                    return;
+                                }
+                                let before = ConfigUndoSnap::capture(&s.cfg);
+                                let want = !s.cfg.neural_polish;
+                                s.cfg.neural_polish = want;
+                                let after = ConfigUndoSnap::capture(&s.cfg);
+                                s.push_undo_snapshot(before, after, &win);
+                                if want {
+                                    s.np_warned = false;
+                                    win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
+                                }
+                                s.send_param("neural_polish", if want { 1.0 } else { 0.0 });
+                                s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO_EQ | DirtyFlags::HUD);
+                                s.sync_dirty(&win);
+                                s.refresh_status_snapshot();
+                                s.mark_dirty();
                                 s.push_toast(
                                     &win,
-                                    "FlashSR is bypassed while Persona Mode is active — switch to Hybrid or Pure DSP to use it",
-                                    ToastTone::Amber,
-                                    3000,
+                                    if want { "Neural Polish (FlashSR) enabled" } else { "Neural Polish (FlashSR) disabled" },
+                                    if want { ToastTone::Pink } else { ToastTone::Muted },
+                                    2000,
                                 );
-                                return;
                             }
-                            // v3.1 parity: clicking Polish pill toggles FlashSR directly!
-                            let want = !s.cfg.neural_polish;
-                            s.cfg.neural_polish = want;
-                            if want {
-                                s.np_warned = false;
-                                win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
-                            }
-                            s.send_param("neural_polish", if want { 1.0 } else { 0.0 });
-                            s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO_EQ | DirtyFlags::HUD);
-                            s.sync_dirty(&win);
-                            s.refresh_status_snapshot();
-                            s.mark_dirty();
-                            s.push_toast(
-                                &win,
-                                if want { "Neural Polish (FlashSR) enabled" } else { "Neural Polish (FlashSR) disabled" },
-                                if want { ToastTone::Pink } else { ToastTone::Muted },
-                                2000,
-                            );
-                        }
-                        "denoise" | "studio" | "gate" => {
-                            // switch_workspace(1) auto-exits Simple Mode!
-                            s.switch_workspace(&win, 1);
-                        }
-                        "engine" => {
-                            if s.cfg.rvc_enable {
-                                s.switch_workspace(&win, 2);
-                            } else {
+                            "denoise" | "studio" | "gate" => {
                                 s.switch_workspace(&win, 1);
                             }
+                            "engine" => {
+                                if s.cfg.rvc_enable {
+                                    s.switch_workspace(&win, 2);
+                                } else {
+                                    s.switch_workspace(&win, 1);
+                                }
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
-                }
+                });
             }
         });
     }
@@ -696,10 +711,11 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_reset_to_preset(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_cancel_edits_and_refocus();
-                let mut s = c.borrow_mut();
-                let pname = s.cfg.preset.clone();
-                s.apply_preset(&win, &pname);
-                s.push_toast(&win, &format!("Reset parameters to {pname} preset"), ToastTone::Text, 2000);
+                run_ctrl(&win, &c, |s| {
+                    let pname = s.cfg.preset.clone();
+                    s.apply_preset(&win, &pname);
+                    s.push_toast(&win, &format!("Reset parameters to {pname} preset"), ToastTone::Text, 2000);
+                });
             }
         });
     }

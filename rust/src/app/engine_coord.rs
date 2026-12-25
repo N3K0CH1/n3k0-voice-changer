@@ -1,0 +1,1633 @@
+//! Engine lifecycle, device enumeration, hotplug auto-reconnect, parameter/preset/mode
+//! coordination, 30 Hz idle-gated tick, and real-time telemetry projection.
+
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use slint::{ModelRc, SharedString, VecModel};
+
+use crate::audio_sys::{
+    active_virtual_mic_target, any_default_capture_is_virtual, default_device,
+    default_device_fresh, ensure_no_feedback, evacuate_stray_sink_writers, find_vbcable_sink,
+    inspect_virtual_graph, is_own_virtual_mic, linux_graph_event_seq, list_devices,
+    restore_default_capture_target, set_default_source, virtual_mic_display_name,
+};
+use crate::config::{parse_param_text, preset_by_name, VoiceMode, IS_WIN};
+use crate::engine_ffi::{EngineEvent, FullTelemetry};
+use crate::vbcable::VbCableOutcomeKind;
+
+use super::core::{
+    apply_builtin_preset, apply_param_change, switch_voice_mode_core, ActiveModal, ConfigUndoSnap,
+    EngineState, UndoApplied,
+};
+use super::engine_worker::{StartSpec, WorkerJob, WorkerResult};
+use super::state::{
+    DirtyFlags, FocusOp, StudioController, ToastActionKind, ToastTone, UiEvent, UndoEntry,
+    COACH_BANDS,
+};
+use super::MainWindow;
+
+impl StudioController {
+    // ========================================================================
+    // Device Enumeration (Async on live app, Sync fallback for headless)
+    // ========================================================================
+
+    pub fn refresh_devices_async(&mut self, win: &MainWindow, force: bool) {
+        if self.demo_mode {
+            self.refresh_devices_sync(win, force);
+            return;
+        }
+        if let Some(ref w) = self.worker {
+            self.device_gen = self.device_gen.wrapping_add(1);
+            w.send(WorkerJob::RefreshDevices {
+                gen: self.device_gen,
+                force,
+            });
+        } else {
+            self.refresh_devices_sync(win, force);
+        }
+    }
+
+    pub fn refresh_devices_sync(&mut self, win: &MainWindow, force: bool) {
+        if self.demo_mode {
+            let mics = vec![SharedString::from("Studio USB Microphone")];
+            let mons = vec![SharedString::from("Studio Headphones")];
+            win.set_sys_mic_names(ModelRc::new(VecModel::from(mics)));
+            win.set_sys_mon_names(ModelRc::new(VecModel::from(mons)));
+            self.selected_mic_idx = 0;
+            self.selected_mon_idx = 0;
+            self.wiz_mic_idx = 0;
+            win.set_sys_mic_idx(0);
+            win.set_sys_mon_idx(0);
+            win.set_wiz_mic_idx(0);
+            self.vbcable_missing = false;
+            win.set_vbcable_missing(false);
+            return;
+        }
+        let sources = list_devices("sources", force);
+        let sinks = list_devices("sinks", force);
+        let def_src = default_device("sources");
+        let def_sink = default_device("sinks");
+        let vbcable_present = !IS_WIN || !find_vbcable_sink(false).is_empty();
+        let vmic_display = virtual_mic_display_name(false);
+        self.apply_refreshed_devices(
+            win,
+            sources,
+            sinks,
+            def_src,
+            def_sink,
+            vbcable_present,
+            vmic_display,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_refreshed_devices(
+        &mut self,
+        win: &MainWindow,
+        sources: Vec<crate::audio_sys::AudioDevice>,
+        sinks: Vec<crate::audio_sys::AudioDevice>,
+        default_source: String,
+        default_sink: String,
+        vbcable_present: bool,
+        vmic_display: String,
+    ) {
+        let prev_selected_mic = (self.selected_mic_idx >= 0
+            && (self.selected_mic_idx as usize) < self.sources.len())
+        .then(|| self.sources[self.selected_mic_idx as usize].name.clone());
+        let prev_wiz_mic = if self.active_modal == ActiveModal::Wizard {
+            (self.wiz_mic_idx >= 0 && (self.wiz_mic_idx as usize) < self.sources.len())
+                .then(|| self.sources[self.wiz_mic_idx as usize].name.clone())
+        } else {
+            None
+        };
+        self.sources = sources;
+        self.sinks = sinks;
+
+        let mic_labels: Vec<SharedString> = self
+            .sources
+            .iter()
+            .map(|d| SharedString::from(d.desc.as_str()))
+            .collect();
+        let mon_labels: Vec<SharedString> = self
+            .sinks
+            .iter()
+            .map(|d| SharedString::from(d.desc.as_str()))
+            .collect();
+        win.set_sys_mic_names(ModelRc::new(VecModel::from(mic_labels)));
+        win.set_sys_mon_names(ModelRc::new(VecModel::from(mon_labels)));
+
+        // When `set_default_mic` is live and `cfg.input_device` is empty, `default_source` points
+        // at our virtual mic (filtered out of `self.sources`) — resolve from `prev_default_source`
+        // or the previously selected physical mic so the dropdown never jumps to `sources[0]`!
+        let want_src = if !self.cfg.input_device.is_empty() {
+            self.cfg.input_device.clone()
+        } else if !default_source.is_empty() && !is_own_virtual_mic(&default_source) {
+            default_source
+        } else {
+            let saved = self.valid_prev_default_source();
+            if !saved.is_empty() {
+                saved
+            } else {
+                prev_selected_mic.unwrap_or_default()
+            }
+        };
+        let mic_idx = self
+            .sources
+            .iter()
+            .position(|d| d.name == want_src)
+            .unwrap_or(0) as i32;
+        self.selected_mic_idx = mic_idx;
+        win.set_sys_mic_idx(mic_idx);
+        let wiz_idx = prev_wiz_mic
+            .and_then(|nm| self.sources.iter().position(|d| d.name == nm).map(|i| i as i32))
+            .unwrap_or(mic_idx);
+        self.wiz_mic_idx = wiz_idx;
+        win.set_wiz_mic_idx(wiz_idx);
+
+        let want_sink = if self.cfg.monitor_device.is_empty() {
+            default_sink
+        } else {
+            self.cfg.monitor_device.clone()
+        };
+        let mon_idx = self
+            .sinks
+            .iter()
+            .position(|d| d.name == want_sink)
+            .unwrap_or(0) as i32;
+        self.selected_mon_idx = mon_idx;
+        win.set_sys_mon_idx(mon_idx);
+
+        if vbcable_present {
+            self.vbcable_needs_reboot = false;
+            if self.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady)
+                && !self.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
+            {
+                win.set_vbcable_status("".into());
+                win.set_vbcable_progress(0.0);
+            }
+        }
+        self.vmic_display = vmic_display.clone();
+        self.vbcable_missing = IS_WIN && !self.demo_mode && !vbcable_present;
+        win.set_vbcable_missing(self.vbcable_missing);
+        win.set_vmic_name(SharedString::from(vmic_display.as_str()));
+        if IS_WIN
+            && self.active_modal == ActiveModal::Wizard
+            && !self.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
+        {
+            self.apply_wizard_vmic_ui(win, vbcable_present, &vmic_display);
+        }
+    }
+
+    pub fn selected_mic_name(&self) -> String {
+        let idx = self.selected_mic_idx;
+        if idx >= 0 && (idx as usize) < self.sources.len() {
+            self.sources[idx as usize].name.clone()
+        } else {
+            self.cfg.input_device.clone()
+        }
+    }
+
+    pub fn selected_mon_name(&self) -> String {
+        let idx = self.selected_mon_idx;
+        if idx >= 0 && (idx as usize) < self.sinks.len() {
+            self.sinks[idx as usize].name.clone()
+        } else {
+            self.cfg.monitor_device.clone()
+        }
+    }
+
+    // ========================================================================
+    // Async Engine Lifecycle & Hotplug Auto-Reconnect
+    // ========================================================================
+
+    pub fn start_engine(&mut self, win: &MainWindow) {
+        self.start_engine_inner(win, false, false);
+    }
+
+    fn start_engine_inner(&mut self, win: &MainWindow, is_reconnect: bool, is_restart: bool) {
+        if self.quitting {
+            return;
+        }
+        if self.demo_mode {
+            self.engine_state = EngineState::Live;
+            self.dirty.set(
+                DirtyFlags::STATUS
+                    | DirtyFlags::CHART_POWER
+                    | DirtyFlags::CHART_CHAIN
+                    | DirtyFlags::HUD,
+            );
+            self.sync_signal_chain_idle();
+            self.sync_dirty(win);
+            if self.pending_wizard_calib {
+                self.pending_wizard_calib = false;
+                self.open_calibration(win);
+            }
+            return;
+        }
+        if !is_reconnect && self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
+            self.pending_wizard_calib = false;
+            self.push_toast(
+                win,
+                "VB-Cable installation is still in progress — please wait for it to finish",
+                ToastTone::Amber,
+                3600,
+            );
+            return;
+        }
+        if !is_restart
+            && !is_reconnect
+            && (self.engine.is_some() || self.engine_state == EngineState::Starting)
+        {
+            return;
+        }
+        let was_reconnecting = self.reconnect.active;
+        if !is_reconnect {
+            self.cancel_reconnect(win, false);
+            self.was_live = false;
+        }
+
+        self.engine_gen = self.engine_gen.wrapping_add(1);
+        if let Some(ref w) = self.worker {
+            w.set_latest_gen(self.engine_gen);
+        }
+        self.engine_busy = true;
+        self.engine_state = if is_reconnect {
+            EngineState::Reconnecting
+        } else {
+            EngineState::Starting
+        };
+        self.np_warned = false;
+        self.aec_bad_mon_warned = false;
+        win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
+
+        if is_restart && self.recording_active {
+            self.cancel_recording(win);
+        }
+        let existing_host = if is_restart { self.engine.take() } else { None };
+        let spec_enable = self.cfg.last_workspace == 1;
+        let spec = StartSpec {
+            gen: self.engine_gen,
+            paths: self.paths.clone(),
+            real_mic: self.selected_mic_name(),
+            mon_dev: self.selected_mon_name(),
+            low_latency: self.cfg.low_latency,
+            echo_cancel: self.cfg.echo_cancel,
+            set_default_mic: self.cfg.set_default_mic,
+            prev_default_source: self.cfg.prev_default_source.clone(),
+            f0_init: self.cfg.f0_est,
+            timbre_init: self.cfg.timbre_est,
+            h12_init: self.cfg.h12_est,
+            conf_init: self.cfg.profile_conf,
+            params: self.cfg.engine_param_pairs(self.bypass, self.muted, spec_enable),
+            is_reconnect,
+            existing_host,
+            keep_vmic_on_restart: is_restart || was_reconnecting,
+        };
+
+        if is_restart {
+            self.mic_meter.reset();
+            self.out_meter.reset();
+            self.last_level_hint.clear();
+            self.last_tel.seq = 0;
+            self.last_tel.rvc_state = 0;
+            self.last_spk_sw = 0;
+            self.rvc_last_state = 0;
+            win.set_dock_level_hint("".into());
+            win.set_dock_badge_text("starting".into());
+            win.set_dock_badge_live(false);
+            win.set_dock_badge_amber(true);
+            win.set_dock_badge_danger(false);
+            win.set_dock_stats_text("starting audio…".into());
+        }
+        self.pw_graph_ever_probed = false;
+        let dispatched = self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.send(WorkerJob::Start(Box::new(spec))));
+        self.wake_ui();
+        if !dispatched {
+            self.engine_busy = false;
+            self.engine_state = EngineState::Error;
+            self.log_warn("Background audio lifecycle worker is unavailable.".into());
+            win.set_dock_stats_text("audio worker unavailable".into());
+            self.push_toast(
+                win,
+                "Audio worker thread unavailable — please restart N3K0.",
+                ToastTone::Red,
+                5000,
+            );
+        }
+        self.dirty.set(
+            DirtyFlags::STATUS
+                | DirtyFlags::RVC
+                | DirtyFlags::CHART_POWER
+                | DirtyFlags::CHART_DOCK
+                | DirtyFlags::HUD
+                | DirtyFlags::TRAY,
+        );
+        self.sync_dirty(win);
+        self.refresh_status_snapshot();
+    }
+
+    pub fn stop_engine(&mut self, win: &MainWindow, keep_vmic: bool) {
+        self.stop_engine_inner(win, keep_vmic, false);
+    }
+
+    pub fn stop_engine_inner(&mut self, win: &MainWindow, keep_vmic: bool, preserve_error: bool) {
+        if self.demo_mode {
+            self.engine_state = EngineState::Stopped;
+            self.sync_signal_chain_idle();
+            self.dirty.set(
+                DirtyFlags::STATUS
+                    | DirtyFlags::CHART_POWER
+                    | DirtyFlags::CHART_CHAIN
+                    | DirtyFlags::HUD,
+            );
+            self.sync_dirty(win);
+            return;
+        }
+        self.cancel_reconnect(win, false);
+        self.pending_wizard_calib = false;
+        if self.calib.active {
+            self.calib.active = false;
+            self.set_active_modal(win, ActiveModal::None);
+            self.pending_win.queue_focus(FocusOp::FocusShortcuts);
+        }
+        if self.recording_active {
+            self.cancel_recording(win);
+        }
+        if self.coach.active {
+            self.finish_coach_session(win);
+        }
+
+        self.engine_gen = self.engine_gen.wrapping_add(1);
+        if let Some(ref w) = self.worker {
+            w.set_latest_gen(self.engine_gen);
+        }
+        self.was_live = false;
+        let host = self.engine.take();
+        let fallback_mic = self
+            .sources
+            .first()
+            .map(|d| d.name.as_str())
+            .unwrap_or("");
+        let restore_target = if !keep_vmic && !self.prev_default_restored {
+            let t = self
+                .default_mic_guard
+                .restore_target(fallback_mic)
+                .map(ToString::to_string)
+                .unwrap_or_else(|| {
+                    let s = self.valid_prev_default_source();
+                    if !s.is_empty() {
+                        s
+                    } else {
+                        fallback_mic.to_string()
+                    }
+                });
+            Some(t)
+        } else {
+            None
+        };
+        let detach_fallback = if !IS_WIN && !keep_vmic {
+            let s = self.valid_prev_default_source();
+            if !s.is_empty() {
+                s
+            } else {
+                fallback_mic.to_string()
+            }
+        } else {
+            String::new()
+        };
+
+        let stop_dispatched = if let Some(ref w) = self.worker {
+            self.engine_busy = host.is_some() || !keep_vmic;
+            w.send(WorkerJob::Stop {
+                gen: self.engine_gen,
+                host: host.clone(),
+                keep_vmic,
+                restore_default_target: restore_target,
+                detach_fallback,
+                preserve_error,
+            })
+        } else {
+            false
+        };
+        if !stop_dispatched {
+            if let Some(h) = host {
+                h.stop_shared();
+            }
+            self.aec.close();
+            if !keep_vmic {
+                self.restore_default_source_if_needed();
+                self.vmic.close();
+            }
+            self.engine_busy = false;
+        }
+
+        if !preserve_error || self.engine_state != EngineState::Error {
+            self.engine_state = EngineState::Stopped;
+        }
+        self.connected_apps.clear();
+        self.pitch_graph.live = false;
+        self.coach_pitch_graph.live = false;
+        self.eq_canvas.pre_spec = [-80.0; 32];
+        self.eq_canvas.post_spec = [-80.0; 32];
+        self.last_tel = FullTelemetry::default();
+        self.last_spk_sw = 0;
+        self.last_vowel_f1 = 0.0;
+        self.last_vowel_f2 = 0.0;
+        self.waveform.dragging = false;
+        self.mic_meter.reset();
+        self.out_meter.reset();
+        self.last_level_hint.clear();
+        win.set_dock_level_hint("".into());
+        win.set_dock_badge_text("idle".into());
+        win.set_dock_badge_live(false);
+        win.set_dock_badge_amber(false);
+        win.set_dock_badge_danger(false);
+        win.set_dock_stats_text("ready".into());
+        self.rvc_loaded_key = None;
+        self.rvc_load_req_at = None;
+        self.rvc_last_state = 0;
+
+        self.sync_pitch_hint(win);
+        self.sync_signal_chain_idle();
+        win.set_dock_lat_text(SharedString::from(format!(
+            "≈ {}",
+            self.estimated_idle_latency_str()
+        )));
+        self.dirty.set(
+            DirtyFlags::STATUS
+                | DirtyFlags::PROFILE
+                | DirtyFlags::RVC
+                | DirtyFlags::COACH
+                | DirtyFlags::CHART_POWER
+                | DirtyFlags::CHART_DOCK
+                | DirtyFlags::CHART_PITCH
+                | DirtyFlags::CHART_RES
+                | DirtyFlags::CHART_STUDIO
+                | DirtyFlags::CHART_COACH
+                | DirtyFlags::CHART_CHAIN
+                | DirtyFlags::HUD
+                | DirtyFlags::TRAY,
+        );
+        self.sync_dirty(win);
+        self.refresh_status_snapshot();
+    }
+
+    pub fn restart_engine_if_live(&mut self, win: &MainWindow) {
+        if self.engine.is_some()
+            || self.engine_state == EngineState::Starting
+            || self.reconnect.active
+        {
+            self.start_engine_inner(win, false, true);
+        }
+    }
+
+    pub fn begin_hotplug_reconnect(&mut self, win: &MainWindow) {
+        if self.quitting || self.demo_mode {
+            return;
+        }
+        self.was_live = false;
+        if self.calib.active {
+            self.calib.active = false;
+            self.set_active_modal(win, ActiveModal::None);
+            self.pending_win.queue_focus(FocusOp::FocusShortcuts);
+        }
+        if self.recording_active {
+            self.cancel_recording(win);
+        }
+        if let Some(dead_host) = self.engine.take() {
+            if let Some(ref w) = self.worker {
+                w.send(WorkerJob::DisposeHost {
+                    host: dead_host,
+                    close_aec: true,
+                });
+            } else {
+                dead_host.stop_shared();
+                self.aec.close();
+            }
+        }
+        self.engine_busy = false;
+        self.rvc_loaded_key = None;
+        self.rvc_load_req_at = None;
+        self.rvc_last_state = 0;
+        self.last_tel.rvc_state = 0;
+        self.mic_meter.reset();
+        self.out_meter.reset();
+        self.last_level_hint.clear();
+        win.set_dock_level_hint("".into());
+        win.set_dock_badge_text("reconnecting".into());
+        win.set_dock_badge_live(false);
+        win.set_dock_badge_amber(true);
+        win.set_dock_badge_danger(false);
+        win.set_dock_stats_text("reconnecting audio…".into());
+        self.pitch_graph.live = false;
+        self.coach_pitch_graph.live = false;
+        self.engine_state = EngineState::Reconnecting;
+        if let Some(old_tid) = self.reconnect.toast_id.take() {
+            self.dismiss_toast(win, old_tid);
+        }
+        self.reconnect.begin(Instant::now());
+        let tid = self.push_toast_with_action(
+            win,
+            "Audio device lost — reconnecting (1/3)…",
+            ToastTone::Amber,
+            8000,
+            "Cancel",
+            ToastActionKind::CancelReconnect,
+        );
+        self.reconnect.toast_id = Some(tid);
+        self.sync_signal_chain_idle();
+        self.dirty.set(
+            DirtyFlags::STATUS
+                | DirtyFlags::RVC
+                | DirtyFlags::COACH
+                | DirtyFlags::CHART_POWER
+                | DirtyFlags::CHART_DOCK
+                | DirtyFlags::HUD
+                | DirtyFlags::TRAY,
+        );
+        self.sync_dirty(win);
+        self.refresh_status_snapshot();
+    }
+
+    pub fn cancel_reconnect(&mut self, win: &MainWindow, stop_vmic: bool) {
+        if !self.reconnect.active {
+            return;
+        }
+        self.reconnect.clear();
+        if let Some(tid) = self.reconnect.toast_id.take() {
+            self.dismiss_toast(win, tid);
+        }
+        if stop_vmic {
+            self.stop_engine(win, false);
+            self.push_toast(win, "Auto-reconnect cancelled", ToastTone::Muted, 2200);
+        }
+    }
+
+    pub(super) fn handle_worker_result(&mut self, win: &MainWindow, res: WorkerResult) {
+        match res {
+            WorkerResult::DevicesRefreshed {
+                gen,
+                sources,
+                sinks,
+                default_source,
+                default_sink,
+                vbcable_present,
+                vmic_display,
+            } => {
+                if gen == self.device_gen {
+                    self.apply_refreshed_devices(
+                        win,
+                        sources,
+                        sinks,
+                        default_source,
+                        default_sink,
+                        vbcable_present,
+                        vmic_display,
+                    );
+                }
+            }
+            WorkerResult::RvcFilesCopied {
+                count,
+                last_onnx,
+                last_idx,
+            } => {
+                if !last_onnx.is_empty() {
+                    self.pending_win.queue_focus(FocusOp::CancelEditsAndRefocus);
+                    self.save_current_persona_profile();
+                    self.rvc_load_error = false;
+                    self.cfg.rvc_voice_path = last_onnx.clone();
+                    self.restore_persona_profile(&last_onnx);
+                }
+                if !last_idx.is_empty() {
+                    self.cfg.rvc_index_path = last_idx;
+                    self.save_current_persona_profile();
+                }
+                self.refresh_rvc_models(win);
+                self.dirty.set(
+                    DirtyFlags::PARAMS
+                        | DirtyFlags::PROFILE
+                        | DirtyFlags::RVC
+                        | DirtyFlags::CHART_PITCH,
+                );
+                self.sync_dirty(win);
+                if !last_onnx.is_empty() {
+                    self.push_all_params_to_engine();
+                }
+                if count > 0 {
+                    self.push_toast(
+                        win,
+                        &format!("Imported {count} Persona file(s)"),
+                        ToastTone::Green,
+                        2800,
+                    );
+                    if self.cfg.rvc_enable && self.engine_state.is_live() {
+                        self.ensure_rvc_loaded_or_disarm(win, true);
+                    }
+                    self.mark_dirty();
+                } else {
+                    self.push_toast(
+                        win,
+                        "No valid .onnx / .index / .npy files imported",
+                        ToastTone::Amber,
+                        2800,
+                    );
+                }
+            }
+            WorkerResult::ConfigSaveResult(res) => match res {
+                Ok(()) => {
+                    self.save_err_warned = false;
+                }
+                Err(e) => {
+                    if !self.save_err_warned {
+                        self.save_err_warned = true;
+                        self.log_warn(format!("Failed saving config.json: {e}"));
+                    }
+                }
+            },
+            WorkerResult::WavPeaksReady {
+                gen,
+                wet_peaks,
+                dry_peaks,
+                duration_s,
+            } => {
+                if gen != self.wav_peaks_gen {
+                    return;
+                }
+                self.waveform.wet_peaks = wet_peaks;
+                self.waveform.dry_peaks = dry_peaks;
+                self.waveform.duration_s = duration_s;
+                self.dirty.set(DirtyFlags::CHART_WAVE);
+                self.sync_dirty(win);
+            }
+            WorkerResult::Stopped {
+                gen,
+                preserve_error,
+                restored_default,
+            } => {
+                if restored_default {
+                    self.prev_default_restored = true;
+                    self.default_mic_guard.clear();
+                    if IS_WIN && !self.cfg.prev_default_source.is_empty() {
+                        self.cfg.prev_default_source.clear();
+                        self.mark_dirty();
+                        self.flush_save(true);
+                    }
+                }
+                if gen != self.engine_gen {
+                    return;
+                }
+                self.engine_busy = false;
+                if !preserve_error && self.engine_state != EngineState::Error {
+                    self.engine_state = EngineState::Stopped;
+                }
+                self.dirty.set(
+                    DirtyFlags::STATUS | DirtyFlags::CHART_POWER | DirtyFlags::HUD | DirtyFlags::TRAY,
+                );
+                self.sync_dirty(win);
+                self.refresh_status_snapshot();
+            }
+            WorkerResult::Started {
+                gen,
+                res,
+                prev_default_saved,
+                switched_default_mic,
+                used_fallback_mic,
+                aec_warn,
+                is_reconnect,
+            } => {
+                if let Some(prev) = prev_default_saved {
+                    self.default_mic_guard.record_original(&prev);
+                    self.cfg.prev_default_source = prev;
+                    self.mark_dirty();
+                    self.flush_save(true);
+                }
+                if switched_default_mic && (res.is_ok() || is_reconnect) {
+                    self.prev_default_restored = false;
+                }
+                if let Some(w) = aec_warn {
+                    self.log_warn(w);
+                }
+                if gen != self.engine_gen || self.quitting {
+                    if let Ok(stale_host) = res {
+                        if let Some(ref w) = self.worker {
+                            w.send(WorkerJob::DisposeHost {
+                                host: stale_host,
+                                close_aec: false,
+                            });
+                        } else {
+                            stale_host.stop_shared();
+                        }
+                    }
+                    return;
+                }
+                self.engine_busy = false;
+                match res {
+                    Ok(host) => {
+                        self.engine = Some(host);
+                        self.push_all_params_to_engine();
+                        self.last_tel.seq = 0;
+                        self.last_spk_sw = 0;
+                        self.rvc_loaded_key = None;
+                        self.rvc_last_state = 0;
+                        self.pitch_graph.live = true;
+                        if is_reconnect {
+                            self.engine_state = EngineState::Reconnecting;
+                            self.reconnect.pending_fallback_mic = used_fallback_mic;
+                        } else {
+                            self.engine_state = EngineState::Starting;
+                        }
+                        self.dirty.set(
+                            DirtyFlags::STATUS
+                                | DirtyFlags::COACH
+                                | DirtyFlags::CHART_POWER
+                                | DirtyFlags::HUD
+                                | DirtyFlags::TRAY,
+                        );
+                        self.sync_dirty(win);
+                        self.refresh_status_snapshot();
+                    }
+                    Err(err) => {
+                        if is_reconnect {
+                            if let Some(att) = self.reconnect.schedule_next_attempt(Instant::now()) {
+                                if let Some(old_tid) = self.reconnect.toast_id.take() {
+                                    self.dismiss_toast(win, old_tid);
+                                }
+                                self.engine_state = EngineState::Reconnecting;
+                                let tid = self.push_toast_with_action(
+                                    win,
+                                    &format!("Audio device lost — reconnecting ({att}/3)…"),
+                                    ToastTone::Amber,
+                                    8000,
+                                    "Cancel",
+                                    ToastActionKind::CancelReconnect,
+                                );
+                                self.reconnect.toast_id = Some(tid);
+                                self.dirty.set(
+                                    DirtyFlags::STATUS
+                                        | DirtyFlags::CHART_POWER
+                                        | DirtyFlags::HUD
+                                        | DirtyFlags::TRAY,
+                                );
+                                self.sync_dirty(win);
+                                self.refresh_status_snapshot();
+                                return;
+                            }
+                        }
+                        self.cancel_reconnect(win, false);
+                        self.pending_wizard_calib = false;
+                        self.engine_state = EngineState::Error;
+                        self.log_warn(format!("Engine start failed: {err}"));
+                        if IS_WIN && !is_reconnect && err.contains("VB-Cable") {
+                            self.vbcable_missing = true;
+                            win.set_vbcable_missing(true);
+                            self.push_toast_with_action(
+                                win,
+                                "Windows virtual mic not installed yet — set up VB-Cable in 1 click!",
+                                ToastTone::Amber,
+                                7000,
+                                "Set up…",
+                                ToastActionKind::OpenVirtualMicSetup,
+                            );
+                        } else {
+                            self.push_toast(
+                                win,
+                                &if is_reconnect {
+                                    "Could not reconnect audio device — check Microphone in System"
+                                        .to_string()
+                                } else {
+                                    format!("Start failed: {err}")
+                                },
+                                ToastTone::Red,
+                                4500,
+                            );
+                        }
+                        self.stop_engine_inner(win, false, true);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn valid_prev_default_source(&self) -> String {
+        if !self.cfg.prev_default_source.is_empty()
+            && !is_own_virtual_mic(&self.cfg.prev_default_source)
+        {
+            self.cfg.prev_default_source.clone()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn sync_worker_saved_default(&self, next: Option<String>) {
+        if let Some(ref w) = self.worker {
+            w.send(WorkerJob::SyncSavedDefault(next));
+        }
+    }
+
+    pub fn restore_default_source_if_needed(&mut self) {
+        if self.prev_default_restored {
+            return;
+        }
+        if any_default_capture_is_virtual() {
+            let fallback = self.valid_prev_default_source();
+            let target = self
+                .default_mic_guard
+                .restore_target(&fallback)
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            if target.is_empty() || restore_default_capture_target(&target).is_err() {
+                if let Some(fb) = list_devices("sources", true)
+                    .into_iter()
+                    .find(|d| {
+                        d.name != target
+                            && !is_own_virtual_mic(&d.name)
+                            && !d.name.ends_with(".monitor")
+                    })
+                    .map(|d| d.name)
+                {
+                    let _ = restore_default_capture_target(&fb);
+                }
+            }
+        }
+        self.prev_default_restored = true;
+        self.default_mic_guard.clear();
+        self.sync_worker_saved_default(None);
+        if IS_WIN && !self.cfg.prev_default_source.is_empty() {
+            self.cfg.prev_default_source.clear();
+            self.mark_dirty();
+            self.flush_save(true);
+        }
+    }
+
+    pub fn send_param(&self, key: &str, val: f64) {
+        if let Some(ref host) = self.engine {
+            host.set_param(key, val);
+        }
+    }
+
+    pub fn push_all_params_to_engine(&self) {
+        if let Some(ref host) = self.engine {
+            let spec_enable = self.cfg.last_workspace == 1;
+            let pairs = self.cfg.engine_param_pairs(self.bypass, self.muted, spec_enable);
+            host.set_params_batch(&pairs);
+        }
+    }
+
+    // ========================================================================
+    // Parameters, Inline Text Editing, Presets & Undo/Redo (delegating to core.rs)
+    // ========================================================================
+
+    pub fn push_undo(&mut self, entry: UndoEntry, win: &MainWindow) {
+        self.undo.push(entry);
+        self.sync_undo_buttons(win);
+    }
+
+    pub fn push_undo_snapshot(
+        &mut self,
+        before: ConfigUndoSnap,
+        after: ConfigUndoSnap,
+        win: &MainWindow,
+    ) {
+        self.undo.push_snapshot(before, after);
+        self.sync_undo_buttons(win);
+    }
+
+    pub fn on_param_changed(&mut self, win: &MainWindow, key: &str, raw_val: f64, record_undo: bool) {
+        let Some(eff) = apply_param_change(
+            &mut self.cfg,
+            &mut self.undo,
+            key,
+            raw_val,
+            record_undo,
+            Instant::now(),
+        ) else {
+            return;
+        };
+        if record_undo {
+            self.sync_undo_buttons(win);
+        }
+        self.send_param(eff.engine_key, eff.engine_val);
+        if eff.sync_eq {
+            self.sync_eq_from_cfg();
+        }
+        if eff.sync_chain {
+            self.sync_signal_chain_idle();
+        }
+        if eff.cleared_custom_preset {
+            self.set_custom_preset_sel(win, -1);
+        }
+        self.dirty.set(eff.dirty_bits);
+        self.sync_dirty(win);
+        self.mark_dirty();
+    }
+
+    pub fn on_param_reset(&mut self, win: &MainWindow, key: &str) {
+        let p = preset_by_name(self.cfg.voice_mode, &self.cfg.preset);
+        let def = p
+            .values
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
+            .unwrap_or_else(|| crate::config::AppConfig::default().get_param(key));
+        self.on_param_changed(win, key, def, true);
+    }
+
+    pub fn on_param_text_submitted(&mut self, win: &MainWindow, key: &str, text: &str) {
+        if let Some(val) = parse_param_text(key, text) {
+            self.on_param_changed(win, key, val, true);
+        } else {
+            self.dirty.set(DirtyFlags::PARAMS);
+            self.sync_dirty(win);
+        }
+    }
+
+    pub fn apply_preset(&mut self, win: &MainWindow, name: &str) {
+        self.pending_win.queue_focus(FocusOp::CancelEditsAndRefocus);
+        apply_builtin_preset(&mut self.cfg, &mut self.undo, name);
+        self.sync_undo_buttons(win);
+        self.push_all_params_to_engine();
+        self.set_custom_preset_sel(win, -1);
+        self.dirty.set(
+            DirtyFlags::PARAMS
+                | DirtyFlags::PRESETS
+                | DirtyFlags::PROFILE
+                | DirtyFlags::CHART_PITCH
+                | DirtyFlags::CHART_STUDIO
+                | DirtyFlags::HUD
+                | DirtyFlags::TRAY,
+        );
+        self.sync_dirty(win);
+        self.refresh_status_snapshot();
+        self.mark_dirty();
+    }
+
+    pub fn switch_voice_mode(&mut self, win: &MainWindow, new_mode: i32) {
+        let target = VoiceMode::from_i32(new_mode);
+        if !switch_voice_mode_core(&mut self.cfg, &mut self.undo, &mut self.coach, target) {
+            return;
+        }
+        self.pending_win.queue_focus(FocusOp::CancelEditsAndRefocus);
+        if !self.coach.active {
+            let (lo, hi, _) = self.coach.band();
+            self.coach_pitch_graph.target_band = Some((lo, hi));
+        }
+        self.sync_undo_buttons(win);
+        self.push_all_params_to_engine();
+        if self.calib.active {
+            win.set_cal_warn_text(SharedString::from(self.calib_warning_text()));
+        }
+        self.set_custom_preset_sel(win, -1);
+        self.apply_theme(win);
+        self.dirty.set(DirtyFlags::ALL);
+        self.sync_dirty(win);
+        self.refresh_status_snapshot();
+        self.mark_dirty();
+    }
+
+    pub fn undo(&mut self, win: &MainWindow) {
+        let Some(applied) = self.undo.undo(&mut self.cfg) else {
+            return;
+        };
+        self.finish_undo_redo_sync(win, applied);
+    }
+
+    pub fn redo(&mut self, win: &MainWindow) {
+        let Some(applied) = self.undo.redo(&mut self.cfg) else {
+            return;
+        };
+        self.finish_undo_redo_sync(win, applied);
+    }
+
+    fn finish_undo_redo_sync(&mut self, win: &MainWindow, applied: UndoApplied) {
+        match applied {
+            UndoApplied::SingleParam { key, engine_val } => {
+                self.send_param(&key, engine_val);
+            }
+            UndoApplied::FullSnapshot => {
+                self.push_all_params_to_engine();
+            }
+        }
+        self.sync_undo_buttons(win);
+        self.set_custom_preset_sel(win, -1);
+        if self.calib.active {
+            win.set_cal_warn_text(SharedString::from(self.calib_warning_text()));
+        }
+        self.sync_eq_from_cfg();
+        self.sync_signal_chain_idle();
+        self.dirty.set(
+            DirtyFlags::PARAMS
+                | DirtyFlags::PRESETS
+                | DirtyFlags::PROFILE
+                | DirtyFlags::RVC
+                | DirtyFlags::COACH
+                | DirtyFlags::CHART_PITCH
+                | DirtyFlags::CHART_STUDIO
+                | DirtyFlags::CHART_DOCK
+                | DirtyFlags::CHART_CHAIN
+                | DirtyFlags::HUD
+                | DirtyFlags::TRAY,
+        );
+        self.sync_dirty(win);
+        self.refresh_status_snapshot();
+        self.mark_dirty();
+    }
+
+    // ========================================================================
+    // Idle-Gated 30 Hz UI Tick & Telemetry Processor
+    // ========================================================================
+
+    pub fn tick(&mut self, win: &MainWindow) {
+        #[cfg(unix)]
+        if super::integration_hub::SIG_STOP_REQUESTED.swap(false, Ordering::SeqCst) {
+            self.shutdown(win);
+            self.pending_win.quit_loop = true;
+            return;
+        }
+
+        let now = Instant::now();
+        self.expire_toasts(win, now);
+        self.flush_save(false);
+
+        // Hotplug Auto-Reconnect timer
+        if !self.engine_busy && self.reconnect.is_retry_due(now) {
+            self.reconnect.next_at = None;
+            self.start_engine_inner(win, true, false);
+        }
+
+        // Recording countdown
+        if self.recording_active {
+            if let Some(end) = self.recording_end {
+                if now >= end {
+                    self.finish_recording(win);
+                } else {
+                    let rem = end.saturating_duration_since(now).as_secs() + 1;
+                    win.set_lab_rec_btn_text(SharedString::from(format!("Stop ({rem} s)")));
+                }
+            }
+        }
+
+        if self.hud_clickthrough_dirty {
+            self.apply_hud_clickthrough();
+        }
+
+        // Sample playback progress
+        if self.player.is_playing() {
+            if let Some(frac) = self.player.progress_frac() {
+                if !self.waveform.dragging {
+                    self.waveform.playhead = frac;
+                }
+                let dry = self.player.playing_dry();
+                self.waveform.playing_original = dry;
+                self.set_lab_playing(win, !dry, dry);
+                if self.cfg.last_workspace == 4 {
+                    self.dirty.set(DirtyFlags::CHART_WAVE);
+                }
+            }
+        } else if self.lab_playing_wet || self.lab_playing_dry {
+            self.set_lab_playing(win, false, false);
+            if !self.waveform.dragging {
+                self.waveform.playhead = 0.0;
+            }
+            if self.cfg.last_workspace == 4 {
+                self.dirty.set(DirtyFlags::CHART_WAVE);
+            }
+        }
+
+        // Calibration quiet phase timer
+        if self.calib.active && self.calib.phase == 0 {
+            let elapsed = self.calib.quiet_started.elapsed().as_secs_f32();
+            win.set_cal_quiet_prog((elapsed / 2.0).clamp(0.0, 1.0));
+            if elapsed >= 2.0 {
+                self.calib.phase = 1;
+                win.set_cal_show_quiet(false);
+                win.set_cal_phase_title(
+                    "Phase 2 of 2 — Read the sentence aloud at your natural volume".into(),
+                );
+                win.set_cal_summary(SharedString::from(format!(
+                    "Room noise floor: {:.0} dBFS {}",
+                    self.calib.noise_db,
+                    if self.calib.noise_db > -55.0 {
+                        "(noisy room — GTCRN Neural Denoiser recommended)"
+                    } else {
+                        "(clean room!)"
+                    }
+                )));
+            }
+        }
+
+        if self.coach.active {
+            let sec = self.coach.t0.elapsed().as_secs();
+            win.set_coach_duration_text(SharedString::from(format!(
+                "{:02}:{:02}",
+                sec / 60,
+                sec % 60
+            )));
+        }
+
+        // Demo mode animation OR real C11 engine telemetry
+        if self.demo_mode {
+            if self.engine_state.is_live() && self.window_visible && !self.window_occluded {
+                self.step_demo_telemetry(win);
+            }
+            return;
+        }
+
+        let mut got_telemetry = false;
+        let mut pending_events = Vec::new();
+        let mut polled_tel = FullTelemetry {
+            seq: self.last_tel.seq,
+            ..Default::default()
+        };
+        if let Some(ref host) = self.engine {
+            pending_events = host.drain_events();
+            if host.poll_telemetry(&mut polled_tel) {
+                got_telemetry = true;
+            }
+        }
+
+        for ev in pending_events {
+            match ev {
+                EngineEvent::Ready(_) => {
+                    self.engine_state = EngineState::Live;
+                    self.was_live = true;
+                    {
+                        let cur = default_device_fresh("sources");
+                        if self.cfg.set_default_mic {
+                            let switched = if !is_own_virtual_mic(&cur) {
+                                if !cur.is_empty() {
+                                    self.default_mic_guard.record_original(&cur);
+                                    self.cfg.prev_default_source = cur;
+                                    self.mark_dirty();
+                                    self.flush_save(true);
+                                }
+                                let target = active_virtual_mic_target();
+                                !target.is_empty() && set_default_source(&target).is_ok()
+                            } else {
+                                true
+                            };
+                            if switched {
+                                self.prev_default_restored = false;
+                                let saved = self.valid_prev_default_source();
+                                self.sync_worker_saved_default(Some(saved));
+                            }
+                        } else if (!IS_WIN || !self.prev_default_restored)
+                            && any_default_capture_is_virtual()
+                        {
+                            self.prev_default_restored = false;
+                            self.restore_default_source_if_needed();
+                        }
+                    }
+                    if self.reconnect.active {
+                        if let Some(tid) = self.reconnect.toast_id.take() {
+                            self.dismiss_toast(win, tid);
+                        }
+                        let fb = self.reconnect.pending_fallback_mic.take();
+                        self.reconnect.clear();
+                        if let Some((fb_name, fb_desc)) = fb {
+                            self.cfg.input_device = fb_name;
+                            self.mark_dirty();
+                            self.refresh_devices_async(win, false);
+                            self.push_toast(
+                                win,
+                                &format!("Reconnected using fallback mic: {fb_desc}"),
+                                ToastTone::Green,
+                                4000,
+                            );
+                        } else {
+                            self.push_toast(
+                                win,
+                                "Audio stream reconnected!",
+                                ToastTone::Green,
+                                2800,
+                            );
+                        }
+                    }
+                    self.sync_signal_chain_idle();
+                    self.dirty.set(
+                        DirtyFlags::STATUS
+                            | DirtyFlags::COACH
+                            | DirtyFlags::RVC
+                            | DirtyFlags::CHART_POWER
+                            | DirtyFlags::HUD
+                            | DirtyFlags::TRAY,
+                    );
+                    if self.cfg.rvc_enable {
+                        self.ensure_rvc_loaded_or_disarm(win, false);
+                    }
+                    if self.pending_wizard_calib {
+                        self.pending_wizard_calib = false;
+                        self.open_calibration(win);
+                    }
+                    self.refresh_status_snapshot();
+                }
+                EngineEvent::Error(msg) => {
+                    self.log_warn(format!("Engine error: {msg}"));
+                    if !self.reconnect.active && !self.was_live {
+                        self.push_toast(win, &msg, ToastTone::Red, 4500);
+                        self.engine_state = EngineState::Error;
+                        self.dirty.set(
+                            DirtyFlags::STATUS
+                                | DirtyFlags::COACH
+                                | DirtyFlags::CHART_POWER
+                                | DirtyFlags::TRAY,
+                        );
+                        self.refresh_status_snapshot();
+                    }
+                }
+                EngineEvent::Warn(msg) => {
+                    self.log_warn(msg.clone());
+                    self.push_toast(win, &msg, ToastTone::Amber, 3500);
+                }
+                EngineEvent::Exited(rc) => {
+                    if rc != 0 && !self.quitting && (self.was_live || self.reconnect.active) {
+                        if self.reconnect.active {
+                            if let Some(dead_host) = self.engine.take() {
+                                if let Some(ref w) = self.worker {
+                                    w.send(WorkerJob::DisposeHost {
+                                        host: dead_host,
+                                        close_aec: true,
+                                    });
+                                } else {
+                                    dead_host.stop_shared();
+                                    self.aec.close();
+                                }
+                            }
+                            if let Some(att) = self.reconnect.schedule_next_attempt(Instant::now()) {
+                                if let Some(old_tid) = self.reconnect.toast_id.take() {
+                                    self.dismiss_toast(win, old_tid);
+                                }
+                                self.engine_state = EngineState::Reconnecting;
+                                let tid = self.push_toast_with_action(
+                                    win,
+                                    &format!("Audio device lost — reconnecting ({att}/3)…"),
+                                    ToastTone::Amber,
+                                    8000,
+                                    "Cancel",
+                                    ToastActionKind::CancelReconnect,
+                                );
+                                self.reconnect.toast_id = Some(tid);
+                                self.dirty.set(
+                                    DirtyFlags::STATUS
+                                        | DirtyFlags::COACH
+                                        | DirtyFlags::CHART_POWER
+                                        | DirtyFlags::HUD
+                                        | DirtyFlags::TRAY,
+                                );
+                                self.sync_dirty(win);
+                                self.refresh_status_snapshot();
+                            } else {
+                                self.cancel_reconnect(win, false);
+                                self.engine_state = EngineState::Error;
+                                self.push_toast(
+                                    win,
+                                    "Could not reconnect audio device — check Microphone in System",
+                                    ToastTone::Red,
+                                    5500,
+                                );
+                                self.stop_engine_inner(win, false, true);
+                            }
+                        } else {
+                            self.log_warn(format!(
+                                "Engine exited unexpectedly (code {rc}) — starting hotplug auto-reconnect"
+                            ));
+                            self.begin_hotplug_reconnect(win);
+                        }
+                    } else if rc != 0 {
+                        self.engine_state = EngineState::Error;
+                        self.stop_engine_inner(win, false, true);
+                    } else {
+                        self.stop_engine(win, false);
+                    }
+                    return;
+                }
+            }
+        }
+
+        if got_telemetry {
+            self.apply_telemetry(win, polled_tel);
+        }
+
+        // Advance power-button phase ONLY while live / starting / reconnecting!
+        if self.engine_state.is_active_anim() {
+            if !self.cfg.reduced_motion {
+                self.power_phase = (self.power_phase + 0.015) % 1.0;
+                self.dirty.set(DirtyFlags::CHART_POWER);
+            }
+            if self.engine_state.is_live() {
+                let target_lvl = if self.muted {
+                    0.0
+                } else {
+                    ((self.out_meter.rms_db + 65.0) / 55.0).clamp(0.0, 1.0) as f32
+                };
+                self.power_level = self.power_level * 0.72 + target_lvl * 0.28;
+                if self.power_level > 0.01 {
+                    self.dirty.set(DirtyFlags::CHART_POWER);
+                }
+            } else {
+                self.power_level = 0.0;
+            }
+        } else if self.mic_meter.decay_idle() || self.out_meter.decay_idle() {
+            self.dirty.set(DirtyFlags::CHART_DOCK);
+        }
+
+        // Event-driven Linux PipeWire/PulseAudio graph guard (zero pactl forks!)
+        if !IS_WIN && self.engine_state.is_live() {
+            let cur_seq = linux_graph_event_seq();
+            let graph_due = !self.pw_graph_ever_probed
+                || (cur_seq > 0
+                    && cur_seq != self.last_pw_graph_seq
+                    && self.last_pw_guard.elapsed() >= Duration::from_millis(300))
+                || (cur_seq == 0 && self.last_pw_guard.elapsed() >= Duration::from_millis(2500));
+            if graph_due
+                && self
+                    .graph_probe_busy
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            {
+                self.pw_graph_ever_probed = true;
+                self.last_pw_graph_seq = cur_seq;
+                self.last_pw_guard = now;
+                let busy = self.graph_probe_busy.clone();
+                let fallback_sink = self.selected_mon_name();
+                let real_mic = self.selected_mic_name();
+                let aec_active = self.aec.active();
+                let pid = std::process::id();
+                let tx = self.ui_tx.clone();
+                let wake = self.ui_wake.clone();
+                thread::spawn(move || {
+                    let info = inspect_virtual_graph(Some(pid));
+                    if !info.stray_writers.is_empty() && !fallback_sink.is_empty() {
+                        let _ = evacuate_stray_sink_writers(&fallback_sink);
+                    }
+                    if info.self_capture && !real_mic.is_empty() {
+                        let _ = ensure_no_feedback(&real_mic, aec_active);
+                    }
+                    busy.store(false, Ordering::Release);
+                    let _ = tx.send(UiEvent::GraphProbeDone(info));
+                    wake();
+                });
+            }
+        }
+
+        self.sync_dirty(win);
+    }
+
+    pub fn apply_telemetry(&mut self, win: &MainWindow, tel: FullTelemetry) {
+        self.last_tel = tel;
+        self.mic_meter.update(tel.in_db, tel.in_pk_db);
+        if self.muted {
+            self.out_meter.reset();
+        } else {
+            self.out_meter.update(tel.out_db, tel.out_pk_db);
+        }
+
+        // Speaker-switch toast (`tel.spk_sw` increment)
+        if tel.spk_sw > self.last_spk_sw {
+            if self.last_spk_sw >= 0 && !self.calib.active && self.cfg.auto_formant {
+                self.push_toast(win, "New voice detected – adapting…", ToastTone::Accent, 2600);
+            }
+            self.last_spk_sw = tel.spk_sw;
+        }
+
+        // Persist learned voice profile periodically
+        if !self.calib.active {
+            if tel.f0_est_hz > 50.0
+                && tel.pready != 0
+                && (self.cfg.f0_est - tel.f0_est_hz).abs() > 1.5
+            {
+                self.cfg.f0_est = tel.f0_est_hz;
+                self.mark_dirty();
+            }
+            if tel.timbre_est > 400.0
+                && tel.vbins >= 2
+                && (self.cfg.timbre_est - tel.timbre_est).abs() > 15.0
+            {
+                self.cfg.timbre_est = tel.timbre_est;
+                self.mark_dirty();
+            }
+            if tel.tprog >= 0.65 && tel.h12_ema.is_finite() && tel.h12_ema != 0.0 {
+                let diff = self
+                    .cfg
+                    .h12_est
+                    .map(|prev| (prev - tel.h12_ema).abs())
+                    .unwrap_or(99.0);
+                if diff > 0.5 {
+                    self.cfg.h12_est = Some(tel.h12_ema);
+                    self.mark_dirty();
+                }
+            }
+            if tel.prof_conf > 0.0 {
+                self.cfg.profile_conf = tel.prof_conf;
+            }
+        }
+
+        // FlashSR availability warning
+        if tel.np_state == -1 && self.cfg.neural_polish && !self.np_warned {
+            self.np_warned = true;
+            self.log_warn(
+                "Neural Polish (FlashSR) failed to initialize — check ONNX Runtime / model file"
+                    .into(),
+            );
+            win.set_neural_polish_sub(
+                "FlashSR ONNX unavailable — check ONNX Runtime / model file".into(),
+            );
+            self.push_toast(
+                win,
+                "FlashSR neural polish unavailable — running Pure DSP",
+                ToastTone::Amber,
+                4000,
+            );
+        }
+
+        let f_in = tel.f0_hz;
+        let f_out = self.effective_output_f0(&tel);
+        self.pitch_graph.backend_badge = if tel.rvc_state == 1 {
+            "RVC v2".into()
+        } else if tel.backend == 0 {
+            "TRUE-ENV CEP".into()
+        } else {
+            "HNM-PSOLA".into()
+        };
+        self.pitch_graph.add(f_in, f_out);
+
+        if tel.spec_valid != 0 {
+            self.eq_canvas.pre_spec = tel.spec_pre;
+            self.eq_canvas.post_spec = tel.spec_post;
+        }
+        if tel.f1_hz > 100.0 && tel.f2_hz > 400.0 {
+            let changed = (tel.f1_hz - self.last_vowel_f1).abs() > 0.5
+                || (tel.f2_hz - self.last_vowel_f2).abs() > 0.5;
+            if f_in > 45.0 || changed {
+                self.last_vowel_f1 = tel.f1_hz;
+                self.last_vowel_f2 = tel.f2_hz;
+                self.vowel_space.add(tel.f1_hz, tel.f2_hz);
+                self.coach_vowel_space.add(tel.f1_hz, tel.f2_hz);
+            }
+        }
+
+        self.coach_pitch_graph.live = true;
+        self.coach_pitch_graph.add(f_in, f_in);
+        if self.coach.active && f_in > 45.0 {
+            self.coach.voiced_ticks += 1;
+            self.coach.f0_sum += f_in;
+            let (lo, hi, _) = COACH_BANDS[self.coach.goal_idx];
+            if f_in >= lo && f_in <= hi {
+                self.coach.in_zone_ticks += 1;
+            }
+            if tel.timbre_est > 0.0 {
+                self.coach.vtl_sum += tel.timbre_est;
+                self.coach.vtl_n += 1;
+            }
+            let pct = 100.0 * (self.coach.in_zone_ticks as f64) / (self.coach.voiced_ticks as f64);
+            win.set_coach_score_text(SharedString::from(format!("In target zone: {pct:.0}%")));
+            win.set_coach_avg_f0_text(SharedString::from(format!(
+                "Avg pitch: {:.0} Hz",
+                self.coach.f0_sum / (self.coach.voiced_ticks as f64)
+            )));
+            if self.coach.vtl_n > 0 {
+                win.set_coach_avg_vtl_text(SharedString::from(format!(
+                    "Resonance: {:.0} Hz",
+                    self.coach.vtl_sum / (self.coach.vtl_n as f64)
+                )));
+            } else if tel.f2_hz > 400.0 {
+                win.set_coach_avg_vtl_text(SharedString::from(format!(
+                    "Resonance (F2): {:.0} Hz",
+                    tel.f2_hz
+                )));
+            }
+        }
+
+        // Calibration modal live updates
+        if self.calib.active {
+            self.calib.noise_db = tel.noise_db;
+            if !self.calib.relearn_seen
+                && (tel.relearn_epoch > self.calib.awaiting_relearn_epoch
+                    || self.calib.opened_at.elapsed() >= Duration::from_millis(600))
+            {
+                self.calib.relearn_seen = true;
+            }
+            if self.calib.relearn_seen {
+                win.set_cal_pitch_prog(tel.pprog as f32);
+                win.set_cal_pitch_pct(SharedString::from(format!("{:.0}%", tel.pprog * 100.0)));
+                win.set_cal_vbins(tel.vbins);
+                if tel.f0_est_hz > 0.0 {
+                    self.calib.f0 = tel.f0_est_hz;
+                }
+                if tel.timbre_est > 0.0 {
+                    self.calib.vtl = tel.timbre_est;
+                }
+                self.calib.h12 = tel.h12_ema;
+                self.calib.conf = tel.prof_conf;
+                if self.calib.phase == 1
+                    && tel.pprog >= 0.99
+                    && tel.vbins >= 4
+                    && self.calib.f0 > 0.0
+                    && self.calib.vtl > 0.0
+                {
+                    self.calib.phase = 2;
+                    win.set_cal_phase_title("Calibration Locked — Voice Profile Ready!".into());
+                    win.set_cal_summary(SharedString::from(format!(
+                        "Learned baseline: {:.0} Hz pitch · {:.0} Hz vocal-tract resonance · {:+.1} dB weight · room floor {:.0} dBFS.",
+                        self.calib.f0, self.calib.vtl, self.calib.h12, self.calib.noise_db
+                    )));
+                }
+            }
+            self.dirty.set(DirtyFlags::CHART_CALIB);
+        }
+
+        // Auto-disarm Persona on load failure (-1)
+        let state_changed = tel.rvc_state != self.rvc_last_state;
+        if state_changed {
+            self.rvc_last_state = tel.rvc_state;
+        }
+        if matches!(tel.rvc_state, 1..=3) {
+            self.rvc_load_req_at = None;
+        }
+        let repeated_fast_fail = tel.rvc_state == -1
+            && self.cfg.rvc_enable
+            && self
+                .rvc_load_req_at
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(250));
+        if (state_changed && tel.rvc_state == -1 && self.cfg.rvc_enable) || repeated_fast_fail {
+            self.rvc_load_error = true;
+            self.rvc_load_req_at = None;
+            self.cfg.rvc_enable = false;
+            win.set_rvc_enable(false);
+            self.rvc_loaded_key = None;
+            self.send_param("rvc_enable", 0.0);
+            self.send_param("target_hz", self.cfg.effective_engine_target_hz());
+            self.mark_dirty();
+            self.push_toast(
+                win,
+                "Persona model failed to load — automatically reverted to Pure DSP",
+                ToastTone::Red,
+                4500,
+            );
+            self.dirty.set(
+                DirtyFlags::PARAMS
+                    | DirtyFlags::RVC
+                    | DirtyFlags::COACH
+                    | DirtyFlags::HUD
+                    | DirtyFlags::CHART_PITCH,
+            );
+        } else if state_changed {
+            if tel.rvc_state == 1 {
+                self.rvc_load_error = false;
+            }
+            self.dirty.set(DirtyFlags::RVC);
+        }
+
+        // Dock badge + Gain Advisor (`level_hint`) + hide inactive `GR`!
+        let (badge_txt, b_live, b_amb, b_red) = if self.muted {
+            ("● muted", false, false, true)
+        } else if self.bypass {
+            ("● bypass", false, true, false)
+        } else if tel.gate_gain > 0.2 {
+            ("● voice", true, false, false)
+        } else {
+            ("○ silence", false, false, false)
+        };
+        win.set_dock_badge_text(badge_txt.into());
+        win.set_dock_badge_live(b_live);
+        win.set_dock_badge_amber(b_amb);
+        win.set_dock_badge_danger(b_red);
+
+        let hint = if !self.muted && (tel.in_pk_db > -0.8 || tel.comp_gr_db < -8.0) {
+            "Hitting limiter – lower Mic gain"
+        } else if !self.muted && tel.gate_gain > 0.2 && tel.in_db < -42.0 {
+            "Mic quiet – raise Mic gain"
+        } else {
+            ""
+        };
+        if hint != self.last_level_hint {
+            self.last_level_hint = hint.to_string();
+            win.set_dock_level_hint(SharedString::from(hint));
+        }
+
+        let stats_str = if tel.comp_gr_db < -0.3 {
+            format!(
+                "noise {:.0} dB · lvl {:+.1} dB · GR {:.1} dB",
+                tel.noise_db, tel.lvl_gain_db, tel.comp_gr_db
+            )
+        } else {
+            format!("noise {:.0} dB · lvl {:+.1} dB", tel.noise_db, tel.lvl_gain_db)
+        };
+        win.set_dock_stats_text(SharedString::from(stats_str));
+        win.set_dock_lat_text(SharedString::from(format!("≈ {:.0} ms", tel.lat_ms)));
+
+        self.sync_signal_chain_idle();
+        self.dirty.set(DirtyFlags::PROFILE | DirtyFlags::CHART_DOCK | DirtyFlags::HUD);
+        match self.cfg.last_workspace {
+            0 => self.dirty.set(DirtyFlags::CHART_PITCH),
+            1 => self.dirty.set(DirtyFlags::CHART_STUDIO),
+            3 => self.dirty.set(DirtyFlags::CHART_COACH),
+            _ => {}
+        }
+        self.refresh_status_snapshot();
+    }
+}

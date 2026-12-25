@@ -4,11 +4,16 @@
 slint::include_modules!();
 
 mod callbacks;
-mod commands;
+pub mod core;
 mod demo;
+mod engine_coord;
 mod engine_worker;
 mod headless;
+mod integration_hub;
+mod modals;
+mod persona;
 pub mod state;
+mod test_lab;
 mod ui_sync;
 
 use std::cell::RefCell;
@@ -17,7 +22,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use serde_json::Value;
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, LogicalSize, PhysicalPosition};
 
@@ -26,7 +30,7 @@ use crate::audio_sys::{
     restore_default_capture_target, EchoCancel, VirtualMic,
 };
 use crate::config::{
-    load_config, save_config, AppConfig, AppPaths, APP_NAME, IS_WIN, MAX_WINDOW_HEIGHT,
+    load_config, save_config, AppConfig, AppPaths, IS_WIN, MAX_WINDOW_HEIGHT,
     MAX_WINDOW_WIDTH, MIN_FULL_WIDTH, MIN_WINDOW_HEIGHT,
 };
 use crate::integrations::{send_ipc_command, InstanceLock};
@@ -35,9 +39,9 @@ pub use headless::render_headless_screenshot;
 pub use state::{parse_cli_args, CliArgs};
 
 #[cfg(unix)]
-use commands::SIG_STOP_REQUESTED;
+use integration_hub::SIG_STOP_REQUESTED;
 use engine_worker::EngineLifecycleWorker;
-use state::{DirtyFlags, StudioController, UiEvent, WindowOps};
+use state::{DirtyFlags, FocusOp, StudioController, UiEvent, WindowOps};
 
 thread_local! {
     /// UI-thread-only coalesced event-drain hook (installed for the lifetime of `run_app` and cleared on exit).
@@ -120,7 +124,7 @@ pub(crate) fn clamp_pos_to_monitors(
     )
 }
 
-/// Executes OS-level window ops OUTSIDE `RefCell<StudioController>` borrows.
+/// Executes OS-level window & focus ops OUTSIDE `RefCell<StudioController>` borrows.
 pub(crate) fn flush_window_ops(
     ops: WindowOps,
     win: &MainWindow,
@@ -128,6 +132,23 @@ pub(crate) fn flush_window_ops(
 ) {
     for hud in ops.hide_huds {
         let _ = hud.hide();
+    }
+    if let Some((w, h)) = ops.resize_logical {
+        if w <= 500.0 {
+            win.window().with_winit_window(|ww| {
+                if ww.is_maximized() {
+                    ww.set_maximized(false);
+                }
+            });
+        }
+        win.window().set_size(LogicalSize::new(w, h));
+    }
+    if let Some(fop) = ops.focus {
+        match fop {
+            FocusOp::FocusShortcuts => win.invoke_focus_shortcuts(),
+            FocusOp::CancelEditsAndRefocus => win.invoke_cancel_edits_and_refocus(),
+            FocusOp::CommitAndRefocus => win.invoke_commit_and_refocus(),
+        }
     }
     if ops.hide_main {
         let _ = win.hide();
@@ -222,7 +243,12 @@ pub(crate) fn flush_window_ops(
                     hud.on_preset_clicked(move |p| {
                         if let Some(w) = mw.upgrade() {
                             w.invoke_cancel_edits_and_refocus();
-                            c.borrow_mut().apply_preset(&w, p.as_str());
+                            let ops = {
+                                let mut s = c.borrow_mut();
+                                s.apply_preset(&w, p.as_str());
+                                s.take_window_ops()
+                            };
+                            flush_window_ops(ops, &w, &c);
                         }
                     });
                 }
@@ -290,22 +316,18 @@ pub(crate) fn flush_window_ops(
 pub fn run_app(cli: CliArgs) -> Result<(), String> {
     // Direct CLI forwarding (`--ctl status`, etc.)
     if let Some(ref cmd) = cli.ctl_cmd {
-        match send_ipc_command(cmd, 1200) {
-            Some(resp) if !resp.trim().is_empty() => {
+        match n3k0_ipc::run_ctl_command(cmd, 1200) {
+            Ok(resp) => {
                 println!("{resp}");
-                if let Ok(v) = serde_json::from_str::<Value>(&resp) {
-                    if v.get("ok") == Some(&Value::Bool(false)) {
-                        let msg = v
-                            .get("error")
-                            .and_then(|e| e.as_str())
-                            .unwrap_or("command failed");
-                        return Err(msg.to_string());
-                    }
-                }
                 return Ok(());
             }
-            Some(_) => return Err(format!("{APP_NAME} returned an empty IPC response.")),
-            None => return Err(format!("{APP_NAME} is not running.")),
+            Err(err) => {
+                if let Some((json_line, reason)) = err.split_once('\n') {
+                    println!("{json_line}");
+                    return Err(reason.to_string());
+                }
+                return Err(err);
+            }
         }
     }
 

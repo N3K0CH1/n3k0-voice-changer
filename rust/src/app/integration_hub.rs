@@ -1,0 +1,1107 @@
+//! Shell toggles, unified typed `ControlCommand` router (IPC/HTTP/OSC/CLI),
+//! `UiEvent` dispatcher, OS integrations (IPC, HTTP, OSC, Tray, Hotkeys), and clean shutdown.
+
+use std::fs;
+use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::Duration;
+
+use n3k0_ipc::{ControlCommand, ModeArg};
+use serde_json::json;
+use slint::winit_030::WinitWindowAccessor;
+use slint::{ComponentHandle, SharedString};
+
+use crate::audio_sys::{detach_virtual_clients, is_own_virtual_mic};
+use crate::config::{
+    export_full_profile, IS_WIN, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_FULL_WIDTH,
+    MIN_WINDOW_HEIGHT, MODE_FEM, MODE_MASC, VERSION,
+};
+use crate::integrations::{
+    GlobalHotkeyManager, HotkeyAction, LocalApiServer, LocalIpcServer, OscArg,
+    SystemTrayController, TrayAction, TrayState, VrchatOscListener,
+};
+use crate::vbcable::VbCableOutcomeKind;
+
+use super::core::{
+    apply_custom_preset_by_name, lookup_preset_name, ActiveModal, ConfigUndoSnap, EngineState,
+    PresetLookup,
+};
+use super::state::{DirtyFlags, FocusOp, StudioController, ToastTone, UiEvent};
+use super::MainWindow;
+
+#[cfg(unix)]
+pub static SIG_STOP_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+impl StudioController {
+    // ========================================================================
+    // Shell Toggles: Bypass / Mute / Monitor / Workspace / Compact / Simple / HUD
+    // ========================================================================
+
+    pub fn set_bypass(&mut self, win: &MainWindow, on: bool, external: bool) {
+        self.bypass = on;
+        self.send_param("bypass", if on { 1.0 } else { 0.0 });
+        if external && self.coach.forced_bypass {
+            self.coach.forced_bypass = false;
+        }
+        win.set_bypassed(on);
+        self.sync_signal_chain_idle();
+        self.dirty
+            .set(DirtyFlags::STATUS | DirtyFlags::COACH | DirtyFlags::HUD | DirtyFlags::TRAY);
+        self.sync_dirty(win);
+        self.refresh_status_snapshot();
+    }
+
+    pub fn set_mute(&mut self, win: &MainWindow, on: bool) {
+        self.muted = on;
+        self.send_param("mute", if on { 1.0 } else { 0.0 });
+        win.set_muted(on);
+        if on {
+            self.out_meter.reset();
+        }
+        self.sync_signal_chain_idle();
+        self.dirty
+            .set(DirtyFlags::STATUS | DirtyFlags::CHART_DOCK | DirtyFlags::HUD | DirtyFlags::TRAY);
+        self.sync_dirty(win);
+        self.refresh_status_snapshot();
+    }
+
+    pub fn set_monitor(&mut self, win: &MainWindow, on: bool) {
+        self.cfg.mon_enable = on;
+        self.send_param("mon_enable", if on { 1.0 } else { 0.0 });
+        win.set_monitor_on(on);
+        self.dirty.set(DirtyFlags::HUD | DirtyFlags::TRAY);
+        self.sync_dirty(win);
+        self.refresh_status_snapshot();
+        self.mark_dirty();
+    }
+
+    pub fn switch_workspace(&mut self, win: &MainWindow, idx: i32) {
+        self.pending_win.queue_focus(FocusOp::FocusShortcuts);
+        let w = idx.clamp(0, 5);
+        if (w == 1 || w == 3) && self.cfg.simple_mode {
+            self.cfg.simple_mode = false;
+            win.set_simple_mode(false);
+        }
+        if w != 0 && self.cfg.compact_mode {
+            self.toggle_compact(win);
+        }
+        if self.cfg.last_workspace == 3 && w != 3 && self.coach.active {
+            self.finish_coach_session(win);
+        }
+        self.cfg.last_workspace = w;
+        win.set_active_workspace(w);
+        self.send_param("spectrum", if w == 1 { 1.0 } else { 0.0 });
+        if w == 2 {
+            self.refresh_rvc_models(win);
+        } else if w == 4 {
+            self.refresh_takes(win);
+        } else if w == 5 {
+            self.refresh_devices_async(win, false);
+        }
+        self.dirty.set(DirtyFlags::ALL_CHARTS);
+        self.sync_dirty(win);
+        self.mark_dirty();
+    }
+
+    pub fn toggle_compact(&mut self, win: &MainWindow) {
+        self.pending_win.queue_focus(FocusOp::FocusShortcuts);
+        self.cfg.compact_mode = !self.cfg.compact_mode;
+        win.set_compact_mode(self.cfg.compact_mode);
+        let sf = win.window().scale_factor().max(1.0);
+        let sz = win.window().size();
+        let cur_w_log = (sz.width as f32 / sf).round();
+        let cur_h_log = (sz.height as f32 / sf)
+            .round()
+            .clamp(MIN_WINDOW_HEIGHT as f32, MAX_WINDOW_HEIGHT as f32);
+        if self.cfg.compact_mode {
+            if self.coach.active {
+                self.finish_coach_session(win);
+            }
+            if self.cfg.last_workspace != 0 {
+                self.cfg.last_workspace = 0;
+                win.set_active_workspace(0);
+                self.send_param("spectrum", 0.0);
+            }
+            if cur_w_log > 600.0 {
+                self.cfg.full_width =
+                    cur_w_log.clamp(MIN_FULL_WIDTH as f32, MAX_WINDOW_WIDTH as f32) as i32;
+                self.cfg.window_w = self.cfg.full_width;
+            }
+            self.cfg.window_maximized = false;
+            self.pending_win.queue_resize_logical(450.0, cur_h_log);
+        } else {
+            let target_w = self.cfg.full_width.clamp(MIN_FULL_WIDTH, MAX_WINDOW_WIDTH) as f32;
+            self.pending_win.queue_resize_logical(target_w, cur_h_log);
+        }
+        self.dirty.set(DirtyFlags::ALL_CHARTS);
+        self.sync_dirty(win);
+        self.mark_dirty();
+    }
+
+    pub fn toggle_simple(&mut self, win: &MainWindow) {
+        self.cfg.simple_mode = !self.cfg.simple_mode;
+        win.set_simple_mode(self.cfg.simple_mode);
+        if self.cfg.simple_mode && (self.cfg.last_workspace == 1 || self.cfg.last_workspace == 3) {
+            self.switch_workspace(win, 0);
+        }
+        self.mark_dirty();
+    }
+
+    pub fn apply_hud_clickthrough(&mut self) {
+        let Some(ref hud) = self.hud_win else {
+            self.hud_clickthrough_dirty = false;
+            return;
+        };
+        let want_ct = self.cfg.hud_clickthrough;
+        let applied = hud
+            .window()
+            .with_winit_window(|w| {
+                let _ = w.set_cursor_hittest(!want_ct);
+            })
+            .is_some();
+        self.hud_clickthrough_dirty = !applied;
+    }
+
+    pub fn toggle_hud(&mut self, win: &MainWindow) {
+        if self.quitting {
+            return;
+        }
+        if self.hud_is_open() {
+            self.pending_win.create_hud = false;
+            if let Some(hud) = self.hud_win.take() {
+                self.pending_win.queue_hide_hud(hud);
+            }
+            self.hud_clickthrough_dirty = false;
+            self.cfg.hud_visible = false;
+            win.set_hud_visible(false);
+            self.dirty.set(DirtyFlags::TRAY);
+            self.sync_dirty(win);
+            self.mark_dirty();
+            return;
+        }
+        self.pending_win.queue_create_hud();
+        self.hud_clickthrough_dirty = self.cfg.hud_clickthrough;
+        self.cfg.hud_visible = true;
+        win.set_hud_visible(true);
+        self.dirty.set(DirtyFlags::TRAY);
+        self.sync_dirty(win);
+        self.mark_dirty();
+    }
+
+    pub fn capture_window_geometry(&mut self, win: &MainWindow) {
+        if self.demo_mode || self.quitting || !self.window_visible {
+            return;
+        }
+        let sf = win.window().scale_factor().max(1.0);
+        let sz = win.window().size();
+        let lw = (sz.width as f32 / sf).round() as i32;
+        let lh = (sz.height as f32 / sf).round() as i32;
+        let mut changed = false;
+        let mut is_max = false;
+        let mut is_min = false;
+        let mut pos_opt = None;
+        win.window().with_winit_window(|w| {
+            is_max = w.is_maximized();
+            is_min = w.is_minimized().unwrap_or(false);
+            if let Ok(p) = w.outer_position() {
+                pos_opt = Some((p.x, p.y));
+            }
+        });
+        if is_min {
+            return;
+        }
+        if self.cfg.window_maximized != is_max {
+            self.cfg.window_maximized = is_max;
+            changed = true;
+        }
+        if !is_max && !self.cfg.compact_mode && lw >= MIN_FULL_WIDTH && lh >= MIN_WINDOW_HEIGHT {
+            let clamped_w = lw.clamp(MIN_FULL_WIDTH, MAX_WINDOW_WIDTH);
+            let clamped_h = lh.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+            if self.cfg.window_w != clamped_w {
+                self.cfg.window_w = clamped_w;
+                self.cfg.full_width = clamped_w;
+                changed = true;
+            }
+            if self.cfg.window_h != clamped_h {
+                self.cfg.window_h = clamped_h;
+                changed = true;
+            }
+        }
+        if !is_max {
+            if let Some((px, py)) = pos_opt {
+                if self.cfg.window_x != Some(px) || self.cfg.window_y != Some(py) {
+                    self.cfg.window_x = Some(px);
+                    self.cfg.window_y = Some(py);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.mark_dirty();
+        }
+    }
+
+    // ========================================================================
+    // Unified Typed Control Command Router (IPC / HTTP / OSC / CLI)
+    // ========================================================================
+
+    pub fn handle_control_cmd(&mut self, win: &MainWindow, raw: &str) -> (bool, String) {
+        if self.quitting {
+            return (false, "shutting down".into());
+        }
+        let parsed = match raw.parse::<ControlCommand>() {
+            Ok(c) => c,
+            Err(e) => return (false, e),
+        };
+
+        let res = match parsed {
+            ControlCommand::Status => (true, String::new()),
+            ControlCommand::Focus => {
+                self.pending_win.queue_show_main();
+                self.window_visible = true;
+                self.dirty.set(DirtyFlags::ALL_CHARTS);
+                (true, String::new())
+            }
+            ControlCommand::Toggle => {
+                if self.engine.is_some()
+                    || self.engine_state == EngineState::Starting
+                    || self.reconnect.active
+                    || (self.demo_mode && self.engine_state.is_live())
+                {
+                    self.stop_engine(win, false);
+                } else {
+                    self.start_engine(win);
+                }
+                (true, String::new())
+            }
+            ControlCommand::Start => {
+                self.start_engine(win);
+                (true, String::new())
+            }
+            ControlCommand::Stop => {
+                self.stop_engine(win, false);
+                (true, String::new())
+            }
+            ControlCommand::Bypass(arg) => {
+                let want = arg.apply(self.bypass);
+                self.set_bypass(win, want, true);
+                (true, String::new())
+            }
+            ControlCommand::Monitor(arg) => {
+                let want = arg.apply(self.cfg.mon_enable);
+                self.set_monitor(win, want);
+                (true, String::new())
+            }
+            ControlCommand::Mute(arg) => {
+                let want = arg.apply(self.muted);
+                self.set_mute(win, want);
+                (true, String::new())
+            }
+            ControlCommand::FlashSr(arg) => {
+                let want = arg.apply(self.cfg.neural_polish);
+                let before = ConfigUndoSnap::capture(&self.cfg);
+                self.cfg.neural_polish = want;
+                let after = ConfigUndoSnap::capture(&self.cfg);
+                self.push_undo_snapshot(before, after, win);
+                if want {
+                    self.np_warned = false;
+                    win.set_neural_polish_sub(
+                        "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into(),
+                    );
+                }
+                self.send_param("neural_polish", if want { 1.0 } else { 0.0 });
+                self.dirty.set(
+                    DirtyFlags::PARAMS
+                        | DirtyFlags::CHART_CHAIN
+                        | DirtyFlags::CHART_STUDIO
+                        | DirtyFlags::HUD,
+                );
+                self.sync_dirty(win);
+                self.mark_dirty();
+                (true, String::new())
+            }
+            ControlCommand::Mode(arg) => {
+                let target = match arg {
+                    ModeArg::Feminine => MODE_FEM,
+                    ModeArg::Masculine => MODE_MASC,
+                    ModeArg::Toggle => {
+                        if self.cfg.voice_mode == MODE_FEM {
+                            MODE_MASC
+                        } else {
+                            MODE_FEM
+                        }
+                    }
+                };
+                self.switch_voice_mode(win, target);
+                (true, String::new())
+            }
+            ControlCommand::Preset(pname) => match lookup_preset_name(&self.cfg, &pname) {
+                Some(PresetLookup::BuiltIn(name)) => {
+                    self.apply_preset(win, name);
+                    (true, String::new())
+                }
+                Some(PresetLookup::Custom(k)) => {
+                    self.pending_win.queue_focus(FocusOp::CancelEditsAndRefocus);
+                    let _ = apply_custom_preset_by_name(&mut self.cfg, &mut self.undo, &k);
+                    self.sync_undo_buttons(win);
+                    self.push_all_params_to_engine();
+                    self.sync_custom_presets_ui(win);
+                    let pos = self
+                        .custom_names_cache
+                        .iter()
+                        .position(|n| n == &k)
+                        .map(|i| i as i32)
+                        .unwrap_or(-1);
+                    self.set_custom_preset_sel(win, pos);
+                    self.dirty.set(
+                        DirtyFlags::PARAMS
+                            | DirtyFlags::PROFILE
+                            | DirtyFlags::ALL_CHARTS
+                            | DirtyFlags::HUD,
+                    );
+                    self.sync_dirty(win);
+                    self.mark_dirty();
+                    (true, String::new())
+                }
+                None => (false, format!("unknown preset: {pname}")),
+            },
+            ControlCommand::Persona(arg) => {
+                let want = arg.apply(self.cfg.rvc_enable);
+                let ok = self.set_rvc_enabled(win, want);
+                if ok || !want {
+                    (true, String::new())
+                } else {
+                    (false, "persona model not ready".into())
+                }
+            }
+            ControlCommand::Hud(arg) => {
+                let open = self.hud_is_open();
+                let want = arg.apply(open);
+                if want != open {
+                    self.toggle_hud(win);
+                }
+                (true, String::new())
+            }
+            ControlCommand::Workspace(widx) => {
+                if (widx == 1 || widx == 3) && self.cfg.simple_mode {
+                    self.cfg.simple_mode = false;
+                    win.set_simple_mode(false);
+                }
+                self.switch_workspace(win, widx as i32);
+                (true, String::new())
+            }
+        };
+        self.refresh_status_snapshot();
+        res
+    }
+
+    pub fn handle_osc_event(&mut self, win: &MainWindow, addr: &str, args: &[OscArg]) {
+        if self.quitting {
+            return;
+        }
+        match addr {
+            "/n3k0/preset" => {
+                if let Some(OscArg::Str(s)) = args.first() {
+                    let _ = self.handle_control_cmd(win, &format!("preset {s}"));
+                }
+            }
+            "/n3k0/bypass" => {
+                let val = args
+                    .first()
+                    .map(|a| a.as_bool(!self.bypass))
+                    .unwrap_or(!self.bypass);
+                self.set_bypass(win, val, true);
+            }
+            "/n3k0/mute" => {
+                let val = args
+                    .first()
+                    .map(|a| a.as_bool(!self.muted))
+                    .unwrap_or(!self.muted);
+                self.set_mute(win, val);
+            }
+            "/n3k0/monitor" => {
+                let val = args
+                    .first()
+                    .map(|a| a.as_bool(!self.cfg.mon_enable))
+                    .unwrap_or(!self.cfg.mon_enable);
+                self.set_monitor(win, val);
+            }
+            "/n3k0/persona" => {
+                let val = args
+                    .first()
+                    .map(|a| a.as_bool(!self.cfg.rvc_enable))
+                    .unwrap_or(!self.cfg.rvc_enable);
+                let _ = self.set_rvc_enabled(win, val);
+            }
+            "/n3k0/toggle" => {
+                if args.first().is_none_or(|a| a.as_bool(true)) {
+                    let _ = self.handle_control_cmd(win, "toggle");
+                }
+            }
+            "/n3k0/mode" => {
+                if let Some(a) = args.first() {
+                    let _ = self.handle_control_cmd(win, &format!("mode {}", a.as_str_owned()));
+                }
+            }
+            "/avatar/change" => {
+                if let Some(OscArg::Str(av_id)) = args.first() {
+                    if let Some(mapped) = self.cfg.app_profiles.get(av_id).cloned() {
+                        let _ = self.handle_control_cmd(win, &format!("preset {mapped}"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ========================================================================
+    // Drain Typed `UiEvent` Channel (Zero Global `UI_CTRL`!)
+    // ========================================================================
+
+    pub fn process_ui_event(&mut self, win: &MainWindow, ev: UiEvent) {
+        if self.quitting && !matches!(ev, UiEvent::Worker(_)) {
+            return;
+        }
+        match ev {
+            UiEvent::Worker(res) => self.handle_worker_result(win, res),
+            UiEvent::ControlCmd { cmd, reply } => {
+                let res = self.handle_control_cmd(win, &cmd);
+                let _ = reply.send(res);
+            }
+            UiEvent::Osc { addr, args } => self.handle_osc_event(win, &addr, &args),
+            UiEvent::Tray(action) => match action {
+                TrayAction::ToggleShow => {
+                    if self.window_visible {
+                        self.pending_win.queue_hide_main();
+                        self.window_visible = false;
+                    } else {
+                        self.pending_win.queue_show_main();
+                        self.window_visible = true;
+                        self.dirty.set(DirtyFlags::ALL_CHARTS);
+                    }
+                }
+                TrayAction::ToggleLive => {
+                    let _ = self.handle_control_cmd(win, "toggle");
+                }
+                TrayAction::ToggleBypass => {
+                    let n = !self.bypass;
+                    self.set_bypass(win, n, true);
+                }
+                TrayAction::ToggleMute => {
+                    let n = !self.muted;
+                    self.set_mute(win, n);
+                }
+                TrayAction::ToggleMonitor => {
+                    let n = !self.cfg.mon_enable;
+                    self.set_monitor(win, n);
+                }
+                TrayAction::Preset(p) => self.apply_preset(win, p),
+                TrayAction::ToggleMode => {
+                    let nm = if self.cfg.voice_mode == MODE_FEM {
+                        MODE_MASC
+                    } else {
+                        MODE_FEM
+                    };
+                    self.switch_voice_mode(win, nm);
+                }
+                TrayAction::ToggleHud => self.toggle_hud(win),
+                TrayAction::Quit => {
+                    self.shutdown(win);
+                    self.pending_win.quit_loop = true;
+                }
+            },
+            UiEvent::Hotkey(act) => match act {
+                HotkeyAction::ToggleLive => {
+                    let _ = self.handle_control_cmd(win, "toggle");
+                }
+                HotkeyAction::ToggleBypass => {
+                    let n = !self.bypass;
+                    self.set_bypass(win, n, true);
+                }
+                HotkeyAction::ToggleMonitor => {
+                    let n = !self.cfg.mon_enable;
+                    self.set_monitor(win, n);
+                }
+                HotkeyAction::PresetLight => self.apply_preset(win, "Light"),
+                HotkeyAction::PresetMedium => self.apply_preset(win, "Medium"),
+                HotkeyAction::PresetStrong => self.apply_preset(win, "Strong"),
+                HotkeyAction::ToggleMode => {
+                    let nm = if self.cfg.voice_mode == MODE_FEM {
+                        MODE_MASC
+                    } else {
+                        MODE_FEM
+                    };
+                    self.switch_voice_mode(win, nm);
+                }
+                HotkeyAction::ToggleMute => {
+                    let n = !self.muted;
+                    self.set_mute(win, n);
+                }
+                HotkeyAction::TogglePersona => {
+                    let n = !self.cfg.rvc_enable;
+                    let _ = self.set_rvc_enabled(win, n);
+                }
+            },
+            UiEvent::RvcDlProgress { dl_gen, pct, msg } => {
+                if self.rvc_dl_gen == dl_gen {
+                    win.set_rvc_dl_progress(pct as f32 / 100.0);
+                    win.set_rvc_base_text(SharedString::from(msg));
+                }
+            }
+            UiEvent::RvcDlDone { dl_gen, ok, msg } => {
+                if self.rvc_dl_gen == dl_gen {
+                    self.rvc_downloader = None;
+                    self.refresh_rvc_models(win);
+                    self.push_toast(
+                        win,
+                        &msg,
+                        if ok { ToastTone::Green } else { ToastTone::Amber },
+                        3800,
+                    );
+                }
+            }
+            UiEvent::VbCableSetupProgress {
+                setup_gen,
+                pct,
+                msg,
+            } => {
+                if self.vbcable_setup_gen == setup_gen {
+                    win.set_vbcable_progress(pct as f32 / 100.0);
+                    win.set_vbcable_status(SharedString::from(msg));
+                }
+            }
+            UiEvent::VbCableSetupDone { setup_gen, outcome } => {
+                if self.vbcable_setup_gen == setup_gen {
+                    self.vbcable_installer = None;
+                    self.vbcable_last_outcome = Some(outcome.kind);
+                    win.set_vbcable_busy(false);
+                    win.set_vbcable_progress(match outcome.kind {
+                        VbCableOutcomeKind::InstalledReady
+                        | VbCableOutcomeKind::InstalledNeedsReboot => 1.0,
+                        _ => 0.0,
+                    });
+                    win.set_vbcable_status(SharedString::from(outcome.message.as_str()));
+                    match outcome.kind {
+                        VbCableOutcomeKind::InstalledReady => {
+                            self.vbcable_needs_reboot = false;
+                            self.vbcable_missing = false;
+                            win.set_vbcable_missing(false);
+                            if self.engine.is_none() && self.engine_state == EngineState::Error {
+                                self.engine_state = EngineState::Stopped;
+                                self.dirty.set(
+                                    DirtyFlags::STATUS
+                                        | DirtyFlags::CHART_POWER
+                                        | DirtyFlags::HUD
+                                        | DirtyFlags::TRAY,
+                                );
+                                self.sync_dirty(win);
+                                self.refresh_status_snapshot();
+                            }
+                            self.refresh_wizard_vmic(win);
+                            self.refresh_devices_async(win, true);
+                            self.push_toast(win, &outcome.message, ToastTone::Green, 6000);
+                        }
+                        VbCableOutcomeKind::InstalledNeedsReboot => {
+                            self.vbcable_needs_reboot = true;
+                            self.refresh_wizard_vmic(win);
+                            self.refresh_devices_async(win, true);
+                            self.push_toast(win, &outcome.message, ToastTone::Amber, 7500);
+                        }
+                        VbCableOutcomeKind::Cancelled => {
+                            self.refresh_wizard_vmic(win);
+                            self.push_toast(win, &outcome.message, ToastTone::Muted, 3500);
+                        }
+                        VbCableOutcomeKind::Failed => {
+                            self.log_warn(format!("VB-Cable setup failed: {}", outcome.message));
+                            self.refresh_wizard_vmic(win);
+                            self.push_toast(win, &outcome.message, ToastTone::Red, 6500);
+                        }
+                    }
+                }
+            }
+            UiEvent::UpdateCheckDone(res) => {
+                self.update_check_in_flight.store(false, Ordering::Release);
+                match res {
+                    Ok(upd) if upd.is_newer => {
+                        win.set_update_text(SharedString::from(format!(
+                            "Update available: v{} (installed v{VERSION})",
+                            upd.latest_tag
+                        )));
+                        self.set_update_url(win, upd.html_url);
+                        win.set_version_label(SharedString::from(format!("↑ v{}", upd.latest_tag)));
+                        self.push_toast(
+                            win,
+                            &format!(
+                                "New version v{} available on GitHub Releases!",
+                                upd.latest_tag
+                            ),
+                            ToastTone::Green,
+                            5000,
+                        );
+                    }
+                    Ok(_) => {
+                        win.set_update_text(SharedString::from(format!("Up to date (v{VERSION})")));
+                        self.push_toast(
+                            win,
+                            &format!("You are on the latest version (v{VERSION})"),
+                            ToastTone::Text,
+                            2500,
+                        );
+                    }
+                    Err(_) => {
+                        win.set_update_text(SharedString::from(format!(
+                            "Installed: v{VERSION} (could not check — offline or rate-limited)"
+                        )));
+                        self.push_toast(
+                            win,
+                            "Could not check GitHub for updates",
+                            ToastTone::Amber,
+                            3000,
+                        );
+                    }
+                }
+            }
+            UiEvent::OfflineAuditionDone { wet_out, dry_path } => {
+                self.lab_busy = false;
+                win.set_lab_busy_processing(false);
+                if self.recording_active {
+                    return;
+                }
+                self.load_take_into_waveform(win, Some(wet_out.clone()), Some(dry_path));
+                self.refresh_takes(win);
+                if self
+                    .takes
+                    .first()
+                    .is_some_and(|(tw, _)| Some(tw) == self.last_wet.as_ref())
+                {
+                    self.set_selected_take_idx(win, 0);
+                }
+                win.set_lab_status_text(SharedString::from(format!(
+                    "Audition ready: {}",
+                    wet_out.file_name().and_then(|n| n.to_str()).unwrap_or("")
+                )));
+                self.play_take_clip(win, &wet_out, 0.0, false);
+            }
+            UiEvent::OfflineFileDone { wet, dry } => {
+                self.lab_busy = false;
+                win.set_lab_busy_processing(false);
+                if self.recording_active {
+                    return;
+                }
+                self.load_take_into_waveform(win, Some(wet.clone()), Some(dry));
+                self.refresh_takes(win);
+                if self
+                    .takes
+                    .first()
+                    .is_some_and(|(tw, _)| Some(tw) == self.last_wet.as_ref())
+                {
+                    self.set_selected_take_idx(win, 0);
+                }
+                win.set_lab_status_text(SharedString::from(format!(
+                    "Offline render complete: {}",
+                    wet.file_name().and_then(|n| n.to_str()).unwrap_or("")
+                )));
+                self.push_toast(
+                    win,
+                    "Offline file processed — playing Changed clip!",
+                    ToastTone::Green,
+                    3000,
+                );
+                self.play_take_clip(win, &wet, 0.0, false);
+            }
+            UiEvent::OfflineFailed(err) => {
+                self.lab_busy = false;
+                win.set_lab_busy_processing(false);
+                if err == "cancelled" || err == "Offline DSP cancelled" {
+                    win.set_lab_status_text("".into());
+                } else {
+                    win.set_lab_status_text(SharedString::from(format!(
+                        "Processing failed: {err}"
+                    )));
+                    self.push_toast(
+                        win,
+                        &format!("Offline processing failed: {err}"),
+                        ToastTone::Red,
+                        4500,
+                    );
+                }
+            }
+            UiEvent::AsyncImportRvc(files) => self.enqueue_rvc_file_import(win, files),
+            UiEvent::AsyncPickIndex(p) => {
+                self.cfg.rvc_index_path = p.to_string_lossy().into_owned();
+                self.save_current_persona_profile();
+                self.refresh_rvc_models(win);
+                if self.cfg.rvc_enable && self.engine_state.is_live() {
+                    self.ensure_rvc_loaded_or_disarm(win, true);
+                }
+                self.mark_dirty();
+            }
+            UiEvent::AsyncPickOfflineAudio(p) => self.start_offline_file_job(win, p),
+            UiEvent::AsyncSaveDiag(dst) => match fs::write(&dst, &self.diag_report) {
+                Ok(()) => {
+                    self.push_toast(win, "Saved diagnostics report", ToastTone::Green, 2400);
+                }
+                Err(e) => {
+                    self.push_toast(win, &format!("Could not save: {e}"), ToastTone::Red, 3200);
+                }
+            },
+            UiEvent::AsyncExportPresetJson(dst) => {
+                let payload = self.build_preset_share_payload();
+                match serde_json::to_string_pretty(&payload)
+                    .map_err(|e| e.to_string())
+                    .and_then(|txt| fs::write(&dst, txt).map_err(|e| e.to_string()))
+                {
+                    Ok(()) => {
+                        if self.active_modal == ActiveModal::Share {
+                            self.set_active_modal(win, ActiveModal::None);
+                            self.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                        }
+                        self.push_toast(win, "Exported preset JSON", ToastTone::Green, 2500);
+                    }
+                    Err(e) => {
+                        self.push_toast(
+                            win,
+                            &format!("Could not export preset: {e}"),
+                            ToastTone::Red,
+                            3500,
+                        );
+                    }
+                }
+            }
+            UiEvent::AsyncImportPresetJson(src) => self.import_preset_json_file(win, &src),
+            UiEvent::AsyncExportBackup(dst) => match export_full_profile(&dst, &self.cfg) {
+                Ok(()) => {
+                    self.push_toast(
+                        win,
+                        "Exported full .n3k0profile backup",
+                        ToastTone::Green,
+                        2800,
+                    );
+                }
+                Err(e) => {
+                    self.push_toast(win, &format!("Backup failed: {e}"), ToastTone::Red, 3500);
+                }
+            },
+            UiEvent::AsyncImportBackup(src) => self.import_backup_file(win, &src),
+            UiEvent::FileDropped(path) => self.handle_dropped_file(win, path),
+            UiEvent::FileHover(hovered) => win.set_drop_hover(hovered),
+            UiEvent::WindowOccluded(occ) => {
+                self.window_occluded = occ;
+                if !occ {
+                    self.dirty.set(DirtyFlags::ALL_CHARTS);
+                    self.sync_dirty(win);
+                }
+            }
+            UiEvent::WindowResized => {
+                self.capture_window_geometry(win);
+                self.dirty.set(DirtyFlags::ALL_CHARTS);
+                self.sync_dirty(win);
+            }
+            UiEvent::WindowMoved => {
+                self.capture_window_geometry(win);
+            }
+            UiEvent::GraphProbeDone(info) => {
+                if self.quitting || !self.engine_state.is_live() {
+                    return;
+                }
+                if info.connected_apps != self.connected_apps {
+                    self.connected_apps = info.connected_apps;
+                    self.sync_signal_chain_idle();
+                    self.dirty.set(DirtyFlags::STATUS | DirtyFlags::COACH);
+                    self.sync_dirty(win);
+                    self.refresh_status_snapshot();
+                }
+                if info.duplicate_n3k0 {
+                    self.log_warn(
+                        "Detected duplicate N3K0 virtual mic nodes in PipeWire graph".into(),
+                    );
+                }
+                if info.aec_bad_mon && !self.aec_bad_mon_warned {
+                    self.aec_bad_mon_warned = true;
+                    let msg =
+                        "AEC monitor reference routed to virtual sink — check System -> Hear myself on";
+                    self.log_warn(msg.into());
+                    self.push_toast(win, msg, ToastTone::Amber, 4500);
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // Ecosystem Integrations Startup / Shutdown
+    // ========================================================================
+
+    pub fn start_integrations(&mut self, win: &MainWindow) {
+        if self.demo_mode {
+            return;
+        }
+        let status_snap = self.status_snap.clone();
+        let status_provider: crate::integrations::StatusProvider = Arc::new(move || {
+            status_snap
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| json!({ "version": VERSION, "live": false }))
+        });
+
+        let tx_cmd = self.ui_tx.clone();
+        let wake_cmd = self.ui_wake.clone();
+        let shutting_down = self.shutting_down.clone();
+        let cmd_dispatcher: crate::integrations::CommandDispatcher = Arc::new(move |cmd: String| {
+            if shutting_down.load(Ordering::Acquire) {
+                return (false, "shutting down".into());
+            }
+            let (reply_tx, reply_rx) = mpsc::sync_channel::<(bool, String)>(1);
+            if tx_cmd
+                .send(UiEvent::ControlCmd {
+                    cmd,
+                    reply: reply_tx,
+                })
+                .is_err()
+            {
+                return (false, "controller unavailable".into());
+            }
+            wake_cmd();
+            reply_rx
+                .recv_timeout(Duration::from_millis(800))
+                .unwrap_or((false, "timeout".into()))
+        });
+
+        if let Ok(ipc) = LocalIpcServer::start(status_provider.clone(), cmd_dispatcher.clone()) {
+            self.ipc_server = Some(ipc);
+        }
+
+        self.api_server = Some(LocalApiServer::new(status_provider, cmd_dispatcher));
+        if self.cfg.ws_enable {
+            let port = self.cfg.ws_port;
+            self.toggle_api(win, true, port);
+        }
+
+        let tx_osc = self.ui_tx.clone();
+        let wake_osc = self.ui_wake.clone();
+        let osc_cb: crate::integrations::OscCallback = Arc::new(move |addr, args| {
+            let _ = tx_osc.send(UiEvent::Osc { addr, args });
+            wake_osc();
+        });
+        self.osc_listener = Some(VrchatOscListener::new(osc_cb));
+        if self.cfg.osc_enable {
+            let port = self.cfg.osc_port;
+            self.toggle_osc(win, true, port);
+        }
+
+        if self.cfg.tray {
+            self.start_tray();
+        }
+        if self.cfg.global_hotkeys {
+            self.start_hotkeys();
+            if self.hotkeys.is_none() {
+                self.cfg.global_hotkeys = false;
+                win.set_global_hotkeys(false);
+            }
+        }
+        self.refresh_status_snapshot();
+    }
+
+    pub fn toggle_api(&mut self, win: &MainWindow, on: bool, port: u16) {
+        self.cfg.ws_enable = on;
+        self.cfg.ws_port = port;
+        if let Some(ref mut api) = self.api_server {
+            if on {
+                if api.start(port) {
+                    let bound = api.port();
+                    self.cfg.ws_port = bound;
+                    win.set_api_port(bound as i32);
+                    self.refresh_status_snapshot();
+                    self.push_toast(
+                        win,
+                        &format!("Local HTTP API & OBS Overlay active on 127.0.0.1:{bound}"),
+                        ToastTone::Green,
+                        3000,
+                    );
+                } else if api.port() > 0 {
+                    let keep = api.port();
+                    self.cfg.ws_enable = true;
+                    self.cfg.ws_port = keep;
+                    win.set_api_port(keep as i32);
+                    self.push_toast(
+                        win,
+                        &format!("Port {port} busy — keeping active port {keep}"),
+                        ToastTone::Amber,
+                        3500,
+                    );
+                } else {
+                    self.cfg.ws_enable = false;
+                    win.set_api_enable(false);
+                    self.push_toast(
+                        win,
+                        &format!("Could not bind port {port}"),
+                        ToastTone::Amber,
+                        3500,
+                    );
+                }
+            } else {
+                api.stop();
+            }
+        }
+        self.mark_dirty();
+    }
+
+    pub fn toggle_osc(&mut self, win: &MainWindow, on: bool, port: u16) {
+        self.cfg.osc_enable = on;
+        self.cfg.osc_port = port;
+        if let Some(ref mut osc) = self.osc_listener {
+            if on {
+                if osc.start(port) {
+                    let bound = osc.port();
+                    self.cfg.osc_port = bound;
+                    win.set_osc_port(bound as i32);
+                    self.push_toast(
+                        win,
+                        &format!("VRChat OSC listening on UDP 127.0.0.1:{bound}"),
+                        ToastTone::Green,
+                        3000,
+                    );
+                } else if osc.port() > 0 {
+                    let keep = osc.port();
+                    self.cfg.osc_enable = true;
+                    self.cfg.osc_port = keep;
+                    win.set_osc_port(keep as i32);
+                    self.push_toast(
+                        win,
+                        &format!("OSC port {port} busy — keeping active port {keep}"),
+                        ToastTone::Amber,
+                        3500,
+                    );
+                } else {
+                    self.cfg.osc_enable = false;
+                    win.set_osc_enable(false);
+                    self.push_toast(
+                        win,
+                        &format!("Could not bind OSC UDP port {port}"),
+                        ToastTone::Amber,
+                        3500,
+                    );
+                }
+            } else {
+                osc.stop();
+            }
+        }
+        self.mark_dirty();
+    }
+
+    pub fn start_tray(&mut self) {
+        if self.tray.is_some() || self.demo_mode {
+            return;
+        }
+        let tx = self.ui_tx.clone();
+        let wake = self.ui_wake.clone();
+        let cb = Arc::new(move |action: TrayAction| {
+            let _ = tx.send(UiEvent::Tray(action));
+            wake();
+        });
+        let init = TrayState {
+            live: self.engine_state.is_live(),
+            bypass: self.bypass,
+            muted: self.muted,
+            monitor: self.cfg.mon_enable,
+            masc: self.cfg.voice_mode == MODE_MASC,
+            hud_visible: self.hud_is_open(),
+            preset: self.cfg.preset.clone(),
+            error: self.engine_state == EngineState::Error,
+        };
+        if let Ok(tr) = SystemTrayController::start(init, cb) {
+            self.tray = Some(tr);
+        }
+    }
+
+    pub fn start_hotkeys(&mut self) {
+        if self.hotkeys.is_some() || self.demo_mode {
+            return;
+        }
+        let tx = self.ui_tx.clone();
+        let wake = self.ui_wake.clone();
+        let cb = Arc::new(move |act: HotkeyAction| {
+            let _ = tx.send(UiEvent::Hotkey(act));
+            wake();
+        });
+        self.hotkeys = GlobalHotkeyManager::start_with_bindings(&self.cfg.hotkeys, cb);
+    }
+
+    pub fn shutdown(&mut self, win: &MainWindow) {
+        if self.quitting {
+            return;
+        }
+        self.capture_window_geometry(win);
+        self.quitting = true;
+        self.shutting_down.store(true, Ordering::Release);
+        self.offline_cancel.store(1, Ordering::Release);
+        if let Some(ref dl) = self.rvc_downloader {
+            dl.cancel();
+        }
+        if let Some(ref vb) = self.vbcable_installer {
+            vb.cancel();
+        }
+        self.player.stop();
+        self.cancel_reconnect(win, false);
+        if self.recording_active {
+            self.cancel_recording(win);
+        }
+        if self.coach.active {
+            self.finish_coach_session(win);
+        }
+
+        if let Some(host) = self.engine.take() {
+            host.stop_shared();
+        }
+        if let Some(w) = self.worker.take() {
+            w.shutdown();
+        }
+        self.aec.close();
+        self.restore_default_source_if_needed();
+        if !IS_WIN {
+            let fallback = if !self.cfg.prev_default_source.is_empty()
+                && !is_own_virtual_mic(&self.cfg.prev_default_source)
+            {
+                self.cfg.prev_default_source.clone()
+            } else {
+                self.sources
+                    .first()
+                    .map(|d| d.name.clone())
+                    .unwrap_or_default()
+            };
+            if detach_virtual_clients(&fallback) > 0 {
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
+        self.vmic.close();
+
+        if let Some(mut h) = self.hotkeys.take() {
+            h.stop();
+        }
+        if let Some(mut tr) = self.tray.take() {
+            tr.stop();
+        }
+        if let Some(mut osc) = self.osc_listener.take() {
+            osc.stop();
+        }
+        if let Some(mut api) = self.api_server.take() {
+            api.stop();
+        }
+        if let Some(mut ipc) = self.ipc_server.take() {
+            ipc.stop();
+        }
+        self.pending_win.create_hud = false;
+        if let Some(hud) = self.hud_win.take() {
+            self.pending_win.queue_hide_hud(hud);
+        }
+        self.hud_clickthrough_dirty = false;
+        self.flush_save(true);
+        if let Some(mut dl) = self.rvc_downloader.take() {
+            dl.join();
+        }
+        if let Some(mut vb) = self.vbcable_installer.take() {
+            vb.join();
+        }
+    }
+}

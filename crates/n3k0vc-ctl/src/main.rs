@@ -16,7 +16,7 @@
 
 use std::process::ExitCode;
 
-use n3k0_ipc::send_ipc_command;
+use n3k0_ipc::run_ctl_command;
 
 const HELP: &str = "\
 n3k0vc-ctl — control a running N3K0 Voice Changer instance
@@ -46,23 +46,18 @@ fn main() -> ExitCode {
         println!("{HELP}");
         return ExitCode::FAILURE;
     }
-    match send_ipc_command(&cmd, 1200) {
-        None => {
-            eprintln!("Error: N3K0 Voice Changer is not running.");
-            ExitCode::FAILURE
-        }
-        Some(resp) => {
-            if resp.is_empty() {
-                eprintln!("Error: empty or timed-out IPC response from N3K0 Voice Changer.");
-                return ExitCode::FAILURE;
-            }
+    match run_ctl_command(&cmd, 1200) {
+        Ok(resp) => {
             println!("{resp}");
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&resp) {
-                if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-                    return ExitCode::FAILURE;
-                }
-            }
             ExitCode::SUCCESS
+        }
+        Err(err) => {
+            if let Some((json_line, _)) = err.split_once('\n') {
+                println!("{json_line}");
+            } else {
+                eprintln!("Error: {err}");
+            }
+            ExitCode::FAILURE
         }
     }
 }

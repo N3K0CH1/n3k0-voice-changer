@@ -9,9 +9,10 @@ use slint::ComponentHandle;
 use crate::charts::meter_x_to_gate_db;
 use crate::config::{MODE_FEM, MODE_MASC};
 
-use super::super::flush_window_ops;
-use super::super::state::{DirtyFlags, StudioController, ToastActionKind, ToastTone};
+use super::super::core::{ConfigUndoSnap, EngineState};
+use super::super::state::{DirtyFlags, FocusOp, StudioController, ToastActionKind, ToastTone};
 use super::super::{MainWindow, Theme};
+use super::run_ctrl;
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
@@ -20,16 +21,17 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_toggle_power(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                let mut s = c.borrow_mut();
-                if s.engine.is_some()
-                    || s.engine_state == "starting"
-                    || s.reconnect.active
-                    || (s.demo_mode && s.engine_state == "live")
-                {
-                    s.stop_engine(&win, false);
-                } else {
-                    s.start_engine(&win);
-                }
+                run_ctrl(&win, &c, |s| {
+                    if s.engine.is_some()
+                        || s.engine_state == EngineState::Starting
+                        || s.reconnect.active
+                        || (s.demo_mode && s.engine_state.is_live())
+                    {
+                        s.stop_engine(&win, false);
+                    } else {
+                        s.start_engine(&win);
+                    }
+                });
             }
         });
     }
@@ -53,35 +55,42 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_engine_mode_selected(move |mode| {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                let mut s = c.borrow_mut();
-                match mode {
-                    0 => {
-                        let _ = s.set_rvc_enabled(&win, false);
-                        if s.cfg.neural_polish {
-                            s.cfg.neural_polish = false;
-                            s.send_param("neural_polish", 0.0);
+                run_ctrl(&win, &c, |s| {
+                    match mode {
+                        0 => {
+                            let before = ConfigUndoSnap::capture(&s.cfg);
+                            let _ = s.set_rvc_enabled(&win, false);
+                            if s.cfg.neural_polish {
+                                s.cfg.neural_polish = false;
+                                s.send_param("neural_polish", 0.0);
+                            }
+                            let after = ConfigUndoSnap::capture(&s.cfg);
+                            s.push_undo_snapshot(before, after, &win);
+                            s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
+                            s.sync_dirty(&win);
+                            s.refresh_status_snapshot();
+                            s.mark_dirty();
                         }
-                        s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
-                        s.sync_dirty(&win);
-                        s.refresh_status_snapshot();
-                        s.mark_dirty();
+                        1 => {
+                            let before = ConfigUndoSnap::capture(&s.cfg);
+                            let _ = s.set_rvc_enabled(&win, false);
+                            s.cfg.neural_polish = true;
+                            let after = ConfigUndoSnap::capture(&s.cfg);
+                            s.push_undo_snapshot(before, after, &win);
+                            s.np_warned = false;
+                            win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
+                            s.send_param("neural_polish", 1.0);
+                            s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
+                            s.sync_dirty(&win);
+                            s.refresh_status_snapshot();
+                            s.mark_dirty();
+                        }
+                        2 if !s.set_rvc_enabled(&win, true) => {
+                            s.switch_workspace(&win, 2);
+                        }
+                        _ => {}
                     }
-                    1 => {
-                        let _ = s.set_rvc_enabled(&win, false);
-                        s.cfg.neural_polish = true;
-                        s.np_warned = false;
-                        win.set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
-                        s.send_param("neural_polish", 1.0);
-                        s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
-                        s.sync_dirty(&win);
-                        s.refresh_status_snapshot();
-                        s.mark_dirty();
-                    }
-                    2 if !s.set_rvc_enabled(&win, true) => {
-                        s.switch_workspace(&win, 2);
-                    }
-                    _ => {}
-                }
+                });
             }
         });
     }
@@ -91,7 +100,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_voice_mode_selected(move |mode| {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                c.borrow_mut().switch_voice_mode(&win, mode);
+                run_ctrl(&win, &c, |s| s.switch_voice_mode(&win, mode));
             }
         });
     }
@@ -142,12 +151,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<Theme>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
-                let ops = {
-                    let mut s = c.borrow_mut();
-                    s.toggle_hud(&win);
-                    s.take_window_ops()
-                };
-                flush_window_ops(ops, &win, &c);
+                run_ctrl(&win, &c, |s| s.toggle_hud(&win));
             }
         });
     }
@@ -157,7 +161,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_toggle_compact(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                c.borrow_mut().toggle_compact(&win);
+                run_ctrl(&win, &c, |s| s.toggle_compact(&win));
             }
         });
     }
@@ -167,7 +171,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_toggle_simple(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                c.borrow_mut().toggle_simple(&win);
+                run_ctrl(&win, &c, |s| s.toggle_simple(&win));
             }
         });
     }
@@ -177,7 +181,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_version_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                c.borrow_mut().switch_workspace(&win, 5);
+                run_ctrl(&win, &c, |s| s.switch_workspace(&win, 5));
             }
         });
     }
@@ -187,7 +191,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_switch_workspace(move |idx| {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
-                c.borrow_mut().switch_workspace(&win, idx);
+                run_ctrl(&win, &c, |s| s.switch_workspace(&win, idx));
             }
         });
     }
@@ -226,8 +230,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 {
                     win.invoke_commit_and_refocus();
                 }
-                let ops = {
-                    let mut s = c.borrow_mut();
+                run_ctrl(&win, &c, |s| {
                     if ctrl_mod {
                         match k.as_str() {
                             "q" => {
@@ -265,9 +268,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             _ => {}
                         }
                     }
-                    s.take_window_ops()
-                };
-                flush_window_ops(ops, &win, &c);
+                });
             }
         });
     }
@@ -354,10 +355,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_toast_dismiss(move |id| {
             if let Some(win) = w.upgrade() {
-                c.borrow_mut().dismiss_toast(&win, id);
-                if win.get_active_modal().is_empty() {
-                    win.invoke_focus_shortcuts();
-                }
+                run_ctrl(&win, &c, |s| {
+                    s.dismiss_toast(&win, id);
+                    if !s.active_modal.is_open() {
+                        s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                    }
+                });
             }
         });
     }
@@ -369,8 +372,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<Theme>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
-                {
-                    let mut s = c.borrow_mut();
+                run_ctrl(&win, &c, |s| {
                     let act = s
                         .toasts
                         .iter()
@@ -383,10 +385,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         ToastActionKind::OpenVirtualMicSetup => s.open_setup_wizard_at_step(&win, 1),
                         ToastActionKind::None => {}
                     }
-                }
-                if win.get_active_modal().is_empty() {
-                    win.invoke_focus_shortcuts();
-                }
+                    if !s.active_modal.is_open() {
+                        s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                    }
+                });
             }
         });
     }

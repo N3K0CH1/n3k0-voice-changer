@@ -7,7 +7,7 @@ pub mod config;
 pub mod engine_ffi;
 pub mod integrations;
 pub mod theme;
-pub mod win_audio;
+pub mod vbcable;
 
 #[cfg(test)]
 mod tests {
@@ -18,7 +18,7 @@ mod tests {
     use serde_json::json;
 
     use crate::audio_sys::{
-        decode_wav_native, extract_wav_peaks, find_paired_dry, is_own_virtual_mic,
+        decode_audio_symphonia, extract_wav_peaks, find_paired_dry, is_own_virtual_mic,
         write_wav_16bit_48k_mono,
     };
     use crate::config::{
@@ -263,7 +263,7 @@ mod tests {
         write_wav_16bit_48k_mono(&dry, &samples).unwrap();
         write_wav_16bit_48k_mono(&aud, &samples).unwrap();
 
-        let decoded = decode_wav_native(&wet).unwrap();
+        let decoded = decode_audio_symphonia(&wet).unwrap();
         assert_eq!(decoded.len(), sr);
         let (peaks, dur) = extract_wav_peaks(&wet, 80);
         assert_eq!(peaks.len(), 80);
@@ -397,7 +397,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let empty_wav = dir.join("empty.wav");
         write_wav_16bit_48k_mono(&empty_wav, &[]).unwrap();
-        assert!(decode_wav_native(&empty_wav).is_err(), "0-frame WAV must fail cleanly");
+        assert!(decode_audio_symphonia(&empty_wav).is_err(), "0-frame WAV must fail cleanly");
 
         // Hand-craft a WAV with sample_rate = 1 Hz (must be rejected)
         let bad_sr = dir.join("bad_sr.wav");
@@ -416,7 +416,7 @@ mod tests {
         raw.extend_from_slice(&2u32.to_le_bytes());
         raw.extend_from_slice(&0i16.to_le_bytes());
         std::fs::write(&bad_sr, &raw).unwrap();
-        assert!(decode_wav_native(&bad_sr).is_err(), "1 Hz WAV must fail cleanly");
+        assert!(decode_audio_symphonia(&bad_sr).is_err(), "1 Hz WAV must fail cleanly");
 
         // 3. import_full_profile strips machine-local paths (including UNC) and caps file size
         let prof_path = dir.join("malicious.n3k0profile");
@@ -583,9 +583,9 @@ mod tests {
     fn test_win_audio_zip_extraction_and_security_guards() {
         use flate2::write::DeflateEncoder;
         use flate2::{Compression, Crc};
-        use crate::win_audio::{
-            extract_zip_safe, is_virtual_audio_name, match_endpoint_by_name, VBCABLE_ATTRIBUTION,
-            VBCABLE_DOWNLOAD_URL, VBCABLE_SHA256,
+        use crate::audio_sys::{is_virtual_audio_name, match_endpoint_by_name};
+        use crate::vbcable::{
+            extract_zip_safe, VBCABLE_ATTRIBUTION, VBCABLE_DOWNLOAD_URL, VBCABLE_SHA256,
         };
 
         // Helper to build minimal valid ZIP archives in memory (Store or Deflate)

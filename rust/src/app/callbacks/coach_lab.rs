@@ -135,7 +135,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 }
                 if s.player.is_playing() && !s.player.playing_dry() {
                     s.player.stop();
-                    win.set_lab_playing_wet(false);
+                    s.set_lab_playing(&win, false, false);
                     return;
                 }
                 if let Some(p) = s.last_wet.clone() {
@@ -161,7 +161,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 }
                 if s.player.is_playing() && s.player.playing_dry() {
                     s.player.stop();
-                    win.set_lab_playing_dry(false);
+                    s.set_lab_playing(&win, false, false);
                     return;
                 }
                 if let Some(p) = s.last_dry.clone() {
@@ -208,10 +208,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 }
                 if idx >= 0 && (idx as usize) < s.takes.len() {
                     s.player.stop();
-                    win.set_lab_playing_wet(false);
-                    win.set_lab_playing_dry(false);
+                    s.set_lab_playing(&win, false, false);
                     let (wet, dry) = s.takes[idx as usize].clone();
-                    win.set_lab_has_selected_take(true);
+                    s.set_selected_take_idx(&win, idx);
                     s.load_take_into_waveform(&win, Some(wet), dry);
                 }
             }
@@ -227,11 +226,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if s.demo_mode || s.recording_active || s.lab_busy {
                     return;
                 }
-                let idx = win.get_lab_selected_take_idx();
+                let idx = s.selected_take_idx;
                 if idx >= 0 && (idx as usize) < s.takes.len() {
                     s.player.stop();
-                    win.set_lab_playing_wet(false);
-                    win.set_lab_playing_dry(false);
+                    s.set_lab_playing(&win, false, false);
                     let (wet, dry) = s.takes[idx as usize].clone();
                     let _ = fs::remove_file(&wet);
                     if let Some(ref d) = dry {
@@ -251,7 +249,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     if s.last_wet.as_ref() == Some(&wet) {
                         s.load_take_into_waveform(&win, None, None);
                     }
-                    win.set_lab_selected_take_idx(-1);
+                    s.set_selected_take_idx(&win, -1);
                     s.refresh_takes(&win);
                     s.push_toast(&win, "Deleted take", ToastTone::Muted, 2000);
                 }

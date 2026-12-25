@@ -11,6 +11,7 @@ use crate::audio_sys::open_folder_in_os;
 use crate::config::parse_param_text;
 use crate::integrations::{valid_base_file, BaseModelDownloader};
 
+use super::super::core::ConfigUndoSnap;
 use super::super::state::{DirtyFlags, StudioController, ToastTone, UiEvent};
 use super::super::{MainWindow, Theme};
 
@@ -183,7 +184,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::PROFILE | DirtyFlags::RVC | DirtyFlags::CHART_PITCH);
                     s.sync_dirty(&win);
                     s.push_all_params_to_engine();
-                    if s.cfg.rvc_enable && s.engine_state == "live" {
+                    if s.cfg.rvc_enable && s.engine_state.is_live() {
                         s.ensure_rvc_loaded_or_disarm(&win, true);
                     }
                     s.mark_dirty();
@@ -228,7 +229,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 s.cfg.rvc_index_path.clear();
                 s.save_current_persona_profile();
                 s.refresh_rvc_models(&win);
-                if s.cfg.rvc_enable && s.engine_state == "live" {
+                if s.cfg.rvc_enable && s.engine_state.is_live() {
                     s.ensure_rvc_loaded_or_disarm(&win, true);
                 }
                 s.mark_dirty();
@@ -254,7 +255,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 win.set_rvc_has_voice2(!s.cfg.rvc_voice2_path.is_empty());
                 s.dirty.set(DirtyFlags::PARAMS);
                 s.sync_dirty(&win);
-                if s.cfg.rvc_enable && s.engine_state == "live" {
+                if s.cfg.rvc_enable && s.engine_state.is_live() {
                     s.ensure_rvc_loaded_or_disarm(&win, true);
                 }
                 s.mark_dirty();
@@ -275,7 +276,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 s.send_param("rvc_morph", 0.0);
                 s.dirty.set(DirtyFlags::PARAMS);
                 s.sync_dirty(&win);
-                if s.cfg.rvc_enable && s.engine_state == "live" {
+                if s.cfg.rvc_enable && s.engine_state.is_live() {
                     s.ensure_rvc_loaded_or_disarm(&win, true);
                 }
                 s.mark_dirty();
@@ -288,7 +289,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_rvc_auto_pitch_toggled(move |on| {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
+                let before = ConfigUndoSnap::capture(&s.cfg);
                 s.cfg.rvc_auto_pitch = on;
+                let after = ConfigUndoSnap::capture(&s.cfg);
+                s.push_undo_snapshot(before, after, &win);
                 s.send_param("rvc_auto_pitch", if on { 1.0 } else { 0.0 });
                 s.send_param("target_hz", s.cfg.effective_engine_target_hz());
                 s.save_current_persona_profile();
@@ -355,7 +359,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 s.cfg.rvc_ep = ep.clamp(0, 2);
                 win.set_rvc_compute_ep(s.cfg.rvc_ep);
                 s.send_param("rvc_ep", s.cfg.rvc_ep as f64);
-                if s.cfg.rvc_enable && s.engine_state == "live" {
+                if s.cfg.rvc_enable && s.engine_state.is_live() {
                     s.ensure_rvc_loaded_or_disarm(&win, true);
                 }
                 s.mark_dirty();
@@ -396,6 +400,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
 }
 
 fn apply_rvc_param(s: &mut StudioController, win: &MainWindow, key: &str, v: f64) {
+    let before = ConfigUndoSnap::capture(&s.cfg);
     match key {
         "rvc_pitch_st" => {
             s.cfg.rvc_pitch_st = v.clamp(-24.0, 24.0);
@@ -424,6 +429,8 @@ fn apply_rvc_param(s: &mut StudioController, win: &MainWindow, key: &str, v: f64
         }
         _ => return,
     }
+    let after = ConfigUndoSnap::capture(&s.cfg);
+    s.push_undo_snapshot(before, after, win);
     s.save_current_persona_profile();
     s.dirty.set(DirtyFlags::PARAMS);
     s.sync_dirty(win);

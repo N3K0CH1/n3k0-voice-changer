@@ -32,6 +32,7 @@ export component SetupWizardModal inherits Rectangle {
     in property <int> ws-port: 18730;
 
     callback refresh-mics();
+    callback mic-selected(int);
     callback room-choice-changed(int);
     callback recheck-vmic();
     callback install-vbcable();
@@ -111,6 +112,7 @@ export component SetupWizardModal inherits Rectangle {
                         model: root.mic-names;
                         current-index <=> root.mic-idx;
                         placeholder: "System default microphone";
+                        selected(i) => { root.mic-selected(i); }
                     }
                     StudioButton { in-modal: true; text: "↻"; h-pad: 10px; clicked => { root.refresh-mics(); } }
                 }

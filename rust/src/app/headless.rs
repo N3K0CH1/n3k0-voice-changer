@@ -7,12 +7,13 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::{mpsc, Arc};
 
-use slint::{ComponentHandle, PhysicalSize, SharedString};
+use slint::{ComponentHandle, PhysicalSize};
 
 use crate::audio_sys::{EchoCancel, VirtualMic};
 use crate::config::{AppConfig, AppPaths};
 use crate::integrations::build_diagnostics_report;
 
+use super::core::ActiveModal;
 use super::state::{CliArgs, StudioController};
 use super::MainWindow;
 
@@ -104,15 +105,15 @@ pub fn render_headless_screenshot(cli: &CliArgs) -> Result<(), String> {
                     let rep = build_diagnostics_report(
                         &s.paths,
                         &s.cfg,
-                        &s.engine_state,
+                        s.engine_state.as_str(),
                         &s.last_tel,
                         &s.connected_apps,
                         &s.warnings_log,
                     );
-                    win.set_diag_report(SharedString::from(rep));
-                    win.set_active_modal("diag".into());
+                    s.set_diag_report(&win, rep);
+                    s.set_active_modal(&win, ActiveModal::Diag);
                 }
-                other => win.set_active_modal(SharedString::from(other)),
+                other => s.set_active_modal(&win, ActiveModal::from_str_id(other)),
             }
         }
         s.render_dirty_charts(&win, true);

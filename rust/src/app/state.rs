@@ -1,7 +1,6 @@
 //! Application state, CLI arguments, granular DirtyFlags, multi-item ToastStack,
 //! typed `UiEvent` queue (retiring global `UI_CTRL`), and window lifecycle ops.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicI32;
 use std::sync::{mpsc, Arc, Mutex};
@@ -10,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::audio_sys::{AudioDevice, EchoCancel, SamplePlayer, VirtualMic};
+use crate::audio_sys::{AudioDevice, DefaultMicGuard, EchoCancel, SamplePlayer, VirtualMic};
 use crate::charts::{
     EqCanvasState, MeterSmoother, PitchGraphState, SignalChainState, VowelSpaceState,
     WaveformState,
@@ -25,8 +24,12 @@ use crate::integrations::{
     VrchatOscListener,
 };
 use crate::theme::{resolve_palette, ThemePalette};
-use crate::win_audio::{VbCableInstaller, VbCableOutcomeKind, VbCableSetupOutcome};
+use crate::vbcable::{VbCableInstaller, VbCableOutcomeKind, VbCableSetupOutcome};
 
+pub use super::core::{
+    ActiveModal, CalibState, CoachState, ConfigUndoSnap, EngineState, ReconnectState, UndoEntry,
+    UndoHistory,
+};
 use super::engine_worker::{EngineLifecycleWorker, WorkerResult};
 use super::{MainWindow, MiniHudWindow, ToastUi};
 
@@ -361,13 +364,23 @@ pub enum UiEvent {
     GraphProbeDone(crate::audio_sys::VirtualGraphInfo),
 }
 
-/// Explicit Slint OS-window operations executed OUTSIDE `RefCell<StudioController>` borrows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusOp {
+    FocusShortcuts,
+    CancelEditsAndRefocus,
+    CommitAndRefocus,
+}
+
+/// Explicit Slint OS-window & focus operations executed OUTSIDE `RefCell<StudioController>` borrows
+/// so re-entrant Slint focus/resize callbacks can never panic on active `RefCell` borrows.
 #[derive(Default)]
 pub struct WindowOps {
     pub show_main: bool,
     pub hide_main: bool,
     pub create_hud: bool,
     pub hide_huds: Vec<MiniHudWindow>,
+    pub resize_logical: Option<(f32, f32)>,
+    pub focus: Option<FocusOp>,
     pub quit_loop: bool,
 }
 
@@ -389,111 +402,19 @@ impl WindowOps {
     pub fn queue_hide_hud(&mut self, hud: MiniHudWindow) {
         self.hide_huds.push(hud);
     }
-}
 
-// ============================================================================
-// Undo / Redo, Coach, Calibration & Hotplug Auto-Reconnect Sub-States
-// ============================================================================
-
-#[derive(Debug, Clone)]
-pub enum UndoEntry {
-    Param {
-        key: String,
-        before: f64,
-        after: f64,
-        at: Instant,
-    },
-    Snapshot {
-        before: BTreeMap<String, f64>,
-        after: BTreeMap<String, f64>,
-        before_preset: String,
-        after_preset: String,
-        before_pitch_mode: Option<i32>,
-        after_pitch_mode: Option<i32>,
-        before_auto_formant: Option<bool>,
-        after_auto_formant: Option<bool>,
-    },
-}
-
-pub struct CoachState {
-    pub active: bool,
-    pub forced_bypass: bool,
-    pub goal_idx: usize,
-    pub passage_idx: usize,
-    pub auto_bypass: bool,
-    pub t0: Instant,
-    pub voiced_ticks: u32,
-    pub in_zone_ticks: u32,
-    pub f0_sum: f64,
-    pub vtl_sum: f64,
-    pub vtl_n: u32,
-}
-
-impl Default for CoachState {
-    fn default() -> Self {
-        Self {
-            active: false,
-            forced_bypass: false,
-            goal_idx: 0,
-            passage_idx: 0,
-            auto_bypass: true,
-            t0: Instant::now(),
-            voiced_ticks: 0,
-            in_zone_ticks: 0,
-            f0_sum: 0.0,
-            vtl_sum: 0.0,
-            vtl_n: 0,
+    pub fn queue_focus(&mut self, op: FocusOp) {
+        // CancelEditsAndRefocus / CommitAndRefocus supersede plain FocusShortcuts
+        match (self.focus, op) {
+            (Some(FocusOp::CancelEditsAndRefocus), FocusOp::FocusShortcuts)
+            | (Some(FocusOp::CommitAndRefocus), FocusOp::FocusShortcuts) => {}
+            _ => self.focus = Some(op),
         }
     }
-}
 
-pub struct CalibState {
-    pub active: bool,
-    pub phase: u8,
-    pub quiet_started: Instant,
-    pub opened_at: Instant,
-    pub awaiting_relearn_epoch: i32,
-    pub relearn_seen: bool,
-    pub noise_db: f64,
-    pub f0: f64,
-    pub vtl: f64,
-    pub h12: f64,
-    pub conf: f64,
-    pub prev_f0: f64,
-    pub prev_timbre: f64,
-    pub prev_h12: Option<f64>,
-    pub prev_conf: f64,
-}
-
-impl Default for CalibState {
-    fn default() -> Self {
-        Self {
-            active: false,
-            phase: 0,
-            quiet_started: Instant::now(),
-            opened_at: Instant::now(),
-            awaiting_relearn_epoch: 0,
-            relearn_seen: false,
-            noise_db: -70.0,
-            f0: 0.0,
-            vtl: 0.0,
-            h12: 0.0,
-            conf: 0.0,
-            prev_f0: 0.0,
-            prev_timbre: 0.0,
-            prev_h12: None,
-            prev_conf: 0.0,
-        }
+    pub fn queue_resize_logical(&mut self, w: f32, h: f32) {
+        self.resize_logical = Some((w, h));
     }
-}
-
-#[derive(Debug, Default)]
-pub struct ReconnectState {
-    pub active: bool,
-    pub attempt: u8,
-    pub next_at: Option<Instant>,
-    pub toast_id: Option<i32>,
-    pub pending_fallback_mic: Option<(String, String)>,
 }
 
 // ============================================================================
@@ -521,11 +442,12 @@ pub struct StudioController {
     pub engine_busy: bool,
 
     // Audio & C11 engine
-    pub engine_state: String,
+    pub engine_state: EngineState,
     pub was_live: bool,
     pub engine: Option<Arc<EngineHost>>,
     pub vmic: Arc<VirtualMic>,
     pub aec: Arc<EchoCancel>,
+    pub default_mic_guard: DefaultMicGuard,
     pub player: SamplePlayer,
     pub bypass: bool,
     pub muted: bool,
@@ -536,6 +458,19 @@ pub struct StudioController {
     pub aec_bad_mon_warned: bool,
     pub last_spk_sw: i32,
     pub reconnect: ReconnectState,
+
+    // Rust-authoritative UI state (eliminating Slint authoritative read-backs)
+    pub active_modal: ActiveModal,
+    pub selected_mic_idx: i32,
+    pub selected_mon_idx: i32,
+    pub wiz_mic_idx: i32,
+    pub wiz_room_choice: i32,
+    pub custom_preset_idx: i32,
+    pub selected_take_idx: i32,
+    pub diag_report: String,
+    pub update_url: String,
+    pub lab_playing_wet: bool,
+    pub lab_playing_dry: bool,
 
     // Devices
     pub sources: Vec<AudioDevice>,
@@ -579,8 +514,7 @@ pub struct StudioController {
     pub last_level_hint: String,
 
     // Undo/Redo & EQ drag
-    pub undo_stack: Vec<UndoEntry>,
-    pub undo_pos: usize,
+    pub undo: UndoHistory,
     pub eq_drag_start_val: Option<(String, f64)>,
 
     // Coach & Calibration
@@ -720,11 +654,16 @@ impl StudioController {
             engine_gen: 0,
             device_gen: 0,
             engine_busy: false,
-            engine_state: if cli.demo { "live".into() } else { "stopped".into() },
+            engine_state: if cli.demo {
+                EngineState::Live
+            } else {
+                EngineState::Stopped
+            },
             was_live: false,
             engine: None,
             vmic,
             aec,
+            default_mic_guard: DefaultMicGuard::default(),
             player: SamplePlayer::new(),
             bypass: false,
             muted: false,
@@ -735,6 +674,17 @@ impl StudioController {
             aec_bad_mon_warned: false,
             last_spk_sw: 0,
             reconnect: ReconnectState::default(),
+            active_modal: ActiveModal::None,
+            selected_mic_idx: 0,
+            selected_mon_idx: 0,
+            wiz_mic_idx: 0,
+            wiz_room_choice: 0,
+            custom_preset_idx: -1,
+            selected_take_idx: -1,
+            diag_report: String::new(),
+            update_url: String::new(),
+            lab_playing_wet: false,
+            lab_playing_dry: false,
             sources: Vec::new(),
             sinks: Vec::new(),
             custom_names_cache: Vec::new(),
@@ -770,8 +720,7 @@ impl StudioController {
             power_level: 0.0,
             power_hover: false,
             last_level_hint: String::new(),
-            undo_stack: Vec::new(),
-            undo_pos: 0,
+            undo: UndoHistory::default(),
             eq_drag_start_val: None,
             coach,
             calib: CalibState::default(),
@@ -947,12 +896,49 @@ impl StudioController {
         }
     }
 
+    pub fn set_active_modal(&mut self, win: &MainWindow, modal: ActiveModal) {
+        self.active_modal = modal;
+        win.set_active_modal(SharedString::from(modal.as_str()));
+    }
+
+    pub fn set_custom_preset_sel(&mut self, win: &MainWindow, idx: i32) {
+        self.custom_preset_idx = idx;
+        win.set_custom_preset_idx(idx);
+        win.set_has_custom_selected(idx >= 0 && (idx as usize) < self.custom_names_cache.len());
+    }
+
+    pub fn set_selected_take_idx(&mut self, win: &MainWindow, idx: i32) {
+        self.selected_take_idx = idx;
+        win.set_lab_selected_take_idx(idx);
+        win.set_lab_has_selected_take(idx >= 0 && (idx as usize) < self.takes.len());
+    }
+
+    pub fn set_lab_playing(&mut self, win: &MainWindow, wet: bool, dry: bool) {
+        self.lab_playing_wet = wet;
+        self.lab_playing_dry = dry;
+        win.set_lab_playing_wet(wet);
+        win.set_lab_playing_dry(dry);
+    }
+
+    pub fn set_diag_report(&mut self, win: &MainWindow, report: String) {
+        self.diag_report = report;
+        win.set_diag_report(SharedString::from(self.diag_report.as_str()));
+    }
+
+    pub fn set_update_url(&mut self, win: &MainWindow, url: String) {
+        self.update_url = url;
+        win.set_update_url(SharedString::from(self.update_url.as_str()));
+    }
+
+    pub fn sync_undo_buttons(&self, win: &MainWindow) {
+        win.set_can_undo(self.undo.can_undo());
+        win.set_can_redo(self.undo.can_redo());
+    }
+
     /// Returns true when no audio, animations, timers, downloads, playback, or dirty saves
     /// are pending — allowing the 30 Hz UI timer to pause at 0 Hz until an event arrives.
     pub fn is_fully_idle(&mut self) -> bool {
-        self.engine_state != "live"
-            && self.engine_state != "starting"
-            && self.engine_state != "reconnecting"
+        !self.engine_state.is_running_or_pending()
             && !self.engine_busy
             && !self.recording_active
             && !self.player.is_playing()

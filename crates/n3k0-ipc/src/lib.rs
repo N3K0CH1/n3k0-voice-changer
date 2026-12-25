@@ -115,14 +115,229 @@ pub fn default_ipc_base() -> String {
     }
 }
 
-#[cfg(windows)]
-fn hex_lower(bytes: &[u8]) -> String {
+/// Encodes raw bytes as lowercase hexadecimal (shared across IPC, updater, and VB-Cable SHA-256).
+pub fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         use std::fmt::Write as _;
         let _ = write!(&mut s, "{b:02x}");
     }
     s
+}
+
+/// Typed toggle argument (`on`, `off`, or `toggle`), preserving 100% v3/v4 wire syntax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToggleArg {
+    On,
+    Off,
+    Toggle,
+}
+
+impl ToggleArg {
+    pub fn parse_opt(arg: Option<&str>) -> Self {
+        let Some(raw) = arg else {
+            return Self::Toggle;
+        };
+        let low = raw.trim().to_ascii_lowercase();
+        if low.is_empty() || low == "toggle" {
+            Self::Toggle
+        } else if matches!(low.as_str(), "1" | "on" | "true" | "show") {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    pub fn apply(self, current: bool) -> bool {
+        match self {
+            Self::On => true,
+            Self::Off => false,
+            Self::Toggle => !current,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+            Self::Toggle => "toggle",
+        }
+    }
+}
+
+/// Typed voice mode target (`feminine`, `masculine`, or `toggle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeArg {
+    Feminine,
+    Masculine,
+    Toggle,
+}
+
+impl ModeArg {
+    pub fn parse_opt(arg: Option<&str>) -> Self {
+        let Some(raw) = arg else {
+            return Self::Toggle;
+        };
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "fem" | "feminine" | "0" | "0.0" | "false" => Self::Feminine,
+            "masc" | "masculine" | "1" | "1.0" | "true" => Self::Masculine,
+            _ => Self::Toggle,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Feminine => "fem",
+            Self::Masculine => "masc",
+            Self::Toggle => "toggle",
+        }
+    }
+}
+
+/// Typed local IPC / HTTP / CLI control command with 100% v3/v4 text wire compatibility.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlCommand {
+    Status,
+    Focus,
+    Toggle,
+    Start,
+    Stop,
+    Bypass(ToggleArg),
+    Monitor(ToggleArg),
+    Mute(ToggleArg),
+    FlashSr(ToggleArg),
+    Mode(ModeArg),
+    Preset(String),
+    Persona(ToggleArg),
+    Hud(ToggleArg),
+    Workspace(u8),
+}
+
+impl std::str::FromStr for ControlCommand {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let parts: Vec<&str> = s.split_whitespace().collect();
+        if parts.is_empty() {
+            return Err("empty command".into());
+        }
+        let cmd = parts[0].to_ascii_lowercase();
+        let arg = parts.get(1).copied();
+        match cmd.as_str() {
+            "status" => Ok(Self::Status),
+            "focus" => Ok(Self::Focus),
+            "toggle" => Ok(Self::Toggle),
+            "start" => Ok(Self::Start),
+            "stop" => Ok(Self::Stop),
+            "bypass" => Ok(Self::Bypass(ToggleArg::parse_opt(arg))),
+            "monitor" => Ok(Self::Monitor(ToggleArg::parse_opt(arg))),
+            "mute" => Ok(Self::Mute(ToggleArg::parse_opt(arg))),
+            "flashsr" => Ok(Self::FlashSr(ToggleArg::parse_opt(arg))),
+            "mode" => Ok(Self::Mode(ModeArg::parse_opt(arg))),
+            "preset" => {
+                if parts.len() < 2 {
+                    Err("missing preset name".into())
+                } else {
+                    Ok(Self::Preset(parts[1..].join(" ")))
+                }
+            }
+            "persona" => Ok(Self::Persona(ToggleArg::parse_opt(arg))),
+            "hud" => Ok(Self::Hud(ToggleArg::parse_opt(arg))),
+            "workspace" => {
+                let raw = arg.unwrap_or("");
+                match raw.parse::<i32>() {
+                    Ok(widx) if (0..=5).contains(&widx) => Ok(Self::Workspace(widx as u8)),
+                    Ok(widx) => Err(format!("workspace out of range: {widx}")),
+                    Err(_) => Err(format!("invalid workspace: {raw}")),
+                }
+            }
+            _ => Err(format!("unknown command: {cmd}")),
+        }
+    }
+}
+
+impl std::fmt::Display for ControlCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Status => f.write_str("status"),
+            Self::Focus => f.write_str("focus"),
+            Self::Toggle => f.write_str("toggle"),
+            Self::Start => f.write_str("start"),
+            Self::Stop => f.write_str("stop"),
+            Self::Bypass(t) => write!(f, "bypass {}", t.as_str()),
+            Self::Monitor(t) => write!(f, "monitor {}", t.as_str()),
+            Self::Mute(t) => write!(f, "mute {}", t.as_str()),
+            Self::FlashSr(t) => write!(f, "flashsr {}", t.as_str()),
+            Self::Mode(m) => write!(f, "mode {}", m.as_str()),
+            Self::Preset(name) => write!(f, "preset {name}"),
+            Self::Persona(t) => write!(f, "persona {}", t.as_str()),
+            Self::Hud(t) => write!(f, "hud {}", t.as_str()),
+            Self::Workspace(idx) => write!(f, "workspace {idx}"),
+        }
+    }
+}
+
+/// Canonical JSON reply structure shared between IPC and HTTP API endpoints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandReply {
+    pub ok: bool,
+    pub msg: String,
+}
+
+impl CommandReply {
+    pub fn ok() -> Self {
+        Self {
+            ok: true,
+            msg: String::new(),
+        }
+    }
+
+    pub fn from_tuple((ok, msg): (bool, String)) -> Self {
+        Self { ok, msg }
+    }
+
+    pub fn to_json_value(&self) -> Value {
+        let mut payload = json!({ "ok": self.ok });
+        if !self.msg.is_empty() {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert(
+                    if self.ok { "msg" } else { "error" }.to_string(),
+                    Value::String(self.msg.clone()),
+                );
+            }
+        }
+        payload
+    }
+
+    pub fn to_json_line(&self) -> String {
+        let mut s = self.to_json_value().to_string();
+        s.push('\n');
+        s
+    }
+}
+
+/// Sends a CLI control command to a running N3K0 instance and returns either the JSON reply
+/// or a human-readable error message. Shared by `n3k0vc-ctl` and `n3k0-voice-changer --ctl`.
+pub fn run_ctl_command(cmd: &str, timeout_ms: u64) -> Result<String, String> {
+    match send_ipc_command(cmd, timeout_ms) {
+        None => Err("N3K0 Voice Changer is not running.".into()),
+        Some(resp) if resp.trim().is_empty() => {
+            Err("empty or timed-out IPC response from N3K0 Voice Changer.".into())
+        }
+        Some(resp) => {
+            if let Ok(val) = serde_json::from_str::<Value>(&resp) {
+                if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                    let msg = val
+                        .get("error")
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("command failed")
+                        .to_string();
+                    return Err(format!("{resp}\n{msg}"));
+                }
+            }
+            Ok(resp)
+        }
+    }
 }
 
 /// Returns the platform-specific IPC endpoint name (Unix socket path or Windows pipe path).
@@ -505,19 +720,8 @@ fn process_ipc_line(
         s.push('\n');
         return Some(s);
     }
-    let (ok, msg) = cmd_dispatcher(trimmed.to_string());
-    let mut payload = json!({ "ok": ok });
-    if !msg.is_empty() {
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert(
-                if ok { "msg" } else { "error" }.to_string(),
-                Value::String(msg),
-            );
-        }
-    }
-    let mut s = payload.to_string();
-    s.push('\n');
-    Some(s)
+    let reply = CommandReply::from_tuple(cmd_dispatcher(trimmed.to_string()));
+    Some(reply.to_json_line())
 }
 
 #[cfg(unix)]
@@ -999,5 +1203,111 @@ pub fn send_ipc_command_to(endpoint: &str, cmd: &str, timeout_ms: u64) -> Option
             return None;
         }
         Some(String::from_utf8_lossy(&out).trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn control_command_parse_and_display_roundtrip() {
+        let cases = [
+            ("status", ControlCommand::Status),
+            ("FOCUS", ControlCommand::Focus),
+            ("toggle", ControlCommand::Toggle),
+            ("start", ControlCommand::Start),
+            ("stop", ControlCommand::Stop),
+            ("bypass", ControlCommand::Bypass(ToggleArg::Toggle)),
+            ("bypass on", ControlCommand::Bypass(ToggleArg::On)),
+            ("bypass 0", ControlCommand::Bypass(ToggleArg::Off)),
+            ("monitor true", ControlCommand::Monitor(ToggleArg::On)),
+            ("mute off", ControlCommand::Mute(ToggleArg::Off)),
+            ("flashsr toggle", ControlCommand::FlashSr(ToggleArg::Toggle)),
+            ("mode fem", ControlCommand::Mode(ModeArg::Feminine)),
+            ("mode masculine", ControlCommand::Mode(ModeArg::Masculine)),
+            ("mode toggle", ControlCommand::Mode(ModeArg::Toggle)),
+            ("preset Light", ControlCommand::Preset("Light".into())),
+            ("preset My Custom Voice", ControlCommand::Preset("My Custom Voice".into())),
+            ("persona show", ControlCommand::Persona(ToggleArg::On)),
+            ("hud 1", ControlCommand::Hud(ToggleArg::On)),
+            ("workspace 3", ControlCommand::Workspace(3)),
+        ];
+        for (raw, expected) in cases {
+            let parsed = ControlCommand::from_str(raw).expect(raw);
+            assert_eq!(parsed, expected, "input={raw}");
+            let rt = ControlCommand::from_str(&parsed.to_string()).expect("roundtrip");
+            assert_eq!(rt, expected, "roundtrip={parsed}");
+        }
+        assert!(ControlCommand::from_str("").is_err());
+        assert!(ControlCommand::from_str("preset").is_err());
+        assert!(ControlCommand::from_str("workspace 9").is_err());
+        assert!(ControlCommand::from_str("workspace abc").is_err());
+        assert!(ControlCommand::from_str("bogus_cmd").is_err());
+
+        assert!(ToggleArg::On.apply(false));
+        assert!(!ToggleArg::Off.apply(true));
+        assert!(ToggleArg::Toggle.apply(false));
+        assert!(!ToggleArg::Toggle.apply(true));
+    }
+
+    #[test]
+    fn hex_lower_and_command_reply_format() {
+        assert_eq!(hex_lower(&[0x00, 0x0a, 0xde, 0xad, 0xff]), "000adeadff");
+        let ok = CommandReply::ok().to_json_value();
+        assert_eq!(ok["ok"], json!(true));
+        assert!(ok.get("msg").is_none());
+        let err = CommandReply::from_tuple((false, "bad".into())).to_json_value();
+        assert_eq!(err["ok"], json!(false));
+        assert_eq!(err["error"], json!("bad"));
+    }
+
+    #[test]
+    fn ipc_server_roundtrip_sanitization_and_instant_stop() {
+        let ep = {
+            #[cfg(unix)]
+            {
+                std::env::temp_dir()
+                    .join(format!("n3k0-ipc-crate-ut-{}.sock", std::process::id()))
+                    .to_string_lossy()
+                    .into_owned()
+            }
+            #[cfg(windows)]
+            {
+                format!(r"\\.\pipe\n3k0-ipc-crate-ut-{}", std::process::id())
+            }
+        };
+        #[cfg(unix)]
+        let _ = fs::remove_file(&ep);
+
+        let st: StatusProvider = Arc::new(|| json!({ "live": true, "mode": "feminine" }));
+        let cmd: CommandDispatcher = Arc::new(|line| match ControlCommand::from_str(&line) {
+            Ok(ControlCommand::Preset(name)) => (true, format!("applied:{name}")),
+            Ok(_) => (true, String::new()),
+            Err(e) => (false, e),
+        });
+        let mut srv = LocalIpcServer::start_at(ep.clone(), st, cmd).expect("start ipc");
+
+        let status_resp = send_ipc_command_to(&ep, "status", 1200).expect("status reply");
+        let v: Value = serde_json::from_str(&status_resp).unwrap();
+        assert_eq!(v["live"], json!(true));
+
+        // Embedded CR/LF must be stripped so two commands cannot be smuggled in one send
+        let preset_resp =
+            send_ipc_command_to(&ep, "preset Soft\nstop", 1200).expect("preset reply");
+        let pv: Value = serde_json::from_str(&preset_resp).unwrap();
+        assert_eq!(pv["ok"], json!(true));
+        assert_eq!(pv["msg"], json!("applied:Softstop"));
+
+        let t0 = Instant::now();
+        srv.stop();
+        assert!(
+            t0.elapsed().as_millis() < 150,
+            "IPC stop should wake immediately (took {:?})",
+            t0.elapsed()
+        );
+        #[cfg(unix)]
+        let _ = fs::remove_file(&ep);
     }
 }

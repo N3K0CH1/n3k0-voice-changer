@@ -596,6 +596,8 @@ export component MainWindow inherits Window {
     callback open-update-url-clicked();
 
     // Modals
+    callback active-modal-changed(string);
+    callback wiz-mic-selected(int);
     callback wiz-room-choice-changed(int);
     callback wiz-recheck-vmic();
     callback wiz-install-vbcable();
@@ -643,6 +645,7 @@ export component MainWindow inherits Window {
     changed active-modal => {
         Theme.modal-open = root.active-modal != "";
         Theme.text-input-count = 0;
+        root.active-modal-changed(root.active-modal);
         if root.active-modal != "" {
             key-scope.focus();
         }
@@ -1529,6 +1532,7 @@ export component MainWindow inherits Window {
             vbcable-status: root.vbcable-status;
             ws-port: root.api-port;
             refresh-mics => { root.refresh-devices-clicked(); }
+            mic-selected(i) => { root.wiz-mic-selected(i); }
             room-choice-changed(c) => { root.wiz-room-choice-changed(c); }
             recheck-vmic => { root.wiz-recheck-vmic(); }
             install-vbcable => { root.wiz-install-vbcable(); }

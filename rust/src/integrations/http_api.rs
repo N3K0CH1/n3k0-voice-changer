@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use n3k0_ipc::{CommandDispatcher, StatusProvider};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub const OBS_OVERLAY_HTML: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>N3K0 Live Overlay</title>
@@ -478,18 +478,15 @@ fn handle_http_conn(
                 send_http_response(&mut stream, 400, "Bad Request", "application/json", br#"{"ok":false}"#);
                 return;
             }
-            let (ok, msg) = cmd_dispatcher(cmd);
-            let mut payload = json!({ "ok": ok });
-            if !msg.is_empty() {
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.insert(
-                        if ok { "msg" } else { "error" }.to_string(),
-                        Value::String(msg),
-                    );
-                }
-            }
-            let (code, reason) = if ok { (200, "OK") } else { (400, "Bad Request") };
-            send_http_response(&mut stream, code, reason, "application/json", payload.to_string().as_bytes());
+            let reply = n3k0_ipc::CommandReply::from_tuple(cmd_dispatcher(cmd));
+            let (code, reason) = if reply.ok { (200, "OK") } else { (400, "Bad Request") };
+            send_http_response(
+                &mut stream,
+                code,
+                reason,
+                "application/json",
+                reply.to_json_value().to_string().as_bytes(),
+            );
         }
         ("GET", _) => {
             send_http_response(&mut stream, 404, "Not Found", "application/json", br#"{"error":"not_found"}"#);
