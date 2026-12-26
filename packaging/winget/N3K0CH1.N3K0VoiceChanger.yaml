@@ -14,6 +14,6 @@ UpgradeBehavior: install
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/N3K0CH1/n3k0-voice-changer/releases/download/v5.1.0/n3k0-voice-changer-5.1.0-windows-x64-setup.exe
-    InstallerSha256: PENDING_RELEASE_SHA256
+    InstallerSha256: 5D1D5A6C7D75392EC2DB169B454B2D8689AD5C460DF54C263B8884551B956006
 ManifestType: singleton
 ManifestVersion: 1.6.0

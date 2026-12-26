@@ -711,7 +711,8 @@ fn c11_rt_ring_and_faiss_parser_harness() {
         "-Wno-unused-function",
     ])
     .arg(format!("-I{}", root.join("src").display()))
-    .arg(format!("-I{}", root.join("third_party").display()))
+    .arg("-isystem")
+    .arg(root.join("third_party"))
     .arg(&src_path)
     .arg("-o")
     .arg(&bin_path);
