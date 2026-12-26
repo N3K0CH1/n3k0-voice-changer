@@ -41,9 +41,7 @@ void n3k0_ort_set_lib_hint(const char *path) {
 N3k0NeuralCtx *n3k0_neural_create(int use_async, int force_np_pipe) {
     N3k0NeuralCtx *ctx = (N3k0NeuralCtx *)calloc(1, sizeof(N3k0NeuralCtx));
     if (!ctx) return NULL;
-#ifdef __linux__
-    ctx->gtcrn.work_ev_fd = -1;
-#endif
+    gtcrn_init_struct(&ctx->gtcrn, use_async ? 1 : 0);
     rvc_init(&ctx->rvc, use_async ? 1 : 0);
     np_init_struct(&ctx->np, SAMPLE_RATE, (use_async || force_np_pipe) ? 1 : 0);
     return ctx;
@@ -60,7 +58,7 @@ void n3k0_neural_destroy(N3k0NeuralCtx *ctx) {
 /* ---- GTCRN ---- */
 int n3k0_neural_gtcrn_init_sync(N3k0NeuralCtx *ctx, int use_pipe) {
     if (!ctx) return -1;
-    return use_pipe ? gtcrn_init_ex(&ctx->gtcrn, 1) : gtcrn_init(&ctx->gtcrn);
+    return gtcrn_load_sync_ex(&ctx->gtcrn, use_pipe ? 1 : 0);
 }
 
 void n3k0_neural_gtcrn_start_load_async(N3k0NeuralCtx *ctx) {

@@ -3,7 +3,7 @@ members = [".", "crates/n3k0-ipc", "crates/n3k0vc-ctl"]
 resolver = "2"
 
 [workspace.package]
-version = "4.3.0"
+version = "5.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -27,6 +27,7 @@ path = "rust/src/main.rs"
 [dependencies]
 n3k0-ipc = { path = "crates/n3k0-ipc" }
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "unstable-winit-030", "renderer-femtovg", "renderer-software", "accessibility"] }
+glow = "0.18"
 tiny-skia = "0.12"
 ab_glyph = "0.2"
 fontdb = "0.24"

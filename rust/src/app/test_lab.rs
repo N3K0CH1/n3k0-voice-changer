@@ -144,12 +144,38 @@ impl StudioController {
             self.set_bypass(win, false, false);
         }
         if let Some(session) = saved {
+            let prev_best = self
+                .cfg
+                .coach_history
+                .iter()
+                .map(|s| s.in_zone_pct)
+                .fold(0.0_f64, f64::max);
+            let is_pb =
+                session.in_zone_pct > prev_best && session.in_zone_pct >= super::optical::COACH_PB_MIN_PCT;
             self.cfg.coach_history.push(session);
             if self.cfg.coach_history.len() > 25 {
                 let n = self.cfg.coach_history.len() - 25;
                 self.cfg.coach_history.drain(0..n);
             }
             self.sync_coach_history_ui(win);
+            self.rebuild_vocal_sky_stars(win);
+            let ox = win.get_orb_center_x();
+            let oy = win.get_orb_center_y();
+            let cx = win.get_coach_rail_x();
+            let cy = win.get_coach_rail_y();
+            self.motion.trigger_star_comet(
+                [0.52, 0.56],
+                [cx, cy],
+                if is_pb {
+                    crate::motion::tokens::GOLD_DARK
+                } else {
+                    crate::motion::tokens::FEM_B_DARK
+                },
+            );
+            if is_pb {
+                win.global::<super::OpticalState>().set_coach_record_active(true);
+                self.motion.trigger_gold_milestone([ox, oy]);
+            }
             self.mark_dirty();
         }
         self.sync_coach_notice(win);
@@ -513,6 +539,9 @@ impl StudioController {
 
     pub fn handle_dropped_file(&mut self, win: &MainWindow, path: PathBuf) {
         win.global::<ShellState>().set_drop_hover(false);
+        win.global::<super::OpticalState>()
+            .set_drag_portal_active(false);
+        self.motion.set_dragging(false);
         if self.demo_mode || !path.is_file() {
             return;
         }

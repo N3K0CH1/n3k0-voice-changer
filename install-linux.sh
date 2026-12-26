@@ -107,7 +107,8 @@ main() {
          "$INSTALL_DIR/ort" "$INSTALL_DIR/voicechanger_engine" \
          "$INSTALL_DIR/n3k0-voice-changer" "$INSTALL_DIR/n3k0vc-ctl" "$INSTALL_DIR/N3K0VoiceChanger.clap" \
          "$INSTALL_DIR/install.sh" "$INSTALL_DIR/launch.sh" "$INSTALL_DIR/LICENSE" \
-         "$INSTALL_DIR/THIRD_PARTY_LICENSES.md" "$INSTALL_DIR/README.md"
+         "$INSTALL_DIR/THIRD_PARTY_LICENSES.md" "$INSTALL_DIR/README.md" \
+         "$INSTALL_DIR/licenses"
   cp -a "$TMP/extract/." "$INSTALL_DIR/"
 
   echo "Installing desktop entry..."

@@ -1,8 +1,81 @@
-// Workspace 1 — Live Stage (zero-scroll hero view at 1180x744 + Compact Mode)
-// Binds directly to `StageState`, `ShellState`, `PersonaState`, `SystemState`, `FocusBus`.
+// Workspace 1 — Live Stage: Cinema-Wide Vocal Core Horizon + Zero-Scroll Studio Deck & Compact Mode
+// Binds directly to `StageState`, `OpticalState`, `ShellState`, `PersonaState`, `SystemState`, `FocusBus`.
 import { Theme } from "theme.slint";
-import { FocusBus, PersonaState, ShellState, StageState, SystemState } from "state.slint";
-import { Card, ChipButton, LinkButton, NoticeBanner, ParamRow, PresetCard, SegmentedControl, StudioButton, StudioCombo, ThinBar, ToggleRow, VbCableBanner } from "components.slint";
+import { FocusBus, OpticalState, PersonaState, ShellState, StageState, SystemState } from "state.slint";
+import {
+    Card,
+    ChipButton,
+    GlassChip,
+    GlassSurface,
+    LinkButton,
+    NoticeBanner,
+    ParamRow,
+    PresetCard,
+    RadialGauge,
+    SegmentedControl,
+    StudioButton,
+    StudioCombo,
+    ToggleRow,
+    TooltipState,
+    VbCableBanner,
+    VectorIcon,
+} from "components.slint";
+
+component HorizonIconBtn inherits Rectangle {
+    in property <string> icon-commands;
+    in property <string> tooltip: "";
+    callback clicked();
+
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    transform-scale: ta.pressed ? 0.92 : (ta.has-hover ? 1.05 : 1.0);
+    background: ta.pressed ? Theme.btn-glass-pressed-grad
+        : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad);
+    border-width: fs.has-focus ? 1.5px : 1px;
+    border-color: fs.has-focus ? Theme.pink-hi : (ta.has-hover ? Theme.border-strong : Theme.border-card);
+    animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    fs := FocusScope {
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = ""; }
+        key-pressed(ev) => {
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    VectorIcon {
+        x: 6px;
+        y: 6px;
+        width: 14px;
+        height: 14px;
+        icon-color: ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+        commands: root.icon-commands;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if (self.has-hover && root.tooltip != "") {
+                TooltipState.show(root.tooltip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+            } else if (root.tooltip != "") {
+                TooltipState.hide-if(root.tooltip);
+            }
+        }
+        clicked => {
+            TooltipState.hide();
+            root.clicked();
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: root.tooltip;
+    accessible-action-default => { root.clicked(); }
+}
 
 export component StageWorkspace inherits Rectangle {
     out property <length> pitch-w: pitch-box.width;
@@ -12,8 +85,21 @@ export component StageWorkspace inherits Rectangle {
     out property <length> chain-w: chain-box.width;
     out property <length> chain-h: chain-box.height;
 
+    // Live DPI-exact center of the active Vocal Core Orb for Layer 3 Gold Shockwave & Portal FX
+    out property <length> orb-abs-x: ShellState.compact-mode
+        ? (root.absolute-position.x + 51px)
+        : (OpticalState.horizon-compact
+            ? (mini-horizon-orb.absolute-position.x + mini-horizon-orb.width / 2)
+            : (full-horizon-orb.absolute-position.x + full-horizon-orb.width / 2));
+    out property <length> orb-abs-y: ShellState.compact-mode
+        ? (root.absolute-position.y + 51px)
+        : (OpticalState.horizon-compact
+            ? (mini-horizon-orb.absolute-position.y + mini-horizon-orb.height / 2)
+            : (full-horizon-orb.absolute-position.y + full-horizon-orb.height / 2));
+
     callback toggle-power();
-    callback power-hover-changed(bool);
+    callback toggle-focus-mode();
+    callback toggle-horizon-compact();
     callback install-vbcable-clicked();
     callback open-vmic-setup-clicked();
     callback preset-clicked(string);
@@ -41,6 +127,11 @@ export component StageWorkspace inherits Rectangle {
     callback signal-chain-exit();
     callback focus-released();
 
+    property <bool> is-live-ui: StageState.status-title == "Live"
+        || StageState.status-title == "Muted"
+        || StageState.status-title == "Bypassed";
+    property <bool> error-alert: Theme.error-blend > 0.08;
+
     public function commit-inputs() {
         p-formant.commit();
         p-target.commit();
@@ -62,556 +153,948 @@ export component StageWorkspace inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
-        spacing: ShellState.compact-mode ? 0px : 12px;
+    VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        spacing: ShellState.compact-mode ? 0px : 10px;
 
-        // ============================================================ LEFT COLUMN (Hero + Voice Controls)
-        VerticalLayout {
-            horizontal-stretch: ShellState.compact-mode ? 1 : 0;
-            preferred-width: ShellState.compact-mode ? 426px : 408px;
-            min-width: 380px;
-            max-width: ShellState.compact-mode ? 1200px : 412px;
-            spacing: 10px;
+        // ============================================================ CINEMA-WIDE VOCAL CORE HORIZON (Full Studio Mode)
+        horizon-shell := GlassSurface {
+            visible: !ShellState.compact-mode;
+            min-width: 0px;
+            preferred-width: 0px;
+            height: ShellState.compact-mode ? 0px : (OpticalState.horizon-compact ? 58px : clamp(root.height * 0.21, 112px, 144px));
+            corner-radius: Theme.radius-lg;
+            // CRITICAL: `clip-content: false` when visible so FemtoVG never freezes live BorrowedOpenGLTexture FBOs!
+            clip-content: ShellState.compact-mode;
+            surface-bg: Theme.chrome-bg;
+            surface-border: OpticalState.live-streak-gold
+                ? Theme.accent-gold.with-alpha(0.75)
+                : (root.error-alert
+                    ? Theme.accent-rose.with-alpha(Theme.dark-mode ? 0.65 : 0.45)
+                    : (root.is-live-ui ? Theme.border-strong : Theme.border-chrome));
+            drop-shadow-blur: Theme.high-contrast ? 0px
+                : (OpticalState.live-streak-gold ? (26px * Theme.glow-strength + 8px)
+                    : (root.error-alert ? (22px * Theme.glow-strength + 6px) : (Theme.dark-mode ? 18px : 22px)));
+            drop-shadow-offset-y: Theme.high-contrast ? 0px : 5px;
+            drop-shadow-color: Theme.high-contrast ? transparent
+                : (OpticalState.live-streak-gold ? Theme.glow-gold
+                    : (root.error-alert ? Theme.accent-rose.with-alpha(Theme.dark-mode ? 0.34 : 0.16)
+                        : (Theme.dark-mode ? rgba(0, 0, 0, 0.42) : rgba(20, 22, 34, 0.08))));
 
-            // ---- Power Hero Card
-            Card {
-                pad: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 9px : 12px;
-                body-spacing: 0px;
+            animate height {
+                duration: Theme.motion-enabled ? 220ms : 0ms;
+                easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+            }
+
+            // Live GPU / Software Glowing Pitch Ribbon sweeping seamlessly behind the right half
+            if !OpticalState.horizon-compact: Image {
+                x: parent.width * 0.41;
+                y: 12px;
+                width: max(0px, parent.width - self.x - 14px);
+                height: max(0px, parent.height - 22px);
+                source: OpticalState.pitch-ribbon-image;
+                image-fit: fill;
+                accessible-role: none;
+            }
+
+            // ---- Collapsed 58px Horizon Strip
+            Rectangle {
+                visible: OpticalState.horizon-compact;
+                x: 0px; y: 0px;
+                width: parent.width;
+                height: parent.height;
+                border-radius: 0px;
+                clip: parent.height < 56px;
+                background: transparent;
 
                 HorizontalLayout {
-                    spacing: 14px;
-                    alignment: start;
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    padding-left: 10px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    alignment: stretch;
 
-                    // Keyboard-accessible Power Hero Button
-                    Rectangle {
-                        width: 88px;
-                        height: 88px;
-                        border-radius: 44px;
-                        border-width: pwr-fs.has-focus ? 2px : 0px;
-                        border-color: Theme.pink-hi;
-                        background: transparent;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        mini-horizon-orb := Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            border-radius: 22px;
+                            border-width: mini-pwr-fs.has-focus ? 2px : 0px;
+                            border-color: Theme.pink-hi;
+                            background: transparent;
+                            accessible-role: button;
+                            accessible-label: "Start or stop voice changer (" + StageState.status-title + ")";
+                            accessible-action-default => { root.toggle-power(); }
 
-                        pwr-fs := FocusScope {
-                            focus-on-tab-navigation: !FocusBus.modal-open;
-                            focus-gained => { FocusBus.focus-owner = ""; }
-                            key-pressed(ev) => {
-                                if ev.text == " " || ev.text == Key.Return {
-                                    root.toggle-power();
-                                    return accept;
+                            mini-pwr-fs := FocusScope {
+                                focus-on-tab-navigation: !FocusBus.modal-open;
+                                focus-gained => { FocusBus.focus-owner = ""; }
+                                key-pressed(ev) => {
+                                    if ev.text == " " || ev.text == Key.Return {
+                                        root.toggle-power();
+                                        return accept;
+                                    }
+                                    return reject;
                                 }
-                                return reject;
+                            }
+                            Image {
+                                width: 44px; height: 44px;
+                                source: OpticalState.core-image;
+                                image-fit: contain;
+                                accessible-role: none;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-power(); }
                             }
                         }
+                    }
 
-                        Image {
-                            width: 88px;
-                            height: 88px;
-                            source: StageState.power-img;
-                            image-fit: contain;
-                        }
-
-                        pwr-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.toggle-power(); }
-                            changed has-hover => { root.power-hover-changed(self.has-hover); }
-                        }
-
-                        accessible-role: button;
-                        accessible-label: "Start or stop voice changer (" + StageState.status-title + ")";
-                        accessible-action-default => { root.toggle-power(); }
+                    Text {
+                        text: root.is-live-ui ? OpticalState.live-pitch-text : StageState.status-title;
+                        font-family: Theme.font-display;
+                        font-size: 22px;
+                        font-weight: 700;
+                        letter-spacing: -0.6px;
+                        color: OpticalState.live-streak-gold ? Theme.accent-gold : StageState.status-color;
+                        vertical-alignment: center;
                     }
 
                     VerticalLayout {
+                        alignment: center;
+                        GlassChip {
+                            text: OpticalState.live-shift-text;
+                            tone: ShellState.voice-mode == 1 ? "cyan" : "pink";
+                            monospace: true;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        GlassChip {
+                            text: OpticalState.live-vowel-text;
+                            tone: OpticalState.live-in-zone ? "emerald" : "indigo";
+                        }
+                    }
+
+                    Text {
                         horizontal-stretch: 1;
+                        text: StageState.connected-apps-short != ""
+                            ? StageState.connected-apps-short
+                            : ("Apps use " + StageState.vmic-name);
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 5px;
+                            HorizonIconBtn {
+                                icon-commands: "M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7";
+                                tooltip: "Focus Aquarium Mode (F)";
+                                clicked => { root.toggle-focus-mode(); }
+                            }
+                            HorizonIconBtn {
+                                icon-commands: "M6 9l6 6 6-6";
+                                tooltip: "Expand Vocal Core Horizon (H)";
+                                clicked => { root.toggle-horizon-compact(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Full Optical Vocal Core Horizon
+            Rectangle {
+                visible: !OpticalState.horizon-compact;
+                x: 0px; y: 0px;
+                width: parent.width;
+                height: parent.height;
+                border-radius: 0px;
+                clip: parent.height < 110px;
+                background: transparent;
+
+                HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 14px;
+                    alignment: stretch;
+
+                    // Left: Monumental Raymarched Vocal Core Orb (click = power, double-click = Focus Mode!)
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        full-horizon-orb := Rectangle {
+                            width: clamp(horizon-shell.height - 14px, 96px, 130px);
+                            height: self.width;
+                            border-radius: self.width / 2;
+                            border-width: pwr-fs.has-focus ? 2px : 0px;
+                            border-color: Theme.pink-hi;
+                            background: transparent;
+
+                            pwr-fs := FocusScope {
+                                focus-on-tab-navigation: !FocusBus.modal-open;
+                                focus-gained => { FocusBus.focus-owner = ""; }
+                                key-pressed(ev) => {
+                                    if ev.text == " " || ev.text == Key.Return {
+                                        root.toggle-power();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: OpticalState.core-image;
+                                image-fit: contain;
+                                accessible-role: none;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    let tip = root.is-live-ui
+                                        ? "Vocal Core Live · Click to stop (Space)"
+                                        : "Vocal Core Standby · Click to go Live (Space)";
+                                    if (self.has-hover) {
+                                        TooltipState.show-owned("stage-orb", tip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                                    } else {
+                                        TooltipState.hide-owner("stage-orb");
+                                    }
+                                }
+                                clicked => { TooltipState.hide(); root.toggle-power(); }
+                            }
+
+                            accessible-role: button;
+                            accessible-label: "Start or stop voice changer (" + StageState.status-title + ")";
+                            accessible-action-default => { root.toggle-power(); }
+                        }
+                    }
+
+                    // Center-Left: Space Grotesk Hero Pitch/Status Readout & Honest Acoustic Chips
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        width: 344px;
                         alignment: center;
                         spacing: 3px;
 
-                        Text {
-                            text: StageState.status-title;
-                            font-size: 18px;
-                            font-weight: 750;
-                            color: StageState.status-color;
+                        HorizontalLayout {
+                            spacing: 7px;
+                            alignment: start;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: 3.5px;
+                                    background: OpticalState.live-streak-gold ? Theme.accent-gold
+                                        : (root.error-alert ? Theme.accent-rose
+                                            : (root.is-live-ui ? Theme.accent-emerald : Theme.text-muted));
+                                }
+                            }
+
+                            Text {
+                                text: OpticalState.live-streak-gold
+                                    ? "⚡ CHAMPAGNE GOLD STREAK"
+                                    : (root.error-alert
+                                        ? "AUDIO PIPELINE ALERT"
+                                        : (ShellState.voice-mode == 1 ? "MASCULINE VOCAL CORE" : "FEMININE VOCAL CORE"));
+                                font-size: 9.8px;
+                                font-weight: 800;
+                                letter-spacing: 1.4px;
+                                color: OpticalState.live-streak-gold ? Theme.accent-gold
+                                    : (root.error-alert ? Theme.accent-rose : Theme.text-muted);
+                                vertical-alignment: center;
+                            }
+
+                            if OpticalState.live-streak-text != "": GlassChip {
+                                text: OpticalState.live-streak-text;
+                                tone: OpticalState.live-streak-gold ? "gold" : "emerald";
+                                monospace: true;
+                            }
                         }
-                        Text {
-                            text: StageState.status-desc;
-                            font-size: 11px;
-                            color: Theme.muted;
-                            wrap: word-wrap;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Text {
+                                text: root.is-live-ui ? OpticalState.live-pitch-text : StageState.status-title;
+                                font-family: Theme.font-display;
+                                font-size: 36px;
+                                font-weight: 700;
+                                letter-spacing: -1.2px;
+                                color: OpticalState.live-streak-gold
+                                    ? (Theme.high-contrast ? Theme.accent-gold : Theme.gold-record-grad)
+                                    : StageState.status-color;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                StudioButton {
+                                    text: root.is-live-ui ? "Stop" : "Go Live";
+                                    primary: !root.is-live-ui;
+                                    min-h: 26px;
+                                    h-pad: 11px;
+                                    font-size: 11px;
+                                    clicked => { root.toggle-power(); }
+                                }
+                            }
                         }
+
                         HorizontalLayout {
                             spacing: 6px;
                             alignment: start;
-                            Text {
-                                text: "Apps use";
-                                font-size: 10.8px;
-                                color: Theme.faint;
-                                vertical-alignment: center;
+                            GlassChip {
+                                text: OpticalState.live-shift-text;
+                                tone: ShellState.voice-mode == 1 ? "cyan" : "pink";
+                                monospace: true;
                             }
-                            Text {
-                                text: StageState.vmic-name;
-                                font-size: 11px;
-                                font-weight: 700;
-                                color: Theme.pink-hi;
-                                vertical-alignment: center;
-                                overflow: elide;
+                            GlassChip {
+                                text: OpticalState.live-vowel-text;
+                                tone: OpticalState.live-in-zone ? "emerald" : "indigo";
                             }
                         }
-                        if StageState.connected-apps-short != "": Text {
-                            text: StageState.connected-apps-short;
-                            font-size: 10.6px;
-                            font-weight: 600;
-                            color: Theme.green;
+
+                        Text {
+                            text: StageState.connected-apps-short != ""
+                                ? StageState.connected-apps-short
+                                : ("Apps use " + StageState.vmic-name + " · " + OpticalState.active-satellites-text);
+                            font-size: 10.4px;
+                            color: StageState.connected-apps-short != "" ? Theme.accent-emerald : Theme.text-muted;
                             overflow: elide;
                         }
                     }
-                }
-            }
 
-            // ---- Windows One-Click Virtual Mic Setup Banner
-            if SystemState.vbcable-missing: VbCableBanner {
-                compact-style: true;
-                busy: SystemState.vbcable-busy;
-                progress: SystemState.vbcable-progress;
-                status: SystemState.vbcable-status;
-                install-clicked => { root.install-vbcable-clicked(); }
-                link-clicked => { root.open-vmic-setup-clicked(); }
-            }
-
-            // ---- Voice Presets & Quick Controls Card
-            Card {
-                title: "Voice";
-                subtitle: "presets 1 · 2 · 3";
-                vertical-stretch: 1;
-                pad: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 10px : 13px;
-                body-spacing: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 4px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 5px : 8px);
-
-                if PersonaState.rvc-enable: NoticeBanner {
-                    text: "Persona Mode (RVC v2) active — Pure DSP pitch & timbre sliders paused.";
-                    font-size: 10.6px;
-                    h-pad: 10px;
-                    v-pad: 5px;
-                    link-label: ShellState.compact-mode ? "" : "Persona →";
-                    focus-tag: "rvc-banner";
-                    link-clicked => { root.open-persona-clicked(); }
-                }
-
-                // 3 Built-in Preset Cards
-                HorizontalLayout {
-                    spacing: 8px;
-                    PresetCard {
+                    // Right Spacer (allows Pitch Ribbon to shine cleanly) + Top-Right Horizon Action Controls
+                    VerticalLayout {
                         horizontal-stretch: 1;
-                        compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
-                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 58px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
-                        name: "Light";
-                        desc: StageState.light-desc;
-                        dots: 1;
-                        shortcut: 1;
-                        selected: StageState.preset-name == "Light";
-                        modified: StageState.preset-modified;
-                        clicked => { root.preset-clicked("Light"); }
-                    }
-                    PresetCard {
-                        horizontal-stretch: 1;
-                        compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
-                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 58px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
-                        name: "Medium";
-                        desc: StageState.medium-desc;
-                        dots: 2;
-                        shortcut: 2;
-                        selected: StageState.preset-name == "Medium";
-                        modified: StageState.preset-modified;
-                        clicked => { root.preset-clicked("Medium"); }
-                    }
-                    PresetCard {
-                        horizontal-stretch: 1;
-                        compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
-                        card-min-h: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 58px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 72px : 90px);
-                        name: "Strong";
-                        desc: StageState.strong-desc;
-                        dots: 3;
-                        shortcut: 3;
-                        selected: StageState.preset-name == "Strong";
-                        modified: StageState.preset-modified;
-                        clicked => { root.preset-clicked("Strong"); }
-                    }
-                }
+                        alignment: start;
+                        padding-top: 2px;
 
-                // Custom presets row + Save / Delete / Share
-                HorizontalLayout {
-                    spacing: 6px;
-                    StudioCombo {
-                        horizontal-stretch: 1;
-                        a11y-label: "Custom voice presets";
-                        model: StageState.custom-preset-names;
-                        current-index <=> StageState.custom-preset-idx;
-                        placeholder: "Custom presets…";
-                        opened => { root.commit-inputs(); root.focus-released(); }
-                        selected(i) => { root.custom-preset-selected(i); }
-                    }
-                    StudioButton {
-                        text: "Save…";
-                        h-pad: 10px;
-                        clicked => { root.save-custom-clicked(); }
-                    }
-                    StudioButton {
-                        text: "×";
-                        a11y-label: "Delete selected custom preset";
-                        h-pad: 9px;
-                        enabled: StageState.has-custom-selected;
-                        clicked => { root.delete-custom-clicked(); }
-                    }
-                    StudioButton {
-                        text: "Share ▾";
-                        h-pad: 10px;
-                        clicked => { root.share-menu-clicked(); }
-                    }
-                }
+                        HorizontalLayout {
+                            alignment: end;
+                            spacing: 5px;
 
-                // Pitch mode segmented selector
-                Text {
-                    text: "Pitch mode";
-                    font-size: 10.8px;
-                    color: Theme.muted;
-                }
-                SegmentedControl {
-                    a11y-label: "Pitch mode";
-                    options: ["Auto · speech", "Fixed shift", "Off · singing"];
-                    selected: StageState.pitch-mode == 2 ? 0 : (StageState.pitch-mode == 1 ? 1 : 2);
-                    changed(idx) => {
-                        root.pitch-mode-changed(idx == 0 ? 2 : (idx == 1 ? 1 : 0));
-                    }
-                }
-
-                // Timbre slider
-                p-formant := ParamRow {
-                    label: "Timbre";
-                    param: StageState.formant;
-                    label-width: 84px;
-                    value-width: 58px;
-                    changed(v) => { root.param-changed("formant", v); }
-                    reset => { root.param-reset("formant"); }
-                    text-submitted(t) => { root.param-text-submitted("formant", t); }
-                    focus-released => { root.focus-released(); }
-                }
-
-                // Target Pitch (Auto) OR Pitch Shift (Fixed) — always mounted for synchronous commit/cancel
-                Rectangle {
-                    height: StageState.pitch-mode == 0 ? 0px : 26px;
-                    visible: StageState.pitch-mode != 0;
-                    clip: true;
-                    background: transparent;
-
-                    p-target := ParamRow {
-                        width: 100%;
-                        height: 26px;
-                        visible: StageState.pitch-mode == 2;
-                        enabled: StageState.pitch-mode == 2;
-                        focus-tag: "pitch-param";
-                        label: "Target pitch";
-                        param: StageState.target-hz;
-                        label-width: 84px;
-                        value-width: 58px;
-                        changed(v) => { root.param-changed("target_hz", v); }
-                        reset => { root.param-reset("target_hz"); }
-                        text-submitted(t) => { root.param-text-submitted("target_hz", t); }
-                        focus-released => { root.focus-released(); }
-                    }
-                    p-pitch-st := ParamRow {
-                        width: 100%;
-                        height: 26px;
-                        visible: StageState.pitch-mode == 1;
-                        enabled: StageState.pitch-mode == 1;
-                        focus-tag: "pitch-param";
-                        label: "Pitch shift";
-                        param: StageState.pitch-st;
-                        label-width: 84px;
-                        value-width: 58px;
-                        changed(v) => { root.param-changed("pitch_st", v); }
-                        reset => { root.param-reset("pitch_st"); }
-                        text-submitted(t) => { root.param-text-submitted("pitch_st", t); }
-                        focus-released => { root.focus-released(); }
-                    }
-                }
-
-                Text {
-                    text: StageState.pitch-hint;
-                    font-size: 10.4px;
-                    color: Theme.faint;
-                    wrap: word-wrap;
-                }
-
-                Rectangle { vertical-stretch: 1; background: transparent; }
-
-                // Quick Denoiser Strip + Tune -> Studio jump
-                HorizontalLayout {
-                    spacing: 6px;
-                    alignment: space-between;
-                    HorizontalLayout {
-                        spacing: 5px;
-                        Text {
-                            text: "Denoiser";
-                            font-size: 11px;
-                            color: Theme.muted;
-                            vertical-alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                GlassChip {
+                                    text: OpticalState.live-engine-pill;
+                                    tone: "neutral";
+                                    monospace: true;
+                                }
+                            }
+                            HorizonIconBtn {
+                                icon-commands: "M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7";
+                                tooltip: "Focus Aquarium Mode (F)";
+                                clicked => { root.toggle-focus-mode(); }
+                            }
+                            HorizonIconBtn {
+                                icon-commands: "M18 15l-6-6-6 6";
+                                tooltip: "Collapse Vocal Core Horizon (H)";
+                                clicked => { root.toggle-horizon-compact(); }
+                            }
                         }
-                        ChipButton {
-                            text: "Off";
-                            a11y-label: "Denoiser off";
-                            min-h: 24px;
-                            h-pad: 9px;
-                            checked: StageState.stage-denoise-choice == 0;
-                            clicked => { root.stage-denoise-clicked(0); }
-                        }
-                        ChipButton {
-                            text: "Bark 5ms";
-                            min-h: 24px;
-                            h-pad: 9px;
-                            checked: StageState.stage-denoise-choice == 1;
-                            clicked => { root.stage-denoise-clicked(1); }
-                        }
-                        ChipButton {
-                            text: "GTCRN";
-                            min-h: 24px;
-                            h-pad: 9px;
-                            checked: StageState.stage-denoise-choice == 2;
-                            clicked => { root.stage-denoise-clicked(2); }
-                        }
-                    }
-                    if !ShellState.compact-mode: LinkButton {
-                        text: "Tune →";
-                        font-size: 11.5px;
-                        clicked => { root.tune-clicked(); }
                     }
                 }
             }
         }
 
-        // ============================================================ RIGHT COLUMN (Live Pitch + Profile + Signal Chain)
-        Rectangle {
-            horizontal-stretch: ShellState.compact-mode ? 0 : 1;
-            min-width: 0px;
-            preferred-width: 0px;
-            max-width: ShellState.compact-mode ? 0px : 99999px;
-            visible: !ShellState.compact-mode;
-            clip: true;
-            background: transparent;
+        // ============================================================ MAIN DECK: LEFT VOICE CONTROLS + RIGHT TELEMETRY
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: ShellState.compact-mode ? 0px : 10px;
 
+            // ---- LEFT COLUMN (Compact Orb Hero in Compact Mode + Voice Presets & Quick Controls)
             VerticalLayout {
-                width: 100%;
-                height: 100%;
-                spacing: 10px;
+                horizontal-stretch: ShellState.compact-mode ? 1 : 0;
+                preferred-width: ShellState.compact-mode ? 0px : 412px;
+                min-width: ShellState.compact-mode ? 0px : 380px;
+                max-width: ShellState.compact-mode ? 1200px : 416px;
+                spacing: 8px;
 
-                // ---- Live Pitch Monitor Card
-                Card {
-                    vertical-stretch: 5;
-                    pad: 13px;
-                    body-spacing: 6px;
+                // Compact Mode Mini Vocal Core Hero Card
+                if ShellState.compact-mode: Card {
+                    clip-content: false;
+                    pad: 10px;
+                    body-spacing: 0px;
 
                     HorizontalLayout {
-                        alignment: space-between;
-                        Text {
-                            text: "Live pitch";
-                            font-size: 13.5px;
-                            font-weight: 700;
-                            color: Theme.text;
-                            vertical-alignment: center;
+                        spacing: 12px;
+                        alignment: start;
+
+                        compact-orb := Rectangle {
+                            width: 82px;
+                            height: 82px;
+                            border-radius: 41px;
+                            border-width: cmp-pwr-fs.has-focus ? 2px : 0px;
+                            border-color: Theme.pink-hi;
+                            background: transparent;
+                            cmp-pwr-fs := FocusScope {
+                                focus-on-tab-navigation: !FocusBus.modal-open;
+                                focus-gained => { FocusBus.focus-owner = ""; }
+                                key-pressed(ev) => {
+                                    if ev.text == " " || ev.text == Key.Return {
+                                        root.toggle-power();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                            Image {
+                                width: 82px; height: 82px;
+                                source: OpticalState.core-image;
+                                image-fit: contain;
+                                accessible-role: none;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-power(); }
+                            }
+                            accessible-role: button;
+                            accessible-label: "Start or stop voice changer (" + StageState.status-title + ")";
+                            accessible-action-default => { root.toggle-power(); }
                         }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 3px;
+                            Text {
+                                text: root.is-live-ui ? (StageState.status-title + " · " + OpticalState.live-pitch-text) : StageState.status-title;
+                                font-family: Theme.font-display;
+                                font-size: 18px;
+                                font-weight: 700;
+                                color: StageState.status-color;
+                            }
+                            Text {
+                                text: StageState.status-desc;
+                                font-size: 10.6px;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "Apps use " + StageState.vmic-name;
+                                font-size: 10.6px;
+                                font-weight: 650;
+                                color: Theme.accent-b;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+
+                // Windows One-Click Virtual Mic Setup Banner
+                if SystemState.vbcable-missing: VbCableBanner {
+                    compact-style: true;
+                    busy: SystemState.vbcable-busy;
+                    progress: SystemState.vbcable-progress;
+                    status: SystemState.vbcable-status;
+                    install-clicked => { root.install-vbcable-clicked(); }
+                    link-clicked => { root.open-vmic-setup-clicked(); }
+                }
+
+                // Voice Presets & Quick Controls Card
+                Card {
+                    title: "Voice Presets";
+                    subtitle: "shortcuts 1 · 2 · 3  ·  corner-caliper selection";
+                    icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2";
+                    icon-color: Theme.accent-b;
+                    vertical-stretch: 1;
+                    pad: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 10px : 12px;
+                    body-spacing: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 4px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 5px : 7px);
+
+                    if PersonaState.rvc-enable: NoticeBanner {
+                        text: "Persona Mode (RVC v2) active — Pure DSP pitch & timbre sliders paused.";
+                        font-size: 10.4px;
+                        h-pad: 9px;
+                        v-pad: 5px;
+                        link-label: ShellState.compact-mode ? "" : "Persona →";
+                        focus-tag: "rvc-banner";
+                        link-clicked => { root.open-persona-clicked(); }
+                    }
+
+                    // 3 Corner-Caliper Built-in Preset Cards
+                    HorizontalLayout {
+                        spacing: 8px;
+                        PresetCard {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
+                            card-min-h: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 64px : 82px;
+                            name: "Light";
+                            desc: StageState.light-desc;
+                            dots: 1;
+                            shortcut: 1;
+                            selected: StageState.preset-name == "Light";
+                            modified: StageState.preset-modified;
+                            clicked => { root.preset-clicked("Light"); }
+                        }
+                        PresetCard {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
+                            card-min-h: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 64px : 82px;
+                            name: "Medium";
+                            desc: StageState.medium-desc;
+                            dots: 2;
+                            shortcut: 2;
+                            selected: StageState.preset-name == "Medium";
+                            modified: StageState.preset-modified;
+                            clicked => { root.preset-clicked("Medium"); }
+                        }
+                        PresetCard {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
+                            card-min-h: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 64px : 82px;
+                            name: "Strong";
+                            desc: StageState.strong-desc;
+                            dots: 3;
+                            shortcut: 3;
+                            selected: StageState.preset-name == "Strong";
+                            modified: StageState.preset-modified;
+                            clicked => { root.preset-clicked("Strong"); }
+                        }
+                    }
+
+                    // Custom presets row + Save / Delete / Share
+                    HorizontalLayout {
+                        spacing: 6px;
+                        StudioCombo {
+                            horizontal-stretch: 1;
+                            a11y-label: "Custom voice presets";
+                            model: StageState.custom-preset-names;
+                            current-index <=> StageState.custom-preset-idx;
+                            placeholder: "Custom presets…";
+                            opened => { root.commit-inputs(); root.focus-released(); }
+                            selected(i) => { root.custom-preset-selected(i); }
+                        }
+                        StudioButton {
+                            text: "Save…";
+                            h-pad: 9px;
+                            clicked => { root.save-custom-clicked(); }
+                        }
+                        StudioButton {
+                            text: "×";
+                            a11y-label: "Delete selected custom preset";
+                            h-pad: 8px;
+                            enabled: StageState.has-custom-selected;
+                            clicked => { root.delete-custom-clicked(); }
+                        }
+                        StudioButton {
+                            text: "Share ▾";
+                            h-pad: 9px;
+                            clicked => { root.share-menu-clicked(); }
+                        }
+                    }
+
+                    Text {
+                        text: "Pitch mode";
+                        font-size: 10.6px;
+                        font-weight: 600;
+                        color: Theme.text-muted;
+                    }
+                    SegmentedControl {
+                        a11y-label: "Pitch mode";
+                        options: ["Auto · speech", "Fixed shift", "Off · singing"];
+                        selected: StageState.pitch-mode == 2 ? 0 : (StageState.pitch-mode == 1 ? 1 : 2);
+                        changed(idx) => {
+                            root.pitch-mode-changed(idx == 0 ? 2 : (idx == 1 ? 1 : 0));
+                        }
+                    }
+
+                    p-formant := ParamRow {
+                        label: "Timbre";
+                        tooltip: "Shifts vocal-tract resonance (formants). Higher = brighter/smaller vocal tract; lower = deeper/warmer.";
+                        param: StageState.formant;
+                        label-width: 84px;
+                        value-width: 58px;
+                        changed(v) => { root.param-changed("formant", v); }
+                        reset => { root.param-reset("formant"); }
+                        text-submitted(t) => { root.param-text-submitted("formant", t); }
+                        focus-released => { root.focus-released(); }
+                    }
+
+                    Rectangle {
+                        height: StageState.pitch-mode == 0 ? 0px : 26px;
+                        visible: StageState.pitch-mode != 0;
+                        clip: true;
+                        background: transparent;
+
+                        p-target := ParamRow {
+                            width: 100%;
+                            height: 26px;
+                            visible: StageState.pitch-mode == 2;
+                            enabled: StageState.pitch-mode == 2;
+                            focus-tag: "pitch-param";
+                            label: "Target pitch";
+                            tooltip: "Target average speaking pitch in Hz. Automatically adapts to your natural baseline while keeping your melody.";
+                            param: StageState.target-hz;
+                            label-width: 84px;
+                            value-width: 58px;
+                            changed(v) => { root.param-changed("target_hz", v); }
+                            reset => { root.param-reset("target_hz"); }
+                            text-submitted(t) => { root.param-text-submitted("target_hz", t); }
+                            focus-released => { root.focus-released(); }
+                        }
+                        p-pitch-st := ParamRow {
+                            width: 100%;
+                            height: 26px;
+                            visible: StageState.pitch-mode == 1;
+                            enabled: StageState.pitch-mode == 1;
+                            focus-tag: "pitch-param";
+                            label: "Pitch shift";
+                            tooltip: "Fixed pitch transposition in semitones regardless of your input pitch.";
+                            param: StageState.pitch-st;
+                            label-width: 84px;
+                            value-width: 58px;
+                            changed(v) => { root.param-changed("pitch_st", v); }
+                            reset => { root.param-reset("pitch_st"); }
+                            text-submitted(t) => { root.param-text-submitted("pitch_st", t); }
+                            focus-released => { root.focus-released(); }
+                        }
+                    }
+
+                    Text {
+                        text: StageState.pitch-hint;
+                        font-size: 10.2px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle { vertical-stretch: 1; background: transparent; }
+
+                    // Quick Denoiser Strip + Tune -> Studio jump
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "Denoiser";
+                                font-size: 10.8px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            ChipButton {
+                                text: "Off";
+                                a11y-label: "Denoiser off";
+                                min-h: 24px;
+                                h-pad: 8px;
+                                checked: StageState.stage-denoise-choice == 0;
+                                clicked => { root.stage-denoise-clicked(0); }
+                            }
+                            ChipButton {
+                                text: "Bark 5ms";
+                                tooltip: "Ultra-low latency 5 ms DSP spectral denoiser";
+                                min-h: 24px;
+                                h-pad: 8px;
+                                checked: StageState.stage-denoise-choice == 1;
+                                clicked => { root.stage-denoise-clicked(1); }
+                            }
+                            ChipButton {
+                                text: "GTCRN";
+                                tooltip: "Bundled 524 KB neural studio denoiser — strips mechanical keyboards & fans";
+                                min-h: 24px;
+                                h-pad: 8px;
+                                checked: StageState.stage-denoise-choice == 2;
+                                clicked => { root.stage-denoise-clicked(2); }
+                            }
+                        }
+                        if !ShellState.compact-mode: LinkButton {
+                            text: "Tune →";
+                            font-size: 11.2px;
+                            clicked => { root.tune-clicked(); }
+                        }
+                    }
+                }
+            }
+
+            // ---- RIGHT COLUMN (Precision Pitch Monitor + Radial Voice Profile + Alive Signal Chain)
+            Rectangle {
+                horizontal-stretch: ShellState.compact-mode ? 0 : 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                max-width: ShellState.compact-mode ? 0px : 99999px;
+                visible: !ShellState.compact-mode;
+                clip: true;
+                background: transparent;
+
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    spacing: 9px;
+
+                    // Precision Live Pitch Monitor Card
+                    Card {
+                        vertical-stretch: 5;
+                        pad: 11px;
+                        body-spacing: 5px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Live pitch monitor";
+                                font-family: Theme.font-display;
+                                font-size: 13.2px;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                            }
+                            HorizontalLayout {
+                                spacing: 9px;
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    Rectangle { width: 7px; height: 7px; y: 8px; border-radius: 3.5px; background: StageState.pitch-in-color; }
+                                    Text { text: "you"; font-size: 10.6px; color: Theme.text-muted; vertical-alignment: center; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    Rectangle { width: 7px; height: 7px; y: 8px; border-radius: 3.5px; background: StageState.pitch-out-color; }
+                                    Text { text: "output"; font-size: 10.6px; color: Theme.text-muted; vertical-alignment: center; }
+                                }
+                                if StageState.pitch-target-visible: Text { text: "-- target (drag)"; font-size: 10.6px; color: Theme.accent-amber; vertical-alignment: center; }
+
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    ChipButton {
+                                        text: "5s";
+                                        min-h: 21px;
+                                        h-pad: 7px;
+                                        font-size: 10.5px;
+                                        checked: StageState.pitch-window-sec == 5;
+                                        clicked => { root.pitch-window-changed(5); }
+                                    }
+                                    ChipButton {
+                                        text: "10s";
+                                        min-h: 21px;
+                                        h-pad: 7px;
+                                        font-size: 10.5px;
+                                        checked: StageState.pitch-window-sec == 10;
+                                        clicked => { root.pitch-window-changed(10); }
+                                    }
+                                    ChipButton {
+                                        text: "30s";
+                                        min-h: 21px;
+                                        h-pad: 7px;
+                                        font-size: 10.5px;
+                                        checked: StageState.pitch-window-sec == 30;
+                                        clicked => { root.pitch-window-changed(30); }
+                                    }
+                                }
+                            }
+                        }
+
+                        pitch-box := Rectangle {
+                            vertical-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            min-height: 84px;
+                            preferred-height: 0px;
+                            border-radius: 10px;
+                            background: Theme.inset-bg;
+                            border-width: 1px;
+                            border-color: Theme.border-card;
+                            clip: true;
+
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: StageState.pitch-graph-img;
+                                image-fit: contain;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: StageState.pitch-target-hover ? row-resize : crosshair;
+                                changed has-hover => {
+                                    if !self.has-hover { root.pitch-graph-exit(); }
+                                }
+                                pointer-event(ev) => {
+                                    let w = max(1.0, self.width / 1px);
+                                    let h = max(1.0, self.height / 1px);
+                                    if ev.kind == PointerEventKind.move {
+                                        root.pitch-graph-move(self.mouse-x / 1px, self.mouse-y / 1px, w, h, self.pressed);
+                                    } else if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                                        root.pitch-graph-down(self.mouse-x / 1px, self.mouse-y / 1px, w, h);
+                                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                        root.pitch-graph-up();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Your Voice Profile Card with Circular Optical Radial Gauges!
+                    Card {
+                        pad: 11px;
+                        body-spacing: 6px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            VerticalLayout {
+                                spacing: 1px;
+                                Text { text: "Your voice profile"; font-family: Theme.font-display; font-size: 13.2px; font-weight: 700; color: Theme.text-primary; }
+                                Text { text: "learned automatically while you speak"; font-size: 10.2px; color: Theme.text-muted; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                LinkButton { text: "Calibrate"; clicked => { root.calibrate-clicked(); } }
+                                LinkButton { text: "Relearn"; clicked => { root.relearn-clicked(); } }
+                            }
+                        }
+
                         HorizontalLayout {
                             spacing: 10px;
+
+                            // Pitch Lock Ring + Readout
                             HorizontalLayout {
-                                spacing: 4px;
-                                Rectangle { width: 7px; height: 7px; y: 9px; border-radius: 3.5px; background: StageState.pitch-in-color; }
-                                Text { text: "you"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                                horizontal-stretch: 1;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    RadialGauge {
+                                        ring-size: 40px;
+                                        progress: StageState.prof-pitch-prog;
+                                        tone: StageState.prof-pitch-locked ? "emerald" : "indigo";
+                                        active-glow: StageState.prof-pitch-locked;
+                                        center-text: StageState.prof-pitch-locked ? "✓" : (round(StageState.prof-pitch-prog * 100) + "%");
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    Text { text: "Your pitch"; font-size: 10.2px; color: Theme.text-muted; }
+                                    Text { text: StageState.prof-pitch-val; font-family: Theme.font-display; font-size: 17px; font-weight: 700; color: Theme.text-primary; }
+                                    Text { text: StageState.prof-pitch-sub; font-size: 9.8px; color: Theme.text-muted; overflow: elide; }
+                                }
                             }
+
+                            // Timbre Vowel-Lock Ring + Readout
                             HorizontalLayout {
-                                spacing: 4px;
-                                Rectangle { width: 7px; height: 7px; y: 9px; border-radius: 3.5px; background: StageState.pitch-out-color; }
-                                Text { text: "output"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
-                            }
-                            if StageState.pitch-target-visible: Text { text: "-- target (drag)"; font-size: 11px; color: Theme.amber; vertical-alignment: center; }
-
-                            HorizontalLayout {
-                                spacing: 4px;
-                                ChipButton {
-                                    text: "5s";
-                                    min-h: 22px;
-                                    h-pad: 8px;
-                                    checked: StageState.pitch-window-sec == 5;
-                                    clicked => { root.pitch-window-changed(5); }
+                                horizontal-stretch: 1;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    RadialGauge {
+                                        ring-size: 40px;
+                                        progress: StageState.prof-timbre-prog;
+                                        tone: StageState.prof-timbre-locked ? "emerald" : "cyan";
+                                        active-glow: StageState.prof-timbre-locked;
+                                        center-text: StageState.prof-timbre-locked ? "4/4" : (round(StageState.prof-timbre-prog * 4) + "/4");
+                                    }
                                 }
-                                ChipButton {
-                                    text: "10s";
-                                    min-h: 22px;
-                                    h-pad: 8px;
-                                    checked: StageState.pitch-window-sec == 10;
-                                    clicked => { root.pitch-window-changed(10); }
-                                }
-                                ChipButton {
-                                    text: "30s";
-                                    min-h: 22px;
-                                    h-pad: 8px;
-                                    checked: StageState.pitch-window-sec == 30;
-                                    clicked => { root.pitch-window-changed(30); }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    Text { text: "Your timbre"; font-size: 10.2px; color: Theme.text-muted; }
+                                    Text { text: StageState.prof-timbre-val; font-family: Theme.font-display; font-size: 17px; font-weight: 700; color: Theme.text-primary; }
+                                    Text { text: StageState.prof-timbre-sub; font-size: 9.8px; color: Theme.text-muted; overflow: elide; }
                                 }
                             }
-                        }
-                    }
 
-                    pitch-box := Rectangle {
-                        vertical-stretch: 1;
-                        min-width: 0px;
-                        preferred-width: 0px;
-                        min-height: 120px;
-                        preferred-height: 0px;
-                        border-radius: 10px;
-                        background: Theme.bg;
-                        clip: true;
-
-                        Image {
-                            width: 100%;
-                            height: 100%;
-                            source: StageState.pitch-graph-img;
-                            image-fit: contain;
-                        }
-
-                        TouchArea {
-                            mouse-cursor: StageState.pitch-target-hover ? row-resize : crosshair;
-                            changed has-hover => {
-                                if !self.has-hover {
-                                    root.pitch-graph-exit();
-                                }
-                            }
-                            pointer-event(ev) => {
-                                let w = max(1.0, self.width / 1px);
-                                let h = max(1.0, self.height / 1px);
-                                if ev.kind == PointerEventKind.move {
-                                    root.pitch-graph-move(self.mouse-x / 1px, self.mouse-y / 1px, w, h, self.pressed);
-                                } else if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
-                                    root.pitch-graph-down(self.mouse-x / 1px, self.mouse-y / 1px, w, h);
-                                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
-                                    root.pitch-graph-up();
-                                }
+                            // Applied Now Readout
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 1px;
+                                Text { text: "Applied now"; font-size: 10.2px; color: Theme.text-muted; }
+                                Text { text: StageState.prof-applied-val; font-family: Theme.font-display; font-size: 17px; font-weight: 700; color: Theme.accent-b; }
+                                Text { text: StageState.prof-applied-sub; font-family: Theme.font-mono; font-size: 9.6px; color: Theme.text-muted; overflow: elide; }
                             }
                         }
-                    }
-                }
 
-                // ---- Your Voice Profile Card
-                Card {
-                    pad: 13px;
-                    body-spacing: 8px;
-
-                    HorizontalLayout {
-                        alignment: space-between;
-                        VerticalLayout {
-                            spacing: 1px;
-                            Text { text: "Your voice profile"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                            Text { text: "learned automatically while you talk"; font-size: 10.6px; color: Theme.muted; }
-                        }
-                        HorizontalLayout {
-                            spacing: 12px;
-                            LinkButton { text: "Calibrate"; clicked => { root.calibrate-clicked(); } }
-                            LinkButton { text: "Relearn"; clicked => { root.relearn-clicked(); } }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 14px;
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 3px;
-                            Text { text: "Your pitch"; font-size: 10.8px; color: Theme.muted; }
-                            Text { text: StageState.prof-pitch-val; font-size: 19px; font-weight: 750; color: Theme.text; }
-                            Text { text: StageState.prof-pitch-sub; font-size: 10.4px; color: Theme.faint; overflow: elide; }
-                            ThinBar { progress: StageState.prof-pitch-prog; locked: StageState.prof-pitch-locked; }
-                        }
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 3px;
-                            Text { text: "Your timbre"; font-size: 10.8px; color: Theme.muted; }
-                            Text { text: StageState.prof-timbre-val; font-size: 19px; font-weight: 750; color: Theme.text; }
-                            Text { text: StageState.prof-timbre-sub; font-size: 10.4px; color: Theme.faint; overflow: elide; }
-                            ThinBar { progress: StageState.prof-timbre-prog; locked: StageState.prof-timbre-locked; }
-                        }
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 3px;
-                            Text { text: "Applied now"; font-size: 10.8px; color: Theme.muted; }
-                            Text { text: StageState.prof-applied-val; font-size: 19px; font-weight: 750; color: Theme.text; }
-                            Text { text: StageState.prof-applied-sub; font-size: 10.4px; color: Theme.faint; overflow: elide; }
-                        }
-                    }
-
-                    res-box := Rectangle {
-                        height: 30px;
-                        min-width: 0px;
-                        preferred-width: 0px;
-                        background: transparent;
-                        clip: true;
-                        Image {
-                            width: 100%;
-                            height: 100%;
-                            source: StageState.resonance-bar-img;
-                            image-fit: contain;
-                        }
-                    }
-
-                    ToggleRow {
-                        title: "Adapt to my voice";
-                        subtitle: "Learns your baseline pitch & vocal-tract length so presets fit deep, medium, or high voices.";
-                        checked <=> StageState.adapt-enabled;
-                        toggled(v) => { root.adapt-toggled(v); }
-                    }
-                }
-
-                // ---- Signal Chain Strip Card
-                Card {
-                    title: "Signal chain";
-                    subtitle: "click any module to jump to its controls (click FlashSR to toggle)";
-                    title-size: 13px;
-                    pad: 12px;
-                    body-spacing: 6px;
-
-                    chain-box := Rectangle {
-                        height: 54px;
-                        min-width: 0px;
-                        preferred-width: 0px;
-                        background: transparent;
-
-                        Image {
-                            width: 100%;
-                            height: 100%;
-                            source: StageState.signal-chain-img;
-                            image-fit: contain;
-                        }
-
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            changed has-hover => {
-                                if !self.has-hover {
-                                    root.signal-chain-exit();
-                                }
+                        res-box := Rectangle {
+                            height: 26px;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            background: transparent;
+                            clip: true;
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: StageState.resonance-bar-img;
+                                image-fit: contain;
                             }
-                            pointer-event(ev) => {
-                                if ev.kind == PointerEventKind.move {
-                                    root.signal-chain-hover(
+                        }
+
+                        ToggleRow {
+                            title: "Adapt to my voice";
+                            subtitle: "Learns your baseline pitch & vocal-tract length so presets fit deep, medium, or high voices.";
+                            checked <=> StageState.adapt-enabled;
+                            toggled(v) => { root.adapt-toggled(v); }
+                        }
+                    }
+
+                    // Alive Signal Chain Strip Card
+                    Card {
+                        title: "Signal chain";
+                        subtitle: "click any module to jump to its controls (click FlashSR to toggle)";
+                        title-size: 12.6px;
+                        pad: 10px;
+                        body-spacing: 5px;
+
+                        chain-box := Rectangle {
+                            height: 50px;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            background: transparent;
+
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: StageState.signal-chain-img;
+                                image-fit: contain;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    if !self.has-hover { root.signal-chain-exit(); }
+                                }
+                                pointer-event(ev) => {
+                                    if ev.kind == PointerEventKind.move {
+                                        root.signal-chain-hover(
+                                            self.mouse-x / 1px,
+                                            self.mouse-y / 1px,
+                                            max(1.0, self.width / 1px),
+                                            max(1.0, self.height / 1px)
+                                        );
+                                    }
+                                }
+                                clicked => {
+                                    root.signal-chain-click(
                                         self.mouse-x / 1px,
                                         self.mouse-y / 1px,
                                         max(1.0, self.width / 1px),
                                         max(1.0, self.height / 1px)
                                     );
                                 }
-                            }
-                            clicked => {
-                                root.signal-chain-click(
-                                    self.mouse-x / 1px,
-                                    self.mouse-y / 1px,
-                                    max(1.0, self.width / 1px),
-                                    max(1.0, self.height / 1px)
-                                );
                             }
                         }
                     }

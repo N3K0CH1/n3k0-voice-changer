@@ -16,11 +16,11 @@
 </p>
 
 <p align="center">
-  <a href="#-download--quick-start"><b>Download v4.3.0</b></a> ·
+  <a href="#-download--quick-start"><b>Download v5.0.0</b></a> ·
   <a href="#-choose-your-processing-mode">Modes</a> ·
   <a href="#-studio-workspaces--themes">Screenshots</a> ·
   <a href="#-key-features">Features</a> ·
-  <a href="#-whats-new-in-v430">What's New</a> ·
+  <a href="#-whats-new-in-v500">What's New</a> ·
   <a href="#-how-it-works">How It Works</a> ·
   <a href="#-benchmarks--presets">Benchmarks</a> ·
   <a href="#-integrations-cli--clap-12-plugin">CLI / OBS / OSC / CLAP</a> ·
@@ -29,11 +29,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Live Stage — Feminine mode (Midnight Studio theme)" width="49%">
-  <img src="docs/screenshot_masculine.png" alt="Live Stage — Masculine mode (Deep Abyss theme)" width="49%">
+  <img src="docs/screenshot.png" alt="Live Stage — Feminine Vocal Prism (Obsidian Studio)" width="49%">
+  <img src="docs/screenshot_masculine.png" alt="Live Stage — Masculine Vocal Prism (Obsidian Studio)" width="49%">
 </p>
 <p align="center">
-  <sub><b>Left:</b> ♀ Feminine Live Stage (Midnight Studio) &nbsp;·&nbsp; <b>Right:</b> ♂ Masculine Live Stage (Deep Abyss) — single native binary with zero-restart switching, draggable target pitch, live connected-app badges, and clickable Signal Chain.</sub>
+  <sub><b>Left:</b> ♀ Feminine Live Stage (Obsidian Studio) &nbsp;·&nbsp; <b>Right:</b> ♂ Masculine Live Stage (Obsidian Studio) — 3-layer OpenGL 3.3 Vocal Core orb with orbiting DSP satellites, live Pitch Ribbon, draggable target pitch, and clickable Signal Chain.</sub>
 </p>
 
 ---
@@ -42,15 +42,15 @@
 
 | Platform | Package | What's Included |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [**`n3k0-voice-changer-4.3.0-windows-x64-setup.exe`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Per-user installer (no admin required) with **1-Click VB-Cable Setup** inside the wizard. Bundles `N3K0VoiceChanger.exe`, `n3k0vc-ctl.exe`, `N3K0VoiceChanger.clap`, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, and `SwiftF0`. |
-| **Windows Portable (x64)** | [**`n3k0-voice-changer-4.3.0-windows-x64.zip`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` — same complete bundle and 1-Click Setup Wizard. |
+| **Windows 10 / 11 (x64)** | [**`n3k0-voice-changer-5.0.0-windows-x64-setup.exe`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Per-user installer (no admin required) with **1-Click VB-Cable Setup** inside the wizard. Bundles `N3K0VoiceChanger.exe`, `n3k0vc-ctl.exe`, `N3K0VoiceChanger.clap`, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, and `SwiftF0`. |
+| **Windows Portable (x64)** | [**`n3k0-voice-changer-5.0.0-windows-x64.zip`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` — same complete bundle and 1-Click Setup Wizard. |
 | **Linux Prebuilt (x86_64)** | [**`n3k0-voice-changer-linux.tar.gz`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent latest URL — zero Python, zero Qt, zero compiler required. Bundles `n3k0-voice-changer`, `n3k0vc-ctl`, `N3K0VoiceChanger.clap`, `GTCRN`, `FlashSR`, `SwiftF0`, and ONNX Runtime `v1.32.0`. |
 
 <sub>All releases publish verifiable SHA-256 digests in [`SHA256SUMS.txt`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/SHA256SUMS.txt). Packaging manifests for **Scoop**, **WinGet**, **AUR**, **AppImage**, and **Flatpak** live under [`packaging/`](packaging/README.md).</sub>
 
 ### Windows 10 / 11 (x64)
 
-1. Run **`n3k0-voice-changer-4.3.0-windows-x64-setup.exe`** (upgrades cleanly over `v3.x` / `v4.x` installs).
+1. Run **`n3k0-voice-changer-5.0.0-windows-x64-setup.exe`** (upgrades cleanly over `v3.x` / `v4.x` installs).
    - Because releases are unsigned community builds, Windows SmartScreen may show *"Windows protected your PC"* → click **More info → Run anyway**.
 2. Launch **N3K0 Voice Changer** — if no virtual audio cable is detected, click **Install VB-Cable (1-Click)** in the Setup Wizard (or on Live Stage). N3K0 downloads the verified official driver from [vb-cable.com](https://vb-cable.com/) (donationware by VB-Audio Software) and **automatically restores your original speakers/headphones** if Windows switches default playback to `CABLE Input`. *(Also compatible with [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver).)*
 3. Press the power button (or `Space`) and pick **`CABLE Output (VB-Audio Virtual Cable)`** in Discord / VRChat / OBS — or enable **System → Make it the system default mic while live** for automatic routing.
@@ -106,38 +106,42 @@ Switch cleanly between all three processing engines from the top command bar —
 
 ---
 
-## 🎨 Studio Workspaces & Themes
+## 🎨 Studio Workspaces & Optical Kinetic Themes
 
-Six purpose-built workspaces and six WCAG-verified themes (*Midnight Studio*, *Deep Abyss*, *Studio Daylight*, *Pure OLED*, *High Contrast AAA*, and *Custom HSV Accent*):
+Six purpose-built workspaces, **Acoustic Aquarium Focus Mode (`F`)**, **`Ctrl+K` Spotlight Command Palette**, and orthogonal **3 Surfaces × 7 Energy Spectra × WCAG AAA High-Contrast Dark & Light** (*Obsidian Studio*, *Sunlit Porcelain Paper*, *Pure OLED Black*, *High-Contrast AAA Dark & Light*, plus *Auto Vocal / Prism / Aurora / Ember / Mint / Mono / Custom HSV*):
 
 <p align="center">
+  <img src="docs/screenshot_daylight.png" width="49%" alt="Sunlit Porcelain Paper — Archival Light Optical Theme">
+  <img src="docs/screenshot_focus.png" width="49%" alt="Acoustic Aquarium Focus Mode — Edge-to-Edge Live Vocal Core & Pitch Ribbon">
+</p>
+<p align="center">
+  <sub><b>Sunlit Porcelain Paper:</b> Archival light optical canvas &nbsp;·&nbsp; <b>Acoustic Aquarium Focus Mode (<code>F</code>):</b> Distraction-free live performance view</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshot_coach.png" width="49%" alt="Voice Coach — 1:1 Vocal Sky Observatory, Live Pitch Corridor & 2D Vowel Space">
   <img src="docs/screenshot_studio.png" width="49%" alt="Voice Studio — Live 32-band FFT, Draggable 4-Band Parametric EQ, 2D Vowel Space & Vocal Weight">
-  <img src="docs/screenshot_daylight.png" width="49%" alt="Studio Daylight — High-contrast Light Theme">
 </p>
 <p align="center">
-  <sub><b>Voice Studio:</b> Live 32-band Bark FFT, draggable 4-band EQ, 2D <code>F1 × F2</code> Vowel Space &amp; Vocal Weight &nbsp;·&nbsp; <b>Studio Daylight:</b> Crisp light theme</sub>
-</p>
-
-<p align="center">
-  <img src="docs/screenshot_persona.png" width="49%" alt="Persona / Neural Mode — RVC v2 ONNX, Bundled SwiftF0, FAISS .index & Dual-Voice Morph">
-  <img src="docs/screenshot_coach.png" width="49%" alt="Voice Coach — Live Pitch Corridor & 2D Vowel Resonance Practice">
-</p>
-<p align="center">
-  <sub><b>Persona / Neural:</b> Native C RVC v2 ONNX, bundled SwiftF0, FAISS <code>.index</code> &amp; Dual-Voice Morph &nbsp;·&nbsp; <b>Voice Coach:</b> Live pitch corridor, resonance map &amp; guided reading</sub>
+  <sub><b>Voice Coach:</b> 1:1 Vocal Sky Observatory, Champagne Gold PB strip, Pitch Corridor &amp; Vowel Space &nbsp;·&nbsp; <b>Voice Studio:</b> Live 32-band Bark FFT, draggable 4-band EQ &amp; 2D <code>F1 × F2</code> Vowel Space</sub>
 </p>
 
 <details>
-<summary><b>More workspaces &amp; themes — Test &amp; Audition Lab, High-Contrast AAA &amp; Compact Mode</b></summary>
+<summary><b>More workspaces &amp; themes — Persona Sanctuary, Test Lab, Appearance Studio, High-Contrast AAA &amp; Compact Mode</b></summary>
 <br>
 <p align="center">
+  <img src="docs/screenshot_persona.png" width="49%" alt="Persona / Neural Mode — RVC v2 ONNX, Bundled SwiftF0, FAISS .index & Dual-Voice Morph">
   <img src="docs/screenshot_lab.png" width="49%" alt="Test & Audition Lab — Simultaneous Original + Changed capture & offline file processor">
-  <img src="docs/screenshot_high_contrast.png" width="49%" alt="High-Contrast AAA Theme">
+</p>
+<p align="center">
+  <img src="docs/screenshot_appearance.png" width="49%" alt="System & Appearance Studio — Surfaces, 7 Energy Spectra, Glow Tiers & Audio Routing">
+  <img src="docs/screenshot_high_contrast.png" width="49%" alt="High-Contrast AAA Theme (Dark & Light)">
 </p>
 <p align="center">
   <img src="docs/screenshot_compact.png" width="32%" alt="Compact Mode — Side-by-side companion layout">
 </p>
 <p align="center">
-  <sub><b>Top-left:</b> Test &amp; Audition Lab (sample-aligned Original/Changed capture &amp; offline file processing) &nbsp;·&nbsp; <b>Top-right:</b> High-Contrast AAA theme &nbsp;·&nbsp; <b>Bottom:</b> Compact Mode</sub>
+  <sub><b>Row 1:</b> Persona Sanctuary (RVC v2 ONNX + Dual-Voice Morph) &amp; Test Lab &nbsp;·&nbsp; <b>Row 2:</b> Appearance Studio &amp; High-Contrast AAA &nbsp;·&nbsp; <b>Bottom:</b> Compact Mode</sub>
 </p>
 </details>
 
@@ -147,7 +151,7 @@ Six purpose-built workspaces and six WCAG-verified themes (*Midnight Studio*, *D
 
 | | |
 |---|---|
-| ⚡ **Native Rust + Slint Studio** | Single compiled binary (**zero Python / zero Qt / zero GLib**), true **0 Hz idle event loop**, full **AccessKit** screen-reader & keyboard support, **Simple Mode**, **Compact Mode**, and a click-through floating **Mini-HUD**. |
+| ⚡ **Vocal Prism — Optical Kinetic Studio** | Single native Rust + Slint binary (**zero Python / zero Qt / zero GLib**) with a **3-layer OpenGL 3.3 / ES 3.0 shader canvas** (`tiny-skia` software fallback), **raymarched Vocal Core** with orbiting DSP satellites, **Focus Mode (`F`)**, **`Ctrl+K` Spotlight Command Palette**, true **0 Hz idle freeze**, full **AccessKit** screen-reader & keyboard support, **Simple / Compact Modes**, and a click-through **Mini-HUD**. |
 | 🎙️ **In-Process Pure-DSP HNM-PSOLA v2** | Pitch-synchronous **Harmonic+Noise bidirectional interpolated TD-PSOLA** with **16-tap Blackman-sinc** anti-aliasing, auto-polarity GCI onset marking, low-F0 masculine cushion (`70 Hz`), SIMD split-radix FFT (**~1.5% CPU**), minimum-phase source-filter EQ, and cycle-locked breath. |
 | 🧹 **Dual Pre-PSOLA Denoiser (Bark + GTCRN)** | Choose **22-band Bark DSP (`5 ms`)** for steady fans or bundled **`524 KB` GTCRN Neural Denoiser (`27 ms`, 48 kHz HF-preserving)** to strip mechanical keyboards & clicks (**+0.346 UTMOS over Bark / +0.965 over raw**). |
 | ✨ **Bundled FlashSR Neural Polish** | Toggle **Hybrid** mode in the top bar (bundled `487 KB` Apache-2.0 model) on a wait-free worker thread with exact dry/wet delay alignment to restore crisp `8.2–24 kHz` studio air. |
@@ -160,17 +164,18 @@ Six purpose-built workspaces and six WCAG-verified themes (*Midnight Studio*, *D
 
 ---
 
-## 🌟 What's New in v4.3.0
+## 🌟 What's New in v5.0.0
 
-- **Zero-Mutex Real-Time Audio & Modular C11 Architecture:** Split the C11 engine into clean modules with a single-source-of-truth parameter table and build manifest; replaced every remaining audio-thread mutex in **GTCRN**, **FlashSR**, and **RVC v2** with wait-free SPSC atomics + `eventfd`/Win32 event wakeups, added sample-exact 3-frame GTCRN priming, hardened ONNX tensor bounds, and added self-healing NaN/Inf protection across filters and limiters.
-- **0 Hz Idle Event Loop, Instant Shutdown & Precision Undo/Redo:** Modularized the Rust studio with typed state machines, `DirtyFlags` selective sync, instant `<1 ms` server/IPC wakeups, serialized atomic `config.json` saves with stale-generation guards, field-by-field diff Undo/Redo across DSP & Persona modes, hardened HTTP/OSC parsers, and full Windows `eConsole`/`eMultimedia`/`eCommunications` default-mic recovery.
-- **Complete AccessKit Accessibility, Focus Recovery & Visual Polish:** Added full Slint 1.19 screen-reader semantics across every control, keyboard navigation on the HSV Accent Picker, dynamic focus rescue for unmounting toasts/cards/takes, darkened Daylight & High-Contrast AAA chart palettes, Pitch Graph left-edge boundary interpolation, and `mawk`-portable `install-linux.sh` SHA-256 verification.
-- **Verified Across Two Full-Codebase Audits:** Completed two independent full-codebase bug, concurrency, and security sweeps (65 active workspace tests passing on Linux & Windows CI).
+- **Vocal Prism — Optical Kinetic Studio Redesign:** Reimagined the entire desktop UI around a 3-layer hardware-accelerated OpenGL 3.3 / ES 3.0 optical canvas (with seamless `tiny-skia` software fallback): a raymarched blown-glass **Vocal Core** with orbiting DSP satellites, live glowing **Pitch Ribbon**, reactive acoustic atmosphere caustics, deterministic spring physics, monotonically integrated long-session shader phases, and strict **0 FPS** idle/tray/minimized freeze.
+- **Acoustic Aquarium Focus Mode (`F`) & 1:1 Vocal Sky Observatory:** Added an edge-to-edge live performance Focus Mode with instant Dark ↔ Porcelain toggle and frosted floating dock, plus a native-pixel **Voice Coach Vocal Sky Observatory** plotting every practice session as an interactive constellation with scarce Champagne Gold Personal Best & 10s-streak milestones.
+- **Spotlight Command Palette (`Ctrl+K`) & Orthogonal Appearance Studio:** Added a fuzzy-searchable command launcher, embedded **Space Grotesk / Inter / JetBrains Mono** fonts, a redesigned **Vocal Prism** icon, and orthogonal **3 Surfaces** (*Obsidian Studio*, *Sunlit Porcelain Paper*, *Pure OLED*) × **7 Energy Spectra** (*Auto Vocal*, *Prism*, *Aurora*, *Ember*, *Mint*, *Mono*, *Custom HSV*) × **WCAG AAA High-Contrast Dark & Light** modes.
+- **Hardened Across Six Full-Codebase Audit Passes:** Mathematically verified WCAG 2.1 AA/AAA contrast across all 7 spectra, 100% of the Custom HSV picker, and rasterized chart labels, alongside deep C11/GPU/Rust/UI reliability and security sweeps (65 active workspace tests passing on Linux & Windows CI).
 
 <details>
-<summary><b>Earlier v4.x highlights (v4.2.3, v4.2, v4.1) — see full <a href="CHANGELOG.md">CHANGELOG.md</a></b></summary>
+<summary><b>Earlier v4.x highlights (v4.3.0, v4.2.3, v4.2, v4.1) — see full <a href="CHANGELOG.md">CHANGELOG.md</a></b></summary>
 <br>
 <ul>
+  <li><b>v4.3.0:</b> Modularized C11 engine with SSOT parameters, wait-free SPSC neural workers (GTCRN/FlashSR/RVC), 0 Hz reactive Rust event loop, serialized atomic config saves, field-diff Undo/Redo, complete AccessKit support, and hardened HTTP/OSC/installer security.</li>
   <li><b>v4.2.3:</b> Fixed fractional/HiDPI chart width feedback across Voice Coach &amp; Voice Studio (pinned by multi-DPR <code>1.0× / 1.5× / 2.0×</code> layout stability tests) and decoupled live <code>F1 × F2</code> Vowel Space &amp; Vocal Weight tracking so both always work even when <i>Adapt to my voice</i> is off.</li>
   <li><b>v4.2:</b> Added <b>1-Click Windows VB-Cable Setup</b> with automatic speaker restoration, Windows Core Audio <i>Make it the system default mic while live</i>, and strict WASAPI feedback-loop &amp; AEC3 loopback isolation.</li>
   <li><b>v4.1:</b> Eliminated all <code>glib</code>/<code>gtk</code> transitive dependencies via native Win32 tray + lightweight <code>n3k0-ipc</code>/<code>n3k0vc-ctl</code> crates, added zero-allocation seqlock FFI telemetry, native <code>libpulse</code> enumeration, pure-Rust <code>symphonia</code> audio decoding, HiDPI glyph/layer-cached vector charts, HSV Accent Picker, hotplug auto-reconnect, and a zero-Python pure-Rust parallel test suite.</li>

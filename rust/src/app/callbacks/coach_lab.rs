@@ -75,7 +75,16 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
                 s.cfg.coach_history.clear();
+                s.live_in_zone_streak_s = 0.0;
+                s.best_in_zone_streak_s = 0.0;
+                win.global::<super::super::OpticalState>()
+                    .set_coach_record_active(false);
                 s.sync_coach_history_ui(&win);
+                s.rebuild_vocal_sky_stars(&win);
+                s.step_motion_and_gpu(&win, false);
+                if s.gpu_shared.lock().map(|g| g.active_gpu).unwrap_or(false) {
+                    win.window().request_redraw();
+                }
                 s.push_toast(&win, "Cleared Voice Coach session history", ToastTone::Muted, 2200);
                 s.mark_dirty();
             }

@@ -1,14 +1,15 @@
-// Floating Always-on-Top Mini-HUD Window (462x76 compact overlay pill)
-// Supports native Wayland / X11 / Windows dragging via `winit::window::Window::drag_window()`
+// Floating Always-on-Top Liquid Glass Capsule Mini-HUD (472x78)
+// Native Wayland / X11 / Windows dragging via `winit::window::Window::drag_window()`
 import { Theme } from "theme.slint";
 import { ChipButton } from "components.slint";
 
 export component MiniHudWindow inherits Window {
     title: "N3K0 Mini-HUD";
-    width: 462px;
-    height: 76px;
+    width: 472px;
+    height: 78px;
     no-frame: true;
     always-on-top: true;
+    default-font-family: Theme.font-ui;
     background: transparent;
 
     in property <float> hud-opacity: 0.92;
@@ -19,7 +20,7 @@ export component MiniHudWindow inherits Window {
     in property <bool> muted: false;
     in property <bool> bypassed: false;
     in property <bool> monitor-on: false;
-    in property <float> out-level-frac: 0.0; // 0..1
+    in property <float> out-level-frac: 0.0;
 
     callback toggle-mute();
     callback toggle-bypass();
@@ -32,12 +33,21 @@ export component MiniHudWindow inherits Window {
     Rectangle {
         width: 100%;
         height: 100%;
-        border-radius: 16px;
-        background: Theme.modal-bg;
+        border-radius: 18px;
+        background: Theme.dropdown-bg;
         border-width: 1px;
-        border-color: Theme.border-hi;
+        border-color: Theme.border-strong;
         opacity: root.hud-opacity;
         clip: true;
+
+        // Top 1px specular glass catch
+        if !Theme.high-contrast: Rectangle {
+            x: 12px;
+            y: 0px;
+            width: parent.width - 24px;
+            height: 1px;
+            background: @linear-gradient(90deg, transparent 0%, Theme.specular-top 50%, transparent 100%);
+        }
 
         // Native compositor drag on left-mouse-down anywhere on background
         drag-ta := TouchArea {
@@ -50,22 +60,36 @@ export component MiniHudWindow inherits Window {
         }
 
         VerticalLayout {
-            padding-left: 12px;
+            padding-left: 11px;
             padding-right: 10px;
             padding-top: 8px;
-            padding-bottom: 6px;
-            spacing: 5px;
+            padding-bottom: 7px;
+            spacing: 6px;
 
             HorizontalLayout {
                 spacing: 6px;
 
-                // Status dot
-                Rectangle {
-                    width: 11px;
-                    height: 11px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 5.5px;
-                    background: root.dot-color;
+                // Vocal Prism Emblem + Live Status Dot
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        background: transparent;
+                        Image {
+                            width: 24px; height: 24px;
+                            source: @image-url("../assets/icons/64.png");
+                            image-fit: contain;
+                        }
+                        Rectangle {
+                            x: 16px; y: 16px;
+                            width: 9px; height: 9px;
+                            border-radius: 4.5px;
+                            background: root.dot-color;
+                            border-width: 1.5px;
+                            border-color: Theme.dropdown-bg;
+                        }
+                    }
                 }
 
                 VerticalLayout {
@@ -74,108 +98,84 @@ export component MiniHudWindow inherits Window {
                     spacing: 1px;
                     Text {
                         text: root.title-text;
+                        font-family: Theme.font-display;
                         font-size: 12.2px;
                         font-weight: 700;
-                        color: Theme.text;
+                        color: Theme.text-primary;
                         overflow: elide;
                     }
                     Text {
                         text: root.sub-text;
-                        font-size: 10.6px;
-                        color: Theme.accent-hi;
+                        font-family: Theme.font-mono;
+                        font-size: 10.2px;
+                        color: Theme.accent-a;
                         overflow: elide;
                     }
                 }
 
                 ChipButton {
-                    height: 25px;
-                    y: (parent.height - self.height) / 2;
-                    text: "Mute";
-                    a11y-label: "Toggle mute";
-                    checked: root.muted;
-                    danger-when-checked: true;
-                    min-h: 25px;
-                    h-pad: 7px;
+                    height: 25px; y: (parent.height - self.height) / 2;
+                    text: "Mute"; a11y-label: "Toggle mute";
+                    checked: root.muted; danger-when-checked: true;
+                    min-h: 25px; h-pad: 7px; font-size: 10.8px;
                     clicked => { root.toggle-mute(); }
                 }
                 ChipButton {
-                    height: 25px;
-                    y: (parent.height - self.height) / 2;
-                    text: "A/B";
-                    a11y-label: "Toggle A/B bypass";
-                    checked: root.bypassed;
-                    amber-when-checked: true;
-                    min-h: 25px;
-                    h-pad: 7px;
+                    height: 25px; y: (parent.height - self.height) / 2;
+                    text: "A/B"; a11y-label: "Toggle A/B bypass";
+                    checked: root.bypassed; amber-when-checked: true;
+                    min-h: 25px; h-pad: 7px; font-size: 10.8px;
                     clicked => { root.toggle-bypass(); }
                 }
                 ChipButton {
-                    height: 25px;
-                    y: (parent.height - self.height) / 2;
-                    text: "Mon";
-                    a11y-label: "Toggle headphone monitor";
+                    height: 25px; y: (parent.height - self.height) / 2;
+                    text: "Mon"; a11y-label: "Toggle headphone monitor";
                     checked: root.monitor-on;
-                    min-h: 25px;
-                    h-pad: 7px;
+                    min-h: 25px; h-pad: 7px; font-size: 10.8px;
                     clicked => { root.toggle-monitor(); }
                 }
                 ChipButton {
-                    height: 25px;
-                    y: (parent.height - self.height) / 2;
-                    text: "1";
-                    a11y-label: "Light preset";
+                    height: 25px; y: (parent.height - self.height) / 2;
+                    text: "1"; a11y-label: "Light preset";
                     checked: root.preset-name == "Light";
-                    min-h: 25px;
-                    h-pad: 7px;
+                    min-h: 25px; h-pad: 6px; font-size: 10.8px;
                     clicked => { root.preset-clicked("Light"); }
                 }
                 ChipButton {
-                    height: 25px;
-                    y: (parent.height - self.height) / 2;
-                    text: "2";
-                    a11y-label: "Medium preset";
+                    height: 25px; y: (parent.height - self.height) / 2;
+                    text: "2"; a11y-label: "Medium preset";
                     checked: root.preset-name == "Medium";
-                    min-h: 25px;
-                    h-pad: 7px;
+                    min-h: 25px; h-pad: 6px; font-size: 10.8px;
                     clicked => { root.preset-clicked("Medium"); }
                 }
                 ChipButton {
-                    height: 25px;
-                    y: (parent.height - self.height) / 2;
-                    text: "3";
-                    a11y-label: "Strong preset";
+                    height: 25px; y: (parent.height - self.height) / 2;
+                    text: "3"; a11y-label: "Strong preset";
                     checked: root.preset-name == "Strong";
-                    min-h: 25px;
-                    h-pad: 7px;
+                    min-h: 25px; h-pad: 6px; font-size: 10.8px;
                     clicked => { root.preset-clicked("Strong"); }
                 }
                 ChipButton {
-                    height: 25px;
-                    y: (parent.height - self.height) / 2;
-                    text: "⤢";
-                    a11y-label: "Show main window";
+                    height: 25px; y: (parent.height - self.height) / 2;
+                    text: "⤢"; a11y-label: "Show main window";
                     checkable: false;
-                    min-h: 25px;
-                    h-pad: 7px;
+                    min-h: 25px; h-pad: 7px; font-size: 10.8px;
                     clicked => { root.show-main(); }
                 }
                 ChipButton {
-                    height: 25px;
-                    y: (parent.height - self.height) / 2;
-                    text: "×";
-                    a11y-label: "Close Mini-HUD";
+                    height: 25px; y: (parent.height - self.height) / 2;
+                    text: "×"; a11y-label: "Close Mini-HUD";
                     checkable: false;
-                    min-h: 25px;
-                    h-pad: 7px;
+                    min-h: 25px; h-pad: 7px; font-size: 10.8px;
                     clicked => { root.close-hud(); }
                 }
             }
 
-            // Live output level bar
+            // Luminous 3-stop output level bar
             Rectangle {
                 height: 4px;
                 border-radius: 2px;
-                background: Theme.input;
+                background: Theme.track-bg;
                 clip: true;
                 Rectangle {
                     x: 0;
@@ -183,9 +183,9 @@ export component MiniHudWindow inherits Window {
                     height: 4px;
                     width: clamp(root.out-level-frac, 0.0, 1.0) * parent.width;
                     border-radius: 2px;
-                    background: root.muted ? Theme.red
-                        : root.bypassed ? Theme.amber
-                        : @linear-gradient(90deg, Theme.accent 0%, Theme.pink 100%);
+                    background: root.muted ? Theme.accent-rose
+                        : root.bypassed ? Theme.accent-amber
+                        : Theme.progress-grad;
                 }
             }
         }

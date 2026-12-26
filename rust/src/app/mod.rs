@@ -11,6 +11,7 @@ mod engine_worker;
 mod headless;
 mod integration_hub;
 mod modals;
+pub mod optical;
 mod persona;
 pub mod state;
 mod test_lab;
@@ -73,6 +74,28 @@ fn install_unix_signal_handlers() {
         sa.sa_flags = libc::SA_RESTART;
         let _ = libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
         let _ = libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+    }
+}
+
+#[cfg(unix)]
+struct SigPipeGuard {
+    swr: libc::c_int,
+    th: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl Drop for SigPipeGuard {
+    fn drop(&mut self) {
+        SIG_WAKE_WR.store(-1, Ordering::SeqCst);
+        if self.swr >= 0 {
+            unsafe {
+                libc::close(self.swr);
+            }
+            self.swr = -1;
+        }
+        if let Some(t) = self.th.take() {
+            let _ = t.join();
+        }
     }
 }
 
@@ -165,6 +188,7 @@ pub(crate) fn flush_window_ops(
     if ops.show_main {
         let _ = win.show();
         win.window().with_winit_window(|w| {
+            w.set_minimized(false);
             w.focus_window();
         });
     }
@@ -175,12 +199,19 @@ pub(crate) fn flush_window_ops(
         };
         if should_create {
             if let Ok(hud) = MiniHudWindow::new() {
-                let (saved_pos, pal_snap, rm_snap) = {
+                let (saved_pos, pal_snap, cfg_snap, mode_b, err_b) = {
                     let s = ctrl.borrow();
-                    (s.hud_pos, s.pal.clone(), s.cfg.reduced_motion)
+                    (
+                        s.hud_pos,
+                        s.pal.clone(),
+                        s.cfg.clone(),
+                        s.motion.scene.mode_blend,
+                        s.motion.scene.error_blend,
+                    )
                 };
-                ui_sync::apply_theme_to_global(hud.global::<Theme>(), &pal_snap, rm_snap);
-                let clamped = clamp_pos_to_monitors(win, saved_pos, 462, 76);
+                ui_sync::apply_theme_to_global(hud.global::<Theme>(), &pal_snap, cfg_snap.reduced_motion);
+                optical::sync_optical_theme_to_global(hud.global::<Theme>(), &cfg_snap, mode_b, err_b);
+                let clamped = clamp_pos_to_monitors(win, saved_pos, 472, 78);
                 ctrl.borrow_mut().hud_pos = clamped;
                 hud.window()
                     .set_position(PhysicalPosition::new(clamped.0, clamped.1));
@@ -269,6 +300,8 @@ pub(crate) fn flush_window_ops(
                             let ops = {
                                 let mut s = c.borrow_mut();
                                 s.window_visible = true;
+                                s.window_minimized = false;
+                                s.window_occluded = false;
                                 s.dirty.set(DirtyFlags::ALL_CHARTS);
                                 s.pending_win.queue_show_main();
                                 s.wake_ui();
@@ -411,19 +444,23 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
             .is_ok()
         {
             let dp_run = dp_wake.clone();
-            let _ = slint::invoke_from_event_loop(move || {
+            if slint::invoke_from_event_loop(move || {
                 dp_run.store(false, Ordering::Release);
                 UI_DRAIN_HOOK.with(|hook| {
                     if let Some(ref f) = *hook.borrow() {
                         f();
                     }
                 });
-            });
+            })
+            .is_err()
+            {
+                dp_wake.store(false, Ordering::Release);
+            }
         }
     });
     // Zero-wakeup Unix SIGINT/SIGTERM pipe watcher so idle 0 Hz timer still quits instantly on signal!
     #[cfg(unix)]
-    let sig_pipe_cleanup = {
+    let _sig_pipe_guard = {
         let mut fds = [-1i32; 2];
         if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
             unsafe {
@@ -441,7 +478,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
             let (srd, swr) = (fds[0], fds[1]);
             SIG_WAKE_WR.store(swr, Ordering::SeqCst);
             let wake_sig = ui_wake.clone();
-            let th = std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .name("n3k0-sig".into())
                 .spawn(move || {
                     let mut pfd = libc::pollfd {
@@ -475,9 +512,17 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                     unsafe {
                         libc::close(srd);
                     }
-                })
-                .ok();
-            Some((swr, th))
+                }) {
+                Ok(th) => Some(SigPipeGuard { swr, th: Some(th) }),
+                Err(_) => {
+                    SIG_WAKE_WR.store(-1, Ordering::SeqCst);
+                    unsafe {
+                        libc::close(srd);
+                        libc::close(swr);
+                    }
+                    None
+                }
+            }
         } else {
             None
         }
@@ -508,6 +553,16 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
     ctrl.borrow_mut().ui_wake = ui_wake.clone();
 
     let win = MainWindow::new().map_err(|e| format!("create MainWindow: {e}"))?;
+
+    // Attach 3-layer OpenGL Optical Kinetic GPU pipeline (gracefully falls back to software canvases!)
+    {
+        let gpu_shared = ctrl.borrow().gpu_shared.clone();
+        let _ = crate::gpu_renderer::attach_gpu_renderer_with_wake(
+            win.window(),
+            gpu_shared,
+            Some(ui_wake.clone()),
+        );
+    }
 
     // Set Wayland / X11 XDG App ID right after context creation and BEFORE `win.show()`
     // so KDE/GNOME/Hyprland match `n3k0-voice-changer.desktop` (or Flatpak ID) and show the crisp app icon!
@@ -548,13 +603,24 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
     };
     win.window().set_size(LogicalSize::new(init_w, init_h));
 
-    // Hook winit window events: native OS Drag-and-Drop, Occlusion (idle GPU stop), Resize/Move & Focus Recovery!
+    // Hook winit window events: native OS Drag-and-Drop, Cursor Parallax, Occlusion (idle GPU stop), Resize/Move & Focus Recovery!
     {
         let tx_ev = ui_tx.clone();
         let wake_ev = ui_wake.clone();
         let w_ev = win.as_weak();
-        win.window().on_winit_window_event(move |_w, ev| {
+        let c_ev = ctrl.clone();
+        win.window().on_winit_window_event(move |w, ev| {
             match ev {
+                winit::event::WindowEvent::CursorMoved { position, .. } => {
+                    let sz = w.size();
+                    if sz.width > 0 && sz.height > 0 {
+                        let nx = (position.x as f32 / sz.width as f32).clamp(0.0, 1.0);
+                        let ny = (position.y as f32 / sz.height as f32).clamp(0.0, 1.0);
+                        if let Ok(mut s) = c_ev.try_borrow_mut() {
+                            s.motion.set_cursor(nx, ny);
+                        }
+                    }
+                }
                 winit::event::WindowEvent::DroppedFile(path) => {
                     let _ = tx_ev.send(UiEvent::FileDropped(path.clone()));
                     wake_ev();
@@ -571,8 +637,28 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                     let _ = tx_ev.send(UiEvent::WindowOccluded(*occ));
                     wake_ev();
                 }
-                winit::event::WindowEvent::Resized(_)
-                | winit::event::WindowEvent::ScaleFactorChanged { .. } => {
+                winit::event::WindowEvent::Resized(sz) => {
+                    let mut is_min = sz.width == 0 || sz.height == 0;
+                    if let Some(win) = w_ev.upgrade() {
+                        w.with_winit_window(|ww| {
+                            win.global::<Theme>().set_is_maximized(ww.is_maximized());
+                            if ww.is_minimized().unwrap_or(false) {
+                                is_min = true;
+                            }
+                        });
+                    }
+                    let _ = tx_ev.send(UiEvent::WindowMinimized(is_min));
+                    if !is_min {
+                        let _ = tx_ev.send(UiEvent::WindowResized);
+                    }
+                    wake_ev();
+                }
+                winit::event::WindowEvent::ScaleFactorChanged { .. } => {
+                    if let Some(win) = w_ev.upgrade() {
+                        w.with_winit_window(|ww| {
+                            win.global::<Theme>().set_is_maximized(ww.is_maximized());
+                        });
+                    }
                     let _ = tx_ev.send(UiEvent::WindowResized);
                     wake_ev();
                 }
@@ -580,12 +666,32 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                     let _ = tx_ev.send(UiEvent::WindowMoved);
                     wake_ev();
                 }
+                winit::event::WindowEvent::CursorLeft { .. } => {
+                    if let Some(win) = w_ev.upgrade() {
+                        win.global::<TooltipState>().invoke_hide();
+                    }
+                }
                 winit::event::WindowEvent::Focused(false) => {
                     if let Some(win) = w_ev.upgrade() {
+                        win.global::<TooltipState>().invoke_hide();
                         win.global::<FocusBus>().set_param_blurred(false);
+                        win.global::<ShellState>().set_drop_hover(false);
+                        win.global::<OpticalState>().set_drag_portal_active(false);
+                    }
+                    if w.with_winit_window(|ww| ww.is_minimized() == Some(true)) == Some(true) {
+                        let _ = tx_ev.send(UiEvent::WindowMinimized(true));
+                        wake_ev();
+                    }
+                    if let Ok(mut s) = c_ev.try_borrow_mut() {
+                        s.motion.set_dragging(false);
+                    } else {
+                        let _ = tx_ev.send(UiEvent::FileHover(false));
+                        wake_ev();
                     }
                 }
                 winit::event::WindowEvent::Focused(true) => {
+                    let _ = tx_ev.send(UiEvent::WindowMinimized(false));
+                    wake_ev();
                     let mw = w_ev.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = mw.upgrade() {
@@ -639,7 +745,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         let wake_t = ui_wake.clone();
         timer.start(
             slint::TimerMode::Repeated,
-            Duration::from_millis(33),
+            Duration::from_millis(16),
             move || {
                 if let Some(win) = w.upgrade() {
                     let (ops, hit_cap) = {
@@ -760,15 +866,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         *hook.borrow_mut() = None;
     });
     #[cfg(unix)]
-    if let Some((swr, th)) = sig_pipe_cleanup {
-        SIG_WAKE_WR.store(-1, Ordering::SeqCst);
-        unsafe {
-            libc::close(swr);
-        }
-        if let Some(t) = th {
-            let _ = t.join();
-        }
-    }
+    drop(_sig_pipe_guard);
 
     let shutdown_ops = {
         let mut s = ctrl.borrow_mut();

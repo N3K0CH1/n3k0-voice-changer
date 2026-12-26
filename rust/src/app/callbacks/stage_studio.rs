@@ -57,6 +57,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                 | DirtyFlags::HUD,
                         );
                         s.sync_dirty(&win);
+                        if !s.engine_state.is_live() {
+                            s.step_motion_and_gpu(&win, false);
+                        }
                         s.push_toast(
                             &win,
                             &format!("Loaded custom preset '{pname}'"),
@@ -112,6 +115,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 }
                 s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::PROFILE | DirtyFlags::CHART_PITCH | DirtyFlags::CHART_CHAIN);
                 s.sync_dirty(&win);
+                if !s.engine_state.is_live() {
+                    s.step_motion_and_gpu(&win, false);
+                }
                 s.mark_dirty();
             }
         });
@@ -176,6 +182,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 s.push_undo_snapshot(before, after, &win);
                 s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN);
                 s.sync_dirty(&win);
+                if !s.engine_state.is_live() {
+                    s.step_motion_and_gpu(&win, false);
+                }
                 s.mark_dirty();
             }
         });
@@ -212,6 +221,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     "Bark Pure-DSP Denoiser (5 ms)"
                 };
                 s.push_toast(&win, msg, col, 2200);
+                if !s.engine_state.is_live() {
+                    s.step_motion_and_gpu(&win, false);
+                }
                 s.mark_dirty();
             }
         });
@@ -311,6 +323,11 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         }
                         "reduced_motion" => {
                             s.cfg.reduced_motion = on;
+                            if on {
+                                s.cfg.glow_intensity = "none".into();
+                            } else if s.cfg.glow_intensity == "none" {
+                                s.cfg.glow_intensity = "vivid".into();
+                            }
                             s.apply_theme(&win);
                         }
                         "hud_clickthrough" => {
@@ -366,6 +383,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     }
                     s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN);
                     s.sync_dirty(&win);
+                    if !s.engine_state.is_live() {
+                        s.step_motion_and_gpu(&win, false);
+                    }
                     s.refresh_status_snapshot();
                     s.mark_dirty();
                 });
@@ -387,6 +407,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 win.global::<StageState>().set_pitch_window_sec(sec);
                 s.dirty.set(DirtyFlags::CHART_PITCH);
                 s.sync_dirty(&win);
+                if !s.engine_state.is_live() {
+                    s.step_motion_and_gpu(&win, false);
+                }
             }
         });
     }
@@ -434,6 +457,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             s.save_current_persona_profile();
                             s.dirty.set(bits);
                             s.sync_dirty(&win);
+                            if !s.engine_state.is_live() {
+                                s.step_motion_and_gpu(&win, false);
+                            }
                             s.mark_dirty();
                         }
                     } else if !s.cfg.rvc_enable && s.cfg.pitch_mode == PITCH_AUTO {
@@ -561,7 +587,11 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 run_ctrl(&win, &c, |s| {
                     if let Some(stage_id) = s.signal_chain.hit_stage(x, y, ww, hh) {
                         match stage_id {
-                            "mic" | "aec" | "out" => s.switch_workspace(&win, 5),
+                            "mic" | "aec" | "out" => {
+                                win.global::<super::super::OpticalState>()
+                                    .set_sys_category("audio".into());
+                                s.switch_workspace(&win, 5);
+                            }
                             "polish" => {
                                 if s.cfg.rvc_enable {
                                     s.push_toast(
@@ -584,6 +614,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                 s.send_param("neural_polish", if want { 1.0 } else { 0.0 });
                                 s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO_EQ | DirtyFlags::HUD);
                                 s.sync_dirty(&win);
+                                if !s.engine_state.is_live() {
+                                    s.step_motion_and_gpu(&win, false);
+                                }
                                 s.refresh_status_snapshot();
                                 s.mark_dirty();
                                 s.push_toast(
@@ -784,6 +817,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                 | DirtyFlags::HUD,
                         );
                         s.sync_dirty(&win);
+                        if !s.engine_state.is_live() {
+                            s.step_motion_and_gpu(&win, false);
+                        }
                         s.refresh_status_snapshot();
                         s.mark_dirty();
                     }

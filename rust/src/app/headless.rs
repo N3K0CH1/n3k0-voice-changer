@@ -118,6 +118,7 @@ pub fn render_headless_screenshot(cli: &CliArgs) -> Result<(), String> {
             }
         }
         s.render_dirty_charts(&win, true);
+        s.step_motion_and_gpu(&win, true);
     }
 
     slint::platform::update_timers_and_animations();
@@ -126,7 +127,11 @@ pub fn render_headless_screenshot(cli: &CliArgs) -> Result<(), String> {
         renderer.render(&mut buf, w as usize);
     });
     // Pass 2: now that Slint layout resolved exact widget dimensions, re-render all charts 1:1!
-    ctrl.borrow_mut().render_dirty_charts(&win, true);
+    {
+        let mut s = ctrl.borrow_mut();
+        s.render_dirty_charts(&win, true);
+        s.step_motion_and_gpu(&win, true);
+    }
     sw_win.request_redraw();
     sw_win.draw_if_needed(|renderer| {
         renderer.render(&mut buf, w as usize);

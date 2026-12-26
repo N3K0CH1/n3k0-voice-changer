@@ -32,9 +32,71 @@ export struct PersonaCardRow {
     right-meta: string,
 }
 
+export struct CommandRow {
+    id: string,
+    group: string,
+    title: string,
+    badge: string,
+    shortcut: string,
+    active: bool,
+    y-px: float,
+}
+
+// Optical Kinetic Studio State (Layer 2 FBOs, Focus Mode, Ctrl+K, Vocal Sky & Appearance Studio)
+export global OpticalState {
+    // Layer 2 GPU / Software-fallback live visual surfaces
+    in-out property <image> core-image;
+    in-out property <image> pitch-ribbon-image;
+    in-out property <image> vocal-sky-image;
+    in-out property <bool> gpu-live-fbo: false;
+
+    // Chrome & View Modes
+    in-out property <bool> focus-mode: false;
+    in-out property <bool> horizon-compact: false;
+    in-out property <bool> frameless-chrome: true;
+    in-out property <bool> coach-sky-visible: true;
+    in-out property <bool> alt-hints-visible: false;
+    in-out property <bool> drag-portal-active: false;
+
+    // Live Acoustic Telemetry Pills (Titlebar, Vocal Core Horizon & Focus Aquarium)
+    in-out property <string> live-pitch-text: "— Hz";
+    in-out property <string> live-shift-text: "+0.0 st";
+    in-out property <string> live-vowel-text: "Ready";
+    in-out property <string> live-engine-pill: "Pure DSP";
+    in-out property <bool> live-in-zone: false;
+    in-out property <string> live-streak-text: "";
+    in-out property <bool> live-streak-gold: false;
+    in-out property <string> route-shield-label: "Virtual Mic Ready";
+    in-out property <string> route-shield-tone: "emerald"; // emerald|indigo|amber|rose|neutral
+    in-out property <string> active-satellites-text: "HNM-PSOLA · Auto-Gate";
+
+    // Coach Vocal Sky Trophy KPIs & Record Celebrations
+    in-out property <string> coach-best-zone-text: "—";
+    in-out property <string> coach-best-streak-text: "—";
+    in-out property <string> coach-total-time-text: "0 min";
+    in-out property <int> coach-sessions-count: 0;
+    in-out property <bool> coach-record-active: false;
+    in-out property <string> coach-record-badge: "";
+    in-out property <int> coach-hovered-session: -1;
+
+    // Ctrl+K Spotlight Command Palette
+    in-out property <bool> command-palette-open: false;
+    in-out property <string> command-query: "";
+    in-out property <int> command-selected-index: 0;
+    in-out property <[CommandRow]> command-items: [];
+
+    // Visual Appearance Studio & System Category Filter
+    in-out property <string> surface-theme: "obsidian"; // obsidian|porcelain|oled
+    in-out property <string> energy-spectrum: "auto";   // auto|fem|masc|prism|aurora|ember|mint|mono|custom
+    in-out property <bool> high-contrast: false;
+    in-out property <string> glow-intensity: "vivid";   // none|subtle|vivid|ultra
+    in-out property <bool> compact-density: false;
+    in-out property <string> sys-category: "all";       // all|appearance|audio|hotkeys|integrations
+    in-out property <string> sys-search-query: "";
+}
+
 // Top Bar, Sidebar Rail, Bottom Dock, Toast Stack & Active Modal State
 export global ShellState {
-    in-out property <image> logo-img;
     in-out property <string> app-subtitle: "Feminine voice studio";
     in-out property <int> engine-mode: 0; // 0=Pure DSP, 1=Hybrid, 2=Persona
     in-out property <int> voice-mode: 0;  // 0=Feminine, 1=Masculine
@@ -73,14 +135,13 @@ export global FocusBus {
     in-out property <int> text-input-count: 0;
     in-out property <bool> param-blurred: false;
     in-out property <string> focus-owner: "";
-    out property <bool> modal-open: ShellState.active-modal != "";
+    out property <bool> modal-open: ShellState.active-modal != "" || OpticalState.command-palette-open || OpticalState.focus-mode;
     in-out property <int> edit-commit-seq: 0;
     in-out property <int> edit-cancel-seq: 0;
 }
 
 // Workspace 1 — Live Stage State
 export global StageState {
-    in-out property <image> power-img;
     in-out property <string> status-title: "Ready";
     in-out property <color> status-color: Theme.text;
     in-out property <string> status-desc: "Press the power button to start transforming your voice.";

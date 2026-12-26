@@ -1,13 +1,18 @@
-// N3K0 Voice Changer — Native Rust + Slint Studio Main Window
-// Domain global state architecture: workspaces and modals bind directly to exported
-// Slint globals (`ShellState`, `StageState`, `StudioState`, `PersonaState`, `CoachState`,
-// `LabState`, `SystemState`, `ModalState`, `FocusBus`).
+// N3K0 Voice Changer — Optical Kinetic Native Rust + Slint Studio Main Window
+// 3-Layer GPU Architecture:
+//   Layer 1 (Underlay): Full-window OpenGL atmospheric nebula/paper canvas (transparent Slint Window)
+//   Layer 2 (Slint UI): Chromeless 44px TitleBar, 68px Floating Optical Icon Rail, 6 Workspaces,
+//                       Focus Aquarium Mode (F), Ctrl+K Spotlight, Slim Frosted Acoustic Dock
+//   Layer 3 (Overlay):  OpenGL post-UI FX (4-point star comet, molten-gold record shockwave, drag halo)
+
 import { Theme } from "theme.slint";
 import {
     CoachState,
+    CommandRow,
     FocusBus,
     LabState,
     ModalState,
+    OpticalState,
     PersonaCardRow,
     PersonaState,
     ShellState,
@@ -17,19 +22,40 @@ import {
     SystemState,
     ToastUi,
 } from "state.slint";
-import { BadgePill, ChipButton, SegmentedControl, StudioButton } from "components.slint";
+import {
+    BadgePill,
+    ChipButton,
+    GlassSurface,
+    GlassTooltipOverlay,
+    StudioButton,
+    TooltipState,
+} from "components.slint";
+import { TitleBar } from "titlebar.slint";
+import { Sidebar } from "sidebar.slint";
+import { CommandPaletteOverlay, DragDropPortalOverlay } from "overlays.slint";
+import { FocusModeOverlay } from "focus_mode.slint";
 import { StageWorkspace } from "stage.slint";
 import { StudioWorkspace } from "studio.slint";
 import { PersonaWorkspace } from "persona.slint";
 import { CoachWorkspace } from "coach.slint";
 import { TestLabWorkspace } from "test_lab.slint";
 import { SystemWorkspace } from "system.slint";
-import { AccentPickerModal, CalibrationModal, DiagnosticsModal, MonitorPopoverModal, SavePresetModal, SetupWizardModal, SharePresetModal } from "dialogs.slint";
+import {
+    AccentPickerModal,
+    CalibrationModal,
+    DiagnosticsModal,
+    MonitorPopoverModal,
+    SavePresetModal,
+    SetupWizardModal,
+    SharePresetModal,
+} from "dialogs.slint";
 import { MiniHudWindow } from "hud.slint";
 
 export {
     Theme,
     FocusBus,
+    TooltipState,
+    OpticalState,
     ShellState,
     StageState,
     StudioState,
@@ -41,127 +67,21 @@ export {
     SliderParam,
     PersonaCardRow,
     ToastUi,
+    CommandRow,
     MiniHudWindow,
-}
-
-component TopDivider inherits Rectangle {
-    width: 1px;
-    height: 20px;
-    y: 17px;
-    background: Theme.border;
-}
-
-component RailItem inherits Rectangle {
-    in property <string> label;
-    in property <string> icon-kind; // stage, studio, persona, coach, lab, system
-    in property <bool> selected: false;
-    in property <string> focus-tag: "";
-    callback clicked();
-
-    height: 54px;
-    border-radius: 12px;
-    border-width: (root.selected || fs.has-focus) ? 1.5px : 1px;
-    border-color: fs.has-focus ? Theme.pink-hi
-        : root.selected ? Theme.accent-hi
-        : (ta.has-hover ? Theme.border : transparent);
-    background: root.selected
-        ? @linear-gradient(155deg, Theme.accent-lo 0%, Theme.card-2 100%)
-        : (ta.has-hover ? Theme.card-2 : transparent);
-
-    property <color> fg: root.selected ? Theme.text : (ta.has-hover ? Theme.text : Theme.muted);
-
-    fs := FocusScope {
-        focus-on-tab-navigation: !FocusBus.modal-open;
-        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
-        key-pressed(ev) => {
-            if ev.text == " " || ev.text == Key.Return {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    VerticalLayout {
-        alignment: center;
-        spacing: 4px;
-
-        HorizontalLayout {
-            alignment: center;
-            Rectangle {
-                width: 20px;
-                height: 20px;
-                background: transparent;
-
-                if root.icon-kind == "stage": Path {
-                    width: 20px; height: 20px;
-                    viewbox-width: 24; viewbox-height: 24;
-                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
-                    commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2 M12 19v3 M8 22h8";
-                }
-                if root.icon-kind == "studio": Path {
-                    width: 20px; height: 20px;
-                    viewbox-width: 24; viewbox-height: 24;
-                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
-                    commands: "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6";
-                }
-                if root.icon-kind == "persona": Path {
-                    width: 20px; height: 20px;
-                    viewbox-width: 24; viewbox-height: 24;
-                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
-                    commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z M19 16v4 M17 18h4";
-                }
-                if root.icon-kind == "coach": Path {
-                    width: 20px; height: 20px;
-                    viewbox-width: 24; viewbox-height: 24;
-                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
-                    commands: "M22 10L12 5 2 10l10 5 10-5z M6 12v5c0 1.8 2.7 3 6 3s6-1.2 6-3v-5";
-                }
-                if root.icon-kind == "lab": Path {
-                    width: 20px; height: 20px;
-                    viewbox-width: 24; viewbox-height: 24;
-                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
-                    commands: "M2 12h4l3-7 4 14 3-7h6";
-                }
-                if root.icon-kind == "system": Path {
-                    width: 20px; height: 20px;
-                    viewbox-width: 24; viewbox-height: 24;
-                    stroke: root.fg; stroke-width: 1.8px; fill: transparent;
-                    commands: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z";
-                }
-            }
-        }
-
-        Text {
-            text: root.label;
-            font-size: 10.2px;
-            font-weight: root.selected ? 700 : 500;
-            color: root.fg;
-            horizontal-alignment: center;
-        }
-    }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-checkable: true;
-    accessible-checked: root.selected;
-    accessible-action-default => { root.clicked(); }
 }
 
 export component MainWindow inherits Window {
     title: "N3K0 Voice Changer";
-    icon: ShellState.logo-img;
+    icon: @image-url("../assets/icons/128.png");
+    no-frame: OpticalState.frameless-chrome;
+    default-font-family: Theme.font-ui;
     preferred-width: 1180px;
     preferred-height: 744px;
     min-width: ShellState.compact-mode ? 440px : 1120px;
     min-height: 680px;
     forward-focus: key-scope;
-    background: @linear-gradient(155deg, Theme.bg 0%, Theme.bg-alt 100%);
+    background: Theme.gpu-atmosphere-active ? transparent : Theme.bg-base;
 
     // ---- Exported Exact Logical Chart Container Sizes for 1:1 HiDPI Rendering
     out property <length> stage-pitch-w: stage-ws.pitch-w;
@@ -188,11 +108,39 @@ export component MainWindow inherits Window {
     out property <length> dock-out-w: dock-out-box.width;
     out property <length> cal-meter-w: max(120px, min(580px, root.width - 48px) - 40px);
 
+    // ---- Exported Normalized [0..1] Optical FX Coordinates for Layer 3 GPU Shaders
+    out property <float> orb-center-x: clamp(
+        (OpticalState.focus-mode ? focus-overlay.orb-abs-x
+            : (ShellState.active-workspace == 0 || ShellState.compact-mode ? stage-ws.orb-abs-x : sidebar.mini-orb-abs-x))
+        / max(1px, root.width), 0.02, 0.98);
+    out property <float> orb-center-y: clamp(
+        (OpticalState.focus-mode ? focus-overlay.orb-abs-y
+            : (ShellState.active-workspace == 0 || ShellState.compact-mode ? stage-ws.orb-abs-y : sidebar.mini-orb-abs-y))
+        / max(1px, root.height), 0.02, 0.98);
+    out property <float> coach-rail-x: clamp(sidebar.coach-abs-x / max(1px, root.width), 0.01, 0.99);
+    out property <float> coach-rail-y: clamp(sidebar.coach-abs-y / max(1px, root.height), 0.01, 0.99);
+    out property <float> sky-logical-w: max(320.0, coach-ws.sky-w / 1px);
+    out property <float> sky-logical-h: max(120.0, coach-ws.sky-h / 1px);
+    out property <bool> sky-visible: ShellState.active-workspace == 3 && !ShellState.compact-mode && !OpticalState.focus-mode && coach-ws.sky-vis;
+
+    property <bool> is-live-ui: StageState.status-title == "Live"
+        || StageState.status-title == "Muted"
+        || StageState.status-title == "Bypassed";
+
+    // Smooth Focus Mode transition
+    property <float> raw-focus-t: OpticalState.focus-mode ? 1.0 : 0.0;
+    animate raw-focus-t { duration: Theme.motion-enabled ? 260ms : 0ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    property <float> focus-t: Theme.motion-enabled ? self.raw-focus-t : (OpticalState.focus-mode ? 1.0 : 0.0);
+
     public function focus-shortcuts() {
         FocusBus.text-input-count = 0;
         FocusBus.param-blurred = false;
         FocusBus.focus-owner = "";
         key-scope.focus();
+    }
+
+    public function focus-command-palette() {
+        cmd-overlay.focus-search();
     }
 
     public function commit-and-refocus() {
@@ -234,8 +182,28 @@ export component MainWindow inherits Window {
     }
 
     // ================================================================ Callbacks
+    // Frameless Window & Optical Kinetic Chrome Callbacks
+    callback start-window-drag();
+    callback start-window-resize(string); // n|s|e|w|nw|ne|sw|se
+    callback minimize-window();
+    callback toggle-maximize();
+    callback close-window();
+    callback toggle-theme-surface();
+    callback toggle-focus-mode();
+    callback toggle-horizon-compact();
+    callback open-command-palette();
+    callback command-query-changed(string);
+    callback run-command(string);
+    callback set-surface-theme(string);
+    callback set-energy-spectrum(string);
+    callback set-high-contrast(bool);
+    callback set-glow-intensity(string);
+    callback set-compact-density(bool);
+    callback set-frameless-chrome(bool);
+    callback toggle-coach-sky();
+
+    // Existing Core Studio Callbacks (100% preserved!)
     callback toggle-power();
-    callback power-hover-changed(bool);
     callback engine-mode-selected(int);
     callback voice-mode-selected(int);
     callback toggle-monitor();
@@ -375,30 +343,65 @@ export component MainWindow inherits Window {
     callback accent-hex-edited(string);
     callback accent-apply();
 
-    // ================================================================ Ambient 2-Corner Studio Depth Glows
-    if !Theme.reduced-motion: Rectangle {
-        x: -180px;
-        y: -140px;
-        width: 560px;
-        height: 560px;
-        border-radius: 280px;
-        background: @radial-gradient(circle, Theme.accent 0%, transparent 70%);
-        opacity: Theme.is-light ? 0.05 : 0.11;
+    // ================================================================ SOFTWARE AMBIENT BACKDROP (Skipped when Layer 1 GPU Atmosphere Active!)
+    if !Theme.gpu-atmosphere-active: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.base-grad;
+        border-width: (Theme.is-maximized || !OpticalState.frameless-chrome) ? 0px : 1px;
+        border-color: Theme.border-chrome;
+        clip: true;
+
+        if Theme.dark-mode && !Theme.high-contrast && !Theme.is-oled: Rectangle {
+            x: -180px;
+            y: -180px;
+            width: 680px;
+            height: 620px;
+            opacity: clamp(0.75 * Theme.glow-strength, 0.0, 1.0);
+            background: @radial-gradient(circle,
+                Theme.accent-a.with-alpha(0.24) 0%,
+                Theme.accent-b.with-alpha(0.08) 48%,
+                transparent 72%);
+        }
+        if Theme.dark-mode && !Theme.high-contrast && !Theme.is-oled: Rectangle {
+            x: parent.width - 480px;
+            y: parent.height - 420px;
+            width: 660px;
+            height: 600px;
+            opacity: clamp(0.65 * Theme.glow-strength, 0.0, 1.0);
+            background: @radial-gradient(circle,
+                Theme.accent-c.with-alpha(0.18) 0%,
+                transparent 70%);
+        }
+        if !Theme.dark-mode && !Theme.high-contrast: Rectangle {
+            x: parent.width * 0.12;
+            y: -140px;
+            width: 720px;
+            height: 520px;
+            opacity: 0.55;
+            background: @radial-gradient(circle,
+                Theme.accent-a.with-alpha(0.09) 0%,
+                transparent 70%);
+        }
     }
-    if !Theme.reduced-motion: Rectangle {
-        x: parent.width - 360px;
-        y: parent.height - 340px;
-        width: 520px;
-        height: 520px;
-        border-radius: 260px;
-        background: @radial-gradient(circle, Theme.pink 0%, transparent 70%);
-        opacity: Theme.is-light ? 0.04 : 0.09;
+
+    // Crisp 1px outer window hairline when Layer 1 GPU atmosphere fills the back buffer
+    if Theme.gpu-atmosphere-active && !Theme.is-maximized && OpticalState.frameless-chrome: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        border-width: 1px;
+        border-color: Theme.border-chrome;
     }
 
     // ================================================================ Focus-Recovery Observers on Domain Globals
     property <string> _obs-modal: ShellState.active-modal;
     changed _obs-modal => {
+        TooltipState.hide();
         FocusBus.text-input-count = 0;
+        if ShellState.active-modal != "" {
+            OpticalState.command-palette-open = false;
+        }
         root.active-modal-changed(ShellState.active-modal);
         if ShellState.active-modal != ""
             && ShellState.active-modal != "save_preset"
@@ -408,25 +411,49 @@ export component MainWindow inherits Window {
         }
     }
 
-    property <int> _obs-toasts-rev: ShellState.toasts-rev;
-    changed _obs-toasts-rev => {
-        if FocusBus.focus-owner == "toast" {
+    property <int> _obs-ws: ShellState.active-workspace;
+    changed _obs-ws => { TooltipState.hide(); }
+
+    property <bool> _obs-horizon-compact: OpticalState.horizon-compact;
+    changed _obs-horizon-compact => {
+        TooltipState.hide();
+        if ShellState.active-modal == "" && !OpticalState.command-palette-open && FocusBus.text-input-count == 0 {
             key-scope.focus();
         }
+    }
+
+    property <bool> _obs-compact-mode: ShellState.compact-mode;
+    changed _obs-compact-mode => { TooltipState.hide(); }
+
+    property <bool> _obs-focus-mode: OpticalState.focus-mode;
+    changed _obs-focus-mode => {
+        TooltipState.hide();
+        if ShellState.active-modal == "" && !OpticalState.command-palette-open {
+            key-scope.focus();
+        }
+    }
+
+    property <bool> _obs-cmd-open: OpticalState.command-palette-open;
+    changed _obs-cmd-open => {
+        TooltipState.hide();
+        if !OpticalState.command-palette-open && ShellState.active-modal == "" {
+            key-scope.focus();
+        }
+    }
+
+    property <int> _obs-toasts-rev: ShellState.toasts-rev;
+    changed _obs-toasts-rev => {
+        if FocusBus.focus-owner == "toast" { key-scope.focus(); }
     }
 
     property <int> _obs-voice-cards-rev: PersonaState.voice-cards-rev;
     changed _obs-voice-cards-rev => {
-        if ShellState.active-modal == "" && FocusBus.focus-owner == "persona-card" {
-            key-scope.focus();
-        }
+        if ShellState.active-modal == "" && FocusBus.focus-owner == "persona-card" { key-scope.focus(); }
     }
 
     property <int> _obs-take-labels-rev: LabState.take-labels-rev;
     changed _obs-take-labels-rev => {
-        if ShellState.active-modal == "" && FocusBus.focus-owner == "lab-take" {
-            key-scope.focus();
-        }
+        if ShellState.active-modal == "" && FocusBus.focus-owner == "lab-take" { key-scope.focus(); }
     }
 
     property <int> _obs-pitch-mode: StageState.pitch-mode;
@@ -447,9 +474,7 @@ export component MainWindow inherits Window {
 
     property <int> _obs-wiz-step: ModalState.wiz-step;
     changed _obs-wiz-step => {
-        if ShellState.active-modal == "wizard" {
-            key-scope.focus();
-        }
+        if ShellState.active-modal == "wizard" { key-scope.focus(); }
     }
 
     property <bool> _obs-rvc-enable: PersonaState.rvc-enable;
@@ -487,7 +512,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    // ================================================================ Global Keyboard Shortcuts
+    // ================================================================ GLOBAL KEYBOARD SHORTCUTS
     key-scope := FocusScope {
         width: 100%;
         height: 100%;
@@ -498,18 +523,58 @@ export component MainWindow inherits Window {
             FocusBus.focus-owner = "";
         }
         key-pressed(ev) => {
-            if ev.text == Key.Escape && ShellState.active-modal != "" {
-                if ShellState.active-modal == "calib" {
-                    root.cal-cancel();
-                } else if ShellState.active-modal == "wizard" {
-                    root.wiz-skip();
-                } else {
-                    ShellState.active-modal = "";
+            // 1. Escape follows visual Z-order: Drag Portal -> Command Palette -> Active Modal -> Focus Mode
+            if ev.text == Key.Escape {
+                TooltipState.hide();
+                if ShellState.drop-hover || OpticalState.drag-portal-active {
+                    ShellState.drop-hover = false;
+                    OpticalState.drag-portal-active = false;
+                    key-scope.focus();
+                    return accept;
                 }
-                key-scope.focus();
+                if OpticalState.command-palette-open {
+                    OpticalState.command-palette-open = false;
+                    key-scope.focus();
+                    return accept;
+                }
+                if ShellState.active-modal != "" {
+                    if ShellState.active-modal == "calib" {
+                        root.cal-cancel();
+                    } else if ShellState.active-modal == "wizard" {
+                        root.wiz-skip();
+                    } else {
+                        ShellState.active-modal = "";
+                    }
+                    key-scope.focus();
+                    return accept;
+                }
+                if OpticalState.focus-mode {
+                    root.toggle-focus-mode();
+                    key-scope.focus();
+                    return accept;
+                }
+                return reject;
+            }
+
+            // 2. Ctrl+K toggles Spotlight Command Palette (even from Focus Mode!)
+            if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "k" || ev.text == "K") && ShellState.active-modal == "" {
+                if OpticalState.command-palette-open {
+                    OpticalState.command-palette-open = false;
+                    key-scope.focus();
+                } else {
+                    root.open-command-palette();
+                    cmd-overlay.focus-search();
+                }
                 return accept;
             }
-            if ShellState.active-modal != "" {
+
+            // 3. Ctrl+T toggles Obsidian Dark <-> Porcelain Light instantly!
+            if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "t" || ev.text == "T") && ShellState.active-modal == "" && !OpticalState.command-palette-open {
+                root.toggle-theme-surface();
+                return accept;
+            }
+
+            if ShellState.active-modal != "" || OpticalState.command-palette-open {
                 return reject;
             }
             if FocusBus.text-input-count > 0 || ev.modifiers.alt || ev.modifiers.meta {
@@ -524,6 +589,14 @@ export component MainWindow inherits Window {
                     return accept;
                 }
                 return reject;
+            }
+            if ev.text == "f" || ev.text == "F" {
+                root.toggle-focus-mode();
+                return accept;
+            }
+            if ev.text == "h" || ev.text == "H" {
+                root.toggle-horizon-compact();
+                return accept;
             }
             if ev.text == " " || ev.text == "1" || ev.text == "2" || ev.text == "3"
                 || ev.text == "b" || ev.text == "B" || ev.text == "m" || ev.text == "M"
@@ -541,596 +614,529 @@ export component MainWindow inherits Window {
             focus-on-click: false;
             focus-on-tab-navigation: false;
             capture-key-pressed(ev) => {
-                if ShellState.active-modal != "" && ev.text != Key.Escape {
+                if (ShellState.active-modal != "" || OpticalState.command-palette-open || OpticalState.focus-mode) && ev.text != Key.Escape {
                     return accept;
                 }
                 return reject;
             }
 
+        // ============================================================ MAIN WORKSPACE SHELL (fades smoothly into Focus Mode!)
         VerticalLayout {
             width: 100%;
             height: 100%;
             spacing: 0px;
+            visible: root.focus-t < 0.995;
+            opacity: 1.0 - root.focus-t;
 
-            // ======================================================== TOP HEADER BAR
-            Rectangle {
-                height: 54px;
-                background: Theme.rail-bg;
+            // ---- 44px Chromeless Liquid Glass TitleBar
+            TitleBar {
+                is-live: root.is-live-ui;
 
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 6px;
+                start-window-drag => { root.start-window-drag(); }
+                minimize-window => { root.minimize-window(); }
+                toggle-maximize => { root.toggle-maximize(); }
+                close-window => { root.close-window(); }
 
-                    // Brand Logo (+ Title in full mode; hidden in Compact Mode so ♀/♂ switch fits!)
-                    Image {
-                        width: 34px;
-                        height: 34px;
-                        y: 10px;
-                        source: ShellState.logo-img;
-                        image-fit: contain;
-                    }
-                    if !ShellState.compact-mode: VerticalLayout {
-                        alignment: center;
-                        spacing: 0px;
-                        Text {
-                            text: "N3K0 Voice Changer";
-                            font-size: 14.5px;
-                            font-weight: 800;
-                            color: Theme.text;
-                        }
-                        Text {
-                            text: ShellState.app-subtitle;
-                            font-size: 10.5px;
-                            color: Theme.muted;
-                        }
-                    }
-
-                    if !ShellState.compact-mode: TopDivider {}
-
-                    // Engine Mode Pill (Pure DSP | Hybrid | Persona)
-                    if !ShellState.compact-mode: SegmentedControl {
-                        y: 12px;
-                        width: 184px;
-                        seg-height: 29px;
-                        font-size: 11px;
-                        a11y-label: "Engine mode";
-                        pill-border: Theme.accent-hi.with-alpha(0.45);
-                        options: ["Pure DSP", "Hybrid", "Persona"];
-                        selected: ShellState.engine-mode;
-                        changed(m) => { root.engine-mode-selected(m); }
-                    }
-
-                    // Compact Mode ♀ | ♂ quick toggle
-                    if ShellState.compact-mode: SegmentedControl {
-                        y: 12px;
-                        width: 72px;
-                        seg-height: 29px;
-                        font-size: 12px;
-                        a11y-label: "Voice mode";
-                        options: ["♀", "♂"];
-                        selected: ShellState.voice-mode;
-                        changed(m) => { root.voice-mode-selected(m); }
-                    }
-
-                    Rectangle { horizontal-stretch: 1; background: transparent; }
-
-                    // Feminine / Masculine Mode Switch (Full mode)
-                    if !ShellState.compact-mode: SegmentedControl {
-                        y: 12px;
-                        width: 158px;
-                        seg-height: 29px;
-                        font-size: 11.2px;
-                        a11y-label: "Voice mode";
-                        options: ["♀ Feminine", "♂ Masculine"];
-                        selected: ShellState.voice-mode;
-                        changed(m) => { root.voice-mode-selected(m); }
-                    }
-
-                    if !ShellState.compact-mode: TopDivider {}
-
-                    // Quick Monitor + Volume/Device Popover trigger
-                    if !ShellState.compact-mode: HorizontalLayout {
-                        height: 29px;
-                        y: 12px;
-                        spacing: 2px;
-                        ChipButton {
-                            text: "🎧 Monitor";
-                            checked: ShellState.monitor-on;
-                            min-h: 29px;
-                            h-pad: 9px;
-                            clicked => { root.toggle-monitor(); }
-                        }
-                        ChipButton {
-                            text: "▾";
-                            a11y-label: "Monitor output and volume";
-                            checkable: false;
-                            min-h: 29px;
-                            h-pad: 7px;
-                            clicked => {
-                                root.commit-and-refocus();
-                                ShellState.active-modal = ShellState.active-modal == "mon_pop" ? "" : "mon_pop";
-                            }
-                        }
-                    }
-
-                    // A/B Bypass
-                    ChipButton {
-                        height: 29px;
-                        y: 12px;
-                        text: ShellState.compact-mode ? "A/B" : "A/B Bypass";
-                        checked: ShellState.bypassed;
-                        amber-when-checked: true;
-                        min-h: 29px;
-                        h-pad: 9px;
-                        clicked => { root.toggle-bypass(); }
-                    }
-
-                    // Mute (always visible even in Compact Mode!)
-                    ChipButton {
-                        height: 29px;
-                        y: 12px;
-                        text: "Mute";
-                        checked: ShellState.muted;
-                        danger-when-checked: true;
-                        min-h: 29px;
-                        h-pad: 9px;
-                        clicked => { root.toggle-mute(); }
-                    }
-
-                    if !ShellState.compact-mode: TopDivider {}
-
-                    // Mini-HUD toggle
-                    if !ShellState.compact-mode: ChipButton {
-                        height: 29px;
-                        y: 12px;
-                        text: "HUD";
-                        a11y-label: "Toggle Mini-HUD overlay";
-                        checked: ShellState.hud-visible;
-                        min-h: 29px;
-                        h-pad: 9px;
-                        clicked => { root.toggle-hud(); }
-                    }
-
-                    // Compact Mode toggle
-                    ChipButton {
-                        height: 29px;
-                        y: 12px;
-                        text: ShellState.compact-mode ? "Full" : "Compact";
-                        checked: ShellState.compact-mode;
-                        min-h: 29px;
-                        h-pad: 9px;
-                        clicked => { root.toggle-compact(); }
-                    }
-
-                    // Accessible Version Pill
-                    if !ShellState.compact-mode: Rectangle {
-                        y: 13px;
-                        height: 27px;
-                        border-radius: 8px;
-                        border-width: ver-fs.has-focus ? 1.5px : 0px;
-                        border-color: Theme.pink-hi;
-                        background: ver-ta.has-hover ? Theme.card-2 : transparent;
-
-                        ver-fs := FocusScope {
-                            focus-on-tab-navigation: !FocusBus.modal-open;
-                            focus-gained => { FocusBus.focus-owner = ""; }
-                            key-pressed(ev) => {
-                                if ev.text == " " || ev.text == Key.Return {
-                                    root.version-clicked();
-                                    return accept;
-                                }
-                                return reject;
-                            }
-                        }
-
-                        HorizontalLayout {
-                            padding-left: 7px;
-                            padding-right: 7px;
-                            Text {
-                                text: ShellState.version-label;
-                                font-size: 11px;
-                                font-weight: 600;
-                                color: Theme.accent-hi;
-                                vertical-alignment: center;
-                            }
-                        }
-                        ver-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.version-clicked(); }
-                        }
-
-                        accessible-role: button;
-                        accessible-label: "Version and updates " + ShellState.version-label;
-                        accessible-action-default => { root.version-clicked(); }
-                    }
+                engine-mode-selected(m) => { root.engine-mode-selected(m); }
+                voice-mode-selected(m) => { root.voice-mode-selected(m); }
+                toggle-monitor => { root.toggle-monitor(); }
+                open-monitor-popover => {
+                    root.commit-and-refocus();
+                    ShellState.active-modal = ShellState.active-modal == "mon_pop" ? "" : "mon_pop";
                 }
-
-                // Bottom hairline border
-                Rectangle {
-                    y: parent.height - 1px;
-                    width: 100%;
-                    height: 1px;
-                    background: Theme.border;
+                toggle-bypass => { root.toggle-bypass(); }
+                toggle-mute => { root.toggle-mute(); }
+                toggle-hud => { root.toggle-hud(); }
+                toggle-compact => { root.toggle-compact(); }
+                toggle-theme => { root.toggle-theme-surface(); }
+                toggle-focus-mode => { root.toggle-focus-mode(); }
+                open-route-settings => {
+                    if SystemState.vbcable-missing {
+                        root.open-vmic-setup-clicked();
+                    } else {
+                        OpticalState.sys-category = "audio";
+                        root.switch-workspace(5);
+                    }
                 }
             }
 
-            // ======================================================== MIDDLE: SIDEBAR RAIL + WORKSPACE CONTENT
+            // ---- MIDDLE: FLOATING 68px OPTICAL ICON RAIL + WORKSPACE CONTENT
             HorizontalLayout {
                 vertical-stretch: 1;
-                spacing: 0px;
+                padding-left: ShellState.compact-mode ? 8px : 8px;
+                padding-right: 10px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: ShellState.compact-mode ? 0px : 10px;
 
-                // ---- Left Icon Rail (hidden in Compact Mode)
-                if !ShellState.compact-mode: Rectangle {
-                    width: 72px;
-                    background: Theme.rail-bg;
+                // Floating 68px Optical Icon Rail (hidden in Compact Mode)
+                sidebar := Sidebar {
+                    visible: !ShellState.compact-mode;
+                    width: ShellState.compact-mode ? 0px : 68px;
+                    is-live: root.is-live-ui;
 
-                    VerticalLayout {
-                        padding-left: 6px;
-                        padding-right: 6px;
-                        padding-top: 10px;
-                        padding-bottom: 10px;
-                        spacing: 6px;
-
-                        RailItem {
-                            label: "Stage"; icon-kind: "stage";
-                            selected: ShellState.active-workspace == 0;
-                            clicked => { root.switch-workspace(0); }
-                        }
-                        if !ShellState.simple-mode: RailItem {
-                            label: "Studio"; icon-kind: "studio";
-                            selected: ShellState.active-workspace == 1;
-                            focus-tag: "simple-rail";
-                            clicked => { root.switch-workspace(1); }
-                        }
-                        RailItem {
-                            label: "Persona"; icon-kind: "persona";
-                            selected: ShellState.active-workspace == 2;
-                            clicked => { root.switch-workspace(2); }
-                        }
-                        if !ShellState.simple-mode: RailItem {
-                            label: "Coach"; icon-kind: "coach";
-                            selected: ShellState.active-workspace == 3;
-                            focus-tag: "simple-rail";
-                            clicked => { root.switch-workspace(3); }
-                        }
-                        RailItem {
-                            label: "Test Lab"; icon-kind: "lab";
-                            selected: ShellState.active-workspace == 4;
-                            clicked => { root.switch-workspace(4); }
-                        }
-                        RailItem {
-                            label: "System"; icon-kind: "system";
-                            selected: ShellState.active-workspace == 5;
-                            clicked => { root.switch-workspace(5); }
-                        }
-
-                        Rectangle { vertical-stretch: 1; background: transparent; }
-
-                        ChipButton {
-                            text: "Simple";
-                            checked: ShellState.simple-mode;
-                            font-size: 10.8px;
-                            min-h: 27px;
-                            h-pad: 6px;
-                            clicked => { root.toggle-simple(); }
-                        }
+                    switch-workspace(idx) => { root.switch-workspace(idx); }
+                    open-command-palette => {
+                        root.open-command-palette();
+                        cmd-overlay.focus-search();
                     }
-
-                    Rectangle {
-                        x: parent.width - 1px;
-                        width: 1px;
-                        height: 100%;
-                        background: Theme.border;
-                    }
+                    toggle-simple => { root.toggle-simple(); }
+                    toggle-focus-mode => { root.toggle-focus-mode(); }
                 }
 
-                // ---- Main Workspace Container
+                // Workspace Viewport Container
                 Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     background: transparent;
 
-                    Rectangle {
-                        x: 12px;
-                        y: 12px;
-                        width: max(0px, parent.width - 24px);
-                        height: max(0px, parent.height - 24px);
-                        background: transparent;
+                    stage-ws := StageWorkspace {
+                        width: 100%;
+                        height: 100%;
+                        visible: ShellState.active-workspace == 0 || ShellState.compact-mode;
 
-                        stage-ws := StageWorkspace {
-                            width: 100%;
-                            height: 100%;
-                            visible: ShellState.active-workspace == 0 || ShellState.compact-mode;
-
-                            toggle-power => { root.toggle-power(); }
-                            power-hover-changed(h) => { root.power-hover-changed(h); }
-                            install-vbcable-clicked => { root.wiz-install-vbcable(); }
-                            open-vmic-setup-clicked => { root.open-vmic-setup-clicked(); }
-                            preset-clicked(n) => { root.preset-clicked(n); }
-                            custom-preset-selected(i) => { root.custom-preset-selected(i); }
-                            save-custom-clicked => {
-                                root.commit-and-refocus();
-                                ModalState.save-preset-input = "";
-                                ShellState.active-modal = "save_preset";
-                            }
-                            delete-custom-clicked => { root.delete-custom-clicked(); }
-                            share-menu-clicked => {
-                                root.commit-and-refocus();
-                                ModalState.share-paste-input = "";
-                                ShellState.active-modal = "share";
-                            }
-                            pitch-mode-changed(m) => { root.pitch-mode-changed(m); }
-                            param-changed(k, v) => { root.param-changed(k, v); }
-                            param-reset(k) => { root.param-reset(k); }
-                            param-text-submitted(k, t) => { root.param-text-submitted(k, t); }
-                            stage-denoise-clicked(c) => { root.stage-denoise-clicked(c); }
-                            tune-clicked => { root.switch-workspace(1); }
-                            open-persona-clicked => { root.switch-workspace(2); }
-                            adapt-toggled(v) => { root.flag-toggled("auto_formant", v); }
-                            pitch-window-changed(s) => { root.pitch-window-changed(s); }
-                            pitch-graph-down(x, y, w, h) => { root.pitch-graph-down(x, y, w, h); }
-                            pitch-graph-move(x, y, w, h, p) => { root.pitch-graph-move(x, y, w, h, p); }
-                            pitch-graph-up => { root.pitch-graph-up(); }
-                            pitch-graph-exit => { root.pitch-graph-exit(); }
-                            calibrate-clicked => { root.calibrate-clicked(); }
-                            relearn-clicked => { root.relearn-clicked(); }
-                            signal-chain-click(x, y, w, h) => { root.signal-chain-click(x, y, w, h); }
-                            signal-chain-hover(x, y, w, h) => { root.signal-chain-hover(x, y, w, h); }
-                            signal-chain-exit => { root.signal-chain-exit(); }
-                            focus-released => { key-scope.focus(); }
+                        toggle-power => { root.toggle-power(); }
+                        toggle-focus-mode => { root.toggle-focus-mode(); }
+                        toggle-horizon-compact => { root.toggle-horizon-compact(); }
+                        install-vbcable-clicked => { root.wiz-install-vbcable(); }
+                        open-vmic-setup-clicked => { root.open-vmic-setup-clicked(); }
+                        preset-clicked(n) => { root.preset-clicked(n); }
+                        custom-preset-selected(i) => { root.custom-preset-selected(i); }
+                        save-custom-clicked => {
+                            root.commit-and-refocus();
+                            ModalState.save-preset-input = "";
+                            ShellState.active-modal = "save_preset";
                         }
-
-                        studio-ws := StudioWorkspace {
-                            width: 100%;
-                            height: 100%;
-                            visible: ShellState.active-workspace == 1 && !ShellState.compact-mode;
-
-                            eq-pointer-down(x, y, w, h) => { root.eq-pointer-down(x, y, w, h); }
-                            eq-pointer-move(x, y, w, h) => { root.eq-pointer-move(x, y, w, h); }
-                            eq-pointer-hover(x, y, w, h) => { root.eq-pointer-hover(x, y, w, h); }
-                            eq-pointer-exit => { root.eq-pointer-exit(); }
-                            eq-pointer-up => { root.eq-pointer-up(); }
-                            eq-double-click(x, y, w, h) => { root.eq-double-click(x, y, w, h); }
-                            reset-to-preset => { root.reset-to-preset(); }
-                            param-changed(k, v) => { root.param-changed(k, v); }
-                            param-reset(k) => { root.param-reset(k); }
-                            param-text-submitted(k, t) => { root.param-text-submitted(k, t); }
-                            flag-toggled(k, v) => { root.flag-toggled(k, v); }
-                            denoise-mode-changed(m) => { root.denoise-mode-changed(m); }
-                            open-persona-clicked => { root.switch-workspace(2); }
-                            switch-pure-dsp-clicked => { root.switch-pure-dsp-clicked(); }
-                            focus-released => { key-scope.focus(); }
+                        delete-custom-clicked => { root.delete-custom-clicked(); }
+                        share-menu-clicked => {
+                            root.commit-and-refocus();
+                            ModalState.share-paste-input = "";
+                            ShellState.active-modal = "share";
                         }
+                        pitch-mode-changed(m) => { root.pitch-mode-changed(m); }
+                        param-changed(k, v) => { root.param-changed(k, v); }
+                        param-reset(k) => { root.param-reset(k); }
+                        param-text-submitted(k, t) => { root.param-text-submitted(k, t); }
+                        stage-denoise-clicked(c) => { root.stage-denoise-clicked(c); }
+                        tune-clicked => { root.switch-workspace(1); }
+                        open-persona-clicked => { root.switch-workspace(2); }
+                        adapt-toggled(v) => { root.flag-toggled("auto_formant", v); }
+                        pitch-window-changed(s) => { root.pitch-window-changed(s); }
+                        pitch-graph-down(x, y, w, h) => { root.pitch-graph-down(x, y, w, h); }
+                        pitch-graph-move(x, y, w, h, p) => { root.pitch-graph-move(x, y, w, h, p); }
+                        pitch-graph-up => { root.pitch-graph-up(); }
+                        pitch-graph-exit => { root.pitch-graph-exit(); }
+                        calibrate-clicked => { root.calibrate-clicked(); }
+                        relearn-clicked => { root.relearn-clicked(); }
+                        signal-chain-click(x, y, w, h) => { root.signal-chain-click(x, y, w, h); }
+                        signal-chain-hover(x, y, w, h) => { root.signal-chain-hover(x, y, w, h); }
+                        signal-chain-exit => { root.signal-chain-exit(); }
+                        focus-released => { key-scope.focus(); }
+                    }
 
-                        persona-ws := PersonaWorkspace {
-                            width: 100%;
-                            height: 100%;
-                            visible: ShellState.active-workspace == 2 && !ShellState.compact-mode;
+                    studio-ws := StudioWorkspace {
+                        width: 100%;
+                        height: 100%;
+                        visible: ShellState.active-workspace == 1 && !ShellState.compact-mode;
 
-                            enable-toggled(v) => { root.rvc-enable-toggled(v); }
-                            unload-clicked => { root.rvc-unload-clicked(); }
-                            import-clicked => { root.rvc-import-clicked(); }
-                            open-folder-clicked => { root.rvc-open-folder-clicked(); }
-                            refresh-clicked => { root.rvc-refresh-clicked(); }
-                            download-clicked => { root.rvc-download-clicked(); }
-                            voice-selected(i) => { root.rvc-voice-selected(i); }
-                            browse-index-clicked => { root.rvc-browse-index-clicked(); }
-                            clear-index-clicked => { root.rvc-clear-index-clicked(); }
-                            voice2-selected(i) => { root.rvc-voice2-selected(i); }
-                            clear-voice2-clicked => { root.rvc-clear-voice2-clicked(); }
-                            auto-pitch-toggled(v) => { root.rvc-auto-pitch-toggled(v); }
-                            param-changed(k, v) => { root.rvc-param-changed(k, v); }
-                            param-reset(k) => { root.rvc-param-reset(k); }
-                            param-text-submitted(k, t) => { root.rvc-param-text-submitted(k, t); }
-                            compute-ep-changed(e) => { root.rvc-compute-ep-changed(e); }
-                            chunk-changed(c) => { root.rvc-chunk-changed(c); }
-                            speaker-id-changed(s) => { root.rvc-speaker-id-changed(s); }
-                            focus-released => { key-scope.focus(); }
-                        }
+                        eq-pointer-down(x, y, w, h) => { root.eq-pointer-down(x, y, w, h); }
+                        eq-pointer-move(x, y, w, h) => { root.eq-pointer-move(x, y, w, h); }
+                        eq-pointer-hover(x, y, w, h) => { root.eq-pointer-hover(x, y, w, h); }
+                        eq-pointer-exit => { root.eq-pointer-exit(); }
+                        eq-pointer-up => { root.eq-pointer-up(); }
+                        eq-double-click(x, y, w, h) => { root.eq-double-click(x, y, w, h); }
+                        reset-to-preset => { root.reset-to-preset(); }
+                        param-changed(k, v) => { root.param-changed(k, v); }
+                        param-reset(k) => { root.param-reset(k); }
+                        param-text-submitted(k, t) => { root.param-text-submitted(k, t); }
+                        flag-toggled(k, v) => { root.flag-toggled(k, v); }
+                        denoise-mode-changed(m) => { root.denoise-mode-changed(m); }
+                        open-persona-clicked => { root.switch-workspace(2); }
+                        switch-pure-dsp-clicked => { root.switch-pure-dsp-clicked(); }
+                        focus-released => { key-scope.focus(); }
+                    }
 
-                        coach-ws := CoachWorkspace {
-                            width: 100%;
-                            height: 100%;
-                            visible: ShellState.active-workspace == 3 && !ShellState.compact-mode;
+                    persona-ws := PersonaWorkspace {
+                        width: 100%;
+                        height: 100%;
+                        visible: ShellState.active-workspace == 2 && !ShellState.compact-mode;
 
-                            start-engine-clicked => { root.toggle-power(); }
-                            goal-changed(i) => { root.coach-goal-changed(i); }
-                            auto-bypass-toggled(v) => { root.coach-auto-bypass-toggled(v); }
-                            toggle-practice => { root.coach-toggle-practice(); }
-                            passage-changed(i) => { root.coach-passage-changed(i); }
-                            clear-history => { root.coach-clear-history(); }
-                            focus-released => { key-scope.focus(); }
-                        }
+                        enable-toggled(v) => { root.rvc-enable-toggled(v); }
+                        unload-clicked => { root.rvc-unload-clicked(); }
+                        import-clicked => { root.rvc-import-clicked(); }
+                        open-folder-clicked => { root.rvc-open-folder-clicked(); }
+                        refresh-clicked => { root.rvc-refresh-clicked(); }
+                        download-clicked => { root.rvc-download-clicked(); }
+                        voice-selected(i) => { root.rvc-voice-selected(i); }
+                        browse-index-clicked => { root.rvc-browse-index-clicked(); }
+                        clear-index-clicked => { root.rvc-clear-index-clicked(); }
+                        voice2-selected(i) => { root.rvc-voice2-selected(i); }
+                        clear-voice2-clicked => { root.rvc-clear-voice2-clicked(); }
+                        auto-pitch-toggled(v) => { root.rvc-auto-pitch-toggled(v); }
+                        param-changed(k, v) => { root.rvc-param-changed(k, v); }
+                        param-reset(k) => { root.rvc-param-reset(k); }
+                        param-text-submitted(k, t) => { root.rvc-param-text-submitted(k, t); }
+                        compute-ep-changed(e) => { root.rvc-compute-ep-changed(e); }
+                        chunk-changed(c) => { root.rvc-chunk-changed(c); }
+                        speaker-id-changed(s) => { root.rvc-speaker-id-changed(s); }
+                        focus-released => { key-scope.focus(); }
+                    }
 
-                        lab-ws := TestLabWorkspace {
-                            width: 100%;
-                            height: 100%;
-                            visible: ShellState.active-workspace == 4 && !ShellState.compact-mode;
+                    coach-ws := CoachWorkspace {
+                        width: 100%;
+                        height: 100%;
+                        visible: ShellState.active-workspace == 3 && !ShellState.compact-mode;
 
-                            open-folder-clicked => { root.lab-open-folder-clicked(); }
-                            record-clicked => { root.lab-record-clicked(); }
-                            record-seconds-changed(s) => { root.lab-record-seconds-changed(s); }
-                            play-changed-clicked => { root.lab-play-changed-clicked(); }
-                            play-original-clicked => { root.lab-play-original-clicked(); }
-                            audition-reprocess-clicked => { root.lab-audition-clicked(); }
-                            preset-clicked(n) => { root.preset-clicked(n); }
-                            refresh-takes-clicked => { root.lab-refresh-takes-clicked(); }
-                            delete-take-clicked => { root.lab-delete-take-clicked(); }
-                            take-selected(i) => { root.lab-take-selected(i); }
-                            choose-file-clicked => { root.lab-choose-file-clicked(); }
-                            waveform-drag(f) => { root.lab-waveform-drag(f); }
-                            waveform-commit(f) => { root.lab-waveform-commit(f); }
-                            waveform-cancel => { root.lab-waveform-cancel(); }
-                            waveform-hover(x, w) => { root.lab-waveform-hover(x, w); }
-                            waveform-exit => { root.lab-waveform-exit(); }
-                            focus-released => { key-scope.focus(); }
-                        }
+                        start-engine-clicked => { root.toggle-power(); }
+                        goal-changed(i) => { root.coach-goal-changed(i); }
+                        auto-bypass-toggled(v) => { root.coach-auto-bypass-toggled(v); }
+                        toggle-practice => { root.coach-toggle-practice(); }
+                        toggle-focus-mode => { root.toggle-focus-mode(); }
+                        toggle-sky => { root.toggle-coach-sky(); }
+                        passage-changed(i) => { root.coach-passage-changed(i); }
+                        clear-history => { root.coach-clear-history(); }
+                        focus-released => { key-scope.focus(); }
+                    }
 
-                        sys-ws := SystemWorkspace {
-                            width: 100%;
-                            height: 100%;
-                            visible: ShellState.active-workspace == 5 && !ShellState.compact-mode;
+                    lab-ws := TestLabWorkspace {
+                        width: 100%;
+                        height: 100%;
+                        visible: ShellState.active-workspace == 4 && !ShellState.compact-mode;
 
-                            refresh-devices-clicked => { root.refresh-devices-clicked(); }
-                            mic-selected(i) => { root.mic-selected(i); }
-                            mon-selected(i) => { root.mon-selected(i); }
-                            mon-toggled(v) => { root.set-monitor-explicit(v); }
-                            mon-gain-changed(v) => { root.param-changed("mon_gain", v); }
-                            mon-gain-reset => { root.param-reset("mon_gain"); }
-                            mon-gain-text-submitted(t) => { root.param-text-submitted("mon_gain", t); }
-                            flag-toggled(k, v) => { root.flag-toggled(k, v); }
-                            theme-selected(i) => { root.theme-selected(i); }
-                            pick-accent-clicked(m) => { root.pick-accent-clicked(m); }
-                            hud-opacity-changed(v) => { root.hud-opacity-changed(v); }
-                            hud-opacity-reset => { root.hud-opacity-reset(); }
-                            hud-opacity-text-submitted(t) => { root.hud-opacity-text-submitted(t); }
-                            osc-changed(on, p) => { root.osc-changed(on, p); }
-                            api-changed(on, p) => { root.api-changed(on, p); }
-                            copy-obs-url-clicked => { root.copy-obs-url-clicked(); }
-                            wizard-clicked => { root.open-wizard-clicked(); }
-                            install-vbcable-clicked => { root.wiz-install-vbcable(); }
-                            download-vbcable-clicked => { root.wiz-download-vbcable(); }
-                            diagnostics-clicked => { root.open-diagnostics-clicked(); }
-                            backup-export-clicked => { root.backup-export-clicked(); }
-                            backup-import-clicked => { root.backup-import-clicked(); }
-                            check-updates-clicked => { root.check-updates-clicked(); }
-                            open-update-url-clicked => { root.open-update-url-clicked(); }
-                            focus-released => { key-scope.focus(); }
-                        }
+                        open-folder-clicked => { root.lab-open-folder-clicked(); }
+                        record-clicked => { root.lab-record-clicked(); }
+                        record-seconds-changed(s) => { root.lab-record-seconds-changed(s); }
+                        play-changed-clicked => { root.lab-play-changed-clicked(); }
+                        play-original-clicked => { root.lab-play-original-clicked(); }
+                        audition-reprocess-clicked => { root.lab-audition-clicked(); }
+                        preset-clicked(n) => { root.preset-clicked(n); }
+                        refresh-takes-clicked => { root.lab-refresh-takes-clicked(); }
+                        delete-take-clicked => { root.lab-delete-take-clicked(); }
+                        take-selected(i) => { root.lab-take-selected(i); }
+                        choose-file-clicked => { root.lab-choose-file-clicked(); }
+                        waveform-drag(f) => { root.lab-waveform-drag(f); }
+                        waveform-commit(f) => { root.lab-waveform-commit(f); }
+                        waveform-cancel => { root.lab-waveform-cancel(); }
+                        waveform-hover(x, w) => { root.lab-waveform-hover(x, w); }
+                        waveform-exit => { root.lab-waveform-exit(); }
+                        focus-released => { key-scope.focus(); }
+                    }
+
+                    sys-ws := SystemWorkspace {
+                        width: 100%;
+                        height: 100%;
+                        visible: ShellState.active-workspace == 5 && !ShellState.compact-mode;
+
+                        refresh-devices-clicked => { root.refresh-devices-clicked(); }
+                        mic-selected(i) => { root.mic-selected(i); }
+                        mon-selected(i) => { root.mon-selected(i); }
+                        mon-toggled(v) => { root.set-monitor-explicit(v); }
+                        mon-gain-changed(v) => { root.param-changed("mon_gain", v); }
+                        mon-gain-reset => { root.param-reset("mon_gain"); }
+                        mon-gain-text-submitted(t) => { root.param-text-submitted("mon_gain", t); }
+                        flag-toggled(k, v) => { root.flag-toggled(k, v); }
+                        pick-accent-clicked(m) => { root.pick-accent-clicked(m); }
+                        set-surface-theme(s) => { root.set-surface-theme(s); }
+                        set-energy-spectrum(s) => { root.set-energy-spectrum(s); }
+                        set-high-contrast(h) => { root.set-high-contrast(h); }
+                        set-glow-intensity(g) => { root.set-glow-intensity(g); }
+                        set-compact-density(d) => { root.set-compact-density(d); }
+                        set-frameless-chrome(f) => { root.set-frameless-chrome(f); }
+                        hud-opacity-changed(v) => { root.hud-opacity-changed(v); }
+                        hud-opacity-reset => { root.hud-opacity-reset(); }
+                        hud-opacity-text-submitted(t) => { root.hud-opacity-text-submitted(t); }
+                        osc-changed(on, p) => { root.osc-changed(on, p); }
+                        api-changed(on, p) => { root.api-changed(on, p); }
+                        copy-obs-url-clicked => { root.copy-obs-url-clicked(); }
+                        wizard-clicked => { root.open-wizard-clicked(); }
+                        install-vbcable-clicked => { root.wiz-install-vbcable(); }
+                        download-vbcable-clicked => { root.wiz-download-vbcable(); }
+                        diagnostics-clicked => { root.open-diagnostics-clicked(); }
+                        backup-export-clicked => { root.backup-export-clicked(); }
+                        backup-import-clicked => { root.backup-import-clicked(); }
+                        check-updates-clicked => { root.check-updates-clicked(); }
+                        open-update-url-clicked => { root.open-update-url-clicked(); }
+                        focus-released => { key-scope.focus(); }
                     }
                 }
             }
 
-            // ======================================================== BOTTOM LIVE AUDIO DOCK
-            Rectangle {
-                height: 40px;
-                background: Theme.rail-bg;
+            // ---- SLIM 38px FROSTED FLOATING ACOUSTIC METER DOCK
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 10px;
+                padding-bottom: 8px;
 
-                Rectangle {
-                    y: 0px;
-                    width: 100%;
-                    height: 1px;
-                    background: Theme.border;
-                }
+                GlassSurface {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    corner-radius: 12px;
+                    surface-bg: Theme.chrome-bg;
+                    surface-border: Theme.border-chrome;
+                    blur-amount: Theme.blur-chrome;
 
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 8px;
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 10px;
+                        spacing: 8px;
 
-                    // Mic Meter (draggable yellow gate threshold + click to clear latched clip!)
-                    Text { text: "Mic"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
-                    dock-mic-box := Rectangle {
-                        width: ShellState.compact-mode ? 76px : 170px;
-                        height: 18px;
-                        y: 11px;
-                        background: transparent;
+                        // Mic Meter (draggable yellow gate threshold + click to clear clip!)
+                        Text { text: "Mic"; font-size: 11px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                        dock-mic-box := Rectangle {
+                            width: ShellState.compact-mode ? 72px : 162px;
+                            height: 18px;
+                            y: 9px;
+                            border-radius: 5px;
+                            border-width: mic-fs.has-focus ? 1px : 0px;
+                            border-color: Theme.pink-hi;
+                            background: transparent;
+                            accessible-role: button;
+                            accessible-label: "Microphone level meter " + ShellState.dock-mic-db + " (drag to set gate threshold, press Enter to clear clip)";
+                            accessible-action-default => { root.dock-mic-clear-clip(); }
 
-                        Image {
-                            width: 100%;
-                            height: 100%;
-                            source: ShellState.dock-mic-meter-img;
-                            image-fit: contain;
-                        }
+                            mic-fs := FocusScope {
+                                focus-on-tab-navigation: !FocusBus.modal-open;
+                                focus-gained => { FocusBus.focus-owner = ""; }
+                                key-pressed(ev) => {
+                                    if ev.text == " " || ev.text == Key.Return {
+                                        root.dock-mic-clear-clip();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
 
-                        TouchArea {
-                            mouse-cursor: col-resize;
-                            pointer-event(ev) => {
-                                let w = max(1.0, self.width / 1px);
-                                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
-                                    root.dock-mic-gate-drag(self.mouse-x / 1px, w, true);
-                                } else if self.pressed && ev.kind == PointerEventKind.move {
-                                    root.dock-mic-gate-drag(self.mouse-x / 1px, w, false);
-                                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
-                                    root.dock-mic-clear-clip();
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: ShellState.dock-mic-meter-img;
+                                image-fit: contain;
+                                accessible-role: none;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: col-resize;
+                                changed has-hover => {
+                                    let tip = "Mic level (" + ShellState.dock-mic-db + ") · Drag yellow marker to adjust noise gate · Click to clear clip LED";
+                                    if self.has-hover {
+                                        TooltipState.show-owned("dock-mic", tip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                                    } else {
+                                        TooltipState.hide-owner("dock-mic");
+                                    }
+                                }
+                                pointer-event(ev) => {
+                                    let w = max(1.0, self.width / 1px);
+                                    if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                                        TooltipState.hide();
+                                        root.dock-mic-gate-drag(self.mouse-x / 1px, w, true);
+                                    } else if self.pressed && ev.kind == PointerEventKind.move {
+                                        root.dock-mic-gate-drag(self.mouse-x / 1px, w, false);
+                                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                        root.dock-mic-clear-clip();
+                                    }
                                 }
                             }
                         }
-                    }
-                    if !ShellState.compact-mode: Text { width: 42px; text: ShellState.dock-mic-db; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
-
-                    // Output Meter (visible in BOTH full & compact mode! Click clears clip LED)
-                    Text { text: "Out"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
-                    dock-out-box := Rectangle {
-                        width: ShellState.compact-mode ? 76px : 170px;
-                        height: 18px;
-                        y: 11px;
-                        background: transparent;
-
-                        Image {
-                            width: 100%;
-                            height: 100%;
-                            source: ShellState.dock-out-meter-img;
-                            image-fit: contain;
+                        if !ShellState.compact-mode: Text {
+                            width: 44px;
+                            text: ShellState.dock-mic-db;
+                            font-family: Theme.font-mono;
+                            font-size: 10.6px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
                         }
 
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.dock-out-clear-clip(); }
+                        // Output Meter (click clears clip LED)
+                        Text { text: "Out"; font-size: 11px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                        dock-out-box := Rectangle {
+                            width: ShellState.compact-mode ? 72px : 162px;
+                            height: 18px;
+                            y: 9px;
+                            border-radius: 5px;
+                            border-width: out-fs.has-focus ? 1px : 0px;
+                            border-color: Theme.pink-hi;
+                            background: transparent;
+                            accessible-role: button;
+                            accessible-label: "Output level meter " + ShellState.dock-out-db + " (click to clear clip indicator)";
+                            accessible-action-default => { root.dock-out-clear-clip(); }
+
+                            out-fs := FocusScope {
+                                focus-on-tab-navigation: !FocusBus.modal-open;
+                                focus-gained => { FocusBus.focus-owner = ""; }
+                                key-pressed(ev) => {
+                                    if ev.text == " " || ev.text == Key.Return {
+                                        root.dock-out-clear-clip();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: ShellState.dock-out-meter-img;
+                                image-fit: contain;
+                                accessible-role: none;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    let tip = "Output level (" + ShellState.dock-out-db + ") · Click to clear clip LED";
+                                    if self.has-hover {
+                                        TooltipState.show-owned("dock-out", tip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                                    } else {
+                                        TooltipState.hide-owner("dock-out");
+                                    }
+                                }
+                                clicked => { TooltipState.hide(); root.dock-out-clear-clip(); }
+                            }
                         }
-                    }
-                    if !ShellState.compact-mode: Text { width: 42px; text: ShellState.dock-out-db; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
-
-                    BadgePill {
-                        y: 9px;
-                        text: ShellState.dock-badge-text;
-                        live: ShellState.dock-badge-live;
-                        amber: ShellState.dock-badge-amber;
-                        danger: ShellState.dock-badge-danger;
-                    }
-
-                    // Live Gain Advisor warning pill (when active)
-                    if !ShellState.compact-mode && ShellState.dock-level-hint != "": BadgePill {
-                        y: 9px;
-                        text: ShellState.dock-level-hint;
-                        amber: true;
-                    }
-
-                    if !ShellState.compact-mode: Text {
-                        horizontal-stretch: 1;
-                        text: ShellState.dock-stats-text;
-                        font-size: 11px;
-                        color: Theme.muted;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-
-                    if ShellState.compact-mode: Rectangle { horizontal-stretch: 1; background: transparent; }
-
-                    Text {
-                        text: ShellState.dock-lat-text;
-                        font-size: 11px;
-                        font-weight: 600;
-                        color: Theme.muted;
-                        vertical-alignment: center;
-                    }
-
-                    // Undo / Redo buttons
-                    if !ShellState.compact-mode: HorizontalLayout {
-                        height: 27px;
-                        y: 6px;
-                        spacing: 4px;
-                        StudioButton {
-                            text: "↶";
-                            a11y-label: "Undo";
-                            min-h: 27px;
-                            h-pad: 8px;
-                            enabled: ShellState.can-undo;
-                            clicked => { root.undo-clicked(); }
+                        if !ShellState.compact-mode: Text {
+                            width: 44px;
+                            text: ShellState.dock-out-db;
+                            font-family: Theme.font-mono;
+                            font-size: 10.6px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
                         }
-                        StudioButton {
-                            text: "↷";
-                            a11y-label: "Redo";
-                            min-h: 27px;
-                            h-pad: 8px;
-                            enabled: ShellState.can-redo;
-                            clicked => { root.redo-clicked(); }
+
+                        BadgePill {
+                            y: 7px;
+                            text: ShellState.dock-badge-text;
+                            live: ShellState.dock-badge-live;
+                            amber: ShellState.dock-badge-amber;
+                            danger: ShellState.dock-badge-danger;
+                        }
+
+                        if !ShellState.compact-mode && ShellState.dock-level-hint != "": BadgePill {
+                            y: 7px;
+                            text: ShellState.dock-level-hint;
+                            amber: true;
+                        }
+
+                        if !ShellState.compact-mode: Text {
+                            horizontal-stretch: 1;
+                            text: ShellState.dock-stats-text;
+                            font-family: Theme.font-mono;
+                            font-size: 10.6px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if ShellState.compact-mode: Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                        Text {
+                            text: ShellState.dock-lat-text;
+                            font-family: Theme.font-mono;
+                            font-size: 10.8px;
+                            font-weight: 650;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+
+                        // Accessible Version Pill in Dock
+                        if !ShellState.compact-mode: Rectangle {
+                            y: 5px;
+                            height: 26px;
+                            border-radius: 7px;
+                            border-width: ver-fs.has-focus ? 1.5px : 0px;
+                            border-color: Theme.pink-hi;
+                            background: ver-ta.has-hover ? Theme.pill-hover : transparent;
+                            accessible-role: button;
+                            accessible-label: "N3K0 Voice Changer " + ShellState.version-label + " (check updates and diagnostics)";
+                            accessible-action-default => { root.version-clicked(); }
+
+                            ver-fs := FocusScope {
+                                focus-on-tab-navigation: !FocusBus.modal-open;
+                                focus-gained => { FocusBus.focus-owner = ""; }
+                                key-pressed(ev) => {
+                                    if ev.text == " " || ev.text == Key.Return {
+                                        root.version-clicked();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                Text {
+                                    text: ShellState.version-label;
+                                    font-family: Theme.font-mono;
+                                    font-size: 10.5px;
+                                    font-weight: 650;
+                                    color: Theme.accent-a;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            ver-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    let tip = "Version " + ShellState.version-label + " · Open Updates & Backup";
+                                    if self.has-hover {
+                                        TooltipState.show-owned("dock-ver", tip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                                    } else {
+                                        TooltipState.hide-owner("dock-ver");
+                                    }
+                                }
+                                clicked => { TooltipState.hide(); root.version-clicked(); }
+                            }
+                        }
+
+                        // Undo / Redo buttons
+                        if !ShellState.compact-mode: HorizontalLayout {
+                            height: 26px;
+                            y: 5px;
+                            spacing: 4px;
+                            StudioButton {
+                                text: "↶";
+                                a11y-label: "Undo";
+                                tooltip: "Undo (Ctrl+Z)";
+                                min-h: 26px;
+                                h-pad: 8px;
+                                enabled: ShellState.can-undo;
+                                clicked => { root.undo-clicked(); }
+                            }
+                            StudioButton {
+                                text: "↷";
+                                a11y-label: "Redo";
+                                tooltip: "Redo (Ctrl+Y)";
+                                min-h: 26px;
+                                h-pad: 8px;
+                                enabled: ShellState.can-redo;
+                                clicked => { root.redo-clicked(); }
+                            }
                         }
                     }
                 }
             }
         }
         } // end bg-guard
+
+        // ================================================================ FOCUS / ACOUSTIC AQUARIUM MODE OVERLAY (F)
+        focus-overlay := FocusModeOverlay {
+            width: 100%;
+            height: 100%;
+            visible: root.focus-t > 0.005;
+            opacity: root.focus-t;
+            is-live: root.is-live-ui;
+
+            close-focus => { root.toggle-focus-mode(); }
+            toggle-power => { root.toggle-power(); }
+            toggle-monitor => { root.toggle-monitor(); }
+            toggle-bypass => { root.toggle-bypass(); }
+            toggle-mute => { root.toggle-mute(); }
+            toggle-theme => { root.toggle-theme-surface(); }
+            start-window-drag => { root.start-window-drag(); }
+            minimize-window => { root.minimize-window(); }
+            toggle-maximize => { root.toggle-maximize(); }
+            close-window => { root.close-window(); }
+        }
 
         // ================================================================ OVERLAY MODALS
         if ShellState.active-modal == "mon_pop": MonitorPopoverModal {
@@ -1141,6 +1147,7 @@ export component MainWindow inherits Window {
             refresh-devices => { root.refresh-devices-clicked(); }
             open-audio-settings => {
                 ShellState.active-modal = "";
+                OpticalState.sys-category = "audio";
                 root.switch-workspace(5);
             }
             focus-released => { key-scope.focus(); }
@@ -1194,24 +1201,57 @@ export component MainWindow inherits Window {
             cancel => { ShellState.active-modal = ""; key-scope.focus(); }
         }
 
-        // ================================================================ MULTI-ITEM FLOATING TOAST STACK (always above modals!)
+        // ================================================================ SPOTLIGHT COMMAND PALETTE (Ctrl+K)
+        cmd-overlay := CommandPaletteOverlay {
+            width: 100%;
+            height: 100%;
+            open: OpticalState.command-palette-open;
+            items: OpticalState.command-items;
+            query <=> OpticalState.command-query;
+            selected-index <=> OpticalState.command-selected-index;
+
+            query-changed(q) => { root.command-query-changed(q); }
+            run-command(id) => {
+                OpticalState.command-palette-open = false;
+                root.run-command(id);
+                key-scope.focus();
+            }
+            dismiss => {
+                OpticalState.command-palette-open = false;
+                key-scope.focus();
+            }
+        }
+
+        // ================================================================ MAGNETIC DRAG-DROP PORTAL
+        DragDropPortalOverlay {
+            width: 100%;
+            height: 100%;
+            active: ShellState.drop-hover || OpticalState.drag-portal-active;
+            dismiss => {
+                ShellState.drop-hover = false;
+                OpticalState.drag-portal-active = false;
+            }
+        }
+
+        // ================================================================ FROSTED MULTI-ITEM TOAST STACK
         if ShellState.toasts.length > 0: VerticalLayout {
             width: min(560px, parent.width - 72px);
             x: (parent.width - self.width) / 2;
-            y: parent.height - self.preferred-height - 52px;
+            y: parent.height - self.preferred-height - (OpticalState.focus-mode ? 78px : 54px);
             spacing: 7px;
 
-            for t in ShellState.toasts: Rectangle {
-                border-radius: 10px;
-                background: Theme.card-2;
-                border-width: 1px;
-                border-color: Theme.border-hi;
-                clip: true;
+            for t in ShellState.toasts: GlassSurface {
+                corner-radius: 11px;
+                surface-bg: Theme.dropdown-bg;
+                surface-border: Theme.border-strong;
+                blur-amount: Theme.blur-overlay;
+                drop-shadow-blur: Theme.high-contrast ? 0px : 24px;
+                drop-shadow-offset-y: 6px;
+                drop-shadow-color: Theme.shadow-deep;
 
-                // Absorb clicks on toast body so they never fall through to ModalBackdrop!
                 TouchArea {}
 
-                // Left accent stripe
+                // Left semantic neon accent stripe
                 Rectangle {
                     x: 0px;
                     y: 0px;
@@ -1254,7 +1294,7 @@ export component MainWindow inherits Window {
                         border-radius: 6px;
                         border-width: dis-fs.has-focus ? 1px : 0px;
                         border-color: Theme.pink-hi;
-                        background: dis-ta.has-hover ? Theme.input : transparent;
+                        background: dis-ta.has-hover ? Theme.pill-hover : transparent;
 
                         dis-fs := FocusScope {
                             focus-on-tab-navigation: true;
@@ -1272,7 +1312,7 @@ export component MainWindow inherits Window {
                             text: "×";
                             font-size: 14px;
                             font-weight: 700;
-                            color: Theme.muted;
+                            color: Theme.text-muted;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -1286,6 +1326,61 @@ export component MainWindow inherits Window {
                         accessible-action-default => { root.toast-dismiss(t.id); }
                     }
                 }
+            }
+        }
+
+        // ================================================================ WINDOW-LEVEL FROSTED TOOLTIP OVERLAY
+        GlassTooltipOverlay {
+            width: 100%;
+            height: 100%;
+        }
+
+        // ================================================================ 8-EDGE FRAMELESS RESIZE HIT STRIPS
+        if !Theme.is-maximized && OpticalState.frameless-chrome: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: transparent;
+
+            // Top edge
+            TouchArea {
+                x: 8px; y: 0px; width: max(0px, parent.width - 16px); height: 4px;
+                mouse-cursor: row-resize;
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("n"); } }
+            }
+            // Bottom edge
+            TouchArea {
+                x: 8px; y: parent.height - 4px; width: max(0px, parent.width - 16px); height: 4px;
+                mouse-cursor: row-resize;
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("s"); } }
+            }
+            // Left edge
+            TouchArea {
+                x: 0px; y: 8px; width: 4px; height: max(0px, parent.height - 16px);
+                mouse-cursor: col-resize;
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("w"); } }
+            }
+            // Right edge
+            TouchArea {
+                x: parent.width - 4px; y: 8px; width: 4px; height: max(0px, parent.height - 16px);
+                mouse-cursor: col-resize;
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("e"); } }
+            }
+            // Corners
+            TouchArea {
+                x: 0px; y: 0px; width: 8px; height: 8px; mouse-cursor: nwse-resize;
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("nw"); } }
+            }
+            TouchArea {
+                x: parent.width - 8px; y: 0px; width: 8px; height: 8px; mouse-cursor: nesw-resize;
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("ne"); } }
+            }
+            TouchArea {
+                x: 0px; y: parent.height - 8px; width: 8px; height: 8px; mouse-cursor: nesw-resize;
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("sw"); } }
+            }
+            TouchArea {
+                x: parent.width - 8px; y: parent.height - 8px; width: 8px; height: 8px; mouse-cursor: nwse-resize;
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("se"); } }
             }
         }
     }

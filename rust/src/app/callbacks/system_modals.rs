@@ -98,7 +98,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 if let Some(&(tid, _)) = THEME_CHOICES.get(idx.max(0) as usize) {
                     let mut s = c.borrow_mut();
-                    s.cfg.theme_name = tid.to_string();
+                    super::super::optical::sync_optical_from_legacy_theme(&mut s.cfg, tid);
                     s.apply_theme(&win);
                     s.mark_dirty();
                 }
@@ -202,10 +202,21 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
                 let url = format!("http://127.0.0.1:{}/overlay", s.cfg.ws_port);
-                if let Ok(mut cb) = arboard::Clipboard::new() {
-                    let _ = cb.set_text(url.clone());
+                if !s.demo_mode {
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(url.clone());
+                    }
                 }
-                s.push_toast(&win, &format!("Copied OBS overlay URL: {url}"), ToastTone::Green, 2500);
+                if s.cfg.ws_enable {
+                    s.push_toast(&win, &format!("Copied OBS overlay URL: {url}"), ToastTone::Green, 2500);
+                } else {
+                    s.push_toast(
+                        &win,
+                        &format!("Copied OBS URL ({url}) — enable Local HTTP API above to serve it"),
+                        ToastTone::Amber,
+                        3500,
+                    );
+                }
             }
         });
     }
@@ -339,7 +350,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if demo {
                     return;
                 }
-                if url.starts_with("https://github.com/") {
+                if url.starts_with("https://github.com/N3K0CH1/n3k0-voice-changer/releases/")
+                    && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
                     let _ = webbrowser::open(&url);
                 }
             }
@@ -437,6 +450,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     s.push_all_params_to_engine();
                     s.dirty.set(DirtyFlags::ALL);
                     s.sync_dirty(&win);
+                    if !launch_calib && !s.engine_state.is_live() {
+                        s.step_motion_and_gpu(&win, false);
+                    }
                     s.mark_dirty();
                     let active_or_booting = s.engine.is_some()
                         || s.engine_state == EngineState::Starting
@@ -553,9 +569,14 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         win.on_diag_copy(move || {
             if let Some(win) = w.upgrade() {
-                let text = c.borrow().diag_report.clone();
-                if let Ok(mut cb) = arboard::Clipboard::new() {
-                    let _ = cb.set_text(text);
+                let (demo, text) = {
+                    let s = c.borrow();
+                    (s.demo_mode, s.diag_report.clone())
+                };
+                if !demo {
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(text);
+                    }
                 }
                 win.global::<ModalState>().set_diag_copied(true);
             }
@@ -627,8 +648,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 let payload = s.build_preset_share_payload();
                 match encode_share_code(&payload) {
                     Ok(code) => {
-                        if let Ok(mut cb) = arboard::Clipboard::new() {
-                            let _ = cb.set_text(code);
+                        if !s.demo_mode {
+                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                let _ = cb.set_text(code);
+                            }
                         }
                         s.push_toast(&win, "Copied n3k0://preset/… share code to clipboard!", ToastTone::Green, 2800);
                     }
@@ -638,8 +661,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         });
     }
     {
+        let c = ctrl.clone();
         let w = win.as_weak();
         win.on_share_paste_clipboard(move || {
+            if c.borrow().demo_mode {
+                return;
+            }
             if let Some(win) = w.upgrade() {
                 if let Ok(mut cb) = arboard::Clipboard::new() {
                     if let Ok(txt) = cb.get_text() {
@@ -805,6 +832,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         s.cfg.custom_accent_fem = normalized;
                     }
                     s.cfg.theme_name = "custom".into();
+                    s.cfg.energy_spectrum = "custom".into();
+                    s.cfg.high_contrast = false;
                     s.set_active_modal(&win, ActiveModal::None);
                     s.pending_win.queue_focus(FocusOp::FocusShortcuts);
                     s.apply_theme(&win);

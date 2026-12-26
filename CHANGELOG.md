@@ -1,5 +1,28 @@
 # Changelog
 
+## 5.0.0 (2026-12-26)
+
+Major visual & interaction redesign — **Vocal Prism · Optical Kinetic Studio** — introducing a 3-layer hardware-accelerated OpenGL 3.3 / ES 3.0 optical canvas (with zero-compromise `tiny-skia` software fallback), deterministic spring motion physics, orthogonal Surface × 7 Energy Spectra × WCAG AAA themes, Acoustic Aquarium Focus Mode, Voice Coach 1:1 Vocal Sky Observatory, `Ctrl+K` Spotlight Command Palette, redesigned Vocal Prism icon, and six full-codebase audit-and-fix convergence passes.
+
+### Vocal Prism — 3-Layer GPU Optical Engine & Deterministic Motion (`rust/src/{gpu_renderer,motion,software_canvas}.rs`, `rust/src/app/optical.rs`, `tokens.toml`)
+- **Three-Layer OpenGL 3.3 / ES 3.0 Shader Pipeline (`rust/src/gpu_renderer.rs`):** Built a zero-copy Slint `BorrowedOpenGLTexture` pipeline featuring:
+  - **Layer 1 Acoustic Atmosphere (`ATMOSPHERE_FS`):** Slow flowing optical caustics reacting to live voice energy, Feminine ↔ Masculine liquid color morphing, A/B bypass crystalline frost, and crimson audio-alert glow — framed cleanly under custom glass chrome.
+  - **Layer 2 Raymarched Vocal Core & Live Pitch Ribbon (`VOCAL_CORE_FS`, `PITCH_RIBBON_FS`):** A 3D blown-glass volumetric gyroid vocal plasma orb with a 60-tick graduated bezel, tethered orbiting DSP pipeline satellites (`HNM-PSOLA`, `GTCRN`, `FlashSR`, `AEC`, `RVC`), a live dual-trace glowing Pitch Ribbon, and an automatic `tiny-skia` software renderer fallback whenever OpenGL 3.3 / ES 3.0 is unavailable.
+  - **Layer 3 Transient Optical Celebrations (`OVERLAY_FS`):** Short-lived (≤1.2 s) click-through refraction portals, 4-point diffraction star comets, Champagne Gold Personal Best & 10s-streak shockwaves, and magnetic drag-and-drop fields.
+- **Deterministic Spring Physics & Zero-Whipsaw Phase Integration (`rust/src/motion.rs`):** Critically/under-damped second-order springs drive every mode morph, dark/light crossfade, energy bloom, frost freeze, and Focus Mode transition; all dynamic-rate shader and satellite orbit phases are monotonically integrated in `f64` with exact wrap periods and precision-safe `0.1031` hashing so multi-hour live sessions remain silky smooth with zero backward whipsaw or precision drift.
+- **Strict 0 FPS Idle / Tray / Minimized Freeze (`rust/src/motion.rs`, `rust/src/app/optical.rs`):** Automatically halts GPU redraws and drops the UI timer to 0 Hz when stopped and settled, hidden to tray, minimized/occluded, or set to Reduced Motion (`Glow = None`) / High Contrast AAA.
+
+### Studio UX — Focus Mode, Vocal Sky Observatory, Spotlight Command Palette & Appearance Studio (`ui/*.slint`, `tokens.toml`, `build.rs`, `assets/`)
+- **Acoustic Aquarium Focus Mode (`F` / `ui/focus_mode.slint`):** Edge-to-edge distraction-free performance view showcasing the centered raymarched Vocal Core, orbiting DSP satellites, live Pitch Ribbon, instant Dark ↔ Porcelain toggle, and frosted floating transport dock.
+- **Voice Coach 1:1 Vocal Sky Observatory (`VOCAL_SKY_FS`, `ui/coach.slint`):** Native-pixel constellation starfield plotting every completed practice session as an interactive star (height = in-zone accuracy %, size = duration, Champagne Gold Personal Best halo) with a scarce-gold trophy strip alongside the multi-DPR-locked `13:9` Pitch Corridor & 2D `F1 × F2` Vowel Space.
+- **Spotlight Command Palette (`Ctrl+K` / `ui/command_palette.slint`):** Fuzzy-searchable keyboard command launcher for workspaces, built-in & custom presets, Persona voices, engine toggles, Focus Mode, and themes.
+- **Orthogonal Appearance Studio & Embedded SIL OFL Typography (`tokens.toml`, `ui/{theme,system,dialogs}.slint`, `assets/fonts/`):** Single-source-of-truth design tokens (`build.rs` codegen) pairing **3 Surfaces** (*Obsidian Studio*, *Sunlit Porcelain Paper*, *Pure OLED Black*) × **7 Energy Spectra** (*Auto Vocal*, *Prism*, *Aurora*, *Ember*, *Mint*, *Mono*, *Custom HSV*) × orthogonal **WCAG AAA High-Contrast Dark & Light** modes, **4 Glow Tiers** (*None / Subtle / Vivid / Ultra*), and bundled **Space Grotesk**, **Inter**, and **JetBrains Mono** fonts.
+- **Redesigned Vocal Prism Icon (`assets/icon.{svg,ico}`, `assets/icons/*.png`):** Fresh faceted prismatic voice-wave emblem shipped across SVG, Windows `.ico`, desktop icons, and in-app titlebar branding.
+
+### Six-Pass Full-Codebase Hardening & Visual/WCAG Verification
+- **WCAG 2.1 AA/AAA Mathematical Verification (`rust/src/{theme,charts}.rs`, `ui/{theme,components}.slint`, `tokens.toml`):** Enforced ≥ 4.5:1 AA across all 7 built-in spectra and 100% of the 24-bit Custom HSV Accent space (including translucent chips, selected cards/combos, CTA hover/pressed states, audio-error tinting, top gloss clearance, and rasterized chart labels) and ≥ 7.0:1 AAA across both High-Contrast Dark and High-Contrast Light.
+- **C11 Engine, Lifecycle, GPU & UI Polish (`src/`, `rust/src/`, `ui/*.slint`):** Fixed GTCRN mutex-safe synchronous reload, Slint `TouchArea` single/double-click orb activation, dynamic tooltip lifecycle, X11/Wayland/Windows minimize/restore parity, `--demo` live/stopped optical & dock badge sync, `RenderingTeardown` GPU cleanup, Persona auto-pitch standby labels, and `FocusBus` keyboard/AccessKit recovery across modals, Focus Mode, and Command Palette.
+
 ## 4.3.0 (2026-12-25)
 
 Major architecture, real-time safety, security, accessibility, and cross-platform polish release following a five-stage architectural overhaul and two full-codebase security & bug audits.

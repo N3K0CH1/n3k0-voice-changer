@@ -861,6 +861,10 @@ static void la_pa_attr_cb(void *st, void *ud) {
 
 static int la_pa_wait_stream(LinuxAudio *la, void *st) {
     for (;;) {
+        if (la->pa_ctx && la->pa.ctx_get_state) {
+            int cs = la->pa.ctx_get_state(la->pa_ctx);
+            if (cs == N3K0_PA_CTX_FAILED || cs == N3K0_PA_CTX_TERMINATED) return -1;
+        }
         int s = la->pa.st_get_state(st);
         if (s == N3K0_PA_ST_READY) return 0;
         if (s == N3K0_PA_ST_FAILED || s == N3K0_PA_ST_TERMINATED) return -1;
@@ -1976,7 +1980,9 @@ static void la_sp_fill_stereo(LinuxSamplePlayer *sp, float *dst, uint32_t nf) {
     }
     uint32_t i = 0;
     for (; i < nf && cur < tot; i++, cur++) {
-        float s = sp->pcm[cur] * gain;
+        float raw = sp->pcm[cur];
+        float s = (isfinite(raw) ? raw : 0.0f) * gain;
+        if (!isfinite(s)) s = 0.0f;
         /* Soft 64-sample fade-in/out to prevent clicks on start/seek/end */
         size_t rel = cur >= sp->start_frame ? (cur - sp->start_frame) : 0u;
         if (rel < 64u) s *= (float)rel / 64.0f;
@@ -2121,7 +2127,8 @@ static int la_sample_play_f32(const float *pcm, size_t n_samples, const char *de
     __atomic_store_n(&g_linux_sp.total, n_samples, __ATOMIC_RELEASE);
     __atomic_store_n(&g_linux_sp.cursor, start_f, __ATOMIC_RELEASE);
     __atomic_store_n(&g_linux_sp.drain_blocks, 0, __ATOMIC_RELEASE);
-    n3k0_store_f32_bits(&g_linux_sp.gain_bits, gain > 0.0f ? gain : 1.0f);
+    float safe_gain = (isfinite(gain) && gain > 0.0f) ? (gain > 8.0f ? 8.0f : gain) : 1.0f;
+    n3k0_store_f32_bits(&g_linux_sp.gain_bits, safe_gain);
     __atomic_store_n(&g_linux_sp.playing, 1, __ATOMIC_RELEASE);
 
     /* 1. Try native PipeWire first unless N3K0_AUDIO_BACKEND=pulse is requested */

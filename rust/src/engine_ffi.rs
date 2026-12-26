@@ -385,20 +385,23 @@ extern "C" fn event_trampoline(kind: c_int, msg: *const c_char, user: *mut c_voi
     if user.is_null() {
         return;
     }
-    let tx = unsafe { &*(user as *const Sender<EngineEvent>) };
-    let text = if msg.is_null() {
-        String::new()
-    } else {
-        unsafe { CStr::from_ptr(msg) }.to_string_lossy().into_owned()
-    };
-    let ev = match kind {
-        1 => EngineEvent::Ready(text),
-        2 => EngineEvent::Warn(text),
-        3 => EngineEvent::Error(text),
-        4 => EngineEvent::Exited(text.trim().parse::<i32>().unwrap_or(0)),
-        _ => return,
-    };
-    let _ = tx.send(ev);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let tx_mtx = unsafe { &*(user as *const Mutex<Sender<EngineEvent>>) };
+        let text = if msg.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(msg) }.to_string_lossy().into_owned()
+        };
+        let ev = match kind {
+            1 => EngineEvent::Ready(text),
+            2 => EngineEvent::Warn(text),
+            3 => EngineEvent::Error(text),
+            4 => EngineEvent::Exited(text.trim().parse::<i32>().unwrap_or(0)),
+            _ => return,
+        };
+        let guard = tx_mtx.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = guard.send(ev);
+    }));
 }
 
 #[derive(Debug, Clone)]
@@ -422,7 +425,7 @@ pub struct HostStartConfig {
 
 struct HostInner {
     raw: *mut N3k0HostOpaque,
-    cb_box: *mut Sender<EngineEvent>,
+    cb_box: *mut Mutex<Sender<EngineEvent>>,
 }
 
 pub struct EngineHost {
@@ -455,7 +458,7 @@ impl EngineHost {
         let vals: Vec<c_double> = cfg.params.iter().map(|(_, v)| *v).collect();
 
         let (tx, rx) = mpsc::channel();
-        let cb_box = Box::into_raw(Box::new(tx));
+        let cb_box = Box::into_raw(Box::new(Mutex::new(tx)));
 
         let raw_cfg = N3k0HostConfigRaw {
             in_dev: c_in.as_ptr(),

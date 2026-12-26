@@ -5,7 +5,7 @@
 // 4. Save Custom Preset / Share Menu / Full HSV Custom Accent Builder / Monitor Device Popover
 import { Theme } from "theme.slint";
 import { FocusBus, ModalState, StageState, SystemState } from "state.slint";
-import { BadgePill, ChipButton, LinkButton, ModalDialog, ParamRow, ScrollBarThumb, ScrollPane, StudioButton, StudioCombo, SubCard, ThinBar } from "components.slint";
+import { BadgePill, ChipButton, GlassSurface, LinkButton, ModalDialog, ParamRow, RadialGauge, ScrollBarThumb, ScrollPane, StudioButton, StudioCombo, SubCard, ThinBar } from "components.slint";
 
 export component SetupWizardModal inherits Rectangle {
     callback refresh-mics();
@@ -388,10 +388,10 @@ export component CalibrationModal inherits Rectangle {
 
     cal-dlg := ModalDialog {
         max-w: 580px;
-        max-h: 500px;
-        margin: 48px;
-        pad: 20px;
-        body-spacing: 11px;
+        max-h: 560px;
+        margin: 40px;
+        pad: cal-dlg.card-width < 440px ? 14px : 20px;
+        body-spacing: cal-dlg.card-width < 440px ? 8px : 11px;
         radius: 16px;
         dismiss => { root.cancel(); }
 
@@ -423,21 +423,102 @@ export component CalibrationModal inherits Rectangle {
             }
         }
 
-        HorizontalLayout {
-            spacing: 10px;
-            Text { text: "Pitch lock"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-            ThinBar { horizontal-stretch: 1; y: 6px; progress: ModalState.cal-pitch-prog; locked: ModalState.cal-pitch-prog >= 0.99; }
-            Text { text: ModalState.cal-pitch-pct; font-size: 11.5px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+        // Circular Optical Gauges: Pitch Lock + 4-Vowel Lock (responsive stack in Compact Mode!)
+        if cal-dlg.card-width >= 440px: HorizontalLayout {
+            spacing: 14px;
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 10px;
+                RadialGauge {
+                    ring-size: 56px;
+                    progress: ModalState.cal-pitch-prog;
+                    tone: ModalState.cal-pitch-prog >= 0.99 ? "emerald" : "indigo";
+                    active-glow: ModalState.cal-pitch-prog >= 0.99;
+                    center-text: ModalState.cal-pitch-pct;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Pitch lock"; font-family: Theme.font-display; font-size: 12.5px; font-weight: 700; color: Theme.text-primary; }
+                    Text {
+                        text: ModalState.cal-pitch-prog >= 0.99 ? "Baseline locked" : "Speak naturally…";
+                        font-size: 10.5px;
+                        color: ModalState.cal-pitch-prog >= 0.99 ? Theme.accent-emerald : Theme.text-muted;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                RadialGauge {
+                    ring-size: 56px;
+                    progress: clamp(ModalState.cal-vbins / 4.0, 0.0, 1.0);
+                    tone: ModalState.cal-vbins >= 4 ? "gold" : "cyan";
+                    active-glow: ModalState.cal-vbins >= 4;
+                    center-text: ModalState.cal-vbins + "/4";
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Vowel clusters"; font-family: Theme.font-display; font-size: 12.5px; font-weight: 700; color: Theme.text-primary; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        BadgePill { text: "/i/"; live: ModalState.cal-vbins >= 1; }
+                        BadgePill { text: "/æ/"; live: ModalState.cal-vbins >= 2; }
+                        BadgePill { text: "/ɑ/"; live: ModalState.cal-vbins >= 3; }
+                        BadgePill { text: "/u/"; live: ModalState.cal-vbins >= 4; }
+                    }
+                }
+            }
         }
 
-        HorizontalLayout {
-            spacing: cal-dlg.card-width < 460px ? 6px : 8px;
-            alignment: start;
-            Text { text: "Vowel clusters"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-            BadgePill { text: cal-dlg.card-width < 460px ? "1" : "Cluster 1"; live: ModalState.cal-vbins >= 1; }
-            BadgePill { text: cal-dlg.card-width < 460px ? "2" : "Cluster 2"; live: ModalState.cal-vbins >= 2; }
-            BadgePill { text: cal-dlg.card-width < 460px ? "3" : "Cluster 3"; live: ModalState.cal-vbins >= 3; }
-            BadgePill { text: cal-dlg.card-width < 460px ? "4" : "Cluster 4"; live: ModalState.cal-vbins >= 4; }
+        if cal-dlg.card-width < 440px: VerticalLayout {
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                RadialGauge {
+                    ring-size: 46px;
+                    progress: ModalState.cal-pitch-prog;
+                    tone: ModalState.cal-pitch-prog >= 0.99 ? "emerald" : "indigo";
+                    active-glow: ModalState.cal-pitch-prog >= 0.99;
+                    center-text: ModalState.cal-pitch-pct;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Pitch lock"; font-family: Theme.font-display; font-size: 12px; font-weight: 700; color: Theme.text-primary; }
+                    Text {
+                        text: ModalState.cal-pitch-prog >= 0.99 ? "Baseline locked" : "Speak naturally…";
+                        font-size: 10.5px;
+                        color: ModalState.cal-pitch-prog >= 0.99 ? Theme.accent-emerald : Theme.text-muted;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                RadialGauge {
+                    ring-size: 46px;
+                    progress: clamp(ModalState.cal-vbins / 4.0, 0.0, 1.0);
+                    tone: ModalState.cal-vbins >= 4 ? "gold" : "cyan";
+                    active-glow: ModalState.cal-vbins >= 4;
+                    center-text: ModalState.cal-vbins + "/4";
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Vowel clusters"; font-family: Theme.font-display; font-size: 12px; font-weight: 700; color: Theme.text-primary; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        BadgePill { text: "/i/"; live: ModalState.cal-vbins >= 1; }
+                        BadgePill { text: "/æ/"; live: ModalState.cal-vbins >= 2; }
+                        BadgePill { text: "/ɑ/"; live: ModalState.cal-vbins >= 3; }
+                        BadgePill { text: "/u/"; live: ModalState.cal-vbins >= 4; }
+                    }
+                }
+            }
         }
 
         Rectangle {
@@ -1011,15 +1092,18 @@ export component MonitorPopoverModal inherits Rectangle {
         }
     }
 
-    Rectangle {
+    GlassSurface {
         width: 318px;
         height: 158px;
-        x: min(parent.width - 332px, max(16px, parent.width - 455px));
-        y: 56px;
-        border-radius: 12px;
-        background: Theme.modal-bg;
-        border-width: 1px;
-        border-color: Theme.border-hi;
+        x: clamp(parent.width - 510px, 16px, max(16px, parent.width - 334px));
+        y: 48px;
+        corner-radius: 13px;
+        surface-bg: Theme.dropdown-bg;
+        surface-border: Theme.border-strong;
+        blur-amount: Theme.blur-overlay;
+        drop-shadow-blur: Theme.high-contrast ? 0px : 28px;
+        drop-shadow-offset-y: Theme.high-contrast ? 0px : 8px;
+        drop-shadow-color: Theme.shadow-deep;
 
         TouchArea {
             clicked => {

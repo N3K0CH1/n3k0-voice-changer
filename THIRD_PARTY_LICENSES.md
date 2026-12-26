@@ -4,9 +4,11 @@
 
 ---
 
-## GPL-3.0 System & Runtime Linking Clarification
+## GPL-3.0 System, Runtime Linking & Font Embedding Clarification
 
 As an additional permission under Section 7 of the GNU General Public License version 3, the copyright holder(s) of N3K0 Voice Changer grant permission to dynamically load, interface with, and distribute alongside binary releases the unmodified runtime libraries required for hardware acceleration and platform execution on Windows and Linux — specifically **Microsoft DirectML (`DirectML.dll`)**, **Microsoft Visual C++ Redistributable runtime DLLs (`vcruntime140*.dll`, `msvcp140*.dll`)**, **ONNX Runtime**, **PipeWire / PulseAudio**, **D-Bus / RTKit**, **Fontconfig / OpenGL / Wayland / X11**, and **WASAPI** — provided that all other terms of the GPL-3.0-or-later and the respective upstream third-party licenses are respected.
+
+**SIL OFL 1.1 Font Embedding Notice:** The bundled fonts (`SpaceGrotesk.ttf`, `Inter.ttf`, `JetBrainsMono.ttf`) are embedded unmodified as UI typography assets and remain strictly licensed under the **SIL Open Font License, Version 1.1** (never relicensed under GPL-3.0). Full OFL 1.1 texts and copyright notices are distributed in `assets/fonts/OFL-*.txt` and `licenses/OFL-*.txt`.
 
 ---
 
@@ -28,6 +30,14 @@ As an additional permission under Section 7 of the GNU General Public License ve
 | **GTCRN** (`assets/models/gtcrn_simple.onnx`, 524 KB) | MIT License (ONNX export: Apache-2.0) | Copyright © 2024 Rong Xiaobin — <https://github.com/Xiaobin-Rong/gtcrn> / <https://github.com/k2-fsa/sherpa-onnx> |
 | **SwiftF0** (`assets/models/swiftf0.onnx`, 132 KB) | MIT License | Lars Nieradzik — <https://github.com/lars76/swift-f0> |
 
+### 2b. Bundled Typography (`assets/fonts/`)
+
+| Font | License | Upstream |
+|---|---|---|
+| **Space Grotesk** (`assets/fonts/SpaceGrotesk.ttf`) | SIL Open Font License 1.1 (`assets/fonts/OFL-SpaceGrotesk.txt`) | Florian Karsten — <https://github.com/floriankarsten/space-grotesk> |
+| **Inter** (`assets/fonts/Inter.ttf`) | SIL Open Font License 1.1 (`assets/fonts/OFL-Inter.txt`) | Rasmus Andersson — <https://github.com/rsms/inter> |
+| **JetBrains Mono** (`assets/fonts/JetBrainsMono.ttf`) | SIL Open Font License 1.1 (`assets/fonts/OFL-JetBrainsMono.txt`) | JetBrains — <https://github.com/JetBrains/JetBrainsMono> |
+
 ### 3. Linked Rust Crates (`Cargo.toml` / `Cargo.lock`)
 
 | Crate / Component | License | Upstream |
@@ -35,6 +45,7 @@ As an additional permission under Section 7 of the GNU General Public License ve
 | **Slint** (`slint`, `slint-build`, v1.19) | GPL-3.0-only (used under GPL-3.0 compatibility) | <https://slint.dev/> — <https://github.com/slint-ui/slint> |
 | **winit** / **glutin** / **femtovg** / **accesskit** (via Slint) | Apache-2.0 / MIT | <https://github.com/rust-windowing/winit> |
 | **tiny-skia** (`0.12`) | BSD-3-Clause | <https://github.com/RazrFalcon/tiny-skia> |
+| **glow** (`0.18`) (OpenGL 3-layer GPU pipeline) | MIT OR Apache-2.0 OR Zlib | <https://github.com/grovesNL/glow> |
 | **ab_glyph** (`0.2`) | Apache-2.0 | <https://github.com/alexheretic/ab-glyph> |
 | **fontdb** (`0.24`) | MIT | <https://github.com/RazrFalcon/fontdb> |
 | **symphonia** (`0.5`) (native MP3/FLAC/OGG/AAC/M4A/WAV decoding) | MPL-2.0 (GPL-3.0 compatible) | <https://github.com/pdeljanov/Symphonia> |
@@ -93,3 +104,7 @@ Not bundled in the repository, Windows installer, or release archives; optionall
 ### Slint GPL-3.0 Notice
 
 > The Slint UI toolkit (<https://slint.dev/>) is used under the terms of the GNU General Public License version 3.0, matching N3K0 Voice Changer's `GPL-3.0-or-later` license.
+
+### SIL Open Font License 1.1 (Space Grotesk, Inter, JetBrains Mono)
+
+> The bundled typography assets are distributed unmodified under the **SIL Open Font License, Version 1.1** (<https://openfontlicense.org/>) with Reserved Font Names **Space Grotesk** (Copyright © Florian Karsten), **Inter** (Copyright © The Inter Project Authors / Rasmus Andersson), and **JetBrains Mono** (Copyright © 2020 JetBrains s.r.o.). Complete license texts are included in `assets/fonts/OFL-SpaceGrotesk.txt`, `assets/fonts/OFL-Inter.txt`, and `assets/fonts/OFL-JetBrainsMono.txt` (and copied into `licenses/` in release packages).

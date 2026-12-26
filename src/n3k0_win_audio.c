@@ -662,7 +662,9 @@ static void win_sp_cb(ma_device *dev, void *out, const void *in, ma_uint32 frame
     }
     ma_uint32 i = 0;
     for (; i < frames && cur < tot; i++, cur++) {
-        float s = sp->pcm[cur] * gain;
+        float raw = sp->pcm[cur];
+        float s = (isfinite(raw) ? raw : 0.0f) * gain;
+        if (!isfinite(s)) s = 0.0f;
         size_t rel = cur >= sp->start_frame ? (cur - sp->start_frame) : 0u;
         if (rel < 64u) s *= (float)rel / 64.0f;
         if (tot - cur <= 64u) s *= (float)(tot - cur) / 64.0f;
@@ -735,7 +737,8 @@ int n3k0_win_sample_play_f32(const float *pcm, size_t n_samples, const char *dev
     __atomic_store_n(&g_win_sp.total, n_samples, __ATOMIC_RELEASE);
     __atomic_store_n(&g_win_sp.cursor, start_f, __ATOMIC_RELEASE);
     __atomic_store_n(&g_win_sp.drain_blocks, 0, __ATOMIC_RELEASE);
-    n3k0_store_f32_bits(&g_win_sp.gain_bits, gain > 0.0f ? gain : 1.0f);
+    float safe_gain = (isfinite(gain) && gain > 0.0f) ? (gain > 8.0f ? 8.0f : gain) : 1.0f;
+    n3k0_store_f32_bits(&g_win_sp.gain_bits, safe_gain);
     __atomic_store_n(&g_win_sp.playing, 1, __ATOMIC_RELEASE);
 
     ma_device_config dc = ma_device_config_init(ma_device_type_playback);

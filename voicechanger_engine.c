@@ -268,7 +268,12 @@ static void *stdin_thread(void *arg) {
         }
         if (rc == 0) continue;
         ssize_t n = read(STDIN_FILENO, buf + len, sizeof(buf) - 1 - len);
-        if (n <= 0) {
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            n3k0_session_request_stop(s);
+            break;
+        }
+        if (n == 0) {
             n3k0_session_request_stop(s);
             break;
         }

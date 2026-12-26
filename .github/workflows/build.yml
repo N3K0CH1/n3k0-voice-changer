@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v4.3.0)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v5.0.0)"
         required: false
         type: string
 
@@ -95,6 +95,8 @@ jobs:
           install -m755 install.sh "$STAGE/install.sh"
           install -m755 launch.sh "$STAGE/launch.sh"
           cp -a assets "$STAGE/"
+          mkdir -p "$STAGE/licenses"
+          cp -a assets/fonts/OFL-*.txt "$STAGE/licenses/"
           cp -a LICENSE THIRD_PARTY_LICENSES.md README.md "$STAGE/"
           mv ort_stage "$STAGE/ort"
 
@@ -106,6 +108,9 @@ jobs:
           test -f "$STAGE/assets/models/gtcrn_simple.onnx"
           test -f "$STAGE/assets/models/swiftf0.onnx"
           test -f "$STAGE/THIRD_PARTY_LICENSES.md"
+          test -f "$STAGE/licenses/OFL-SpaceGrotesk.txt"
+          test -f "$STAGE/licenses/OFL-Inter.txt"
+          test -f "$STAGE/licenses/OFL-JetBrainsMono.txt"
           test -f "$STAGE/ort/LICENSE"
           test -e "$STAGE/ort/libonnxruntime.so.1"
           tar -czf "n3k0-voice-changer-linux.tar.gz" "$STAGE"
@@ -233,6 +238,7 @@ jobs:
           Copy-Item -Recurse -Force assets "$bundle/assets"
           Copy-Item win_deps/*.dll $bundle/
           Copy-Item -Recurse -Force win_deps/licenses "$bundle/licenses"
+          Copy-Item assets/fonts/OFL-*.txt "$bundle/licenses/"
           Copy-Item LICENSE, THIRD_PARTY_LICENSES.md, README.md $bundle/
           $tagName = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) { $env:INPUT_TAG.Trim() } elseif ($env:REF_TYPE -eq "tag" -and -not [string]::IsNullOrWhiteSpace($env:REF_NAME)) { $env:REF_NAME.Trim() } else { "" }
           if ($tagName -ne "" -and ($tagName -match '\.\.' -or $tagName -notmatch '^v?[0-9A-Za-z][0-9A-Za-z._-]*$')) { throw "Invalid release tag: $tagName" }
@@ -253,7 +259,7 @@ jobs:
           foreach ($reqModel in @("flashsr.onnx", "gtcrn_simple.onnx", "swiftf0.onnx")) {
             if (-not (Test-Path "$bundle/assets/models/$reqModel")) { throw "Missing bundled ONNX model: $reqModel" }
           }
-          foreach ($reqLic in @("LICENSE", "THIRD_PARTY_LICENSES.md", "licenses/ORT-LICENSE.txt", "licenses/DirectML-LICENSE.txt")) {
+          foreach ($reqLic in @("LICENSE", "THIRD_PARTY_LICENSES.md", "licenses/ORT-LICENSE.txt", "licenses/DirectML-LICENSE.txt", "licenses/OFL-SpaceGrotesk.txt", "licenses/OFL-Inter.txt", "licenses/OFL-JetBrainsMono.txt")) {
             if (-not (Test-Path "$bundle/$reqLic")) { throw "Missing bundled license file: $reqLic" }
           }
           if (-not (Test-Path "$bundle/clap/N3K0VoiceChanger.clap")) { throw "Missing bundled CLAP plugin" }

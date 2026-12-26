@@ -1,0 +1,710 @@
+// Chromeless 44px Liquid Glass Titlebar for N3K0 Voice Changer
+// Brand emblem + Engine/Voice segmented pills + Virtual Mic Route Shield + Live Pitch Pill
+// + Quick Audio Controls + Sun/Moon Surface Switch + Floating Pill Window Controls.
+
+import { Theme } from "theme.slint";
+import { FocusBus, OpticalState, ShellState, StageState } from "state.slint";
+import { ChipButton, SegmentedControl, TooltipState, VectorIcon } from "components.slint";
+
+export component TitleBar inherits Rectangle {
+    in property <bool> is-live: false;
+
+    callback start-window-drag();
+    callback minimize-window();
+    callback toggle-maximize();
+    callback close-window();
+
+    callback engine-mode-selected(int);
+    callback voice-mode-selected(int);
+    callback toggle-monitor();
+    callback open-monitor-popover();
+    callback toggle-bypass();
+    callback toggle-mute();
+    callback toggle-hud();
+    callback toggle-compact();
+    callback toggle-theme();
+    callback toggle-focus-mode();
+    callback open-route-settings();
+
+    accessible-role: window-title-bar;
+    height: 44px;
+    background: transparent;
+
+    HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: ShellState.compact-mode ? 4px : 6px;
+        alignment: stretch;
+
+        // ── Brand Emblem + Space Grotesk Wordmark (Draggable + Double-Click Maximize) ──
+        Rectangle {
+            horizontal-stretch: 0;
+            width: brand-row.preferred-width;
+            background: transparent;
+
+            brand-row := HorizontalLayout {
+                spacing: 7px;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    Image {
+                        width: 24px;
+                        height: 24px;
+                        source: @image-url("../assets/icons/64.png");
+                        image-fit: contain;
+                        accessible-role: none;
+                    }
+                }
+
+                if !ShellState.compact-mode: Text {
+                    text: "N3K0";
+                    font-family: Theme.font-display;
+                    font-size: 15.5px;
+                    font-weight: 700;
+                    letter-spacing: -0.35px;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+            }
+
+            TouchArea {
+                property <length> press-x: 0px;
+                property <length> press-y: 0px;
+                property <bool> drag-armed: false;
+                mouse-cursor: default;
+                changed has-hover => {
+                    let tip = "N3K0 Voice Changer " + ShellState.version-label + " · " + ShellState.app-subtitle;
+                    if (self.has-hover) {
+                        TooltipState.show-owned("tb-brand", tip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                    } else {
+                        TooltipState.hide-owner("tb-brand");
+                    }
+                }
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        self.press-x = self.mouse-x;
+                        self.press-y = self.mouse-y;
+                        self.drag-armed = true;
+                    } else if (ev.kind == PointerEventKind.move && self.drag-armed && self.pressed) {
+                        if (abs(self.mouse-x - self.press-x) > 4px || abs(self.mouse-y - self.press-y) > 4px) {
+                            self.drag-armed = false;
+                            TooltipState.hide();
+                            root.start-window-drag();
+                        }
+                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                        self.drag-armed = false;
+                    }
+                }
+                double-clicked => {
+                    self.drag-armed = false;
+                    TooltipState.hide();
+                    root.toggle-maximize();
+                }
+            }
+        }
+
+        // ── Engine Mode Selector (Pure DSP | Hybrid | Persona) ────────────
+        if !ShellState.compact-mode: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            SegmentedControl {
+                width: 174px;
+                seg-height: 28px;
+                font-size: 11px;
+                a11y-label: "Engine mode";
+                pill-border: Theme.border-card;
+                options: ["Pure DSP", "Hybrid", "Persona"];
+                selected: ShellState.engine-mode;
+                changed(m) => { root.engine-mode-selected(m); }
+            }
+        }
+
+        // ── Voice Mode Selector (♀ Feminine | ♂ Masculine) ────────────────
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            SegmentedControl {
+                width: ShellState.compact-mode ? 66px : 154px;
+                seg-height: 28px;
+                font-size: ShellState.compact-mode ? 11.5px : 11px;
+                a11y-label: "Voice mode";
+                pill-border: Theme.border-card;
+                options: ShellState.compact-mode ? ["♀", "♂"] : ["♀ Feminine", "♂ Masculine"];
+                selected: ShellState.voice-mode;
+                changed(m) => { root.voice-mode-selected(m); }
+            }
+        }
+
+        // ── Center Drag Spacer ────────────────────────────────────────────
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 8px;
+            background: transparent;
+
+            TouchArea {
+                property <length> press-x: 0px;
+                property <length> press-y: 0px;
+                property <bool> drag-armed: false;
+                mouse-cursor: default;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        self.press-x = self.mouse-x;
+                        self.press-y = self.mouse-y;
+                        self.drag-armed = true;
+                    } else if (ev.kind == PointerEventKind.move && self.drag-armed && self.pressed) {
+                        if (abs(self.mouse-x - self.press-x) > 4px || abs(self.mouse-y - self.press-y) > 4px) {
+                            self.drag-armed = false;
+                            TooltipState.hide();
+                            root.start-window-drag();
+                        }
+                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                        self.drag-armed = false;
+                    }
+                }
+                double-clicked => {
+                    self.drag-armed = false;
+                    TooltipState.hide();
+                    root.toggle-maximize();
+                }
+            }
+        }
+
+        // ── Virtual Mic Routing Shield Pill ───────────────────────────────
+        if !ShellState.compact-mode && root.width >= 1260px: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                property <string> shield-tip: "Virtual Microphone: " + StageState.vmic-name + " · Click to configure routing";
+                horizontal-stretch: 0;
+                height: 28px;
+                border-radius: Theme.radius-pill;
+                transform-scale: shield-ta.pressed ? 0.95 : 1.0;
+                background: shield-ta.has-hover
+                    ? Theme.pill-hover
+                    : (Theme.high-contrast
+                        ? Theme.floating-pill-bg
+                        : (Theme.dark-mode
+                            ? (OpticalState.route-shield-tone == "neutral" ? Theme.floating-pill-bg : Theme.chip-bg(OpticalState.route-shield-tone))
+                            : Theme.floating-pill-bg));
+                border-width: shield-fs.has-focus ? 1.5px : 1px;
+                border-color: shield-fs.has-focus
+                    ? Theme.pink-hi
+                    : (OpticalState.route-shield-tone == "neutral"
+                        ? Theme.border-card
+                        : Theme.chip-border(OpticalState.route-shield-tone));
+                drop-shadow-blur: (Theme.dark-mode || Theme.high-contrast) ? 0px : 10px;
+                drop-shadow-offset-y: (Theme.dark-mode || Theme.high-contrast) ? 0px : 2px;
+                drop-shadow-color: rgba(20, 22, 34, 0.08);
+                animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                accessible-role: button;
+                accessible-label: shield-tip;
+                accessible-action-default => { root.open-route-settings(); }
+
+                shield-fs := FocusScope {
+                    focus-on-tab-navigation: !FocusBus.modal-open;
+                    focus-gained => { FocusBus.focus-owner = ""; }
+                    key-pressed(ev) => {
+                        if ev.text == " " || ev.text == Key.Return {
+                            root.open-route-settings();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 10px;
+                    spacing: 5px;
+                    alignment: center;
+
+                    VerticalLayout {
+                        alignment: center;
+                        VectorIcon {
+                            width: 12px;
+                            height: 12px;
+                            icon-stroke: 2.0px;
+                            icon-color: OpticalState.route-shield-tone == "neutral"
+                                ? Theme.text-muted
+                                : Theme.chip-fg(OpticalState.route-shield-tone);
+                            commands: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z";
+                        }
+                    }
+
+                    Text {
+                        text: OpticalState.route-shield-label;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: OpticalState.route-shield-tone == "neutral"
+                            ? Theme.text-secondary
+                            : Theme.chip-fg(OpticalState.route-shield-tone);
+                        vertical-alignment: center;
+                        max-width: 132px;
+                        overflow: elide;
+                    }
+                }
+
+                shield-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipState.show-owned("tb-shield", shield-tip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                        } else {
+                            TooltipState.hide-owner("tb-shield");
+                        }
+                    }
+                    clicked => { TooltipState.hide(); root.open-route-settings(); }
+                }
+            }
+        }
+
+        // ── Live Pitch Activity Pill (Clicks into Focus Aquarium Mode F!) ──
+        if !ShellState.compact-mode: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                property <string> pitch-tip: "Live pitch telemetry · Click for Focus Aquarium Mode (F)";
+                horizontal-stretch: 0;
+                height: 28px;
+                border-radius: Theme.radius-pill;
+                transform-scale: pitch-ta.pressed ? 0.96 : 1.0;
+                background: pitch-ta.has-hover
+                    ? Theme.pill-hover
+                    : (Theme.dark-mode
+                        ? (root.is-live ? Theme.live-pill-grad : Theme.floating-pill-bg)
+                        : Theme.floating-pill-bg);
+                border-width: pitch-fs.has-focus ? 1.5px : 1px;
+                border-color: pitch-fs.has-focus
+                    ? Theme.pink-hi
+                    : (root.is-live
+                        ? Theme.accent-a.with-alpha(Theme.dark-mode ? 0.48 : 0.30)
+                        : Theme.border-card);
+                drop-shadow-blur: Theme.high-contrast ? 0px
+                    : (Theme.dark-mode ? (root.is-live ? (10px * Theme.halo-strength) : 0px) : 10px);
+                drop-shadow-offset-y: (Theme.dark-mode || Theme.high-contrast) ? 0px : 2px;
+                drop-shadow-color: Theme.dark-mode ? Theme.glow-indigo : rgba(16, 24, 40, 0.08);
+                animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                accessible-role: button;
+                accessible-label: pitch-tip;
+                accessible-action-default => { root.toggle-focus-mode(); }
+
+                pitch-fs := FocusScope {
+                    focus-on-tab-navigation: !FocusBus.modal-open;
+                    focus-gained => { FocusBus.focus-owner = ""; }
+                    key-pressed(ev) => {
+                        if ev.text == " " || ev.text == Key.Return {
+                            root.toggle-focus-mode();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 7px;
+                    padding-right: 10px;
+                    spacing: 5px;
+                    alignment: center;
+
+                    // Live sonar ping dot
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Rectangle {
+                            width: 14px;
+                            height: 14px;
+                            background: transparent;
+
+                            if root.is-live && Theme.motion-enabled && !OpticalState.focus-mode: Rectangle {
+                                property <float> ping: mod(animation-tick() / 1650ms, 1.0);
+                                width: 6px + 8px * self.ping;
+                                height: self.width;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: self.width / 2;
+                                background: transparent;
+                                border-width: 1.4px;
+                                border-color: (OpticalState.live-in-zone ? Theme.accent-emerald : Theme.accent-a)
+                                    .with-alpha(0.75 * (1.0 - self.ping));
+                            }
+
+                            Rectangle {
+                                x: 3.5px;
+                                y: 3.5px;
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: ShellState.muted ? Theme.accent-rose
+                                    : ShellState.bypassed ? Theme.accent-amber
+                                    : root.is-live ? (OpticalState.live-in-zone ? Theme.accent-emerald : Theme.accent-b)
+                                    : Theme.text-muted;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.is-live ? OpticalState.live-pitch-text : StageState.status-title;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        font-family: Theme.font-mono;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+                }
+
+                pitch-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipState.show(pitch-tip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                        } else {
+                            TooltipState.hide-if(pitch-tip);
+                        }
+                    }
+                    clicked => { TooltipState.hide(); root.toggle-focus-mode(); }
+                }
+            }
+        }
+
+        // ── Quick Audio Controls (Monitor + ▾, A/B, Mute, HUD, Compact) ───
+        if !ShellState.compact-mode: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            HorizontalLayout {
+                spacing: 2px;
+                ChipButton {
+                    text: "Monitor";
+                    tooltip: "Hear your transformed voice through headphones (M)";
+                    checked: ShellState.monitor-on;
+                    min-h: 28px;
+                    h-pad: 8px;
+                    font-size: 11px;
+                    clicked => { root.toggle-monitor(); }
+                }
+                ChipButton {
+                    text: "▾";
+                    a11y-label: "Monitor output and volume";
+                    tooltip: "Monitor output device & volume";
+                    checkable: false;
+                    min-h: 28px;
+                    h-pad: 6px;
+                    font-size: 11px;
+                    clicked => { root.open-monitor-popover(); }
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            ChipButton {
+                text: "A/B";
+                a11y-label: "A/B Bypass";
+                tooltip: "Bypass voice effects to hear your dry mic (B)";
+                checked: ShellState.bypassed;
+                amber-when-checked: true;
+                min-h: 28px;
+                h-pad: 8px;
+                font-size: 11px;
+                clicked => { root.toggle-bypass(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            ChipButton {
+                text: "Mute";
+                tooltip: "Mute virtual microphone output (U)";
+                checked: ShellState.muted;
+                danger-when-checked: true;
+                min-h: 28px;
+                h-pad: 8px;
+                font-size: 11px;
+                clicked => { root.toggle-mute(); }
+            }
+        }
+
+        if !ShellState.compact-mode: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            ChipButton {
+                text: "HUD";
+                a11y-label: "Toggle Mini-HUD overlay";
+                tooltip: "Toggle floating always-on-top Mini-HUD capsule";
+                checked: ShellState.hud-visible;
+                min-h: 28px;
+                h-pad: 8px;
+                font-size: 11px;
+                clicked => { root.toggle-hud(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            ChipButton {
+                text: ShellState.compact-mode ? "Full" : "Compact";
+                tooltip: ShellState.compact-mode ? "Return to full studio view" : "Switch to compact 450px mini-stage";
+                checked: ShellState.compact-mode;
+                min-h: 28px;
+                h-pad: 8px;
+                font-size: 11px;
+                clicked => { root.toggle-compact(); }
+            }
+        }
+
+        // ── Sun / Moon Surface Switch (Obsidian ↔ Porcelain, Ctrl+T) ──────
+        if !ShellState.compact-mode: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                property <string> th-tip: Theme.dark-mode
+                    ? "Switch to Porcelain Light (Ctrl+T)"
+                    : "Switch to Obsidian Dark (Ctrl+T)";
+                horizontal-stretch: 0;
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                transform-scale: theme-ta.pressed ? 0.91 : (theme-ta.has-hover ? 1.04 : 1.0);
+                background: theme-ta.pressed
+                    ? Theme.pill-hover.darker(0.10)
+                    : (theme-ta.has-hover ? Theme.pill-hover : Theme.floating-pill-bg);
+                border-width: theme-fs.has-focus ? 1.5px : 1px;
+                border-color: theme-fs.has-focus ? Theme.pink-hi : (theme-ta.has-hover ? Theme.border-strong : Theme.border-card);
+                drop-shadow-blur: (Theme.dark-mode || Theme.high-contrast) ? 0px : 10px;
+                drop-shadow-offset-y: (Theme.dark-mode || Theme.high-contrast) ? 0px : 2px;
+                drop-shadow-color: rgba(16, 24, 40, 0.08);
+                animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                accessible-role: button;
+                accessible-label: th-tip;
+                accessible-action-default => { root.toggle-theme(); }
+
+                theme-fs := FocusScope {
+                    focus-on-tab-navigation: !FocusBus.modal-open;
+                    focus-gained => { FocusBus.focus-owner = ""; }
+                    key-pressed(ev) => {
+                        if ev.text == " " || ev.text == Key.Return {
+                            root.toggle-theme();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+
+                VectorIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 14px;
+                    height: 14px;
+                    icon-stroke: 2.0px;
+                    icon-color: Theme.dark-mode ? Theme.text-secondary : Theme.accent-amber;
+                    commands: Theme.dark-mode
+                        ? "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"
+                        : "M12 1v2 M12 21v2 M4.22 4.22l1.42 1.42 M18.36 18.36l1.42 1.42 M1 12h2 M21 12h2 M4.22 19.78l1.42-1.42 M18.36 5.64l1.42-1.42 M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10z";
+                }
+
+                theme-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipState.show-owned("tb-theme", th-tip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                        } else {
+                            TooltipState.hide-owner("tb-theme");
+                        }
+                    }
+                    clicked => { TooltipState.hide(); root.toggle-theme(); }
+                }
+            }
+        }
+
+        // ── Floating Pill Window Control Cluster (_, □/❐, ×) ─────────────
+        if OpticalState.frameless-chrome: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                horizontal-stretch: 0;
+                height: 28px;
+                border-radius: Theme.radius-pill;
+                background: Theme.floating-pill-bg;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                drop-shadow-blur: (Theme.dark-mode || Theme.high-contrast) ? 0px : 10px;
+                drop-shadow-offset-y: (Theme.dark-mode || Theme.high-contrast) ? 0px : 2px;
+                drop-shadow-color: rgba(16, 24, 40, 0.08);
+
+                HorizontalLayout {
+                    padding-left: 2px;
+                    padding-right: 2px;
+                    spacing: 2px;
+                    alignment: center;
+
+                    // Minimize
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Rectangle {
+                            width: 28px;
+                            height: 24px;
+                            border-radius: 12px;
+                            transform-scale: min-ta.pressed ? 0.90 : 1.0;
+                            border-width: min-fs.has-focus ? 1.5px : 0px;
+                            border-color: Theme.pink-hi;
+                            background: min-ta.pressed ? Theme.pill-hover.darker(0.10) : (min-ta.has-hover ? Theme.pill-hover : transparent);
+                            animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                            accessible-role: button;
+                            accessible-label: "Minimize";
+                            accessible-action-default => { root.minimize-window(); }
+                            min-fs := FocusScope {
+                                focus-on-tab-navigation: !FocusBus.modal-open;
+                                focus-gained => { FocusBus.focus-owner = ""; }
+                                key-pressed(ev) => {
+                                    if ev.text == " " || ev.text == Key.Return {
+                                        root.minimize-window();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 11px;
+                                height: 11px;
+                                icon-color: Theme.text-secondary;
+                                commands: "M5 12h14";
+                            }
+                            min-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        TooltipState.show("Minimize", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                                    } else {
+                                        TooltipState.hide-if("Minimize");
+                                    }
+                                }
+                                clicked => { TooltipState.hide(); root.minimize-window(); }
+                            }
+                        }
+                    }
+
+                    // Maximize / Restore
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Rectangle {
+                            width: 28px;
+                            height: 24px;
+                            border-radius: 12px;
+                            transform-scale: max-ta.pressed ? 0.90 : 1.0;
+                            border-width: max-fs.has-focus ? 1.5px : 0px;
+                            border-color: Theme.pink-hi;
+                            background: max-ta.pressed ? Theme.pill-hover.darker(0.10) : (max-ta.has-hover ? Theme.pill-hover : transparent);
+                            animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                            accessible-role: button;
+                            accessible-label: Theme.is-maximized ? "Restore" : "Maximize";
+                            accessible-action-default => { root.toggle-maximize(); }
+                            max-fs := FocusScope {
+                                focus-on-tab-navigation: !FocusBus.modal-open;
+                                focus-gained => { FocusBus.focus-owner = ""; }
+                                key-pressed(ev) => {
+                                    if ev.text == " " || ev.text == Key.Return {
+                                        root.toggle-maximize();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 11px;
+                                height: 11px;
+                                icon-color: Theme.text-secondary;
+                                commands: Theme.is-maximized
+                                    ? "M8 8h10v10H8z M6 16H4V4h12v2"
+                                    : "M5 5h14v14H5z";
+                            }
+                            max-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    let lbl = Theme.is-maximized ? "Restore" : "Maximize";
+                                    if (self.has-hover) {
+                                        TooltipState.show-owned("tb-max", lbl, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                                    } else {
+                                        TooltipState.hide-owner("tb-max");
+                                    }
+                                }
+                                clicked => { TooltipState.hide(); root.toggle-maximize(); }
+                            }
+                        }
+                    }
+
+                    // Close
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Rectangle {
+                            width: 28px;
+                            height: 24px;
+                            border-radius: 12px;
+                            transform-scale: cls-ta.pressed ? 0.90 : 1.0;
+                            border-width: cls-fs.has-focus ? 1.5px : 0px;
+                            border-color: Theme.pink-hi;
+                            background: cls-ta.pressed
+                                ? (Theme.high-contrast ? #7f1d1d : #be123c)
+                                : (cls-ta.has-hover
+                                    ? (Theme.high-contrast ? (Theme.dark-mode ? #991b1b : #881337) : (Theme.dark-mode ? #e11d48 : Theme.accent-rose))
+                                    : transparent);
+                            animate background { duration: Theme.motion-enabled ? 100ms : 0ms; easing: ease-out; }
+                            animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                            accessible-role: button;
+                            accessible-label: "Close";
+                            accessible-action-default => { root.close-window(); }
+                            cls-fs := FocusScope {
+                                focus-on-tab-navigation: !FocusBus.modal-open;
+                                focus-gained => { FocusBus.focus-owner = ""; }
+                                key-pressed(ev) => {
+                                    if ev.text == " " || ev.text == Key.Return {
+                                        root.close-window();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 11px;
+                                height: 11px;
+                                icon-color: (cls-ta.has-hover || cls-ta.pressed) ? #ffffff : Theme.text-secondary;
+                                commands: "M18 6L6 18 M6 6l12 12";
+                            }
+                            cls-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        TooltipState.show("Close", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                                    } else {
+                                        TooltipState.hide-if("Close");
+                                    }
+                                }
+                                clicked => { TooltipState.hide(); root.close-window(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

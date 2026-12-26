@@ -58,6 +58,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         | DirtyFlags::HUD,
                 );
                 s.sync_dirty(&win);
+                if !s.engine_state.is_live() {
+                    s.step_motion_and_gpu(&win, false);
+                }
                 s.refresh_status_snapshot();
                 s.push_toast(&win, "Unloaded Persona ONNX sessions from memory", ToastTone::Muted, 2400);
                 s.mark_dirty();
@@ -182,27 +185,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 if win.global::<FocusBus>().get_text_input_count() > 0 {
                     win.invoke_commit_and_refocus();
                 }
-                let mut s = c.borrow_mut();
-                if idx >= 0 && (idx as usize) < s.rvc_voices.len() {
-                    let vp = s.rvc_voices[idx as usize].to_string_lossy().into_owned();
-                    if vp == s.cfg.rvc_voice_path && !s.rvc_load_error {
-                        return;
-                    }
-                    s.save_current_persona_profile();
-                    s.undo.drop_rvc_entries();
-                    s.sync_undo_buttons(&win);
-                    s.rvc_load_error = false;
-                    s.cfg.rvc_voice_path = vp.clone();
-                    s.restore_persona_profile(&vp);
-                    s.refresh_rvc_models(&win);
-                    s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::PROFILE | DirtyFlags::RVC | DirtyFlags::CHART_PITCH);
-                    s.sync_dirty(&win);
-                    s.push_all_params_to_engine();
-                    if s.cfg.rvc_enable && s.engine_state.is_live() {
-                        s.ensure_rvc_loaded_or_disarm(&win, true);
-                    }
-                    s.mark_dirty();
-                }
+                let _ = c.borrow_mut().select_rvc_voice(&win, idx);
             }
         });
     }
@@ -321,6 +304,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 }
                 s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::PROFILE | DirtyFlags::CHART_PITCH);
                 s.sync_dirty(&win);
+                if !s.engine_state.is_live() {
+                    s.step_motion_and_gpu(&win, false);
+                }
                 s.mark_dirty();
             }
         });
@@ -430,5 +416,8 @@ fn apply_rvc_param(s: &mut StudioController, win: &MainWindow, key: &str, v: f64
     s.save_current_persona_profile();
     s.dirty.set(dirty_bits);
     s.sync_dirty(win);
+    if !s.engine_state.is_live() {
+        s.step_motion_and_gpu(win, false);
+    }
     s.mark_dirty();
 }

@@ -172,6 +172,7 @@ impl StudioController {
                 sys.set_vbcable_progress(0.0);
             }
         }
+        let prev_missing = self.vbcable_missing;
         self.vmic_display = vmic_display.clone();
         self.vbcable_missing = IS_WIN && !self.demo_mode && !vbcable_present;
         sys.set_vbcable_missing(self.vbcable_missing);
@@ -182,6 +183,9 @@ impl StudioController {
             && !self.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
         {
             self.apply_wizard_vmic_ui(win, vbcable_present, &vmic_display);
+        }
+        if self.vbcable_missing != prev_missing && !self.engine_state.is_live() {
+            self.step_motion_and_gpu(win, false);
         }
     }
 
@@ -217,9 +221,19 @@ impl StudioController {
         }
         if self.demo_mode {
             self.engine_state = EngineState::Live;
+            self.pitch_graph.live = true;
+            self.coach_pitch_graph.live = true;
+            self.sync_demo_dock_badge(win);
+            win.global::<ShellState>()
+                .set_dock_stats_text(SharedString::from(format!(
+                    "noise -63 dB · lvl {:+.1} dB · GR -1.8 dB",
+                    self.last_tel.lvl_gain_db
+                )));
             self.dirty.set(
                 DirtyFlags::STATUS
-                    | DirtyFlags::CHART_POWER
+                    | DirtyFlags::PROFILE
+                    | DirtyFlags::COACH
+                    | DirtyFlags::CHART_DOCK
                     | DirtyFlags::CHART_CHAIN
                     | DirtyFlags::HUD,
             );
@@ -332,7 +346,6 @@ impl StudioController {
         self.dirty.set(
             DirtyFlags::STATUS
                 | DirtyFlags::RVC
-                | DirtyFlags::CHART_POWER
                 | DirtyFlags::CHART_DOCK
                 | DirtyFlags::HUD
                 | DirtyFlags::TRAY,
@@ -347,15 +360,39 @@ impl StudioController {
 
     pub fn stop_engine_inner(&mut self, win: &MainWindow, keep_vmic: bool, preserve_error: bool) {
         if self.demo_mode {
+            if self.calib.active {
+                self.calib.active = false;
+                self.set_active_modal(win, ActiveModal::None);
+                self.pending_win.queue_focus(FocusOp::FocusShortcuts);
+            }
+            if self.coach.active {
+                self.finish_coach_session(win);
+            }
             self.engine_state = EngineState::Stopped;
+            self.mic_meter.reset();
+            self.out_meter.reset();
+            self.pitch_graph.live = false;
+            self.coach_pitch_graph.live = false;
+            let sh = win.global::<ShellState>();
+            sh.set_dock_badge_text("idle".into());
+            sh.set_dock_badge_live(false);
+            sh.set_dock_badge_amber(false);
+            sh.set_dock_badge_danger(false);
+            sh.set_dock_level_hint("".into());
+            sh.set_dock_stats_text("ready".into());
             self.sync_signal_chain_idle();
             self.dirty.set(
                 DirtyFlags::STATUS
-                    | DirtyFlags::CHART_POWER
+                    | DirtyFlags::PROFILE
+                    | DirtyFlags::COACH
+                    | DirtyFlags::CHART_DOCK
+                    | DirtyFlags::CHART_PITCH
+                    | DirtyFlags::CHART_COACH
                     | DirtyFlags::CHART_CHAIN
                     | DirtyFlags::HUD,
             );
             self.sync_dirty(win);
+            self.step_motion_and_gpu(win, false);
             return;
         }
         self.cancel_reconnect(win, false);
@@ -474,7 +511,6 @@ impl StudioController {
                 | DirtyFlags::PROFILE
                 | DirtyFlags::RVC
                 | DirtyFlags::COACH
-                | DirtyFlags::CHART_POWER
                 | DirtyFlags::CHART_DOCK
                 | DirtyFlags::CHART_PITCH
                 | DirtyFlags::CHART_RES
@@ -557,7 +593,6 @@ impl StudioController {
             DirtyFlags::STATUS
                 | DirtyFlags::RVC
                 | DirtyFlags::COACH
-                | DirtyFlags::CHART_POWER
                 | DirtyFlags::CHART_DOCK
                 | DirtyFlags::HUD
                 | DirtyFlags::TRAY,
@@ -706,7 +741,7 @@ impl StudioController {
                     self.engine_state = EngineState::Stopped;
                 }
                 self.dirty.set(
-                    DirtyFlags::STATUS | DirtyFlags::CHART_POWER | DirtyFlags::HUD | DirtyFlags::TRAY,
+                    DirtyFlags::STATUS | DirtyFlags::HUD | DirtyFlags::TRAY,
                 );
                 self.sync_dirty(win);
                 self.refresh_status_snapshot();
@@ -766,7 +801,6 @@ impl StudioController {
                         self.dirty.set(
                             DirtyFlags::STATUS
                                 | DirtyFlags::COACH
-                                | DirtyFlags::CHART_POWER
                                 | DirtyFlags::HUD
                                 | DirtyFlags::TRAY,
                         );
@@ -791,7 +825,6 @@ impl StudioController {
                                 self.reconnect.toast_id = Some(tid);
                                 self.dirty.set(
                                     DirtyFlags::STATUS
-                                        | DirtyFlags::CHART_POWER
                                         | DirtyFlags::HUD
                                         | DirtyFlags::TRAY,
                                 );
@@ -945,6 +978,9 @@ impl StudioController {
         }
         self.dirty.set(eff.dirty_bits);
         self.sync_dirty(win);
+        if !self.engine_state.is_live() {
+            self.step_motion_and_gpu(win, false);
+        }
         self.mark_dirty();
     }
 
@@ -984,6 +1020,9 @@ impl StudioController {
                 | DirtyFlags::TRAY,
         );
         self.sync_dirty(win);
+        if !self.engine_state.is_live() {
+            self.step_motion_and_gpu(win, false);
+        }
         self.refresh_status_snapshot();
         self.mark_dirty();
     }
@@ -1077,6 +1116,9 @@ impl StudioController {
                 | DirtyFlags::TRAY,
         );
         self.sync_dirty(win);
+        if !self.engine_state.is_live() {
+            self.step_motion_and_gpu(win, false);
+        }
         self.refresh_status_snapshot();
         self.mark_dirty();
     }
@@ -1183,10 +1225,16 @@ impl StudioController {
 
         // Demo mode animation OR real C11 engine telemetry
         if self.demo_mode {
-            if self.engine_state.is_live() && self.window_visible && !self.window_occluded {
+            if self.engine_state.is_live()
+                && self.window_visible
+                && !self.window_occluded
+                && !self.window_minimized
+            {
                 self.step_demo_telemetry(win);
+                self.step_motion_and_gpu(win, false);
             } else {
                 self.sync_dirty(win);
+                self.step_motion_and_gpu(win, false);
             }
             return;
         }
@@ -1266,7 +1314,6 @@ impl StudioController {
                         DirtyFlags::STATUS
                             | DirtyFlags::COACH
                             | DirtyFlags::RVC
-                            | DirtyFlags::CHART_POWER
                             | DirtyFlags::HUD
                             | DirtyFlags::TRAY,
                     );
@@ -1287,7 +1334,6 @@ impl StudioController {
                         self.dirty.set(
                             DirtyFlags::STATUS
                                 | DirtyFlags::COACH
-                                | DirtyFlags::CHART_POWER
                                 | DirtyFlags::TRAY,
                         );
                         self.refresh_status_snapshot();
@@ -1328,7 +1374,6 @@ impl StudioController {
                                 self.dirty.set(
                                     DirtyFlags::STATUS
                                         | DirtyFlags::COACH
-                                        | DirtyFlags::CHART_POWER
                                         | DirtyFlags::HUD
                                         | DirtyFlags::TRAY,
                                 );
@@ -1366,27 +1411,12 @@ impl StudioController {
             self.apply_telemetry(win, polled_tel);
         }
 
-        // Advance power-button phase ONLY while live / starting / reconnecting!
-        if self.engine_state.is_active_anim() {
-            if !self.cfg.reduced_motion {
-                self.power_phase = (self.power_phase + 0.015) % 1.0;
-                self.dirty.set(DirtyFlags::CHART_POWER);
+        if !self.engine_state.is_active_anim() {
+            let mic_d = self.mic_meter.decay_idle();
+            let out_d = self.out_meter.decay_idle();
+            if mic_d || out_d {
+                self.dirty.set(DirtyFlags::CHART_DOCK);
             }
-            if self.engine_state.is_live() {
-                let target_lvl = if self.muted {
-                    0.0
-                } else {
-                    ((self.out_meter.rms_db + 65.0) / 55.0).clamp(0.0, 1.0) as f32
-                };
-                self.power_level = self.power_level * 0.72 + target_lvl * 0.28;
-                if self.power_level > 0.01 {
-                    self.dirty.set(DirtyFlags::CHART_POWER);
-                }
-            } else {
-                self.power_level = 0.0;
-            }
-        } else if self.mic_meter.decay_idle() || self.out_meter.decay_idle() {
-            self.dirty.set(DirtyFlags::CHART_DOCK);
         }
 
         // Event-driven Linux PipeWire/PulseAudio graph guard (zero pactl forks!)
@@ -1429,6 +1459,7 @@ impl StudioController {
         }
 
         self.sync_dirty(win);
+        self.step_motion_and_gpu(win, false);
     }
 
     pub fn apply_telemetry(&mut self, win: &MainWindow, tel: FullTelemetry) {
@@ -1574,6 +1605,9 @@ impl StudioController {
                     && self.calib.vtl > 0.0
                 {
                     self.calib.phase = 2;
+                    let ox = win.get_orb_center_x();
+                    let oy = win.get_orb_center_y();
+                    self.motion.trigger_gold_milestone([ox, oy]);
                     ms.set_cal_phase_title("Calibration Locked — Voice Profile Ready!".into());
                     ms.set_cal_summary(SharedString::from(format!(
                         "Learned baseline: {:.0} Hz pitch · {:.0} Hz vocal-tract resonance · {:+.1} dB weight · room floor {:.0} dBFS.",

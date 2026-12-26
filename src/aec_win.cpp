@@ -1,5 +1,6 @@
 #include "aec_win.h"
 
+#include <cmath>
 #include <cstring>
 
 #include "modules/audio_processing/include/audio_processing.h"
@@ -86,7 +87,10 @@ extern "C" void aec_set_delay_ms(AecState *s, int delay_ms) {
 extern "C" void aec_render(AecState *s, const float *mono, int n) {
     if (!s || !s->apm || !mono || n <= 0) return;
     try {
-        for (int i = 0; i < n; i++) s->ref_ring.push(mono[i]);
+        for (int i = 0; i < n; i++) {
+            float v = std::isfinite(mono[i]) ? mono[i] : 0.0f;
+            s->ref_ring.push(v);
+        }
         webrtc::StreamConfig sc(s->sr, 1);
         while (s->ref_ring.count >= s->frame) {
             for (int i = 0; i < s->frame; i++) s->tmp_in[i] = s->ref_ring.pop();
@@ -101,7 +105,10 @@ extern "C" void aec_render(AecState *s, const float *mono, int n) {
 extern "C" void aec_process(AecState *s, float *mono, int n) {
     if (!s || !s->apm || !mono || n <= 0) return;
     try {
-        for (int i = 0; i < n; i++) s->cap_in.push(mono[i]);
+        for (int i = 0; i < n; i++) {
+            float v = std::isfinite(mono[i]) ? mono[i] : 0.0f;
+            s->cap_in.push(v);
+        }
         webrtc::StreamConfig sc(s->sr, 1);
         while (s->cap_in.count >= s->frame) {
             for (int i = 0; i < s->frame; i++) s->tmp_in[i] = s->cap_in.pop();
@@ -111,7 +118,10 @@ extern "C" void aec_process(AecState *s, float *mono, int n) {
             if (s->apm->ProcessStream(src, sc, sc, dst) != 0) {
                 std::memcpy(s->tmp_out, s->tmp_in, sizeof(float) * static_cast<size_t>(s->frame));
             }
-            for (int i = 0; i < s->frame; i++) s->cap_out.push(s->tmp_out[i]);
+            for (int i = 0; i < s->frame; i++) {
+                float out = std::isfinite(s->tmp_out[i]) ? s->tmp_out[i] : 0.0f;
+                s->cap_out.push(out);
+            }
         }
         for (int i = 0; i < n; i++) mono[i] = s->cap_out.pop();
     } catch (...) {

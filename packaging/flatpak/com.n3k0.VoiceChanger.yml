@@ -35,7 +35,9 @@ modules:
       - install -Dm755 N3K0VoiceChanger.clap /app/lib/clap/N3K0VoiceChanger.clap
       - install -Dm644 LICENSE /app/share/licenses/com.n3k0.VoiceChanger/LICENSE
       - install -Dm644 THIRD_PARTY_LICENSES.md /app/share/licenses/com.n3k0.VoiceChanger/THIRD_PARTY_LICENSES.md
+      - for ofl in assets/fonts/OFL-*.txt; do install -Dm644 "$ofl" "/app/share/licenses/com.n3k0.VoiceChanger/$(basename "$ofl")"; done
       - install -Dm644 assets/icon.svg /app/share/icons/hicolor/scalable/apps/com.n3k0.VoiceChanger.svg
+      - for sz in 16 32 48 64 96 128 256 512; do install -Dm644 "assets/icons/${sz}.png" "/app/share/icons/hicolor/${sz}x${sz}/apps/com.n3k0.VoiceChanger.png"; done
       - sed -e 's|@EXEC@|n3k0-voice-changer|g' -e 's|@ICON@|com.n3k0.VoiceChanger|g' -e 's|@WMCLASS@|com.n3k0.VoiceChanger|g' assets/n3k0-voice-changer.desktop.in > /app/share/applications/com.n3k0.VoiceChanger.desktop
     sources:
       - type: dir

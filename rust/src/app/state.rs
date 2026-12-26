@@ -23,7 +23,9 @@ use crate::integrations::{
     LocalIpcServer, OscArg, SystemTrayController, TrayAction, UpdateCheckResult,
     VrchatOscListener,
 };
-use crate::theme::{resolve_palette, ThemePalette};
+use crate::theme::{resolve_optical_palette, ThemePalette};
+use crate::gpu_renderer::GpuSharedState;
+use crate::motion::MotionEngine;
 use crate::vbcable::{VbCableInstaller, VbCableOutcomeKind, VbCableSetupOutcome};
 
 pub use super::core::{
@@ -183,7 +185,6 @@ impl DirtyFlags {
     pub const PROFILE: u32 = 1 << 3;
     pub const RVC: u32 = 1 << 4;
     pub const COACH: u32 = 1 << 5;
-    pub const CHART_POWER: u32 = 1 << 6;
     pub const CHART_DOCK: u32 = 1 << 7;
     pub const CHART_PITCH: u32 = 1 << 8;
     pub const CHART_RES: u32 = 1 << 9;
@@ -226,8 +227,7 @@ impl DirtyFlags {
         | Self::HUD
         | Self::TRAY;
 
-    pub const ALL_CHARTS: u32 = Self::CHART_POWER
-        | Self::CHART_DOCK
+    pub const ALL_CHARTS: u32 = Self::CHART_DOCK
         | Self::CHART_PITCH
         | Self::CHART_RES
         | Self::CHART_CHAIN
@@ -361,6 +361,7 @@ pub enum UiEvent {
     FileDropped(PathBuf),
     FileHover(bool),
     WindowOccluded(bool),
+    WindowMinimized(bool),
     WindowResized,
     WindowMoved,
     GraphProbeDone(crate::audio_sys::VirtualGraphInfo),
@@ -437,6 +438,7 @@ pub struct StudioController {
     pub quitting: bool,
     pub window_visible: bool,
     pub window_occluded: bool,
+    pub window_minimized: bool,
     pub config_dirty: bool,
     pub last_save: Instant,
     pub dirty: DirtyFlags,
@@ -515,9 +517,6 @@ pub struct StudioController {
     pub waveform: WaveformState,
     pub mic_meter: MeterSmoother,
     pub out_meter: MeterSmoother,
-    pub power_phase: f32,
-    pub power_level: f32,
-    pub power_hover: bool,
     pub last_level_hint: String,
 
     // Undo/Redo & EQ/Gate drag
@@ -564,6 +563,23 @@ pub struct StudioController {
     pub wav_peaks_gen: u64,
     pub ui_wake: Arc<dyn Fn() + Send + Sync>,
 
+    // Optical Kinetic motion & 3-layer GPU pipeline state
+    pub motion: MotionEngine,
+    pub gpu_shared: Arc<Mutex<GpuSharedState>>,
+    pub bound_gl_epoch: u64,
+    pub bound_core_tex: u32,
+    pub bound_ribbon_tex: u32,
+    pub bound_sky_tex: u32,
+    pub last_motion_at: Instant,
+    pub subtle_frame_odd: bool,
+    pub last_gpu_scene_fp: u64,
+    pub focus_mode: bool,
+    pub command_query: String,
+    pub coach_hovered_session: i32,
+    pub live_in_zone_streak_s: f32,
+    pub best_in_zone_streak_s: f32,
+    pub osc_inflight: Arc<std::sync::atomic::AtomicUsize>,
+
     // Integrations & Mini-HUD
     pub status_snap: Arc<Mutex<Value>>,
     pub ipc_server: Option<LocalIpcServer>,
@@ -598,7 +614,7 @@ impl StudioController {
             }
         }
         if let Some(ref th) = cli.theme {
-            cfg.theme_name = th.clone();
+            super::optical::sync_optical_from_legacy_theme(&mut cfg, th);
         }
         if let Some(ws) = cli.workspace {
             cfg.last_workspace = ws.clamp(0, 5);
@@ -623,12 +639,25 @@ impl StudioController {
             }
         }
 
-        let pal = resolve_palette(
-            &cfg.theme_name,
+        let pal = resolve_optical_palette(
+            &cfg.surface_theme,
+            &cfg.energy_spectrum,
+            cfg.high_contrast,
             cfg.voice_mode,
             &cfg.custom_accent_fem,
             &cfg.custom_accent_masc,
         );
+        let mut motion = MotionEngine::new();
+        motion.snap_dark_mode(cfg.surface_theme != "porcelain");
+        motion.snap_voice_mode(cfg.voice_mode == MODE_MASC);
+        let (eff_tier, eff_glow) = crate::motion::glow_name_to_tier_scale(
+            &cfg.glow_intensity,
+            cfg.high_contrast || cfg.reduced_motion,
+        );
+        motion.scene.high_contrast = cfg.high_contrast;
+        motion.scene.is_oled = cfg.surface_theme == "oled";
+        motion.scene.effects_tier = eff_tier;
+        motion.scene.glow_scale = eff_glow;
 
         let coach = CoachState {
             goal_idx: if cfg.voice_mode == MODE_MASC { 2 } else { 0 },
@@ -655,6 +684,7 @@ impl StudioController {
             quitting: false,
             window_visible: true,
             window_occluded: false,
+            window_minimized: false,
             config_dirty: false,
             last_save: Instant::now(),
             dirty: DirtyFlags(DirtyFlags::ALL),
@@ -725,9 +755,6 @@ impl StudioController {
             waveform: WaveformState::default(),
             mic_meter: MeterSmoother::default(),
             out_meter: MeterSmoother::default(),
-            power_phase: 0.0,
-            power_level: 0.0,
-            power_hover: false,
             last_level_hint: String::new(),
             undo: UndoHistory::default(),
             eq_drag_start_val: None,
@@ -761,6 +788,21 @@ impl StudioController {
             pending_save_err_toast: None,
             wav_peaks_gen: 0,
             ui_wake: Arc::new(|| {}),
+            motion,
+            gpu_shared: Arc::new(Mutex::new(GpuSharedState::default())),
+            bound_gl_epoch: 0,
+            bound_core_tex: 0,
+            bound_ribbon_tex: 0,
+            bound_sky_tex: 0,
+            last_motion_at: Instant::now(),
+            subtle_frame_odd: false,
+            last_gpu_scene_fp: 0,
+            focus_mode: false,
+            command_query: String::new(),
+            coach_hovered_session: -1,
+            live_in_zone_streak_s: 0.0,
+            best_in_zone_streak_s: 0.0,
+            osc_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             status_snap: Arc::new(Mutex::new(json!({ "version": VERSION, "live": false }))),
             ipc_server: None,
             api_server: None,
@@ -916,6 +958,12 @@ impl StudioController {
     }
 
     pub fn set_active_modal(&mut self, win: &MainWindow, modal: ActiveModal) {
+        if modal != ActiveModal::None && self.focus_mode {
+            self.focus_mode = false;
+            win.global::<super::OpticalState>().set_focus_mode(false);
+            win.global::<super::Theme>().set_focus_mode(false);
+            self.motion.set_focus_mode(false);
+        }
         self.active_modal = modal;
         win.global::<ShellState>()
             .set_active_modal(SharedString::from(modal.as_str()));
@@ -966,8 +1014,8 @@ impl StudioController {
     /// remain set until the user opens that tab/window without keeping the 30 Hz timer awake!
     pub fn actionable_dirty_mask(&self) -> u32 {
         let mut mask = DirtyFlags::ALL_UI;
-        if self.window_visible && !self.window_occluded {
-            mask |= DirtyFlags::CHART_POWER | DirtyFlags::CHART_DOCK;
+        if self.window_visible && !self.window_occluded && !self.window_minimized {
+            mask |= DirtyFlags::CHART_DOCK;
             if !self.cfg.compact_mode {
                 match self.cfg.last_workspace {
                     0 => {
@@ -992,9 +1040,21 @@ impl StudioController {
     }
 
     /// Returns true when no audio, animations, timers, downloads, playback, or actionable
-    /// UI updates are pending — allowing the 30 Hz UI timer to pause at 0 Hz until an event arrives.
+    /// UI updates are pending — allowing the 60 Hz UI timer to pause at 0 Hz until an event arrives.
     pub fn is_fully_idle(&mut self) -> bool {
-        !self.engine_state.is_running_or_pending()
+        let visible = self.window_visible && !self.window_occluded && !self.window_minimized;
+        let (gpu_active, gl_needs_bind, gl_teardown_pending) = self
+            .gpu_shared
+            .lock()
+            .map(|g| {
+                let teardown = g.gl_epoch != self.bound_gl_epoch && !g.active_gpu;
+                let needs_bind = g.gl_epoch != self.bound_gl_epoch
+                    || (g.active_gpu && g.sky_tex.map(|t| t.0) != Some(self.bound_sky_tex));
+                (g.active_gpu, needs_bind, teardown)
+            })
+            .unwrap_or((false, false, false));
+        !gl_teardown_pending
+            && !self.engine_state.is_running_or_pending()
             && !self.engine_busy
             && !self.recording_active
             && !self.player.is_playing()
@@ -1012,6 +1072,10 @@ impl StudioController {
             && self.mic_meter.peak_hold_db <= -89.0
             && self.out_meter.rms_db <= -89.0
             && self.out_meter.peak_hold_db <= -89.0
+            && (!visible
+                || (!gl_needs_bind
+                    && !self.motion.has_unsettled_springs()
+                    && (!gpu_active || self.motion.is_idle_frozen())))
             && (self.dirty.0 & self.actionable_dirty_mask()) == 0
     }
 

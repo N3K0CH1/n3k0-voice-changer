@@ -46,10 +46,17 @@ impl StudioController {
             self.coach.forced_bypass = false;
         }
         win.global::<ShellState>().set_bypassed(on);
+        if self.demo_mode && self.engine_state.is_live() {
+            self.sync_demo_dock_badge(win);
+        }
         self.sync_signal_chain_idle();
         self.dirty
             .set(DirtyFlags::STATUS | DirtyFlags::COACH | DirtyFlags::HUD | DirtyFlags::TRAY);
         self.sync_dirty(win);
+        self.step_motion_and_gpu(win, false);
+        if self.gpu_shared.lock().map(|g| g.active_gpu).unwrap_or(false) {
+            win.window().request_redraw();
+        }
         self.refresh_status_snapshot();
     }
 
@@ -60,10 +67,17 @@ impl StudioController {
         if on {
             self.out_meter.reset();
         }
+        if self.demo_mode && self.engine_state.is_live() {
+            self.sync_demo_dock_badge(win);
+        }
         self.sync_signal_chain_idle();
         self.dirty
             .set(DirtyFlags::STATUS | DirtyFlags::CHART_DOCK | DirtyFlags::HUD | DirtyFlags::TRAY);
         self.sync_dirty(win);
+        self.step_motion_and_gpu(win, false);
+        if self.gpu_shared.lock().map(|g| g.active_gpu).unwrap_or(false) {
+            win.window().request_redraw();
+        }
         self.refresh_status_snapshot();
     }
 
@@ -89,6 +103,12 @@ impl StudioController {
 
     pub fn switch_workspace(&mut self, win: &MainWindow, idx: i32) {
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
+        if self.focus_mode {
+            self.focus_mode = false;
+            win.global::<super::OpticalState>().set_focus_mode(false);
+            win.global::<super::Theme>().set_focus_mode(false);
+            self.motion.set_focus_mode(false);
+        }
         let w = idx.clamp(0, 5);
         if (w == 1 || w == 3) && self.cfg.simple_mode {
             self.cfg.simple_mode = false;
@@ -114,11 +134,21 @@ impl StudioController {
         }
         self.dirty.set(DirtyFlags::ALL_CHARTS);
         self.sync_dirty(win);
+        self.step_motion_and_gpu(win, false);
+        if !self.motion.is_idle_frozen() {
+            self.wake_ui();
+        }
         self.mark_dirty();
     }
 
     pub fn toggle_compact(&mut self, win: &MainWindow) {
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
+        if self.focus_mode {
+            self.focus_mode = false;
+            win.global::<super::OpticalState>().set_focus_mode(false);
+            win.global::<super::Theme>().set_focus_mode(false);
+            self.motion.set_focus_mode(false);
+        }
         self.clear_chart_hovers(win);
         self.cfg.compact_mode = !self.cfg.compact_mode;
         win.global::<ShellState>()
@@ -151,6 +181,10 @@ impl StudioController {
         }
         self.dirty.set(DirtyFlags::ALL_CHARTS);
         self.sync_dirty(win);
+        self.step_motion_and_gpu(win, false);
+        if !self.motion.is_idle_frozen() {
+            self.wake_ui();
+        }
         self.mark_dirty();
     }
 
@@ -276,6 +310,8 @@ impl StudioController {
             ControlCommand::Focus => {
                 self.pending_win.queue_show_main();
                 self.window_visible = true;
+                self.window_minimized = false;
+                self.window_occluded = false;
                 self.dirty.set(DirtyFlags::ALL_CHARTS);
                 (true, String::new())
             }
@@ -334,6 +370,9 @@ impl StudioController {
                         | DirtyFlags::HUD,
                 );
                 self.sync_dirty(win);
+                if !self.engine_state.is_live() {
+                    self.step_motion_and_gpu(win, false);
+                }
                 self.mark_dirty();
                 (true, String::new())
             }
@@ -377,6 +416,9 @@ impl StudioController {
                             | DirtyFlags::HUD,
                     );
                     self.sync_dirty(win);
+                    if !self.engine_state.is_live() {
+                        self.step_motion_and_gpu(win, false);
+                    }
                     self.mark_dirty();
                     (true, String::new())
                 }
@@ -485,15 +527,26 @@ impl StudioController {
                 let res = self.handle_control_cmd(win, &cmd);
                 let _ = reply.send(res);
             }
-            UiEvent::Osc { addr, args } => self.handle_osc_event(win, &addr, &args),
+            UiEvent::Osc { addr, args } => {
+                self.osc_inflight.fetch_sub(1, Ordering::AcqRel);
+                self.handle_osc_event(win, &addr, &args);
+            }
             UiEvent::Tray(action) => match action {
                 TrayAction::ToggleShow => {
-                    if self.window_visible {
+                    let os_minimized = win
+                        .window()
+                        .with_winit_window(|ww| ww.is_minimized() == Some(true))
+                        .unwrap_or(false);
+                    if self.window_visible && !self.window_minimized && !os_minimized {
+                        self.capture_window_geometry(win);
+                        self.flush_save(true);
                         self.pending_win.queue_hide_main();
                         self.window_visible = false;
                     } else {
                         self.pending_win.queue_show_main();
                         self.window_visible = true;
+                        self.window_minimized = false;
+                        self.window_occluded = false;
                         self.dirty.set(DirtyFlags::ALL_CHARTS);
                     }
                 }
@@ -610,7 +663,6 @@ impl StudioController {
                                 self.engine_state = EngineState::Stopped;
                                 self.dirty.set(
                                     DirtyFlags::STATUS
-                                        | DirtyFlags::CHART_POWER
                                         | DirtyFlags::HUD
                                         | DirtyFlags::TRAY,
                                 );
@@ -809,21 +861,40 @@ impl StudioController {
             },
             UiEvent::AsyncImportBackup(src) => self.import_backup_file(win, &src),
             UiEvent::FileDropped(path) => self.handle_dropped_file(win, path),
-            UiEvent::FileHover(hovered) => win.global::<ShellState>().set_drop_hover(hovered),
+            UiEvent::FileHover(hovered) => {
+                win.global::<ShellState>().set_drop_hover(hovered);
+                win.global::<super::OpticalState>()
+                    .set_drag_portal_active(hovered);
+                self.motion.set_dragging(hovered);
+                if hovered {
+                    self.wake_ui();
+                }
+            }
             UiEvent::WindowOccluded(occ) => {
                 self.window_occluded = occ;
                 if !occ {
                     self.dirty.set(DirtyFlags::ALL_CHARTS);
                     self.sync_dirty(win);
+                    self.step_motion_and_gpu(win, false);
+                }
+            }
+            UiEvent::WindowMinimized(is_min) => {
+                let prev = self.window_minimized;
+                self.window_minimized = is_min;
+                if prev && !is_min {
+                    self.dirty.set(DirtyFlags::ALL_CHARTS);
+                    self.sync_dirty(win);
+                    self.step_motion_and_gpu(win, false);
                 }
             }
             UiEvent::WindowResized => {
                 self.capture_window_geometry(win);
-                let sf = win.window().scale_factor().max(1.0);
-                win.global::<ShellState>()
-                    .set_logo_img(crate::charts::render_logo_hidpi(64, sf, &self.pal));
                 self.dirty.set(DirtyFlags::ALL_CHARTS);
                 self.sync_dirty(win);
+                self.step_motion_and_gpu(win, false);
+                if self.gpu_shared.lock().map(|g| g.active_gpu).unwrap_or(false) {
+                    win.window().request_redraw();
+                }
             }
             UiEvent::WindowMoved => {
                 self.capture_window_geometry(win);
@@ -920,8 +991,17 @@ impl StudioController {
 
         let tx_osc = self.ui_tx.clone();
         let wake_osc = self.ui_wake.clone();
+        let osc_inflight = self.osc_inflight.clone();
         let osc_cb: crate::integrations::OscCallback = Arc::new(move |addr, args| {
-            let _ = tx_osc.send(UiEvent::Osc { addr, args });
+            let prev = osc_inflight.fetch_add(1, Ordering::AcqRel);
+            if prev >= 64 {
+                osc_inflight.fetch_sub(1, Ordering::AcqRel);
+                return;
+            }
+            if tx_osc.send(UiEvent::Osc { addr, args }).is_err() {
+                osc_inflight.fetch_sub(1, Ordering::AcqRel);
+                return;
+            }
             wake_osc();
         });
         self.osc_listener = Some(VrchatOscListener::new(osc_cb));

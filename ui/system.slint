@@ -1,18 +1,39 @@
-// Workspace 6 — System: Audio Devices, Appearance & Theme Studio, App Behaviour, OSC/HTTP/OBS & Diagnostics
+// Workspace 6 — System & Visual Appearance Studio
+// Category Filter Pill Bar (`All | Appearance | Audio & Routing | Hotkeys & Tray | Integrations & Backup`)
+// + Visual Appearance Studio (Live Preview, 3 Miniature-Chrome Surface Swatch Cards, Orthogonal WCAG AAA,
+//   7 Color-Dot Energy Spectrum Pills, Glow Tiers, Card Density, Frameless Chrome) + Devices, Hotkeys & OSC/OBS.
+
 import { Theme } from "theme.slint";
-import { FocusBus, ShellState, StageState, SystemState } from "state.slint";
-import { Card, ParamRow, ScrollPane, StudioButton, StudioCombo, StudioSpinBox, ToggleRow, VbCableBanner } from "components.slint";
+import { FocusBus, OpticalState, ShellState, StageState, SystemState } from "state.slint";
+import {
+    Card,
+    ChipButton,
+    GlassChip,
+    GlassSurface,
+    ParamRow,
+    ScrollPane,
+    SegmentedControl,
+    StudioButton,
+    StudioCombo,
+    StudioSpinBox,
+    ToggleRow,
+    VbCableBanner,
+    VectorIcon,
+} from "components.slint";
 
 component AccentSwatchButton inherits Rectangle {
     in property <string> label;
     in property <color> swatch;
+    in property <bool> active: false;
     callback clicked();
 
-    height: 32px;
-    border-radius: 8px;
-    background: ta.has-hover ? Theme.card-2 : Theme.input;
-    border-width: fs.has-focus ? 1.5px : 1px;
-    border-color: fs.has-focus ? Theme.pink-hi : (ta.has-hover ? Theme.border-hi : Theme.border);
+    height: 28px;
+    border-radius: 9px;
+    transform-scale: ta.pressed ? 0.96 : 1.0;
+    background: root.active ? Theme.card-selected : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad);
+    border-width: (fs.has-focus || root.active) ? 1.5px : 1px;
+    border-color: fs.has-focus ? Theme.pink-hi : (root.active ? Theme.accent-b : (ta.has-hover ? Theme.border-strong : Theme.border-card));
+    animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
 
     fs := FocusScope {
         focus-on-tab-navigation: !FocusBus.modal-open;
@@ -30,12 +51,12 @@ component AccentSwatchButton inherits Rectangle {
         alignment: center;
         spacing: 7px;
         Rectangle {
-            width: 13px; height: 13px; y: 9px;
-            border-radius: 4px;
+            width: 11px; height: 11px; y: (parent.height - self.height) / 2;
+            border-radius: 5.5px;
             background: root.swatch;
-            border-width: 1px; border-color: Theme.border-hi;
+            border-width: 1px; border-color: rgba(255, 255, 255, 0.45);
         }
-        Text { text: root.label; font-size: 11.8px; color: Theme.text; vertical-alignment: center; }
+        Text { text: root.label; font-size: 11.4px; font-weight: 550; color: Theme.text-primary; vertical-alignment: center; }
     }
 
     ta := TouchArea {
@@ -48,6 +69,207 @@ component AccentSwatchButton inherits Rectangle {
     accessible-action-default => { root.clicked(); }
 }
 
+// Miniature-Chrome Surface Swatch Card (Obsidian Studio / Porcelain Paper / Pure OLED)
+component SurfaceSwatchCard inherits Rectangle {
+    in property <string> label;
+    in property <string> kind: "obsidian"; // obsidian | porcelain | oled
+    in property <bool> selected: false;
+    callback clicked();
+
+    property <bool> is-dark: root.kind != "porcelain";
+    property <color> dot-a: Theme.accent-a;
+    property <color> dot-b: Theme.accent-b;
+    property <color> dot-c: Theme.accent-c;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    height: 76px;
+    horizontal-stretch: 1;
+    border-radius: 12px;
+    transform-scale: sw-ta.pressed ? 0.96 : (sw-ta.has-hover ? 1.02 : 1.0);
+    background: root.kind == "oled"
+        ? @linear-gradient(135deg, #000000 0%, #07080d 100%)
+        : (root.kind == "obsidian"
+            ? @linear-gradient(135deg, #08090d 0%, #111524 65%, #1a2033 100%)
+            : @linear-gradient(135deg, #f6f4ee 0%, #ffffff 62%, #ece6d9 100%));
+    border-width: (root.selected || sw-fs.has-focus) ? 2px : 1px;
+    border-color: sw-fs.has-focus ? Theme.pink-hi : (root.selected ? Theme.accent-b : (sw-ta.has-hover ? Theme.border-strong : Theme.border-card));
+    drop-shadow-blur: Theme.high-contrast ? 0px
+        : (root.selected ? (12px * max(0.5, Theme.glow-strength)) : (sw-ta.has-hover ? 8px : 0px));
+    drop-shadow-color: root.selected ? Theme.glow-indigo : Theme.shadow-soft;
+
+    animate border-color, drop-shadow-blur { duration: Theme.motion-enabled ? 120ms : 0ms; easing: ease-out; }
+    animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    sw-fs := FocusScope {
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = ""; }
+        key-pressed(ev) => {
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    VerticalLayout {
+        padding: 9px;
+        spacing: 5px;
+        alignment: space-between;
+
+        // Miniature frosted UI chrome preview
+        VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                Rectangle { width: 20px; height: 4px; border-radius: 2px; background: root.dot-a; }
+                Rectangle { width: 13px; height: 4px; border-radius: 2px; background: root.dot-b; }
+                Rectangle { width: 9px; height: 4px; border-radius: 2px; background: root.dot-c; }
+            }
+            HorizontalLayout {
+                spacing: 4px;
+                Rectangle {
+                    width: 11px; height: 15px; border-radius: 3.5px;
+                    background: root.is-dark ? rgba(255, 255, 255, 0.09) : rgba(20, 22, 34, 0.08);
+                    border-width: 1px;
+                    border-color: root.is-dark ? rgba(255, 255, 255, 0.14) : rgba(20, 22, 34, 0.10);
+                }
+                Rectangle {
+                    horizontal-stretch: 1; height: 15px; border-radius: 3.5px;
+                    background: root.is-dark ? rgba(255, 255, 255, 0.06) : rgba(255, 255, 255, 0.84);
+                    border-width: 1px;
+                    border-color: root.is-dark ? rgba(255, 255, 255, 0.11) : rgba(20, 22, 34, 0.09);
+                    Rectangle {
+                        x: 4px; y: 5.5px;
+                        width: max(8px, (parent.width - 8px) * 0.68);
+                        height: 3.5px; border-radius: 2px;
+                        background: @linear-gradient(90deg, root.dot-a 0%, root.dot-b 55%, root.dot-c 100%);
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 4px;
+            Text {
+                text: root.label;
+                font-size: 11.4px;
+                font-weight: 700;
+                color: root.is-dark ? #f4f8ff : #0f172a;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 4px;
+                horizontal-stretch: 0;
+                if root.selected && Theme.high-contrast: Rectangle {
+                    height: 16px; border-radius: 8px;
+                    background: root.is-dark ? #ffffff : #000000;
+                    HorizontalLayout {
+                        padding-left: 4px; padding-right: 4px;
+                        Text {
+                            text: "AAA";
+                            font-family: Theme.font-mono;
+                            font-size: 8.5px;
+                            font-weight: 800;
+                            color: root.is-dark ? #000000 : #ffffff;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if root.selected: Rectangle {
+                    width: 16px; height: 16px; border-radius: 8px;
+                    background: Theme.cta-start;
+                    VectorIcon {
+                        x: 3px; y: 3px; width: 10px; height: 10px;
+                        icon-color: Theme.on-accent; icon-stroke: 2.5px;
+                        commands: "M20 6L9 17l-5-5";
+                    }
+                }
+            }
+        }
+    }
+
+    sw-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Color-Dot Energy Spectrum Option Pill
+component SpectrumPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <color> stop-a;
+    in property <color> stop-b;
+    in property <color> stop-c;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    height: 28px;
+    border-radius: 9px;
+    transform-scale: sp-ta.pressed ? 0.95 : (sp-ta.has-hover ? 1.02 : 1.0);
+    background: root.active ? Theme.cta-gradient
+        : (sp-ta.pressed ? Theme.btn-glass-pressed-grad
+            : (sp-ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
+    border-width: sp-fs.has-focus ? 1.5px : 1px;
+    border-color: sp-fs.has-focus ? Theme.pink-hi
+        : (root.active ? rgba(255, 255, 255, 0.35)
+            : (sp-ta.has-hover ? Theme.border-strong : Theme.border-card));
+    animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    sp-fs := FocusScope {
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = ""; }
+        key-pressed(ev) => {
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 5px;
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 10px; height: 10px; border-radius: 5px;
+                background: @linear-gradient(135deg, root.stop-a 0%, root.stop-b 52%, root.stop-c 100%);
+                border-width: 1px;
+                border-color: root.active ? rgba(255, 255, 255, 0.72) : rgba(255, 255, 255, 0.25);
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 11px;
+            font-weight: root.active ? 650 : 540;
+            color: root.active ? Theme.on-accent : Theme.text-primary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    sp-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.label + " energy spectrum";
+    accessible-action-default => { root.clicked(); }
+}
+
 export component SystemWorkspace inherits Rectangle {
     callback refresh-devices-clicked();
     callback mic-selected(int);
@@ -57,8 +279,13 @@ export component SystemWorkspace inherits Rectangle {
     callback mon-gain-reset();
     callback mon-gain-text-submitted(string);
     callback flag-toggled(string, bool);
-    callback theme-selected(int);
     callback pick-accent-clicked(int); // 0=fem, 1=masc
+    callback set-surface-theme(string);
+    callback set-energy-spectrum(string);
+    callback set-high-contrast(bool);
+    callback set-glow-intensity(string);
+    callback set-compact-density(bool);
+    callback set-frameless-chrome(bool);
     callback hud-opacity-changed(float);
     callback hud-opacity-reset();
     callback hud-opacity-text-submitted(string);
@@ -75,376 +302,596 @@ export component SystemWorkspace inherits Rectangle {
     callback open-update-url-clicked();
     callback focus-released();
 
+    property <bool> show-appearance: OpticalState.sys-category == "all" || OpticalState.sys-category == "appearance";
+    property <bool> show-audio: OpticalState.sys-category == "all" || OpticalState.sys-category == "audio";
+    property <bool> show-hotkeys: OpticalState.sys-category == "all" || OpticalState.sys-category == "hotkeys";
+    property <bool> show-integrations: OpticalState.sys-category == "all" || OpticalState.sys-category == "integrations";
+
     public function commit-inputs() {
-        p-mon-gain.commit();
-        p-hud-opacity.commit();
-        osc-spin.commit();
-        api-spin.commit();
+        FocusBus.edit-commit-seq += 1;
     }
 
     public function cancel-edits() {
-        p-mon-gain.cancel-edit();
-        p-hud-opacity.cancel-edit();
-        osc-spin.cancel-edit();
-        api-spin.cancel-edit();
+        FocusBus.edit-cancel-seq += 1;
     }
 
     background: transparent;
 
-    ScrollPane {
-        width: 100%;
-        height: 100%;
-        content-spacing: 10px;
-        content-pad-right: 10px;
-        content-pad-bottom: 6px;
-        background-clicked => {
-            root.commit-inputs();
-            root.focus-released();
-        }
+    VerticalLayout {
+        spacing: 9px;
 
-        // ---- Row 1: Audio Devices + Appearance & Theme Studio
-        HorizontalLayout {
-            spacing: 10px;
+        // ── Category Filter Pill Bar ───────────────────────────────────────
+        GlassSurface {
+            corner-radius: Theme.radius-md;
+            surface-bg: Theme.chrome-bg;
+            surface-border: Theme.border-chrome;
+            blur-amount: Theme.blur-chrome;
 
-            // Card 1: Audio Devices & Routing
-            Card {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                preferred-width: 0px;
-                title: "Audio Devices & Routing";
-                subtitle: "hotplug-safe device selection with auto-reconnect";
-                pad: 12px;
-                body-spacing: 6px;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 10px;
+                padding-top: 7px;
+                padding-bottom: 7px;
+                spacing: 6px;
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text { width: 92px; text: "Microphone"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                    StudioCombo {
-                        horizontal-stretch: 1;
-                        a11y-label: "Microphone";
-                        model: SystemState.mic-names;
-                        current-index <=> SystemState.mic-idx;
-                        placeholder: "System default microphone";
-                        opened => { root.commit-inputs(); root.focus-released(); root.refresh-devices-clicked(); }
-                        selected(i) => { root.mic-selected(i); }
-                    }
-                    StudioButton {
-                        text: "↻";
-                        a11y-label: "Refresh audio devices";
-                        h-pad: 9px;
-                        clicked => { root.refresh-devices-clicked(); }
-                    }
+                Text {
+                    text: "System";
+                    font-family: Theme.font-display;
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
                 }
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text { width: 92px; text: "Hear myself on"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                    StudioCombo {
-                        horizontal-stretch: 1;
-                        a11y-label: "Monitor output device";
-                        model: SystemState.mon-names;
-                        current-index <=> SystemState.mon-idx;
-                        placeholder: "System default headphones";
-                        opened => { root.commit-inputs(); root.focus-released(); root.refresh-devices-clicked(); }
-                        selected(i) => { root.mon-selected(i); }
-                    }
+                Rectangle { width: 6px; background: transparent; }
+
+                ChipButton {
+                    text: "All";
+                    min-h: 26px; h-pad: 10px; font-size: 11px;
+                    checked: OpticalState.sys-category == "all";
+                    clicked => { root.commit-inputs(); OpticalState.sys-category = "all"; sys-scroll.scroll-to-top(); root.focus-released(); }
+                }
+                ChipButton {
+                    text: "Appearance Studio";
+                    min-h: 26px; h-pad: 10px; font-size: 11px;
+                    checked: OpticalState.sys-category == "appearance";
+                    clicked => { root.commit-inputs(); OpticalState.sys-category = "appearance"; sys-scroll.scroll-to-top(); root.focus-released(); }
+                }
+                ChipButton {
+                    text: "Audio & Routing";
+                    min-h: 26px; h-pad: 10px; font-size: 11px;
+                    checked: OpticalState.sys-category == "audio";
+                    clicked => { root.commit-inputs(); OpticalState.sys-category = "audio"; sys-scroll.scroll-to-top(); root.focus-released(); }
+                }
+                ChipButton {
+                    text: "Hotkeys & Tray";
+                    min-h: 26px; h-pad: 10px; font-size: 11px;
+                    checked: OpticalState.sys-category == "hotkeys";
+                    clicked => { root.commit-inputs(); OpticalState.sys-category = "hotkeys"; sys-scroll.scroll-to-top(); root.focus-released(); }
+                }
+                ChipButton {
+                    text: "Integrations & Backup";
+                    min-h: 26px; h-pad: 10px; font-size: 11px;
+                    checked: OpticalState.sys-category == "integrations";
+                    clicked => { root.commit-inputs(); OpticalState.sys-category = "integrations"; sys-scroll.scroll-to-top(); root.focus-released(); }
                 }
 
-                ToggleRow {
-                    title: "Hear myself (M)";
-                    subtitle: "Use headphones to avoid acoustic feedback.";
-                    checked <=> ShellState.monitor-on;
-                    toggled(v) => { root.mon-toggled(v); }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                GlassChip {
+                    text: ShellState.version-label;
+                    tone: "indigo";
+                    monospace: true;
                 }
-
-                p-mon-gain := ParamRow {
-                    label: "Monitor volume";
-                    param: SystemState.mon-gain;
-                    wheel-require-mod: true;
-                    label-width: 118px;
-                    changed(v) => { root.mon-gain-changed(v); }
-                    reset => { root.mon-gain-reset(); }
-                    text-submitted(t) => { root.mon-gain-text-submitted(t); }
-                    focus-released => { root.focus-released(); }
-                }
-
-                ToggleRow {
-                    title: "Low latency mode";
-                    subtitle: SystemState.is-windows
-                        ? "Tighter 70 ms speech / 16 ms singing pipeline (lower WASAPI buffer)."
-                        : "Tighter 70 ms speech / 16 ms singing pipeline (128-sample PipeWire quantum).";
-                    checked <=> SystemState.low-latency;
-                    toggled(v) => { root.flag-toggled("low_latency", v); }
-                }
-
-                ToggleRow {
-                    title: "Echo cancellation (ignore PC audio)";
-                    subtitle: "WebRTC AEC3 removes speaker audio from your mic (+10 ms). Leave off with closed headphones.";
-                    checked <=> SystemState.echo-cancel;
-                    toggled(v) => { root.flag-toggled("echo_cancel", v); }
-                }
-
-                ToggleRow {
-                    title: "Make it the system default mic while live";
-                    subtitle: SystemState.is-windows
-                        ? "Switches Windows' default microphone to your virtual cable while live, and restores your real mic on stop."
-                        : "Automatically routes apps using the system default mic through N3K0 (Linux PipeWire).";
-                    checked <=> SystemState.set-default-mic;
-                    toggled(v) => { root.flag-toggled("set_default_mic", v); }
-                }
-
-                if SystemState.is-windows && SystemState.vbcable-missing: VbCableBanner {
-                    compact-style: false;
-                    busy: SystemState.vbcable-busy;
-                    progress: SystemState.vbcable-progress;
-                    status: SystemState.vbcable-status;
-                    default-msg: "No Windows virtual cable detected (VB-Cable donationware).";
-                    link-label: "vb-cable.com ↗";
-                    install-clicked => { root.install-vbcable-clicked(); }
-                    link-clicked => { root.download-vbcable-clicked(); }
-                }
-
-                if SystemState.is-windows && !SystemState.vbcable-missing: Text {
-                    text: "Virtual mic ready: " + StageState.vmic-name;
-                    font-size: 10.8px;
-                    color: Theme.green;
-                    wrap: word-wrap;
-                }
-
-                if !SystemState.is-windows: Text {
-                    text: SystemState.connected-apps-text;
-                    font-size: 10.8px;
-                    color: Theme.faint;
-                    wrap: word-wrap;
-                }
-            }
-
-            // Card 2: Appearance & Theme Studio
-            Card {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                preferred-width: 0px;
-                title: "Appearance & Theme Studio";
-                subtitle: "6 built-in themes + WCAG AAA + Full HSV Custom Accent";
-                pad: 12px;
-                body-spacing: 7px;
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text { width: 60px; text: "Theme"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
-                    StudioCombo {
-                        horizontal-stretch: 1;
-                        a11y-label: "Studio theme";
-                        model: SystemState.theme-labels;
-                        current-index <=> SystemState.theme-idx;
-                        opened => { root.commit-inputs(); root.focus-released(); }
-                        selected(i) => { root.theme-selected(i); }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    AccentSwatchButton {
-                        horizontal-stretch: 1;
-                        label: "Feminine Accent…";
-                        swatch: SystemState.fem-accent-swatch;
-                        clicked => { root.pick-accent-clicked(0); }
-                    }
-                    AccentSwatchButton {
-                        horizontal-stretch: 1;
-                        label: "Masculine Accent…";
-                        swatch: SystemState.masc-accent-swatch;
-                        clicked => { root.pick-accent-clicked(1); }
-                    }
-                }
-
-                ToggleRow {
-                    title: "Reduced motion";
-                    subtitle: "Disables pulse rings and animated transitions.";
-                    checked <=> SystemState.reduced-motion;
-                    toggled(v) => { root.flag-toggled("reduced_motion", v); }
-                }
-
-                p-hud-opacity := ParamRow {
-                    label: "Mini-HUD opacity";
-                    param: SystemState.hud-opacity;
-                    wheel-require-mod: true;
-                    label-width: 118px;
-                    changed(v) => { root.hud-opacity-changed(v); }
-                    reset => { root.hud-opacity-reset(); }
-                    text-submitted(t) => { root.hud-opacity-text-submitted(t); }
-                    focus-released => { root.focus-released(); }
-                }
-
-                ToggleRow {
-                    title: "Mini-HUD click-through lock";
-                    subtitle: "Mouse clicks pass through the floating Mini-HUD overlay directly into your game.";
-                    checked <=> SystemState.hud-clickthrough;
-                    toggled(v) => { root.flag-toggled("hud_clickthrough", v); }
-                }
-
-                Rectangle { vertical-stretch: 1; background: transparent; }
             }
         }
 
-        // ---- Row 2: App Behaviour + Ecosystem Integrations & Diagnostics
-        HorizontalLayout {
-            spacing: 10px;
-
-            // Card 3: App Behaviour & Global Hotkeys
-            Card {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                preferred-width: 0px;
-                title: "App Behaviour & Global Hotkeys";
-                subtitle: "startup, tray, and system-wide shortcuts";
-                pad: 12px;
-                body-spacing: 6px;
-
-                ToggleRow {
-                    title: "Start live on launch";
-                    subtitle: "Begin processing automatically when opening N3K0.";
-                    checked <=> SystemState.autostart;
-                    toggled(v) => { root.flag-toggled("autostart", v); }
-                }
-                ToggleRow {
-                    title: "Show icon in system tray";
-                    subtitle: "Status-badged tray icon with quick preset menu.";
-                    checked <=> SystemState.tray-enable;
-                    toggled(v) => { root.flag-toggled("tray", v); }
-                }
-                ToggleRow {
-                    title: "Minimize to tray on close";
-                    subtitle: "Keep the voice changer live in the background.";
-                    checked <=> SystemState.close-to-tray;
-                    toggled(v) => { root.flag-toggled("close_to_tray", v); }
-                }
-                ToggleRow {
-                    title: "Global hotkeys";
-                    subtitle: "Ctrl+Alt+Space (Start/Stop) · B (Bypass) · M (Monitor) · U (Mute) · P (Persona) · 1/2/3 · G (Fem/Masc).";
-                    checked <=> SystemState.global-hotkeys;
-                    toggled(v) => { root.flag-toggled("global_hotkeys", v); }
-                }
-
-                if !SystemState.is-windows: Text {
-                    text: "Wayland tip: bind compositor shortcuts directly to `n3k0vc-ctl bypass toggle`, `n3k0vc-ctl preset Strong`, or `n3k0vc-ctl mode toggle`!";
-                    font-size: 10.4px;
-                    color: Theme.faint;
-                    wrap: word-wrap;
-                }
-                Rectangle { vertical-stretch: 1; background: transparent; }
+        // ── Scrollable 2-Column Settings Cards ─────────────────────────────
+        sys-scroll := ScrollPane {
+            vertical-stretch: 1;
+            content-spacing: 10px;
+            content-pad-right: 10px;
+            content-pad-bottom: 8px;
+            background-clicked => {
+                root.commit-inputs();
+                root.focus-released();
             }
 
-            // Card 4: Ecosystem Integrations, Backup & Diagnostics
-            Card {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                preferred-width: 0px;
-                title: "Integrations, Backup & Diagnostics";
-                subtitle: "VRChat OSC · OBS Overlay · Stream Deck · Bug Report";
-                pad: 12px;
-                body-spacing: 6px;
+            // ---- Row 1: Visual Appearance Studio + Audio Devices & Routing
+            if root.show-appearance || root.show-audio: HorizontalLayout {
+                spacing: 10px;
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    ToggleRow {
-                        horizontal-stretch: 1;
-                        title: "VRChat OSC listener";
-                        subtitle: "Auto-switch presets on /avatar/change or /n3k0/*";
-                        checked <=> SystemState.osc-enable;
-                        toggled(v) => {
-                            let prev = SystemState.osc-port;
-                            osc-spin.commit();
-                            root.focus-released();
-                            if SystemState.osc-port == prev {
-                                root.osc-changed(v, SystemState.osc-port);
+                // Card 1: Visual Appearance Studio (AetherDL Crown Jewel!)
+                if root.show-appearance: Card {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    // clip-content: false so live miniature orb preview never freezes FBO!
+                    clip-content: false;
+                    title: "Visual Appearance Studio";
+                    subtitle: "Obsidian / Porcelain / OLED · Orthogonal WCAG AAA · 7 Energy Spectra";
+                    icon-commands: "M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z";
+                    icon-color: Theme.accent-b;
+                    pad: 12px;
+                    body-spacing: 8px;
+
+                    // Live Interactive Appearance Preview Bar
+                    Rectangle {
+                        height: 54px;
+                        border-radius: 11px;
+                        background: Theme.inset-bg;
+                        border-width: 1px;
+                        border-color: Theme.border-card;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            alignment: stretch;
+
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Image {
+                                    width: 40px; height: 40px;
+                                    source: OpticalState.core-image;
+                                    image-fit: contain;
+                                    accessible-role: none;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                spacing: 1px;
+                                Text {
+                                    text: OpticalState.surface-theme == "porcelain" ? "Porcelain Paper"
+                                        : (OpticalState.surface-theme == "oled" ? "Pure OLED Black" : "Obsidian Studio");
+                                    font-family: Theme.font-display;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: Theme.text-primary;
+                                }
+                                Text {
+                                    text: "Spectrum: " + OpticalState.energy-spectrum + " · Glow: " + OpticalState.glow-intensity;
+                                    font-family: Theme.font-mono;
+                                    font-size: 9.8px;
+                                    color: Theme.text-muted;
+                                }
+                            }
+                            Image {
+                                horizontal-stretch: 1;
+                                height: 42px;
+                                y: 6px;
+                                source: OpticalState.pitch-ribbon-image;
+                                image-fit: fill;
+                                accessible-role: none;
                             }
                         }
                     }
-                    Text { text: "UDP"; font-size: 10.5px; color: Theme.faint; vertical-alignment: center; }
-                    osc-spin := StudioSpinBox {
-                        width: 102px;
-                        a11y-label: "VRChat OSC UDP port";
-                        value <=> SystemState.osc-port;
-                        minimum: 1024;
-                        maximum: 65535;
-                        step: 1;
-                        changed(p) => { root.osc-changed(SystemState.osc-enable, p); }
-                        focus-released => { root.focus-released(); }
-                    }
-                }
 
-                HorizontalLayout {
-                    spacing: 8px;
+                    // 3 Miniature-Chrome Surface Swatch Cards
+                    HorizontalLayout {
+                        spacing: 7px;
+                        SurfaceSwatchCard {
+                            label: "Obsidian";
+                            kind: "obsidian";
+                            selected: OpticalState.surface-theme == "obsidian";
+                            clicked => { root.set-surface-theme("obsidian"); }
+                        }
+                        SurfaceSwatchCard {
+                            label: "Porcelain";
+                            kind: "porcelain";
+                            selected: OpticalState.surface-theme == "porcelain";
+                            clicked => { root.set-surface-theme("porcelain"); }
+                        }
+                        SurfaceSwatchCard {
+                            label: "OLED";
+                            kind: "oled";
+                            selected: OpticalState.surface-theme == "oled";
+                            clicked => { root.set-surface-theme("oled"); }
+                        }
+                    }
+
+                    // Orthogonal High Contrast Mode (WCAG AAA over Dark OR Light!)
                     ToggleRow {
-                        horizontal-stretch: 1;
-                        title: "Local HTTP API & OBS Overlay";
-                        subtitle: "127.0.0.1 REST API + transparent /overlay";
-                        checked <=> SystemState.api-enable;
-                        toggled(v) => {
-                            let prev = SystemState.api-port;
-                            api-spin.commit();
-                            root.focus-released();
-                            if SystemState.api-port == prev {
-                                root.api-changed(v, SystemState.api-port);
+                        title: "High Contrast Mode (WCAG AAA)";
+                        subtitle: "Orthogonal AAA contrast layer over Obsidian Dark or Porcelain Light (7:1+ ink, zero blur).";
+                        checked <=> OpticalState.high-contrast;
+                        toggled(v) => { root.set-high-contrast(v); }
+                    }
+
+                    // Energy Spectrum Color-Dot Pills
+                    Text { text: "Energy Spectrum"; font-size: 10.6px; font-weight: 600; color: Theme.text-muted; }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        SpectrumPill {
+                            label: "Auto";
+                            active: OpticalState.energy-spectrum == "auto";
+                            stop-a: #a855f7; stop-b: #f472b6; stop-c: #38bdf8;
+                            clicked => { root.set-energy-spectrum("auto"); }
+                        }
+                        SpectrumPill {
+                            label: "Prism";
+                            active: OpticalState.energy-spectrum == "prism";
+                            stop-a: #22d3ee; stop-b: #6366f1; stop-c: #e879f9;
+                            clicked => { root.set-energy-spectrum("prism"); }
+                        }
+                        SpectrumPill {
+                            label: "Aurora";
+                            active: OpticalState.energy-spectrum == "aurora";
+                            stop-a: #34d399; stop-b: #22d3ee; stop-c: #6366f1;
+                            clicked => { root.set-energy-spectrum("aurora"); }
+                        }
+                        SpectrumPill {
+                            label: "Ember";
+                            active: OpticalState.energy-spectrum == "ember";
+                            stop-a: #fb7185; stop-b: #e879f9; stop-c: #f97316;
+                            clicked => { root.set-energy-spectrum("ember"); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        SpectrumPill {
+                            label: "Mint";
+                            active: OpticalState.energy-spectrum == "mint";
+                            stop-a: #2dd4bf; stop-b: #38bdf8; stop-c: #34d399;
+                            clicked => { root.set-energy-spectrum("mint"); }
+                        }
+                        SpectrumPill {
+                            label: "Mono";
+                            active: OpticalState.energy-spectrum == "mono";
+                            stop-a: #e2e8f0; stop-b: #94a3b8; stop-c: #475569;
+                            clicked => { root.set-energy-spectrum("mono"); }
+                        }
+                        AccentSwatchButton {
+                            horizontal-stretch: 1;
+                            label: "Fem HSV…";
+                            swatch: SystemState.fem-accent-swatch;
+                            active: OpticalState.energy-spectrum == "custom" && ShellState.voice-mode == 0;
+                            clicked => { root.pick-accent-clicked(0); }
+                        }
+                        AccentSwatchButton {
+                            horizontal-stretch: 1;
+                            label: "Masc HSV…";
+                            swatch: SystemState.masc-accent-swatch;
+                            active: OpticalState.energy-spectrum == "custom" && ShellState.voice-mode == 1;
+                            clicked => { root.pick-accent-clicked(1); }
+                        }
+                    }
+
+                    // Glow & Motion Intensity
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { width: 88px; text: "Glow & FPS"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                        SegmentedControl {
+                            horizontal-stretch: 1;
+                            a11y-label: "Glow and motion intensity";
+                            font-size: 10.8px;
+                            seg-height: 27px;
+                            options: ["None", "Subtle", "Vivid", "Ultra"];
+                            selected: OpticalState.glow-intensity == "none" ? 0
+                                : OpticalState.glow-intensity == "subtle" ? 1
+                                : OpticalState.glow-intensity == "ultra" ? 3 : 2;
+                            changed(i) => {
+                                root.set-glow-intensity(i == 0 ? "none" : (i == 1 ? "subtle" : (i == 3 ? "ultra" : "vivid")));
                             }
                         }
                     }
-                    Text { text: "HTTP"; font-size: 10.5px; color: Theme.faint; vertical-alignment: center; }
-                    api-spin := StudioSpinBox {
-                        width: 102px;
-                        a11y-label: "Local HTTP API port";
-                        value <=> SystemState.api-port;
-                        minimum: 1024;
-                        maximum: 65535;
-                        step: 1;
-                        changed(p) => { root.api-changed(SystemState.api-enable, p); }
-                        focus-released => { root.focus-released(); }
-                    }
-                }
 
-                HorizontalLayout {
-                    spacing: 7px;
-                    StudioButton {
-                        horizontal-stretch: 1;
-                        text: "Copy OBS URL";
-                        clicked => {
-                            api-spin.commit();
-                            root.focus-released();
-                            root.copy-obs-url-clicked();
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ToggleRow {
+                            horizontal-stretch: 1;
+                            title: "Frameless glass titlebar";
+                            checked <=> OpticalState.frameless-chrome;
+                            toggled(v) => { root.set-frameless-chrome(v); }
+                        }
+                        ToggleRow {
+                            horizontal-stretch: 1;
+                            title: "Compact card density";
+                            checked <=> OpticalState.compact-density;
+                            toggled(v) => { root.set-compact-density(v); }
                         }
                     }
-                    StudioButton { horizontal-stretch: 1; text: "Setup Wizard"; clicked => { root.wizard-clicked(); } }
-                    StudioButton { horizontal-stretch: 1; text: "Diagnostics"; clicked => { root.diagnostics-clicked(); } }
+
+                    p-hud-opacity := ParamRow {
+                        label: "Mini-HUD opacity";
+                        param: SystemState.hud-opacity;
+                        wheel-require-mod: true;
+                        label-width: 116px;
+                        changed(v) => { root.hud-opacity-changed(v); }
+                        reset => { root.hud-opacity-reset(); }
+                        text-submitted(t) => { root.hud-opacity-text-submitted(t); }
+                        focus-released => { root.focus-released(); }
+                    }
+
+                    ToggleRow {
+                        title: "Mini-HUD click-through lock";
+                        subtitle: "Mouse clicks pass straight through the floating Mini-HUD capsule into your game.";
+                        checked <=> SystemState.hud-clickthrough;
+                        toggled(v) => { root.flag-toggled("hud_clickthrough", v); }
+                    }
                 }
 
-                HorizontalLayout {
-                    spacing: 7px;
-                    StudioButton { horizontal-stretch: 1; text: "Backup…"; clicked => { root.backup-export-clicked(); } }
-                    StudioButton { horizontal-stretch: 1; text: "Restore…"; clicked => { root.backup-import-clicked(); } }
-                    StudioButton { horizontal-stretch: 1; text: "Check Updates"; clicked => { root.check-updates-clicked(); } }
-                }
+                // Card 2: Audio Devices & Routing
+                if root.show-audio: Card {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    title: "Audio Devices & Routing";
+                    subtitle: "hotplug-safe device selection with auto-reconnect";
+                    icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2 M12 19v3 M8 22h8";
+                    icon-color: Theme.accent-emerald;
+                    pad: 12px;
+                    body-spacing: 7px;
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Text {
-                        text: SystemState.update-text;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { width: 92px; text: "Microphone"; font-size: 11.4px; color: Theme.text-muted; vertical-alignment: center; }
+                        StudioCombo {
+                            horizontal-stretch: 1;
+                            a11y-label: "Microphone";
+                            model: SystemState.mic-names;
+                            current-index <=> SystemState.mic-idx;
+                            placeholder: "System default microphone";
+                            opened => { root.commit-inputs(); root.focus-released(); root.refresh-devices-clicked(); }
+                            selected(i) => { root.mic-selected(i); }
+                        }
+                        StudioButton {
+                            text: "↻";
+                            a11y-label: "Refresh audio devices";
+                            h-pad: 9px;
+                            clicked => { root.refresh-devices-clicked(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { width: 92px; text: "Hear myself on"; font-size: 11.4px; color: Theme.text-muted; vertical-alignment: center; }
+                        StudioCombo {
+                            horizontal-stretch: 1;
+                            a11y-label: "Monitor output device";
+                            model: SystemState.mon-names;
+                            current-index <=> SystemState.mon-idx;
+                            placeholder: "System default headphones";
+                            opened => { root.commit-inputs(); root.focus-released(); root.refresh-devices-clicked(); }
+                            selected(i) => { root.mon-selected(i); }
+                        }
+                    }
+
+                    ToggleRow {
+                        title: "Hear myself (M)";
+                        subtitle: "Use headphones to avoid acoustic feedback.";
+                        checked <=> ShellState.monitor-on;
+                        toggled(v) => { root.mon-toggled(v); }
+                    }
+
+                    p-mon-gain := ParamRow {
+                        label: "Monitor volume";
+                        param: SystemState.mon-gain;
+                        wheel-require-mod: true;
+                        label-width: 116px;
+                        changed(v) => { root.mon-gain-changed(v); }
+                        reset => { root.mon-gain-reset(); }
+                        text-submitted(t) => { root.mon-gain-text-submitted(t); }
+                        focus-released => { root.focus-released(); }
+                    }
+
+                    ToggleRow {
+                        title: "Low latency mode";
+                        subtitle: SystemState.is-windows
+                            ? "Tighter 70 ms speech / 16 ms singing pipeline (lower WASAPI buffer)."
+                            : "Tighter 70 ms speech / 16 ms singing pipeline (128-sample PipeWire quantum).";
+                        checked <=> SystemState.low-latency;
+                        toggled(v) => { root.flag-toggled("low_latency", v); }
+                    }
+
+                    ToggleRow {
+                        title: "Echo cancellation (ignore PC audio)";
+                        subtitle: "WebRTC AEC3 removes speaker audio from your mic (+10 ms). Leave off with closed headphones.";
+                        checked <=> SystemState.echo-cancel;
+                        toggled(v) => { root.flag-toggled("echo_cancel", v); }
+                    }
+
+                    ToggleRow {
+                        title: "Make it the system default mic while live";
+                        subtitle: SystemState.is-windows
+                            ? "Switches Windows' default microphone to your virtual cable while live, and restores your real mic on stop."
+                            : "Automatically routes apps using the system default mic through N3K0 (Linux PipeWire).";
+                        checked <=> SystemState.set-default-mic;
+                        toggled(v) => { root.flag-toggled("set_default_mic", v); }
+                    }
+
+                    if SystemState.is-windows && SystemState.vbcable-missing: VbCableBanner {
+                        compact-style: false;
+                        busy: SystemState.vbcable-busy;
+                        progress: SystemState.vbcable-progress;
+                        status: SystemState.vbcable-status;
+                        default-msg: "No Windows virtual cable detected (VB-Cable donationware).";
+                        link-label: "vb-cable.com ↗";
+                        install-clicked => { root.install-vbcable-clicked(); }
+                        link-clicked => { root.download-vbcable-clicked(); }
+                    }
+
+                    if SystemState.is-windows && !SystemState.vbcable-missing: Text {
+                        text: "Virtual mic ready: " + StageState.vmic-name;
                         font-size: 10.8px;
-                        color: SystemState.update-url != "" ? Theme.green : Theme.faint;
-                        vertical-alignment: center;
+                        color: Theme.accent-emerald;
                         wrap: word-wrap;
                     }
-                    if SystemState.update-url != "": StudioButton {
-                        text: "Open Release";
-                        primary: true;
-                        min-h: 24px;
-                        h-pad: 9px;
-                        clicked => { root.open-update-url-clicked(); }
+
+                    if !SystemState.is-windows: Text {
+                        text: SystemState.connected-apps-text;
+                        font-size: 10.6px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
                     }
+
+                    Rectangle { vertical-stretch: 1; background: transparent; }
+                }
+            }
+
+            // ---- Row 2: App Behaviour & Hotkeys + Integrations, Backup & Diagnostics
+            if root.show-hotkeys || root.show-integrations: HorizontalLayout {
+                spacing: 10px;
+
+                if root.show-hotkeys: Card {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    title: "App Behaviour & Global Hotkeys";
+                    subtitle: "startup, system tray, and system-wide shortcuts";
+                    icon-commands: "M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z";
+                    icon-color: Theme.accent-cyan;
+                    pad: 12px;
+                    body-spacing: 6px;
+
+                    ToggleRow {
+                        title: "Start live on launch";
+                        subtitle: "Begin processing automatically when opening N3K0.";
+                        checked <=> SystemState.autostart;
+                        toggled(v) => { root.flag-toggled("autostart", v); }
+                    }
+                    ToggleRow {
+                        title: "Show icon in system tray";
+                        subtitle: "Status-badged tray icon with quick preset menu.";
+                        checked <=> SystemState.tray-enable;
+                        toggled(v) => { root.flag-toggled("tray", v); }
+                    }
+                    ToggleRow {
+                        title: "Minimize to tray on close";
+                        subtitle: "Keep the voice changer live in the background.";
+                        checked <=> SystemState.close-to-tray;
+                        toggled(v) => { root.flag-toggled("close_to_tray", v); }
+                    }
+                    ToggleRow {
+                        title: "Global hotkeys";
+                        subtitle: "Ctrl+Alt+Space (Start/Stop) · B (Bypass) · M (Monitor) · U (Mute) · P (Persona) · 1/2/3 · G (Fem/Masc).";
+                        checked <=> SystemState.global-hotkeys;
+                        toggled(v) => { root.flag-toggled("global_hotkeys", v); }
+                    }
+
+                    if !SystemState.is-windows: Text {
+                        text: "Wayland tip: bind compositor shortcuts directly to `n3k0vc-ctl bypass toggle`, `n3k0vc-ctl preset Strong`, or `n3k0vc-ctl mode toggle`!";
+                        font-size: 10.4px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { vertical-stretch: 1; background: transparent; }
                 }
 
-                Rectangle { vertical-stretch: 1; background: transparent; }
+                if root.show-integrations: Card {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    title: "Integrations, Backup & Diagnostics";
+                    subtitle: "VRChat OSC · OBS Overlay · Stream Deck · Bug Report";
+                    icon-commands: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71";
+                    icon-color: Theme.accent-amber;
+                    pad: 12px;
+                    body-spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ToggleRow {
+                            horizontal-stretch: 1;
+                            title: "VRChat OSC listener";
+                            subtitle: "Auto-switch presets on /avatar/change or /n3k0/*";
+                            checked <=> SystemState.osc-enable;
+                            toggled(v) => {
+                                let prev = SystemState.osc-port;
+                                osc-spin.commit();
+                                root.focus-released();
+                                if SystemState.osc-port == prev {
+                                    root.osc-changed(v, SystemState.osc-port);
+                                }
+                            }
+                        }
+                        Text { text: "UDP"; font-family: Theme.font-mono; font-size: 10px; color: Theme.text-muted; vertical-alignment: center; }
+                        osc-spin := StudioSpinBox {
+                            width: 100px;
+                            a11y-label: "VRChat OSC UDP port";
+                            value <=> SystemState.osc-port;
+                            minimum: 1024;
+                            maximum: 65535;
+                            step: 1;
+                            changed(p) => { root.osc-changed(SystemState.osc-enable, p); }
+                            focus-released => { root.focus-released(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ToggleRow {
+                            horizontal-stretch: 1;
+                            title: "Local HTTP API & OBS Overlay";
+                            subtitle: "127.0.0.1 REST API + transparent /overlay";
+                            checked <=> SystemState.api-enable;
+                            toggled(v) => {
+                                let prev = SystemState.api-port;
+                                api-spin.commit();
+                                root.focus-released();
+                                if SystemState.api-port == prev {
+                                    root.api-changed(v, SystemState.api-port);
+                                }
+                            }
+                        }
+                        Text { text: "HTTP"; font-family: Theme.font-mono; font-size: 10px; color: Theme.text-muted; vertical-alignment: center; }
+                        api-spin := StudioSpinBox {
+                            width: 100px;
+                            a11y-label: "Local HTTP API port";
+                            value <=> SystemState.api-port;
+                            minimum: 1024;
+                            maximum: 65535;
+                            step: 1;
+                            changed(p) => { root.api-changed(SystemState.api-enable, p); }
+                            focus-released => { root.focus-released(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 7px;
+                        StudioButton {
+                            horizontal-stretch: 1;
+                            text: "Copy OBS URL";
+                            clicked => {
+                                api-spin.commit();
+                                root.focus-released();
+                                root.copy-obs-url-clicked();
+                            }
+                        }
+                        StudioButton { horizontal-stretch: 1; text: "Setup Wizard"; clicked => { root.wizard-clicked(); } }
+                        StudioButton { horizontal-stretch: 1; text: "Diagnostics"; clicked => { root.diagnostics-clicked(); } }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 7px;
+                        StudioButton { horizontal-stretch: 1; text: "Backup…"; clicked => { root.backup-export-clicked(); } }
+                        StudioButton { horizontal-stretch: 1; text: "Restore…"; clicked => { root.backup-import-clicked(); } }
+                        StudioButton { horizontal-stretch: 1; text: "Check Updates"; clicked => { root.check-updates-clicked(); } }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Text {
+                            text: SystemState.update-text;
+                            font-size: 10.6px;
+                            color: SystemState.update-url != "" ? Theme.accent-emerald : Theme.text-muted;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        if SystemState.update-url != "": StudioButton {
+                            text: "Open Release";
+                            primary: true;
+                            min-h: 24px;
+                            h-pad: 9px;
+                            clicked => { root.open-update-url-clicked(); }
+                        }
+                    }
+
+                    Rectangle { vertical-stretch: 1; background: transparent; }
+                }
             }
         }
     }

@@ -820,6 +820,22 @@ pub struct AppConfig {
     pub first_run_done: bool,
     pub last_workspace: i32,
     pub theme_name: String,
+    #[serde(default = "default_surface_theme")]
+    pub surface_theme: String,
+    #[serde(default = "default_energy_spectrum")]
+    pub energy_spectrum: String,
+    #[serde(default)]
+    pub high_contrast: bool,
+    #[serde(default = "default_glow_intensity")]
+    pub glow_intensity: String,
+    #[serde(default)]
+    pub compact_density: bool,
+    #[serde(default = "default_true")]
+    pub frameless_chrome: bool,
+    #[serde(default)]
+    pub horizon_compact: bool,
+    #[serde(default = "default_true")]
+    pub coach_sky_visible: bool,
     pub custom_accent_fem: String,
     pub custom_accent_masc: String,
     pub hud_opacity: f64,
@@ -934,6 +950,14 @@ impl Default for AppConfig {
             first_run_done: false,
             last_workspace: 0,
             theme_name: "auto".to_string(),
+            surface_theme: "obsidian".to_string(),
+            energy_spectrum: "auto".to_string(),
+            high_contrast: false,
+            glow_intensity: "vivid".to_string(),
+            compact_density: false,
+            frameless_chrome: true,
+            horizon_compact: false,
+            coach_sky_visible: true,
             custom_accent_fem: "#8b5cf6".to_string(),
             custom_accent_masc: "#2563eb".to_string(),
             hud_opacity: 0.92,
@@ -1172,6 +1196,22 @@ impl AppConfig {
     }
 }
 
+fn default_surface_theme() -> String {
+    "obsidian".to_string()
+}
+
+fn default_energy_spectrum() -> String {
+    "auto".to_string()
+}
+
+fn default_glow_intensity() -> String {
+    "vivid".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 fn finite_f64(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64().filter(|x| x.is_finite()),
@@ -1226,6 +1266,11 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
         ("compact_mode", &mut cfg.compact_mode),
         ("simple_mode", &mut cfg.simple_mode),
         ("reduced_motion", &mut cfg.reduced_motion),
+        ("high_contrast", &mut cfg.high_contrast),
+        ("compact_density", &mut cfg.compact_density),
+        ("frameless_chrome", &mut cfg.frameless_chrome),
+        ("horizon_compact", &mut cfg.horizon_compact),
+        ("coach_sky_visible", &mut cfg.coach_sky_visible),
         ("first_run_done", &mut cfg.first_run_done),
         ("hud_clickthrough", &mut cfg.hud_clickthrough),
         ("hud_visible", &mut cfg.hud_visible),
@@ -1244,6 +1289,9 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
         ("monitor_device", &mut cfg.monitor_device),
         ("prev_default_source", &mut cfg.prev_default_source),
         ("theme_name", &mut cfg.theme_name),
+        ("surface_theme", &mut cfg.surface_theme),
+        ("energy_spectrum", &mut cfg.energy_spectrum),
+        ("glow_intensity", &mut cfg.glow_intensity),
         ("custom_accent_fem", &mut cfg.custom_accent_fem),
         ("custom_accent_masc", &mut cfg.custom_accent_masc),
         ("language", &mut cfg.language),
@@ -1358,6 +1406,46 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
     {
         cfg.theme_name = "auto".to_string();
     }
+    // Migrate legacy v3/v4 `theme_name` + `reduced_motion` when new Optical Kinetic keys are absent
+    if obj.get("surface_theme").is_none() {
+        cfg.surface_theme = match cfg.theme_name.as_str() {
+            "daylight" => "porcelain",
+            "oled" => "oled",
+            _ => "obsidian",
+        }
+        .to_string();
+    }
+    if obj.get("high_contrast").is_none() && cfg.theme_name == "high_contrast" {
+        cfg.high_contrast = true;
+    }
+    if obj.get("energy_spectrum").is_none() {
+        cfg.energy_spectrum = if cfg.theme_name == "custom" {
+            "custom"
+        } else {
+            "auto"
+        }
+        .to_string();
+    }
+    if cfg.energy_spectrum == "auto_vocal" {
+        cfg.energy_spectrum = "auto".to_string();
+    }
+    if obj.get("glow_intensity").is_none() && cfg.reduced_motion {
+        cfg.glow_intensity = "none".to_string();
+    }
+    if !["obsidian", "porcelain", "oled"].contains(&cfg.surface_theme.as_str()) {
+        cfg.surface_theme = "obsidian".to_string();
+    }
+    if !["auto", "fem", "masc", "prism", "aurora", "ember", "mint", "mono", "custom"]
+        .contains(&cfg.energy_spectrum.as_str())
+    {
+        cfg.energy_spectrum = "auto".to_string();
+    }
+    if !["none", "subtle", "vivid", "ultra"].contains(&cfg.glow_intensity.as_str()) {
+        cfg.glow_intensity = "vivid".to_string();
+    }
+    if cfg.glow_intensity == "none" {
+        cfg.reduced_motion = true;
+    }
     let valid_hex = |s: &str| {
         s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
     };
@@ -1460,7 +1548,7 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
             let def_med = preset_by_name(mv, "Medium");
             if let Value::Object(pmap) = val {
                 let mut clean_mode = BTreeMap::new();
-                for (pname, pval) in pmap {
+                for (pname, pval) in pmap.iter().take(100) {
                     let trimmed = pname.trim();
                     if trimmed.is_empty() {
                         continue;
@@ -1491,7 +1579,7 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
 
     // Sanitize persona_profiles
     if let Some(Value::Object(pp_map)) = obj.get("persona_profiles") {
-        for (name, val) in pp_map {
+        for (name, val) in pp_map.iter().take(200) {
             let trimmed = name.trim();
             if trimmed.is_empty() {
                 continue;
@@ -1736,10 +1824,24 @@ pub fn import_full_profile(path: &Path) -> Option<Value> {
     }
     let mut settings = obj.remove("settings")?;
     if let Value::Object(ref mut m) = settings {
-        // Strip machine-specific device IDs & local/UNC paths on import as well as export!
+        // Strip machine-specific device IDs, local/UNC paths, and privileged host/network settings on import!
         for skip in [
-            "input_device", "monitor_device", "prev_default_source",
-            "rvc_voice_path", "rvc_voice2_path", "rvc_index_path",
+            "input_device",
+            "monitor_device",
+            "prev_default_source",
+            "rvc_voice_path",
+            "rvc_voice2_path",
+            "rvc_index_path",
+            "ws_enable",
+            "ws_port",
+            "osc_enable",
+            "osc_port",
+            "global_hotkeys",
+            "hotkeys",
+            "set_default_mic",
+            "autostart",
+            "tray",
+            "close_to_tray",
         ] {
             m.remove(skip);
         }

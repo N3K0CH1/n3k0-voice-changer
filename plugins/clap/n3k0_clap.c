@@ -375,7 +375,7 @@ static void clap_reset_io_buffers(N3k0ClapInst *inst, int reinit_lut) {
 static const char *const kFeatures[] = {"audio-effect", "pitch-shifter", "voice", "mono", "stereo", NULL};
 
 #ifndef N3K0_VERSION
-#define N3K0_VERSION "4.3.0"
+#define N3K0_VERSION "5.0.0"
 #endif
 
 static const clap_plugin_descriptor_t kDesc = {
@@ -615,12 +615,15 @@ static void plug_stop(const clap_plugin_t *p) { (void)p; }
 
 static void clap_check_latency_change_rt(N3k0ClapInst *inst) {
     uint32_t new_lat = clap_calc_host_latency(inst);
-    if (new_lat != __atomic_load_n(&inst->reported_lat, __ATOMIC_RELAXED) &&
-        __atomic_exchange_n(&inst->restart_req_lat, new_lat, __ATOMIC_ACQ_REL) != new_lat) {
-        if (!__atomic_exchange_n(&inst->lat_dirty, 1, __ATOMIC_ACQ_REL) &&
-            inst->host && inst->host->request_callback) {
-            inst->host->request_callback(inst->host);
+    if (new_lat != __atomic_load_n(&inst->reported_lat, __ATOMIC_RELAXED)) {
+        if (__atomic_exchange_n(&inst->restart_req_lat, new_lat, __ATOMIC_ACQ_REL) != new_lat) {
+            if (!__atomic_exchange_n(&inst->lat_dirty, 1, __ATOMIC_ACQ_REL) &&
+                inst->host && inst->host->request_callback) {
+                inst->host->request_callback(inst->host);
+            }
         }
+    } else {
+        __atomic_store_n(&inst->restart_req_lat, 0u, __ATOMIC_RELEASE);
     }
 }
 

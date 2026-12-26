@@ -5,7 +5,10 @@ pub mod audio_sys;
 pub mod charts;
 pub mod config;
 pub mod engine_ffi;
+pub mod gpu_renderer;
 pub mod integrations;
+pub mod motion;
+pub mod software_canvas;
 pub mod theme;
 pub mod vbcable;
 
@@ -31,7 +34,7 @@ mod tests {
         build_tray_rgba, parse_osc_packets, redact_sensitive, send_ipc_command_to, LocalApiServer,
         LocalIpcServer, OscArg, TrayState,
     };
-    use crate::theme::{contrast_ratio, parse_hex, resolve_palette, THEME_CHOICES};
+    use crate::theme::{contrast_ratio, parse_hex, resolve_optical_palette, resolve_palette, THEME_CHOICES};
 
     #[test]
     fn test_config_sanitize_and_migrations() {
@@ -141,6 +144,33 @@ mod tests {
                     btn_fg >= 4.5,
                     "Theme {tid} mode {mode}: on_accent/accent contrast {btn_fg:.2} < 4.5"
                 );
+            }
+        }
+        // Full Optical Kinetic matrix: 3 Surfaces × 9 Energy Spectra × Orthogonal Dark/Light AAA
+        for surface in ["obsidian", "porcelain", "oled"] {
+            for spectrum in ["auto", "fem", "masc", "prism", "aurora", "ember", "mint", "mono", "custom"] {
+                for hc in [false, true] {
+                    for mode in [MODE_FEM, MODE_MASC] {
+                        let pal = resolve_optical_palette(surface, spectrum, hc, mode, "#8b5cf6", "#2563eb");
+                        let text_bg = contrast_ratio(pal.text, pal.card_bg, pal.bg_top);
+                        let min_text = if hc { 7.0 } else { 4.5 };
+                        assert!(
+                            text_bg >= min_text,
+                            "Optical {surface}/{spectrum}/hc={hc}/mode={mode}: text/card {text_bg:.2} < {min_text}"
+                        );
+                        let muted_bg = contrast_ratio(pal.muted, pal.card_bg, pal.bg_top);
+                        let min_muted = if hc { 4.5 } else { 3.0 };
+                        assert!(
+                            muted_bg >= min_muted,
+                            "Optical {surface}/{spectrum}/hc={hc}/mode={mode}: muted/card {muted_bg:.2} < {min_muted}"
+                        );
+                        let btn_fg = contrast_ratio(pal.on_accent, pal.accent, pal.card_bg);
+                        assert!(
+                            btn_fg >= 4.5,
+                            "Optical {surface}/{spectrum}/hc={hc}/mode={mode}: on_accent/accent {btn_fg:.2} < 4.5"
+                        );
+                    }
+                }
             }
         }
     }
@@ -505,13 +535,10 @@ mod tests {
             let _ = crate::charts::render_vocal_weight_hidpi(w, h, 2.0, 8.0, 1.5, true, true, &pal);
             let _ = crate::charts::render_resonance_bar_hidpi(w, h, 2.0, 1340.0, 520.0, 1850.0, &pal);
             let _ = crate::charts::render_level_meter_hidpi(w, h, 2.0, -20.0, -10.0, true, Some(-50.0), true, pal.accent, pal.accent2, &pal);
-            let _ = crate::charts::render_logo_hidpi(w, 2.0, &pal);
-            let _ = crate::charts::render_power_button_hidpi(w, 2.0, "live", 0.5, 0.8, true, false, &pal);
         }
         let clamped_pm = crate::charts::make_pixmap(99999, 99999, 16, 16).expect("clamped pixmap");
         assert_eq!(clamped_pm.width(), 4096);
         assert_eq!(clamped_pm.height(), 4096);
-        let _ = crate::charts::render_logo(99999, &pal);
 
         // 4b. Hotkey parser, HSV picker, and MeterSmoother unit checks
         assert_eq!(crate::integrations::parse_hotkey_binding("Ctrl+Alt+Space"), Some((0x0003, 0x20)));

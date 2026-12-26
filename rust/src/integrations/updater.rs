@@ -70,7 +70,9 @@ pub fn check_github_updates() -> Result<UpdateCheckResult, String> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let safe_url = if html_url.starts_with("https://github.com/") {
+    let safe_url = if html_url.starts_with("https://github.com/N3K0CH1/n3k0-voice-changer/releases/")
+        && !html_url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         html_url
     } else {
         String::new()

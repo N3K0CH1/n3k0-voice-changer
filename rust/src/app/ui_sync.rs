@@ -11,8 +11,8 @@ use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::charts::{
-    render_hsv_hue_bar_hidpi, render_hsv_sv_box_hidpi, render_level_meter_hidpi, render_logo_hidpi,
-    render_power_button_hidpi, render_resonance_bar_hidpi, render_vocal_weight_hidpi,
+    render_hsv_hue_bar_hidpi, render_hsv_sv_box_hidpi, render_level_meter_hidpi,
+    render_resonance_bar_hidpi, render_vocal_weight_hidpi,
 };
 use crate::config::{
     format_param, param_meta, pitch_word, preset_by_name, presets_for, timbre_word,
@@ -21,7 +21,7 @@ use crate::config::{
 };
 use crate::engine_ffi::FullTelemetry;
 use crate::integrations::TrayState;
-use crate::theme::{parse_hex, resolve_palette, Rgba, ThemePalette, THEME_CHOICES};
+use crate::theme::{parse_hex, resolve_optical_palette, Rgba, ThemePalette, THEME_CHOICES};
 
 use super::core::{ActiveModal, EngineState};
 use super::state::{DirtyFlags, StudioController};
@@ -110,8 +110,13 @@ pub(crate) fn apply_theme_to_global(th: Theme<'_>, p: &ThemePalette, reduced_mot
     th.set_amber(p.amber.to_slint());
     th.set_red(p.red.to_slint());
     th.set_cyan(p.input_col.to_slint());
-    th.set_notice_bg(if p.high_contrast {
+    let hc_bg = if p.is_light {
+        Rgba::rgb(255, 255, 255).to_slint()
+    } else {
         Rgba::rgb(0, 0, 0).to_slint()
+    };
+    th.set_notice_bg(if p.high_contrast {
+        hc_bg
     } else if p.is_light {
         Rgba::rgb(254, 243, 199).to_slint()
     } else {
@@ -121,16 +126,16 @@ pub(crate) fn apply_theme_to_global(th: Theme<'_>, p: &ThemePalette, reduced_mot
     th.set_badge_bg(p.surface.to_slint());
     th.set_live_badge_bg(
         if p.high_contrast {
-            Rgba::rgb(0, 0, 0).to_slint()
+            hc_bg
         } else {
             p.green.with_alpha_f(if p.is_light { 0.16 } else { 0.18 }).to_slint()
         },
     );
     let (danger_bg, danger_fg, amber_bg, amber_fg) = if p.high_contrast {
         (
-            Rgba::rgb(0, 0, 0).to_slint(),
+            hc_bg,
             p.red.to_slint(),
-            Rgba::rgb(0, 0, 0).to_slint(),
+            hc_bg,
             p.amber.to_slint(),
         )
     } else if p.is_light {
@@ -166,21 +171,21 @@ impl StudioController {
     }
 
     pub fn apply_theme(&mut self, win: &MainWindow) {
-        self.pal = resolve_palette(
-            &self.cfg.theme_name,
+        self.pal = resolve_optical_palette(
+            &self.cfg.surface_theme,
+            &self.cfg.energy_spectrum,
+            self.cfg.high_contrast,
             self.cfg.voice_mode,
             &self.cfg.custom_accent_fem,
             &self.cfg.custom_accent_masc,
         );
+        self.sync_optical_appearance(win, false);
         let p = &self.pal;
         apply_theme_to_global(win.global::<Theme>(), p, self.cfg.reduced_motion);
         if let Some(ref hud) = self.hud_win {
             apply_theme_to_global(hud.global::<Theme>(), p, self.cfg.reduced_motion);
         }
 
-        let dpr = win.window().scale_factor().max(1.0);
-        win.global::<ShellState>()
-            .set_logo_img(render_logo_hidpi(64, dpr, p));
         let st = win.global::<StageState>();
         st.set_pitch_in_color(p.input_col.to_slint());
         st.set_pitch_out_color(p.accent2_hi.to_slint());
@@ -208,6 +213,7 @@ impl StudioController {
         self.dirty
             .set(DirtyFlags::STATUS | DirtyFlags::RVC | DirtyFlags::ALL_CHARTS | DirtyFlags::HUD);
         self.sync_dirty(win);
+        self.step_motion_and_gpu(win, false);
     }
 
     /// Granular dirty-driven UI sync: only updates domain property groups that actually changed!
@@ -906,7 +912,7 @@ impl StudioController {
         if force_all {
             self.dirty.set(DirtyFlags::ALL_CHARTS);
         }
-        if !force_all && (!self.window_visible || self.window_occluded) {
+        if !force_all && (!self.window_visible || self.window_occluded || self.window_minimized) {
             return;
         }
         if !self.dirty.any_chart() {
@@ -917,19 +923,6 @@ impl StudioController {
         let dpr = win.window().scale_factor().max(1.0);
         let live = self.engine_state.is_live();
         let ws = self.cfg.last_workspace;
-
-        if self.dirty.take(DirtyFlags::CHART_POWER) {
-            win.global::<StageState>().set_power_img(render_power_button_hidpi(
-                88,
-                dpr,
-                self.engine_state.as_str(),
-                self.power_phase,
-                self.power_level,
-                self.power_hover,
-                self.cfg.reduced_motion,
-                p,
-            ));
-        }
 
         if self.dirty.take(DirtyFlags::CHART_DOCK) {
             let in_db = if live { self.mic_meter.rms_db } else { -90.0 };
@@ -1003,7 +996,7 @@ impl StudioController {
             let st = win.global::<StageState>();
             if self.dirty.take(DirtyFlags::CHART_PITCH) {
                 let pw = len_px(win.get_stage_pitch_w(), 620, 200);
-                let ph = len_px(win.get_stage_pitch_h(), 200, 120);
+                let ph = len_px(win.get_stage_pitch_h(), 200, 84);
                 st.set_pitch_graph_img(self.pitch_graph.render_hidpi(pw, ph, dpr, p));
             }
             if self.dirty.take(DirtyFlags::CHART_RES) {
@@ -1064,7 +1057,7 @@ impl StudioController {
             let co = win.global::<CoachState>();
             if self.dirty.take(DirtyFlags::CHART_COACH_PITCH) {
                 let cp_w = len_px(win.get_coach_pitch_w(), 560, 160);
-                let cp_h = len_px(win.get_coach_pitch_h(), 200, 130);
+                let cp_h = len_px(win.get_coach_pitch_h(), 200, 96);
                 co.set_pitch_corridor_img(self.coach_pitch_graph.render_hidpi(cp_w, cp_h, dpr, p));
             }
             if self.dirty.take(DirtyFlags::CHART_COACH_VOWEL) {
@@ -1229,6 +1222,12 @@ impl StudioController {
         hud.set_muted(self.muted);
         hud.set_bypassed(self.bypass);
         hud.set_monitor_on(self.cfg.mon_enable);
+
+        if !self.window_visible || self.window_occluded || self.window_minimized {
+            let hth = hud.global::<Theme>();
+            hth.set_mode_blend(if self.cfg.voice_mode == MODE_MASC { 1.0 } else { 0.0 });
+            hth.set_error_blend(if self.engine_state == EngineState::Error { 1.0 } else { 0.0 });
+        }
 
         let p = &self.pal;
         let dot = if self.muted || self.engine_state == EngineState::Error {

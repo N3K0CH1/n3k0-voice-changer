@@ -534,7 +534,37 @@ impl StudioController {
                 | DirtyFlags::CHART_CHAIN,
         );
         self.sync_dirty(win);
+        if !self.engine_state.is_live() {
+            self.step_motion_and_gpu(win, false);
+        }
         self.refresh_status_snapshot();
+        self.mark_dirty();
+        true
+    }
+
+    pub fn select_rvc_voice(&mut self, win: &MainWindow, idx: i32) -> bool {
+        if idx < 0 || (idx as usize) >= self.rvc_voices.len() {
+            return false;
+        }
+        let vp = self.rvc_voices[idx as usize].to_string_lossy().into_owned();
+        if vp == self.cfg.rvc_voice_path && !self.rvc_load_error {
+            return true;
+        }
+        self.save_current_persona_profile();
+        self.undo.drop_rvc_entries();
+        self.sync_undo_buttons(win);
+        self.rvc_load_error = false;
+        self.cfg.rvc_voice_path = vp.clone();
+        self.restore_persona_profile(&vp);
+        self.refresh_rvc_models(win);
+        self.dirty.set(
+            DirtyFlags::PARAMS | DirtyFlags::PROFILE | DirtyFlags::RVC | DirtyFlags::CHART_PITCH,
+        );
+        self.sync_dirty(win);
+        self.push_all_params_to_engine();
+        if self.cfg.rvc_enable && self.engine_state.is_live() {
+            self.ensure_rvc_loaded_or_disarm(win, true);
+        }
         self.mark_dirty();
         true
     }

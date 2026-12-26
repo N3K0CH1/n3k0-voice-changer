@@ -1,8 +1,22 @@
-// Workspace 3 — Persona / Neural Mode (RVC v2 ONNX + Bundled SwiftF0 + Native FAISS .index + Dual-Voice Morph)
-// Binds directly to `PersonaState` and `ShellState`.
+// Workspace 3 — Persona / Neural Mode (RVC v2 ONNX + SwiftF0 + FAISS .index + Dual-Voice Morph)
+// Features Living Sanctuary empty voice library, Corner-Caliper voice cards, and acoustic tooltips.
 import { Theme } from "theme.slint";
 import { FocusBus, PersonaState, ShellState } from "state.slint";
-import { Card, NoticeBanner, ParamRow, PersonaVoiceCard, ScrollPane, SegmentedControl, StudioButton, StudioCombo, StudioSpinBox, SubCard, ThinBar, ToggleRow } from "components.slint";
+import {
+    Card,
+    NoticeBanner,
+    ParamRow,
+    PersonaVoiceCard,
+    ScrollPane,
+    SegmentedControl,
+    StudioButton,
+    StudioCombo,
+    StudioSpinBox,
+    SubCard,
+    ThinBar,
+    ToggleRow,
+    VectorIcon,
+} from "components.slint";
 
 export component PersonaWorkspace inherits Rectangle {
     callback enable-toggled(bool);
@@ -63,29 +77,49 @@ export component PersonaWorkspace inherits Rectangle {
             title: "Persona / Neural Mode (RVC v2 ONNX) — Different Voice Identity";
             text: "Replaces your vocal timbre with a neural voice model (will NOT sound like your own voice). Bundled SwiftF0 pitch + native FAISS .index retrieval included; keep off for Pure DSP.";
             h-pad: 14px;
-            v-pad: 9px;
+            v-pad: 8px;
         }
 
         HorizontalLayout {
             vertical-stretch: 1;
-            spacing: 12px;
+            spacing: 10px;
 
-            // ---- Left Column: Voice Library
+            // ---- Left Column: Voice Library + Living Sanctuary Drop Portal
             Card {
                 horizontal-stretch: 11;
-                pad: 14px;
-                body-spacing: 9px;
+                pad: 13px;
+                body-spacing: 8px;
 
                 HorizontalLayout {
                     alignment: space-between;
-                    VerticalLayout {
-                        spacing: 1px;
-                        Text { text: "Persona Voice Library"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
-                        Text { text: "drag & drop or import .onnx, .index, or .npy models"; font-size: 10.5px; color: Theme.muted; }
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                border-radius: 8px;
+                                background: Theme.accent-b.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
+                                border-width: 1px;
+                                border-color: Theme.accent-b.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
+                                VectorIcon {
+                                    x: 6px; y: 6px; width: 14px; height: 14px;
+                                    icon-color: Theme.accent-b;
+                                    commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z";
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 1px;
+                            Text { text: "Persona Voice Library"; font-family: Theme.font-display; font-size: 14px; font-weight: 700; color: Theme.text-primary; }
+                            Text { text: "drag & drop or import .onnx, .index, or .npy models"; font-size: 10.4px; color: Theme.text-muted; }
+                        }
                     }
                     HorizontalLayout {
                         spacing: 6px;
-                        StudioButton { text: "Import .onnx…"; h-pad: 10px; clicked => { root.import-clicked(); } }
+                        StudioButton { text: "Import .onnx…"; primary: PersonaState.voice-card-rows.length == 0; h-pad: 10px; clicked => { root.import-clicked(); } }
                         StudioButton { text: "Folder"; h-pad: 10px; clicked => { root.open-folder-clicked(); } }
                         StudioButton { text: "↻"; a11y-label: "Refresh Persona voices"; h-pad: 9px; clicked => { root.refresh-clicked(); } }
                     }
@@ -104,7 +138,7 @@ export component PersonaWorkspace inherits Rectangle {
                     Text {
                         horizontal-stretch: 1;
                         text: PersonaState.status-text;
-                        font-size: 11.2px;
+                        font-size: 11px;
                         font-weight: 600;
                         color: PersonaState.status-color;
                         wrap: word-wrap;
@@ -120,13 +154,13 @@ export component PersonaWorkspace inherits Rectangle {
                 }
 
                 SubCard {
-                    pad: 10px;
+                    pad: 9px;
                     HorizontalLayout {
                         spacing: 10px;
                         Text {
                             horizontal-stretch: 1;
                             text: PersonaState.base-text;
-                            font-size: 11.2px;
+                            font-size: 11px;
                             font-weight: 600;
                             color: PersonaState.base-color;
                             wrap: word-wrap;
@@ -136,7 +170,7 @@ export component PersonaWorkspace inherits Rectangle {
                             text: PersonaState.dl-btn-text;
                             primary: !PersonaState.dl-running;
                             danger: PersonaState.dl-running;
-                            h-pad: 12px;
+                            h-pad: 11px;
                             clicked => { root.download-clicked(); }
                         }
                     }
@@ -147,7 +181,7 @@ export component PersonaWorkspace inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    Text { width: 96px; text: "Primary Persona"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    Text { width: 96px; text: "Primary Persona"; font-size: 11.4px; color: Theme.text-muted; vertical-alignment: center; }
                     StudioCombo {
                         horizontal-stretch: 1;
                         a11y-label: "Primary Persona voice";
@@ -161,12 +195,13 @@ export component PersonaWorkspace inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    Text { width: 96px; text: "Feature index"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    Text { width: 96px; text: "Feature index"; font-size: 11.4px; color: Theme.text-muted; vertical-alignment: center; }
                     Text {
                         horizontal-stretch: 1;
                         text: PersonaState.index-label;
-                        font-size: 11.2px;
-                        color: Theme.faint;
+                        font-family: Theme.font-mono;
+                        font-size: 10.6px;
+                        color: Theme.text-muted;
                         overflow: elide;
                         vertical-alignment: center;
                     }
@@ -176,7 +211,7 @@ export component PersonaWorkspace inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    Text { width: 96px; text: "Morph Voice B"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    Text { width: 96px; text: "Morph Voice B"; font-size: 11.4px; color: Theme.text-muted; vertical-alignment: center; }
                     StudioCombo {
                         horizontal-stretch: 1;
                         a11y-label: "Morph Voice B";
@@ -190,58 +225,55 @@ export component PersonaWorkspace inherits Rectangle {
                     StudioButton { text: "×"; a11y-label: "Clear Morph Voice B"; min-h: 26px; h-pad: 9px; clicked => { root.clear-voice2-clicked(); } }
                 }
 
-                // 2-Column Accessible Voice Card Grid OR Dashed Drop-Zone
+                // 2-Column Corner-Caliper Voice Card Grid OR Living Sanctuary Drop Portal
                 Rectangle {
                     vertical-stretch: 1;
-                    border-radius: 11px;
-                    background: root.drop-active ? Theme.accent-lo : Theme.bg;
-                    border-width: PersonaState.voice-card-rows.length == 0 ? 0px : 1px;
-                    border-color: root.drop-active ? Theme.pink-hi : Theme.border;
+                    border-radius: 12px;
+                    background: root.drop-active ? Theme.card-selected : Theme.inset-bg;
+                    border-width: 1px;
+                    border-color: root.drop-active ? Theme.accent-b : Theme.border-card;
                     clip: true;
 
-                    if PersonaState.voice-card-rows.length == 0: Rectangle {
-                        width: 100%;
-                        height: 100%;
-                        background: transparent;
-                        property <color> dash-col: root.drop-active ? Theme.pink-hi : Theme.border-hi;
+                    if PersonaState.voice-card-rows.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 9px;
+                        padding: 18px;
 
                         HorizontalLayout {
-                            x: 10px; y: 1px; width: max(0px, parent.width - 20px); height: 2px; spacing: 8px;
-                            for i in 18: Rectangle { horizontal-stretch: 1; height: 1.5px; border-radius: 1px; background: dash-col; }
-                        }
-                        HorizontalLayout {
-                            x: 10px; y: parent.height - 2.5px; width: max(0px, parent.width - 20px); height: 2px; spacing: 8px;
-                            for i in 18: Rectangle { horizontal-stretch: 1; height: 1.5px; border-radius: 1px; background: dash-col; }
-                        }
-                        VerticalLayout {
-                            x: 1px; y: 10px; width: 2px; height: max(0px, parent.height - 20px); spacing: 7px;
-                            for i in 8: Rectangle { vertical-stretch: 1; width: 1.5px; border-radius: 1px; background: dash-col; }
-                        }
-                        VerticalLayout {
-                            x: parent.width - 2.5px; y: 10px; width: 2px; height: max(0px, parent.height - 20px); spacing: 7px;
-                            for i in 8: Rectangle { vertical-stretch: 1; width: 1.5px; border-radius: 1px; background: dash-col; }
-                        }
-
-                        VerticalLayout {
                             alignment: center;
-                            spacing: 6px;
-                            padding: 18px;
-                            Text {
-                                text: root.drop-active
-                                    ? "Release to import Persona voice files"
-                                    : "Drop any RVC v2 .onnx voice (or .index / .npy) here";
-                                font-size: 13px;
-                                font-weight: 700;
-                                color: root.drop-active ? Theme.accent-hi : Theme.text;
-                                horizontal-alignment: center;
+                            Rectangle {
+                                width: 46px;
+                                height: 46px;
+                                border-radius: 23px;
+                                background: Theme.accent-a.with-alpha(Theme.dark-mode ? 0.18 : 0.11);
+                                border-width: 1px;
+                                border-color: Theme.accent-b.with-alpha(0.48);
+
+                                VectorIcon {
+                                    x: 12px; y: 12px;
+                                    width: 22px; height: 22px;
+                                    icon-color: Theme.accent-b;
+                                    commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z M19 16v4 M17 18h4";
+                                }
                             }
-                            Text {
-                                text: "Drag files straight onto this window, or click Import .onnx… in the top-right corner.";
-                                font-size: 11px;
-                                color: Theme.muted;
-                                horizontal-alignment: center;
-                                wrap: word-wrap;
-                            }
+                        }
+
+                        Text {
+                            text: root.drop-active
+                                ? "Release to import Persona voice files"
+                                : "Your Neural Persona Sanctuary";
+                            font-family: Theme.font-display;
+                            font-size: 14.5px;
+                            font-weight: 700;
+                            color: root.drop-active ? Theme.accent-b : Theme.text-primary;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Drop any RVC v2 .onnx voice (plus optional .index / .npy feature banks) anywhere onto this window, or click Import .onnx… above.";
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
                         }
                     }
 
@@ -298,9 +330,11 @@ export component PersonaWorkspace inherits Rectangle {
             // ---- Right Column: Persona Tuning & Acceleration
             Card {
                 title: "Persona Tuning & Acceleration";
-                subtitle: "saved automatically per voice";
+                subtitle: "saved automatically per voice model";
+                icon-commands: "M13 2L3 14h9l-1 8 10-12h-9l1-8z";
+                icon-color: Theme.accent-cyan;
                 horizontal-stretch: 10;
-                pad: 14px;
+                pad: 13px;
                 body-spacing: 8px;
 
                 ToggleRow {
@@ -327,6 +361,7 @@ export component PersonaWorkspace inherits Rectangle {
                         enabled: !PersonaState.auto-pitch;
                         focus-tag: "rvc-pitch-param";
                         label: "Pitch shift";
+                        tooltip: "Fixed semitone offset fed into the RVC v2 generator (+12 = one octave higher).";
                         param: PersonaState.pitch-st;
                         label-width: 132px;
                         changed(v) => { root.param-changed("rvc_pitch_st", v); }
@@ -341,6 +376,7 @@ export component PersonaWorkspace inherits Rectangle {
                         enabled: PersonaState.auto-pitch;
                         focus-tag: "rvc-pitch-param";
                         label: "Target pitch (Auto)";
+                        tooltip: "Auto-computes semitone shift from your learned baseline pitch to match the Persona's natural range.";
                         param: PersonaState.target-hz;
                         label-width: 132px;
                         changed(v) => { root.param-changed("rvc_target_hz", v); }
@@ -351,28 +387,36 @@ export component PersonaWorkspace inherits Rectangle {
                 }
 
                 p-protect := ParamRow {
-                    label: "Consonant protect"; param: PersonaState.protect; label-width: 132px;
+                    label: "Consonant protect";
+                    tooltip: "Protects unvoiced breaths & consonants ('t', 'k', 's') from neural artifacts. 0.33 is ideal for clear speech.";
+                    param: PersonaState.protect; label-width: 132px;
                     changed(v) => { root.param-changed("rvc_protect", v); }
                     reset => { root.param-reset("rvc_protect"); }
                     text-submitted(t) => { root.param-text-submitted("rvc_protect", t); }
                     focus-released => { root.focus-released(); }
                 }
                 p-index-rate := ParamRow {
-                    label: "Index blend"; param: PersonaState.index-rate; label-width: 132px;
+                    label: "Index blend";
+                    tooltip: "Blends nearest-neighbor FAISS feature retrieval from the voice's .index file for stronger timbre resemblance.";
+                    param: PersonaState.index-rate; label-width: 132px;
                     changed(v) => { root.param-changed("rvc_index_rate", v); }
                     reset => { root.param-reset("rvc_index_rate"); }
                     text-submitted(t) => { root.param-text-submitted("rvc_index_rate", t); }
                     focus-released => { root.focus-released(); }
                 }
                 p-rms-mix := ParamRow {
-                    label: "Loudness envelope"; param: PersonaState.rms-mix; label-width: 132px;
+                    label: "Loudness envelope";
+                    tooltip: "How closely output loudness follows your raw microphone dynamics (0% = full model envelope, 25% = balanced).";
+                    param: PersonaState.rms-mix; label-width: 132px;
                     changed(v) => { root.param-changed("rvc_rms_mix", v); }
                     reset => { root.param-reset("rvc_rms_mix"); }
                     text-submitted(t) => { root.param-text-submitted("rvc_rms_mix", t); }
                     focus-released => { root.focus-released(); }
                 }
                 p-morph := ParamRow {
-                    label: "Voice A ↔ B morph"; param: PersonaState.morph;
+                    label: "Voice A ↔ B morph";
+                    tooltip: "Smoothly interpolates live between Primary Persona and Morph Voice B.";
+                    param: PersonaState.morph;
                     enabled: PersonaState.has-voice2; label-width: 132px;
                     changed(v) => { root.param-changed("rvc_morph", v); }
                     reset => { root.param-reset("rvc_morph"); }
@@ -384,7 +428,7 @@ export component PersonaWorkspace inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 10px;
-                    Text { width: 82px; text: "Compute"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    Text { width: 82px; text: "Compute"; font-size: 11.4px; color: Theme.text-muted; vertical-alignment: center; }
                     SegmentedControl {
                         horizontal-stretch: 1;
                         a11y-label: "Compute execution provider";
@@ -396,11 +440,11 @@ export component PersonaWorkspace inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 10px;
-                    Text { width: 82px; text: "Chunk size"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    Text { width: 82px; text: "Chunk size"; font-size: 11.4px; color: Theme.text-muted; vertical-alignment: center; }
                     SegmentedControl {
                         horizontal-stretch: 1;
                         a11y-label: "Persona chunk size";
-                        font-size: 11.2px;
+                        font-size: 11px;
                         seg-height: 28px;
                         options: ["80 ms", "120 ms", "160 ms", "240 ms"];
                         selected: PersonaState.chunk-idx;
@@ -411,7 +455,7 @@ export component PersonaWorkspace inherits Rectangle {
                 HorizontalLayout {
                     spacing: 10px;
                     alignment: start;
-                    Text { width: 82px; text: "Speaker ID"; font-size: 11.5px; color: Theme.muted; vertical-alignment: center; }
+                    Text { width: 82px; text: "Speaker ID"; font-size: 11.4px; color: Theme.text-muted; vertical-alignment: center; }
                     sid-spin := StudioSpinBox {
                         width: 96px;
                         a11y-label: "Speaker ID";
@@ -423,8 +467,8 @@ export component PersonaWorkspace inherits Rectangle {
                     }
                     Text {
                         text: "0 for single-speaker models";
-                        font-size: 10.6px;
-                        color: Theme.faint;
+                        font-size: 10.4px;
+                        color: Theme.text-muted;
                         vertical-alignment: center;
                     }
                 }

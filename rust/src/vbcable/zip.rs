@@ -1,7 +1,8 @@
 //! Hardened pure-Rust ZIP extractor (Store + Deflate) with strict ZIP-slip protection,
 //! CRC-32 validation, symlink & Windows reserved-name rejection, and bounded extraction limits.
 
-use std::fs::{self, File};
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -144,6 +145,7 @@ fn extract_zip_safe_inner(
     fs::create_dir_all(dst_dir).map_err(|e| format!("create extract dir: {e}"))?;
 
     extracted.reserve(entry_count);
+    let mut seen_paths: HashSet<String> = HashSet::with_capacity(entry_count);
     let mut total_written: u64 = 0;
     let mut pos = cd_offset;
 
@@ -196,6 +198,10 @@ fn extract_zip_safe_inner(
         }
 
         let rel = sanitize_zip_rel_path(raw_name)?;
+        let rel_key = rel.to_string_lossy().to_ascii_lowercase();
+        if !seen_paths.insert(rel_key) {
+            return Err(format!("Duplicate ZIP entry path: {raw_name:?}"));
+        }
         if uncomp_size > VBCABLE_MAX_EXTRACTED_BYTES
             || total_written.saturating_add(uncomp_size) > VBCABLE_MAX_EXTRACTED_BYTES
         {
@@ -207,12 +213,22 @@ fn extract_zip_safe_inner(
         {
             return Err(format!("Corrupt local header for {raw_name}"));
         }
+        let lfh_method = read_u16_le(zip_bytes, local_hdr_off + 8).unwrap_or(u16::MAX);
+        if lfh_method != method {
+            return Err(format!("ZIP local header method mismatch for {raw_name}"));
+        }
         let lfh_name_len = read_u16_le(zip_bytes, local_hdr_off + 26).unwrap_or(0) as usize;
         let lfh_extra_len = read_u16_le(zip_bytes, local_hdr_off + 28).unwrap_or(0) as usize;
-        let data_start = local_hdr_off
-            .checked_add(30)
-            .and_then(|v| v.checked_add(lfh_name_len))
-            .and_then(|v| v.checked_add(lfh_extra_len))
+        let lfh_name_start = local_hdr_off + 30;
+        let lfh_name_end = lfh_name_start
+            .checked_add(lfh_name_len)
+            .ok_or_else(|| "ZIP local header filename overflow".to_string())?;
+        if lfh_name_end > cd_offset || &zip_bytes[lfh_name_start..lfh_name_end] != raw_name.as_bytes()
+        {
+            return Err(format!("ZIP local header filename mismatch for {raw_name}"));
+        }
+        let data_start = lfh_name_end
+            .checked_add(lfh_extra_len)
             .ok_or_else(|| "ZIP local header overflow".to_string())?;
         let data_end = data_start
             .checked_add(comp_size)
@@ -263,7 +279,11 @@ fn extract_zip_safe_inner(
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create parent dir: {e}"))?;
         }
-        let mut f = File::create(&out_path).map_err(|e| format!("create {raw_name}: {e}"))?;
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&out_path)
+            .map_err(|e| format!("create {raw_name}: {e}"))?;
         f.write_all(&decoded)
             .map_err(|e| format!("write {raw_name}: {e}"))?;
         total_written = total_written.saturating_add(decoded.len() as u64);

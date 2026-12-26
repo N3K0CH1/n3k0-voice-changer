@@ -1,0 +1,423 @@
+// Floating 68px Optical Icon Rail for N3K0 Voice Changer
+// Gliding 3px aurora laser pill, 44×44 duotone workspace tiles, Ctrl+K Spotlight trigger,
+// Simple Mode utility, and Living Mini Vocal Core Orb (clicks into Focus Aquarium Mode F).
+// Geometry intentionally preserves Stage @ y=64..118 and Studio @ y=122..176 for exact hit parity.
+
+import { Theme } from "theme.slint";
+import { FocusBus, OpticalState, PersonaState, ShellState, SystemState } from "state.slint";
+import { GlassSurface, TooltipState, VectorIcon } from "components.slint";
+
+component RailItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-commands;
+    in property <string> shortcut-hint: "";
+    in property <bool> active: false;
+    in property <bool> badge-dot: false;
+    in property <string> badge-tone: "emerald"; // emerald | amber | cyan | gold
+    in property <string> focus-tag: "";
+    callback clicked();
+
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    height: 54px;
+    background: transparent;
+
+    fs := FocusScope {
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    tile := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 44px;
+        height: 44px;
+        border-radius: 13px;
+        transform-scale: ta.pressed ? 0.91 : (ta.has-hover ? 1.05 : 1.0);
+        background: root.active
+            ? Theme.cta-gradient
+            : (ta.pressed ? Theme.pill-hover : (ta.has-hover ? Theme.pill-bg : transparent));
+        border-width: fs.has-focus ? 1.5px : (root.active || ta.has-hover ? 1px : 0px);
+        border-color: fs.has-focus
+            ? Theme.pink-hi
+            : (root.active ? rgba(255, 255, 255, 0.26) : Theme.border-card);
+        inner-shadow-blur: root.active && !Theme.high-contrast ? 1px : 0px;
+        inner-shadow-offset-y: root.active && !Theme.high-contrast ? 1px : 0px;
+        inner-shadow-color: root.active && !Theme.high-contrast ? rgba(255, 255, 255, 0.32) : transparent;
+        drop-shadow-blur: root.active && !Theme.high-contrast
+            ? (Theme.dark-mode ? 14px * Theme.glow-strength : 10px)
+            : 0px;
+        drop-shadow-offset-y: root.active && !Theme.high-contrast ? 3px : 0px;
+        drop-shadow-color: Theme.dark-mode ? Theme.glow-indigo : Theme.accent-a.with-alpha(0.24);
+
+        animate background, border-color { duration: Theme.motion-enabled ? 150ms : 0ms; easing: ease-out; }
+        animate transform-scale { duration: Theme.motion-enabled ? 180ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+        // Soft duotone hover disc
+        if !root.active && ta.has-hover && !Theme.high-contrast: Rectangle {
+            width: 28px;
+            height: 28px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 9px;
+            background: Theme.accent-a.with-alpha(Theme.dark-mode ? 0.14 : 0.09);
+        }
+
+        VectorIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 19px;
+            height: 19px;
+            icon-stroke: root.active ? 2.1px : 1.85px;
+            icon-color: root.active ? Theme.on-accent : (ta.has-hover ? Theme.text-primary : Theme.text-secondary);
+            commands: root.icon-commands;
+        }
+
+        // Crisp status indicator dot with cutout rim
+        if root.badge-dot: Rectangle {
+            x: parent.width - 9px;
+            y: -2px;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            background:
+                root.badge-tone == "amber" ? Theme.accent-amber :
+                root.badge-tone == "cyan"  ? Theme.accent-cyan :
+                root.badge-tone == "gold"  ? Theme.accent-gold :
+                                             Theme.accent-emerald;
+            border-width: 1.5px;
+            border-color: Theme.high-contrast ? Theme.chrome-bg : (Theme.dark-mode ? #0e111a : #fbf9f4);
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => {
+            let tip = root.shortcut-hint != "" ? (root.label + "  (" + root.shortcut-hint + ")") : root.label;
+            if (self.has-hover) {
+                TooltipState.show-right(tip, self.absolute-position.x + self.width + 10px, self.absolute-position.y, self.height);
+            } else {
+                TooltipState.hide-if(tip);
+            }
+        }
+        clicked => {
+            TooltipState.hide();
+            root.clicked();
+        }
+    }
+}
+
+component RailUtility inherits Rectangle {
+    in property <string> icon-commands;
+    in property <string> tooltip;
+    in property <bool> lit: false;
+    in property <color> lit-color: Theme.accent-emerald;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.tooltip;
+    accessible-action-default => { root.clicked(); }
+
+    width: 42px;
+    height: 36px;
+    border-radius: 12px;
+    transform-scale: ta.pressed ? 0.92 : (ta.has-hover ? 1.05 : 1.0);
+    background: root.lit
+        ? @linear-gradient(180deg,
+            root.lit-color.with-alpha(Theme.dark-mode ? (ta.has-hover ? 0.26 : 0.18) : (ta.has-hover ? 0.19 : 0.13)) 0%,
+            root.lit-color.with-alpha(Theme.dark-mode ? (ta.has-hover ? 0.16 : 0.10) : (ta.has-hover ? 0.11 : 0.07)) 100%)
+        : (ta.pressed
+            ? Theme.btn-glass-pressed-grad
+            : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
+    border-width: util-fs.has-focus ? 1.5px : 1px;
+    border-color: util-fs.has-focus ? Theme.pink-hi : (root.lit ? root.lit-color.with-alpha(0.48) : (ta.has-hover ? Theme.border-strong : Theme.border-card));
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.high-contrast ? transparent : Theme.specular-top;
+    drop-shadow-blur: Theme.high-contrast ? 0px : (Theme.dark-mode ? 0px : (ta.has-hover ? 8px : 5px));
+    drop-shadow-offset-y: Theme.high-contrast ? 0px : (Theme.dark-mode ? 0px : 2px);
+    drop-shadow-color: rgba(20, 22, 34, 0.08);
+
+    animate background, border-color { duration: Theme.motion-enabled ? 120ms : 0ms; easing: ease-out; }
+    animate transform-scale { duration: Theme.motion-enabled ? 160ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    util-fs := FocusScope {
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = ""; }
+        key-pressed(ev) => {
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    VectorIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        icon-color: root.lit ? root.lit-color : (ta.has-hover ? Theme.text-primary : Theme.text-secondary);
+        commands: root.icon-commands;
+    }
+
+    if root.lit: Rectangle {
+        x: parent.width - 9px;
+        y: 5px;
+        width: 5px;
+        height: 5px;
+        border-radius: 3px;
+        background: root.lit-color;
+        drop-shadow-blur: 5px * Theme.halo-strength;
+        drop-shadow-color: root.lit-color;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if (self.has-hover) {
+                TooltipState.show-right(root.tooltip, self.absolute-position.x + self.width + 14px, self.absolute-position.y, self.height);
+            } else {
+                TooltipState.hide-if(root.tooltip);
+            }
+        }
+        clicked => {
+            TooltipState.hide();
+            root.clicked();
+        }
+    }
+}
+
+export component Sidebar inherits GlassSurface {
+    in property <bool> is-live: false;
+
+    // Live geometric centers for Layer 3 Star Comet & Molten Gold Shockwave targeting
+    out property <length> coach-abs-x: nav-coach.absolute-position.x + nav-coach.width / 2;
+    out property <length> coach-abs-y: nav-coach.absolute-position.y + nav-coach.height / 2;
+    out property <length> mini-orb-abs-x: mini-core.absolute-position.x + mini-core.width / 2;
+    out property <length> mini-orb-abs-y: mini-core.absolute-position.y + mini-core.height / 2;
+
+    callback switch-workspace(int);
+    callback open-command-palette();
+    callback toggle-simple();
+    callback toggle-focus-mode();
+
+    // Gliding aurora laser bar Y directly tied to active RailItem geometry
+    property <length> indicator-y:
+        ShellState.active-workspace == 0 ? (nav-stage.y + (nav-stage.height - 24px) / 2) :
+        ShellState.active-workspace == 1 && !ShellState.simple-mode ? (nav-studio.y + (nav-studio.height - 24px) / 2) :
+        ShellState.active-workspace == 2 ? (nav-persona.y + (nav-persona.height - 24px) / 2) :
+        ShellState.active-workspace == 3 && !ShellState.simple-mode ? (nav-coach.y + (nav-coach.height - 24px) / 2) :
+        ShellState.active-workspace == 4 ? (nav-lab.y + (nav-lab.height - 24px) / 2) :
+                                           (nav-sys.y + (nav-sys.height - 24px) / 2);
+
+    accessible-role: navigation;
+    width: 68px;
+    surface-bg: Theme.chrome-bg;
+    surface-border: Theme.border-chrome;
+    corner-radius: Theme.radius-lg;
+    // Critical: `clip-content: false` so FemtoVG never freezes live `core-image` FBO texture!
+    clip-content: false;
+
+    // Gliding active accent laser bar on left edge
+    Rectangle {
+        x: 2px;
+        y: root.indicator-y;
+        width: 3px;
+        height: 24px;
+        border-radius: 2px;
+        background: Theme.aurora-grad;
+        drop-shadow-blur: 8px * Theme.halo-strength;
+        drop-shadow-color: Theme.accent-a;
+        animate y {
+            duration: Theme.motion-enabled ? 240ms : 0ms;
+            easing: cubic-bezier(0.34, 1.45, 0.64, 1.0);
+        }
+    }
+
+    VerticalLayout {
+        padding-top: 14px;
+        padding-bottom: 12px;
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 4px;
+
+        // 0. Stage (y = 64..118 in MainWindow)
+        nav-stage := RailItem {
+            label: "Stage";
+            shortcut-hint: "Ctrl+1";
+            icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2 M12 19v3 M8 22h8";
+            active: ShellState.active-workspace == 0;
+            badge-dot: root.is-live;
+            badge-tone: "emerald";
+            clicked => { root.switch-workspace(0); }
+        }
+
+        // 1. Studio (y = 122..176 in MainWindow)
+        nav-studio := RailItem {
+            visible: !ShellState.simple-mode;
+            height: ShellState.simple-mode ? 0px : 54px;
+            label: "Voice Studio";
+            shortcut-hint: "Ctrl+2";
+            icon-commands: "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6";
+            active: ShellState.active-workspace == 1;
+            focus-tag: "simple-rail";
+            clicked => { root.switch-workspace(1); }
+        }
+
+        // 2. Persona (RVC v2)
+        nav-persona := RailItem {
+            label: "Persona AI";
+            shortcut-hint: "Ctrl+3";
+            icon-commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z M19 16v4 M17 18h4";
+            active: ShellState.active-workspace == 2;
+            badge-dot: PersonaState.rvc-enable;
+            badge-tone: "cyan";
+            clicked => { root.switch-workspace(2); }
+        }
+
+        // 3. Coach (Vocal Sky Observatory)
+        nav-coach := RailItem {
+            visible: !ShellState.simple-mode;
+            height: ShellState.simple-mode ? 0px : 54px;
+            label: "Voice Coach";
+            shortcut-hint: "Ctrl+4";
+            icon-commands: "M22 10L12 5 2 10l10 5 10-5z M6 12v5c0 1.8 2.7 3 6 3s6-1.2 6-3v-5";
+            active: ShellState.active-workspace == 3;
+            badge-dot: OpticalState.coach-record-active;
+            badge-tone: "gold";
+            focus-tag: "simple-rail";
+            clicked => { root.switch-workspace(3); }
+        }
+
+        // 4. Test Lab
+        nav-lab := RailItem {
+            label: "Test & Audition Lab";
+            shortcut-hint: "Ctrl+5";
+            icon-commands: "M2 12h4l3-7 4 14 3-7h6";
+            active: ShellState.active-workspace == 4;
+            clicked => { root.switch-workspace(4); }
+        }
+
+        // Group divider
+        HorizontalLayout {
+            alignment: center;
+            padding-top: 3px;
+            padding-bottom: 3px;
+            Rectangle {
+                width: 24px;
+                height: 1px;
+                background: Theme.divider;
+            }
+        }
+
+        // 5. System & Appearance
+        nav-sys := RailItem {
+            label: "System & Appearance";
+            shortcut-hint: "Ctrl+6";
+            icon-commands: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
+            active: ShellState.active-workspace == 5;
+            badge-dot: SystemState.vbcable-missing;
+            badge-tone: "amber";
+            clicked => { root.switch-workspace(5); }
+        }
+
+        Rectangle { vertical-stretch: 1; background: transparent; }
+
+        // ── Bottom Utilities: Ctrl+K Spotlight + Simple Mode + Mini Vocal Core Orb ──
+        HorizontalLayout {
+            alignment: center;
+            padding-bottom: 5px;
+            RailUtility {
+                icon-commands: "M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z";
+                tooltip: "Command Palette (Ctrl+K)";
+                clicked => { root.open-command-palette(); }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            padding-bottom: 6px;
+            RailUtility {
+                icon-commands: "M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z";
+                tooltip: ShellState.simple-mode ? "Simple Mode Active · Click for Full Studio" : "Switch to Simple Mode";
+                lit: ShellState.simple-mode;
+                lit-color: Theme.accent-a;
+                clicked => { root.toggle-simple(); }
+            }
+        }
+
+        // Living Mini Vocal Core Orb — toggles Focus Aquarium Mode (F)
+        HorizontalLayout {
+            alignment: center;
+            mini-core := Rectangle {
+                accessible-role: button;
+                accessible-label: "Focus Aquarium Mode (F)";
+                accessible-action-default => { root.toggle-focus-mode(); }
+
+                width: 44px;
+                height: 44px;
+                border-radius: 22px;
+                transform-scale: focus-ta.pressed ? 0.90 : (focus-ta.has-hover ? 1.08 : 1.0);
+                background: OpticalState.focus-mode
+                    ? Theme.accent-a.with-alpha(Theme.dark-mode ? 0.24 : 0.14)
+                    : (focus-ta.has-hover ? Theme.pill-hover : Theme.pill-bg);
+                border-width: mini-fs.has-focus ? 1.5px : 1px;
+                border-color: mini-fs.has-focus ? Theme.pink-hi : (OpticalState.focus-mode ? Theme.accent-a : Theme.border-card);
+                drop-shadow-blur: OpticalState.focus-mode && !Theme.high-contrast ? (12px * Theme.halo-strength) : 0px;
+                drop-shadow-color: Theme.accent-a;
+
+                animate transform-scale { duration: Theme.motion-enabled ? 180ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+                mini-fs := FocusScope {
+                    focus-on-tab-navigation: !FocusBus.modal-open;
+                    focus-gained => { FocusBus.focus-owner = ""; }
+                    key-pressed(ev) => {
+                        if ev.text == " " || ev.text == Key.Return {
+                            root.toggle-focus-mode();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+
+                Image {
+                    x: 2px;
+                    y: 2px;
+                    width: 40px;
+                    height: 40px;
+                    source: OpticalState.core-image;
+                    image-fit: contain;
+                    accessible-role: none;
+                }
+
+                focus-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        let tip = "Focus Aquarium Mode (F)";
+                        if (self.has-hover) {
+                            TooltipState.show-right(tip, self.absolute-position.x + self.width + 13px, self.absolute-position.y, self.height);
+                        } else {
+                            TooltipState.hide-if(tip);
+                        }
+                    }
+                    clicked => {
+                        TooltipState.hide();
+                        root.toggle-focus-mode();
+                    }
+                }
+            }
+        }
+    }
+}

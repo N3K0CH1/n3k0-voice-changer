@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# N3K0 Voice Changer — Optical Kinetic Studio Design Tokens (Single Source of Truth)
+# Parsed by build.rs to generate $OUT_DIR/tokens_generated.slint and $OUT_DIR/design_tokens.rs
+
+[meta]
+edition = "Vocal Prism — Optical Kinetic Studio"
+
+[fonts]
+display = "Space Grotesk"
+ui = "Inter"
+mono = "JetBrains Mono"
+
+[palette.fem]
+# Default Feminine Vocal Prism: Violet -> Orchid -> Rose-Pearl (WCAG AA >= 4.9:1 on dark chips & cards)
+a_dark = "#a78bfa"
+b_dark = "#f472b6"
+c_dark = "#f9a8d4"
+a_light = "#6d28d9"
+b_light = "#be185d"
+c_light = "#9d174d"
+
+[palette.masc]
+# Default Masculine Vocal Prism: Ice Cyan -> Cobalt -> Spectral Indigo (WCAG AA >= 5.5:1 on dark)
+a_dark = "#22d3ee"
+b_dark = "#60a5fa"
+c_dark = "#818cf8"
+a_light = "#0369a1"
+b_light = "#1d4ed8"
+c_light = "#4338ca"
+
+[palette.prism]
+# AetherDL Signature Prism: Ice Cyan -> Spectral Indigo -> Orchid (WCAG AA >= 4.95:1 on dark & light)
+a_dark = "#22d3ee"
+b_dark = "#a5b4fc"
+c_dark = "#e879f9"
+a_light = "#0c5e75"
+b_light = "#4f46e5"
+c_light = "#9316a8"
+
+[palette.aurora]
+a_dark = "#34d399"
+b_dark = "#22d3ee"
+c_dark = "#818cf8"
+a_light = "#065f46"
+b_light = "#0c5e75"
+c_light = "#4f46e5"
+
+[palette.ember]
+a_dark = "#fb7185"
+b_dark = "#e879f9"
+c_dark = "#f97316"
+a_light = "#be123c"
+b_light = "#a21caf"
+c_light = "#c2410c"
+
+[palette.mint]
+a_dark = "#2dd4bf"
+b_dark = "#38bdf8"
+c_dark = "#34d399"
+a_light = "#0c5f5a"
+b_light = "#0369a1"
+c_light = "#065f46"
+
+[palette.mono]
+a_dark = "#e2e8f0"
+b_dark = "#a8b5c8"
+c_dark = "#cbd5e1"
+a_light = "#334155"
+b_light = "#475569"
+c_light = "#475569"
+
+[palette.gold]
+# Scarce Champagne Gold — strictly reserved for Coach Personal Bests, 10s+ Streaks & Calibration 4/4
+primary_dark = "#f5b942"
+highlight_dark = "#fff0b3"
+primary_light = "#8a5600"
+highlight_light = "#92400e"
+
+[palette.semantic]
+emerald_dark = "#34d399"
+emerald_light = "#065f46"
+amber_dark = "#f59e0b"
+amber_light = "#92400e"
+rose_dark = "#fb7185"
+rose_light = "#be123c"
+purple_dark = "#a78bfa"
+purple_light = "#7c3aed"
+cyan_dark = "#22d3ee"
+cyan_light = "#0369a1"
+
+[surfaces.obsidian]
+# Neutral cool obsidian — never muddy purple-navy
+bg_base = "#08090d"
+bg_elevated = "#0e1118"
+chrome_bg = "rgba(13, 15, 22, 0.72)"
+glass_bg = "rgba(15, 17, 25, 0.80)"
+card_bg = "rgba(255, 255, 255, 0.034)"
+card_hover = "rgba(255, 255, 255, 0.064)"
+inset_bg = "rgba(255, 255, 255, 0.026)"
+input_bg = "rgba(6, 7, 11, 0.70)"
+pill_bg = "rgba(255, 255, 255, 0.055)"
+pill_hover = "rgba(255, 255, 255, 0.105)"
+dropdown_bg = "rgba(14, 16, 24, 0.96)"
+scrim_bg = "rgba(4, 5, 9, 0.68)"
+track_bg = "rgba(255, 255, 255, 0.08)"
+segment_bg = "rgba(255, 255, 255, 0.044)"
+border_chrome = "rgba(255, 255, 255, 0.095)"
+border_card = "rgba(255, 255, 255, 0.080)"
+border_strong = "rgba(255, 255, 255, 0.21)"
+specular_top = "rgba(255, 255, 255, 0.16)"
+divider = "rgba(255, 255, 255, 0.068)"
+text_primary = "#f4f6fb"
+text_secondary = "#a8b1c6"
+text_muted = "#8b95ad"
+
+[surfaces.porcelain]
+# Warm archival porcelain paper — designed natively, never inverted from dark
+bg_base = "#f6f4ee"
+bg_elevated = "#fcfbf8"
+chrome_bg = "rgba(252, 251, 248, 0.86)"
+glass_bg = "rgba(255, 255, 253, 0.92)"
+card_bg = "rgba(255, 255, 253, 0.90)"
+card_hover = "#ffffff"
+inset_bg = "#efece4"
+input_bg = "#f1eee6"
+pill_bg = "rgba(24, 24, 32, 0.052)"
+pill_hover = "rgba(24, 24, 32, 0.095)"
+dropdown_bg = "rgba(255, 255, 253, 0.98)"
+scrim_bg = "rgba(232, 228, 218, 0.72)"
+track_bg = "rgba(24, 24, 32, 0.085)"
+segment_bg = "#eae6dc"
+border_chrome = "rgba(24, 24, 32, 0.095)"
+border_card = "rgba(24, 24, 32, 0.082)"
+border_strong = "rgba(24, 24, 32, 0.20)"
+specular_top = "rgba(255, 255, 255, 0.88)"
+divider = "rgba(24, 24, 32, 0.080)"
+text_primary = "#14161f"
+text_secondary = "#474d61"
+text_muted = "#5b6175"
+
+[surfaces.oled]
+bg_base = "#000000"
+bg_elevated = "#050609"
+chrome_bg = "rgba(6, 7, 11, 0.88)"
+glass_bg = "rgba(8, 9, 14, 0.92)"
+card_bg = "#0a0c12"
+card_hover = "#11141e"
+inset_bg = "#05060a"
+input_bg = "#040508"
+pill_bg = "rgba(255, 255, 255, 0.06)"
+pill_hover = "rgba(255, 255, 255, 0.12)"
+dropdown_bg = "#090b12"
+scrim_bg = "rgba(0, 0, 0, 0.78)"
+track_bg = "rgba(255, 255, 255, 0.10)"
+segment_bg = "#07080d"
+border_chrome = "rgba(255, 255, 255, 0.12)"
+border_card = "rgba(255, 255, 255, 0.10)"
+border_strong = "rgba(255, 255, 255, 0.24)"
+specular_top = "rgba(255, 255, 255, 0.14)"
+divider = "rgba(255, 255, 255, 0.08)"
+text_primary = "#f6f8ff"
+text_secondary = "#aeb6cc"
+text_muted = "#8d97b0"
+
+[metrics]
+radius_sm = 9
+radius_md = 14
+radius_lg = 20
+blur_overlay = 22
+blur_chrome = 18
+titlebar_height = 44
+rail_width = 68
+hero_height = 144
+hero_compact_height = 58
+
+[springs.snappy]
+stiffness = 460.0
+damping = 30.0
+mass = 1.0
+
+[springs.bouncy]
+stiffness = 340.0
+damping = 19.0
+mass = 1.0
+
+[springs.smooth]
+stiffness = 220.0
+damping = 28.0
+mass = 1.0
+
+[springs.heavy]
+stiffness = 140.0
+damping = 22.0
+mass = 1.35

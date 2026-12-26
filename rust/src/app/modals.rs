@@ -10,10 +10,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 use slint::{ComponentHandle, SharedString};
 
-use crate::audio_sys::{
-    active_virtual_mic_target, default_device_fresh, find_vbcable_sink, is_own_virtual_mic,
-    set_default_source, virtual_mic_display_name,
-};
+use crate::audio_sys::{find_vbcable_sink, virtual_mic_display_name};
 use crate::charts::hex_to_hsv;
 use crate::config::{
     import_full_profile, sanitize, virtual_mic_desc, DENOISE_GTCRN, IS_WIN, MODE_MASC, PITCH_AUTO,
@@ -210,10 +207,14 @@ impl StudioController {
                     sys.set_vbcable_progress(0.0);
                 }
             }
+            let prev_missing = self.vbcable_missing;
             self.vbcable_missing = !self.demo_mode && !present;
             sys.set_vbcable_missing(self.vbcable_missing);
             st.set_vmic_name(SharedString::from(vm.as_str()));
             self.apply_wizard_vmic_ui(win, present, &vm);
+            if self.vbcable_missing != prev_missing && !self.engine_state.is_live() {
+                self.step_motion_and_gpu(win, false);
+            }
         } else {
             let vm = virtual_mic_desc();
             self.vmic_display = vm.clone();
@@ -318,6 +319,9 @@ impl StudioController {
         self.set_custom_preset_sel(win, -1);
         self.dirty.set(DirtyFlags::ALL);
         self.sync_dirty(win);
+        if !self.engine_state.is_live() {
+            self.step_motion_and_gpu(win, false);
+        }
         self.mark_dirty();
         true
     }
@@ -389,10 +393,18 @@ impl StudioController {
         let keep_idx = self.cfg.rvc_index_path.clone();
         let keep_ws = self.cfg.last_workspace;
         let keep_compact = self.cfg.compact_mode;
+        let keep_ws_enable = self.cfg.ws_enable;
+        let keep_ws_port = self.cfg.ws_port;
+        let keep_osc_enable = self.cfg.osc_enable;
+        let keep_osc_port = self.cfg.osc_port;
+        let keep_global_hotkeys = self.cfg.global_hotkeys;
+        let keep_hotkeys = self.cfg.hotkeys.clone();
+        let keep_set_default_mic = self.cfg.set_default_mic;
+        let keep_autostart = self.cfg.autostart;
+        let keep_tray = self.cfg.tray;
+        let keep_close_to_tray = self.cfg.close_to_tray;
         let prev_ll = self.cfg.low_latency;
         let prev_aec = self.cfg.echo_cancel;
-        let prev_def_mic = self.cfg.set_default_mic;
-        let prev_hotkeys = self.cfg.hotkeys.clone();
 
         let restored = sanitize(Some(&val));
         if restored.simple_mode && keep_ws == 3 && self.coach.active {
@@ -407,6 +419,17 @@ impl StudioController {
         self.cfg.rvc_index_path = keep_idx;
         self.cfg.last_workspace = keep_ws;
         self.cfg.compact_mode = keep_compact;
+        // Preserve privileged local host/network/hotkey/OS settings on backup import!
+        self.cfg.ws_enable = keep_ws_enable;
+        self.cfg.ws_port = keep_ws_port;
+        self.cfg.osc_enable = keep_osc_enable;
+        self.cfg.osc_port = keep_osc_port;
+        self.cfg.global_hotkeys = keep_global_hotkeys;
+        self.cfg.hotkeys = keep_hotkeys;
+        self.cfg.set_default_mic = keep_set_default_mic;
+        self.cfg.autostart = keep_autostart;
+        self.cfg.tray = keep_tray;
+        self.cfg.close_to_tray = keep_close_to_tray;
         if self.cfg.simple_mode && (self.cfg.last_workspace == 1 || self.cfg.last_workspace == 3) {
             self.cfg.last_workspace = 0;
         }
@@ -428,70 +451,13 @@ impl StudioController {
         self.apply_theme(win);
         self.refresh_rvc_models(win);
 
-        let want_api = self.cfg.ws_enable;
-        let want_api_port = self.cfg.ws_port;
-        self.toggle_api(win, want_api, want_api_port);
-        let want_osc = self.cfg.osc_enable;
-        let want_osc_port = self.cfg.osc_port;
-        self.toggle_osc(win, want_osc, want_osc_port);
-
-        if self.cfg.tray && self.tray.is_none() {
-            self.start_tray();
-        } else if !self.cfg.tray {
-            if let Some(mut tr) = self.tray.take() {
-                tr.stop();
-            }
-        }
-
-        if self.cfg.global_hotkeys {
-            if self.hotkeys.is_some() && self.cfg.hotkeys != prev_hotkeys {
-                if let Some(mut hk) = self.hotkeys.take() {
-                    hk.stop();
-                }
-            }
-            if self.hotkeys.is_none() {
-                self.start_hotkeys();
-                if self.hotkeys.is_none() {
-                    self.cfg.global_hotkeys = false;
-                }
-            }
-        } else if let Some(mut hk) = self.hotkeys.take() {
-            hk.stop();
-        }
-
         if self.cfg.hud_visible != self.hud_is_open() {
             self.toggle_hud(win);
         } else if self.hud_win.is_some() {
-            let clamped = super::clamp_pos_to_monitors(win, self.hud_pos, 462, 76);
+            let clamped = super::clamp_pos_to_monitors(win, self.hud_pos, 472, 78);
             self.hud_pos = clamped;
             self.pending_win.queue_reposition_hud(clamped.0, clamped.1);
             self.apply_hud_clickthrough();
-        }
-
-        if matches!(
-            self.engine_state,
-            EngineState::Live | EngineState::Reconnecting
-        ) && self.cfg.set_default_mic != prev_def_mic
-        {
-            if self.cfg.set_default_mic && self.engine_state.is_live() {
-                let target = active_virtual_mic_target();
-                if !target.is_empty() {
-                    let cur = default_device_fresh("sources");
-                    if !cur.is_empty() && !is_own_virtual_mic(&cur) {
-                        self.default_mic_guard.record_original(&cur);
-                        self.cfg.prev_default_source = cur;
-                        self.mark_dirty();
-                        self.flush_save(true);
-                    }
-                    if set_default_source(&target).is_ok() {
-                        self.prev_default_restored = false;
-                        let saved = self.valid_prev_default_source();
-                        self.sync_worker_saved_default(Some(saved));
-                    }
-                }
-            } else if !self.cfg.set_default_mic {
-                self.restore_default_source_if_needed();
-            }
         }
 
         if self.calib.active {

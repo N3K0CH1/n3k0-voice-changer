@@ -304,7 +304,9 @@ impl VrchatOscListener {
                                 break;
                             }
                             for (addr, args) in parse_osc_packets(&buf[..n]) {
-                                cb(addr, args);
+                                if addr.starts_with("/n3k0/") || addr == "/avatar/change" {
+                                    cb(addr, args);
+                                }
                             }
                         }
                         Ok(_) => {}

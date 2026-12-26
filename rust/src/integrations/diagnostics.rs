@@ -198,9 +198,61 @@ pub fn redact_sensitive_with_env(
                 rebuilt.push_str(rest);
                 out = rebuilt;
             }
+            if trimmed.len() >= 3 {
+                let mut rebuilt = String::with_capacity(out.len());
+                let mut rest = out.as_str();
+                while let Some((idx, after)) = find_substr(rest, trimmed, case_insensitive) {
+                    let prev_ok = rest[..idx]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+                    let next_ok = rest[after..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+                    rebuilt.push_str(&rest[..idx]);
+                    if prev_ok && next_ok {
+                        rebuilt.push_str("<USER>");
+                    } else {
+                        rebuilt.push_str(&rest[idx..after]);
+                    }
+                    rest = &rest[after..];
+                }
+                rebuilt.push_str(rest);
+                out = rebuilt;
+            }
         }
     }
+    out = redact_unc_hosts(&out);
     redact_mac_addresses(&out)
+}
+
+/// Redact Windows UNC hostnames (`\\server\share` -> `\\<HOST>\share`).
+fn redact_unc_hosts(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.find("\\\\") {
+        let prev_is_slash = rest[..idx].ends_with('\\');
+        out.push_str(&rest[..idx]);
+        let after_prefix = &rest[idx + 2..];
+        if !prev_is_slash {
+            if let Some(sep_off) = after_prefix.find('\\') {
+                let host = &after_prefix[..sep_off];
+                if !host.is_empty()
+                    && !host.chars().any(|c| c.is_whitespace() || c == '/' || c == ':')
+                    && host != "<HOST>"
+                {
+                    out.push_str("\\\\<HOST>\\");
+                    rest = &after_prefix[sep_off + 1..];
+                    continue;
+                }
+            }
+        }
+        out.push_str("\\\\");
+        rest = after_prefix;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Strip local home paths and OS usernames from diagnostic lines before sharing.

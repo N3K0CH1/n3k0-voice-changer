@@ -301,7 +301,7 @@ fn worker_loop(
                         continue;
                     }
                     let dst = dst_dir.join(fname);
-                    let tmp = dst.with_extension("part");
+                    let tmp = dst.with_extension(format!("{ext}.part"));
                     let copy_ok = if src == dst {
                         true
                     } else {

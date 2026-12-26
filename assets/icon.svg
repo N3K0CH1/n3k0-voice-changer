@@ -1,22 +1,76 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#8b5cf6"/>
-      <stop offset="1" stop-color="#ec4899"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#14182a"/>
+      <stop offset="0.45" stop-color="#0b0e18"/>
+      <stop offset="1" stop-color="#070910"/>
     </linearGradient>
-    <radialGradient id="shine" cx="0.3" cy="0.2" r="0.9">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28"/>
-      <stop offset="0.6" stop-color="#ffffff" stop-opacity="0"/>
+    <linearGradient id="topDome" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="0.4" stop-color="#cbd5e1" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#94a3b8" stop-opacity="0.55"/>
+      <stop offset="0.5" stop-color="#6366f1" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#e879f9" stop-opacity="0.42"/>
+    </linearGradient>
+    <linearGradient id="b1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#67e8f9"/>
+      <stop offset="0.5" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#0891b2"/>
+    </linearGradient>
+    <linearGradient id="b2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#60a5fa"/>
+      <stop offset="0.5" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#4f46e5"/>
+    </linearGradient>
+    <linearGradient id="b3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c4b5fd"/>
+      <stop offset="0.45" stop-color="#8b5cf6"/>
+      <stop offset="1" stop-color="#6d28d9"/>
+    </linearGradient>
+    <linearGradient id="b4" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f0abfc"/>
+      <stop offset="0.5" stop-color="#d946ef"/>
+      <stop offset="1" stop-color="#9333ea"/>
+    </linearGradient>
+    <linearGradient id="b5" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbcfe8"/>
+      <stop offset="0.5" stop-color="#ec4899"/>
+      <stop offset="1" stop-color="#be185d"/>
+    </linearGradient>
+    <linearGradient id="facet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.52"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.24"/>
+    </linearGradient>
+    <radialGradient id="floorGlow" cx="0.5" cy="0.72" r="0.42">
+      <stop offset="0" stop-color="#8b5cf6" stop-opacity="0.30"/>
+      <stop offset="0.6" stop-color="#22d3ee" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect x="8" y="8" width="240" height="240" rx="68" fill="url(#g)"/>
-  <rect x="8" y="8" width="240" height="240" rx="68" fill="url(#shine)"/>
-  <g stroke="#ffffff" stroke-width="18" stroke-linecap="round">
-    <line x1="56" y1="104" x2="56" y2="152"/>
-    <line x1="85" y1="80" x2="85" y2="176"/>
-    <line x1="114" y1="56" x2="114" y2="200"/>
-    <line x1="143" y1="88" x2="143" y2="168"/>
-    <line x1="172" y1="68" x2="172" y2="188"/>
-    <line x1="201" y1="100" x2="201" y2="156"/>
+  <!-- Blown-obsidian squircle chassis -->
+  <rect x="9" y="9" width="238" height="238" rx="56" fill="url(#bg)" stroke="url(#rim)" stroke-width="2.5"/>
+  <rect x="16" y="13" width="224" height="58" rx="34" fill="url(#topDome)"/>
+  <ellipse cx="128" cy="184" rx="88" ry="44" fill="url(#floorGlow)"/>
+
+  <!-- 5 Faceted Crystal Harmonic Bars -->
+  <g stroke="#ffffff" stroke-opacity="0.42" stroke-width="1.5">
+    <rect x="44" y="102" width="24" height="58" rx="7" fill="url(#b1)"/>
+    <rect x="47" y="105" width="18" height="52" rx="5" fill="url(#facet)" stroke="none"/>
+
+    <rect x="80" y="68" width="24" height="120" rx="7" fill="url(#b2)"/>
+    <rect x="83" y="71" width="18" height="114" rx="5" fill="url(#facet)" stroke="none"/>
+
+    <rect x="116" y="42" width="24" height="172" rx="7" fill="url(#b3)"/>
+    <rect x="119" y="45" width="18" height="166" rx="5" fill="url(#facet)" stroke="none"/>
+
+    <rect x="152" y="78" width="24" height="106" rx="7" fill="url(#b4)"/>
+    <rect x="155" y="81" width="18" height="100" rx="5" fill="url(#facet)" stroke="none"/>
+
+    <rect x="188" y="102" width="24" height="58" rx="7" fill="url(#b5)"/>
+    <rect x="191" y="105" width="18" height="52" rx="5" fill="url(#facet)" stroke="none"/>
   </g>
 </svg>

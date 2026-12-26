@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use slint::winit_030::{winit, WinitWindowAccessor};
 use slint::ComponentHandle;
 
 use crate::charts::meter_x_to_gate_db;
@@ -15,6 +16,218 @@ use super::super::{FocusBus, MainWindow, StudioState};
 use super::run_ctrl;
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
+    // ---- Frameless Window Controls, Resize & Optical Kinetic Chrome
+    {
+        let w = win.as_weak();
+        win.on_start_window_drag(move || {
+            if let Some(win) = w.upgrade() {
+                win.window().with_winit_window(|ww| {
+                    let _ = ww.drag_window();
+                });
+            }
+        });
+    }
+    {
+        let w = win.as_weak();
+        win.on_start_window_resize(move |dir| {
+            if let Some(win) = w.upgrade() {
+                use winit::window::ResizeDirection;
+                let rd = match dir.as_str() {
+                    "n" => ResizeDirection::North,
+                    "s" => ResizeDirection::South,
+                    "e" => ResizeDirection::East,
+                    "w" => ResizeDirection::West,
+                    "nw" => ResizeDirection::NorthWest,
+                    "ne" => ResizeDirection::NorthEast,
+                    "sw" => ResizeDirection::SouthWest,
+                    _ => ResizeDirection::SouthEast,
+                };
+                win.window().with_winit_window(|ww| {
+                    let _ = ww.drag_resize_window(rd);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_minimize_window(move || {
+            if let Some(win) = w.upgrade() {
+                let mut confirmed_min = false;
+                win.window().with_winit_window(|ww| {
+                    ww.set_minimized(true);
+                    confirmed_min = ww.is_minimized() == Some(true);
+                });
+                if confirmed_min {
+                    if let Ok(mut s) = c.try_borrow_mut() {
+                        s.window_minimized = true;
+                    }
+                }
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_maximize(move || {
+            if let Some(win) = w.upgrade() {
+                if c.borrow().cfg.compact_mode {
+                    run_ctrl(&win, &c, |s| s.toggle_compact(&win));
+                    return;
+                }
+                win.window().with_winit_window(|ww| {
+                    let next = !ww.is_maximized();
+                    ww.set_maximized(next);
+                    win.global::<super::super::Theme>().set_is_maximized(next);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_close_window(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, |s| {
+                    if !s.quitting && !s.demo_mode && s.cfg.tray && s.cfg.close_to_tray && s.tray.is_some() {
+                        s.capture_window_geometry(&win);
+                        s.flush_save(true);
+                        s.window_visible = false;
+                        s.pending_win.queue_hide_main();
+                    } else {
+                        s.shutdown(&win);
+                        s.pending_win.quit_loop = true;
+                    }
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_theme_surface(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, |s| s.toggle_theme_surface(&win));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_focus_mode(move || {
+            if let Some(win) = w.upgrade() {
+                if win.global::<FocusBus>().get_text_input_count() > 0 {
+                    win.invoke_commit_and_refocus();
+                }
+                run_ctrl(&win, &c, |s| s.toggle_focus_mode(&win));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_horizon_compact(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, |s| s.toggle_horizon_compact(&win));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_open_command_palette(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, |s| s.open_command_palette(&win));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_command_query_changed(move |q| {
+            if let Some(win) = w.upgrade() {
+                c.borrow_mut().refresh_command_palette(&win, q.as_str());
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_run_command(move |id| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, |s| s.execute_command(&win, id.as_str()));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_set_surface_theme(move |sf| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, |s| s.set_surface_theme(&win, sf.as_str()));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_set_energy_spectrum(move |sp| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, |s| s.set_energy_spectrum(&win, sp.as_str()));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_set_high_contrast(move |hc| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, |s| s.set_high_contrast(&win, hc));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_set_glow_intensity(move |g| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, |s| s.set_glow_intensity(&win, g.as_str()));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_set_compact_density(move |d| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, |s| s.set_compact_density(&win, d));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_set_frameless_chrome(move |fl| {
+            if let Some(win) = w.upgrade() {
+                win.window().with_winit_window(|ww| ww.set_decorations(!fl));
+                run_ctrl(&win, &c, |s| {
+                    s.cfg.frameless_chrome = fl;
+                    s.sync_optical_appearance(&win, false);
+                    s.mark_dirty();
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        win.on_toggle_coach_sky(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, |s| s.toggle_coach_sky(&win));
+            }
+        });
+    }
+
     {
         let c = ctrl.clone();
         let w = win.as_weak();
@@ -40,20 +253,6 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_power_hover_changed(move |hov| {
-            if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                if s.power_hover != hov {
-                    s.power_hover = hov;
-                    s.dirty.set(DirtyFlags::CHART_POWER);
-                    s.sync_dirty(&win);
-                }
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
         win.on_engine_mode_selected(move |mode| {
             if let Some(win) = w.upgrade() {
                 if win.global::<FocusBus>().get_text_input_count() > 0 {
@@ -72,6 +271,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             s.push_undo_snapshot(before, after, &win);
                             s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
                             s.sync_dirty(&win);
+                            if !s.engine_state.is_live() {
+                                s.step_motion_and_gpu(&win, false);
+                            }
                             s.refresh_status_snapshot();
                             s.mark_dirty();
                         }
@@ -86,6 +288,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             s.send_param("neural_polish", 1.0);
                             s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
                             s.sync_dirty(&win);
+                            if !s.engine_state.is_live() {
+                                s.step_motion_and_gpu(&win, false);
+                            }
                             s.refresh_status_snapshot();
                             s.mark_dirty();
                         }
@@ -207,6 +412,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         win.on_version_clicked(move || {
             if let Some(win) = w.upgrade() {
                 win.invoke_commit_and_refocus();
+                win.global::<super::super::OpticalState>()
+                    .set_sys_category("integrations".into());
                 run_ctrl(&win, &c, |s| s.switch_workspace(&win, 5));
             }
         });
@@ -385,6 +592,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         });
                         s.sync_undo_buttons(&win);
                     }
+                }
+            } else if s.mic_meter.clipped {
+                s.mic_meter.clear_clip();
+                s.dirty.set(DirtyFlags::CHART_DOCK);
+                if let Some(win) = w.upgrade() {
+                    s.sync_dirty(&win);
                 }
             }
         });

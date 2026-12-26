@@ -50,6 +50,8 @@ typedef struct {
     int active;
     int dirty_state;
     int use_pipe;
+    pthread_mutex_t load_lock;
+    int load_lock_init;
     pthread_t load_th;
     int load_started;
     int loading;
@@ -128,7 +130,8 @@ typedef struct {
 } GtcrnDenoiser;
 
 static inline unsigned gtcrn_latency_samples(const GtcrnDenoiser *g) {
-    if (g && g->use_pipe && __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE))
+    if (g && __atomic_load_n(&g->use_pipe, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE))
         return (unsigned)GT_LAT_PIPE;
     return (unsigned)GT_LAT;
 }
@@ -394,7 +397,7 @@ static int gtcrn_load_session(GtcrnDenoiser *g) {
         return -1;
     }
     gtcrn_reset(g);
-    if (g->use_pipe && gtcrn_start_worker_if_pipe(g) != 0) {
+    if (__atomic_load_n(&g->use_pipe, __ATOMIC_ACQUIRE) && gtcrn_start_worker_if_pipe(g) != 0) {
         n3k0_logf(N3K0_LOG_WARN, "GTCRN async worker creation failed; falling back to Bark DSP");
         g->api->ReleaseSession(g->sess);
         g->api->ReleaseSessionOptions(g->opts);
@@ -411,17 +414,33 @@ static int gtcrn_load_session(GtcrnDenoiser *g) {
     return 0;
 }
 
-static int gtcrn_init_ex(GtcrnDenoiser *g, int use_pipe) {
+static void gtcrn_init_struct(GtcrnDenoiser *g, int use_pipe) {
     memset(g, 0, sizeof(*g));
 #ifdef __linux__
     g->work_ev_fd = -1;
 #endif
-    g->use_pipe = use_pipe ? 1 : 0;
-    return gtcrn_load_session(g);
+    __atomic_store_n(&g->use_pipe, use_pipe ? 1 : 0, __ATOMIC_RELEASE);
+    if (pthread_mutex_init(&g->load_lock, NULL) == 0) {
+        g->load_lock_init = 1;
+    }
 }
 
-static int gtcrn_init(GtcrnDenoiser *g) {
-    return gtcrn_init_ex(g, 0);
+/* Synchronous load after gtcrn_init_struct() — never re-zeros or re-initializes load_lock. */
+static int gtcrn_load_sync_ex(GtcrnDenoiser *g, int use_pipe) {
+    if (g->load_lock_init) pthread_mutex_lock(&g->load_lock);
+    if (__atomic_load_n(&g->init_tried, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&g->loading, __ATOMIC_ACQUIRE) ||
+        g->load_started) {
+        int ok = __atomic_load_n(&g->available, __ATOMIC_ACQUIRE) ? 0 : -1;
+        if (g->load_lock_init) pthread_mutex_unlock(&g->load_lock);
+        return ok;
+    }
+    __atomic_store_n(&g->use_pipe, use_pipe ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g->loading, 1, __ATOMIC_RELEASE);
+    if (g->load_lock_init) pthread_mutex_unlock(&g->load_lock);
+    int rc = gtcrn_load_session(g);
+    __atomic_store_n(&g->loading, 0, __ATOMIC_RELEASE);
+    return rc;
 }
 
 static void *gtcrn_loader_thread(void *arg) {
@@ -436,11 +455,17 @@ static void *gtcrn_loader_thread(void *arg) {
 
 /* Non-blocking background loader for live toggles (never stalls the real-time audio thread!). */
 static void gtcrn_start_load_async_ex(GtcrnDenoiser *g, int use_pipe) {
-    if (__atomic_load_n(&g->init_tried, __ATOMIC_ACQUIRE)) return;
-    if (__atomic_exchange_n(&g->loading, 1, __ATOMIC_ACQ_REL) != 0) return;
-    g->use_pipe = use_pipe ? 1 : 0;
+    if (g->load_lock_init) pthread_mutex_lock(&g->load_lock);
+    if (__atomic_load_n(&g->init_tried, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&g->loading, __ATOMIC_ACQUIRE) ||
+        g->load_started) {
+        if (g->load_lock_init) pthread_mutex_unlock(&g->load_lock);
+        return;
+    }
+    __atomic_store_n(&g->loading, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g->use_pipe, use_pipe ? 1 : 0, __ATOMIC_RELEASE);
 #ifdef __linux__
-    g->work_ev_fd = -1;
+    if (g->work_ev_fd == 0) g->work_ev_fd = -1;
 #endif
     if (pthread_create(&g->load_th, NULL, gtcrn_loader_thread, g) == 0) {
         g->load_started = 1;
@@ -448,6 +473,7 @@ static void gtcrn_start_load_async_ex(GtcrnDenoiser *g, int use_pipe) {
         __atomic_store_n(&g->loading, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g->init_tried, 1, __ATOMIC_RELEASE);
     }
+    if (g->load_lock_init) pthread_mutex_unlock(&g->load_lock);
 }
 
 static void gtcrn_start_load_async(GtcrnDenoiser *g) {
@@ -455,9 +481,18 @@ static void gtcrn_start_load_async(GtcrnDenoiser *g) {
 }
 
 static void gtcrn_free(GtcrnDenoiser *g) {
+    int join_loader = 0;
+    pthread_t lth;
+    if (g->load_lock_init) pthread_mutex_lock(&g->load_lock);
+    __atomic_store_n(&g->init_tried, 1, __ATOMIC_RELEASE);
     if (g->load_started) {
-        pthread_join(g->load_th, NULL);
+        join_loader = 1;
+        lth = g->load_th;
         g->load_started = 0;
+    }
+    if (g->load_lock_init) pthread_mutex_unlock(&g->load_lock);
+    if (join_loader) {
+        pthread_join(lth, NULL);
     }
     if (__atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&g->work_stop, 1, __ATOMIC_RELEASE);
@@ -477,16 +512,21 @@ static void gtcrn_free(GtcrnDenoiser *g) {
     }
 #endif
     int avail = __atomic_load_n(&g->available, __ATOMIC_ACQUIRE);
-    if (!avail && !g->sess && !g->opts) return;
-    if (g->api) {
-        if (g->sess) g->api->ReleaseSession(g->sess);
-        if (g->opts) g->api->ReleaseSessionOptions(g->opts);
+    if (avail || g->sess || g->opts) {
+        if (g->api) {
+            if (g->sess) g->api->ReleaseSession(g->sess);
+            if (g->opts) g->api->ReleaseSessionOptions(g->opts);
+        }
+        g->mem_info = NULL; /* shared pinned mem_info owned by ort_shared */
+        g->sess = NULL;
+        g->opts = NULL;
+        if (avail) n3k0_ort_release();
+        __atomic_store_n(&g->available, 0, __ATOMIC_RELEASE);
     }
-    g->mem_info = NULL; /* shared pinned mem_info owned by ort_shared */
-    g->sess = NULL;
-    g->opts = NULL;
-    if (avail) n3k0_ort_release();
-    __atomic_store_n(&g->available, 0, __ATOMIC_RELEASE);
+    if (g->load_lock_init) {
+        pthread_mutex_destroy(&g->load_lock);
+        g->load_lock_init = 0;
+    }
 }
 
 static void gtcrn_run_frame(GtcrnDenoiser *g, const float *in48, float *out48) {

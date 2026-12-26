@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, SharedString};
 
-use crate::config::MODE_MASC;
+use crate::config::{CoachSession, MODE_MASC};
 use crate::engine_ffi::FullTelemetry;
 
 use super::state::{DirtyFlags, StudioController};
@@ -120,38 +120,94 @@ impl StudioController {
         self.mic_meter.update(-23.0, -14.0);
         self.out_meter.update(-19.0, -11.0);
 
+        if self.cfg.coach_history.is_empty() {
+            let goal_lbl = if masc { "Masculine target" } else { "Feminine target" };
+            let samples: &[(&str, &str, f64, f64, f64, u32)] = &[
+                ("2026-12-25 19:40", goal_lbl, 91.0, if masc { 114.0 } else { 206.0 }, base_vtl, 240),
+                ("2026-12-25 14:15", goal_lbl, 84.0, if masc { 118.0 } else { 201.0 }, base_vtl, 210),
+                ("2026-12-24 21:05", goal_lbl, 79.0, if masc { 121.0 } else { 197.0 }, base_vtl, 185),
+                ("2026-12-24 11:30", goal_lbl, 74.0, if masc { 124.0 } else { 193.0 }, base_vtl, 195),
+                ("2026-12-23 18:20", "Androgynous target", 62.0, 166.0, 1320.0, 160),
+                ("2026-12-22 20:10", goal_lbl, 67.0, if masc { 126.0 } else { 189.0 }, base_vtl, 180),
+                ("2026-12-21 16:45", goal_lbl, 54.0, if masc { 130.0 } else { 182.0 }, base_vtl, 150),
+                ("2026-12-20 19:00", goal_lbl, 48.0, if masc { 134.0 } else { 176.0 }, base_vtl, 165),
+                ("2026-12-19 22:12", goal_lbl, 36.0, if masc { 139.0 } else { 169.0 }, base_vtl, 135),
+            ];
+            // Oldest first so `hist.iter().rev()` draws newest on the right (highest PB star on right!)
+            for &(date, goal, pct, avg_f0, avg_vtl, seconds) in samples.iter().rev() {
+                self.cfg.coach_history.push(CoachSession {
+                    date: date.into(),
+                    goal: goal.into(),
+                    in_zone_pct: pct,
+                    avg_f0,
+                    avg_vtl,
+                    seconds,
+                });
+            }
+        }
+
+        self.sync_demo_dock_badge(win);
         let sh = win.global::<ShellState>();
-        sh.set_dock_badge_text("● voice".into());
-        sh.set_dock_badge_live(true);
         sh.set_dock_level_hint("".into());
         sh.set_dock_stats_text(SharedString::from(format!(
             "noise -63 dB · lvl {:+.1} dB · GR -1.8 dB",
             self.last_tel.lvl_gain_db
         )));
         sh.set_dock_lat_text("≈ 85 ms".into());
-        self.power_level = 0.62;
         self.dirty.set(DirtyFlags::ALL);
         self.sync_dirty(win);
+    }
+
+    pub fn sync_demo_dock_badge(&self, win: &MainWindow) {
+        let sh = win.global::<ShellState>();
+        if self.muted {
+            sh.set_dock_badge_text("● muted".into());
+            sh.set_dock_badge_live(false);
+            sh.set_dock_badge_amber(false);
+            sh.set_dock_badge_danger(true);
+        } else if self.bypass {
+            sh.set_dock_badge_text("● bypass".into());
+            sh.set_dock_badge_live(false);
+            sh.set_dock_badge_amber(true);
+            sh.set_dock_badge_danger(false);
+        } else {
+            sh.set_dock_badge_text("● voice".into());
+            sh.set_dock_badge_live(true);
+            sh.set_dock_badge_amber(false);
+            sh.set_dock_badge_danger(false);
+        }
     }
 
     pub fn step_demo_telemetry(&mut self, win: &MainWindow) {
         self.demo_tick = self.demo_tick.wrapping_add(1);
         let t = self.demo_tick as f64 * 0.04;
-        self.power_phase = (self.power_phase + 0.015) % 1.0;
         let masc = self.cfg.voice_mode == MODE_MASC;
         let base_in = if masc { 206.0 } else { 112.0 };
         let f_in = base_in + (t * 2.5).sin() * 14.0;
-        let f_out = f_in * 2.0_f64.powf(self.last_tel.cur_st / 12.0);
-        self.pitch_graph.add(f_in, f_out);
+        self.last_tel.f0_hz = f_in;
+        self.last_tel.f0_est_hz = base_in;
+        self.last_tel.cur_st = if masc { -9.0 } else { 8.0 };
+        self.last_tel.formant_cur = self.cfg.formant;
+        self.last_tel.timbre_est = if masc { 1413.0 } else { 1239.0 };
+        self.last_tel.f1_hz = if masc { 430.0 } else { 575.0 };
+        self.last_tel.f2_hz = if masc { 1220.0 } else { 2082.0 };
+        let f_out = self.effective_output_f0(&self.last_tel);
+        self.pitch_graph.add(f_in, if self.muted { 0.0 } else { f_out });
         self.coach_pitch_graph.add(f_in, f_in);
         let in_db = -24.0 + (t * 3.0).sin() * 4.0;
         let out_db = -19.0 + (t * 3.0 + 0.4).sin() * 3.5;
         self.last_tel.in_db = in_db;
-        self.last_tel.out_db = out_db;
         self.mic_meter.update(in_db, in_db + 8.0);
-        self.out_meter.update(out_db, out_db + 7.5);
+        if self.muted {
+            self.last_tel.out_db = -90.0;
+            self.out_meter.reset();
+        } else {
+            self.last_tel.out_db = out_db;
+            self.out_meter.update(out_db, out_db + 7.5);
+        }
+        self.sync_demo_dock_badge(win);
         self.dirty.set(
-            DirtyFlags::CHART_POWER
+            DirtyFlags::PROFILE
                 | DirtyFlags::CHART_DOCK
                 | DirtyFlags::CHART_PITCH
                 | DirtyFlags::CHART_COACH

@@ -20,7 +20,7 @@ use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use tiny_skia::{
     FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path as SkPath, PathBuilder,
-    Pixmap, PixmapMut, Point, RadialGradient, Rect, SpreadMode, Stroke, StrokeDash, Transform,
+    Pixmap, PixmapMut, Point, Rect, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
 use crate::theme::{parse_hex, Rgba, ThemePalette};
@@ -159,11 +159,17 @@ fn font_has_symbols(f: &FontVec) -> bool {
         .all(|&ch| f.glyph_id(ch).0 != 0)
 }
 
+const BUNDLED_INTER_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter.ttf");
+const BUNDLED_MONO_TTF: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono.ttf");
+
 fn chart_fonts() -> &'static ChartFonts {
     static FONTS: OnceLock<ChartFonts> = OnceLock::new();
     FONTS.get_or_init(|| {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+
+        let bundled_sans = FontVec::try_from_vec(BUNDLED_INTER_TTF.to_vec()).ok();
+        let bundled_mono = FontVec::try_from_vec(BUNDLED_MONO_TTF.to_vec()).ok();
 
         let sans_fams = [
             fontdb::Family::Name("Inter"),
@@ -186,47 +192,53 @@ fn chart_fonts() -> &'static ChartFonts {
             fontdb::Family::Monospace,
         ];
 
-        let sans = query_fontdb(&db, &sans_fams, fontdb::Weight::NORMAL).or_else(|| {
-            load_first_font(&[
-                "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/inter/Inter-Regular.ttf",
-                "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
-                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
-                "/usr/share/fonts/TTF/DejaVuSans.ttf",
-                "C:\\Windows\\Fonts\\segoeui.ttf",
-                "C:\\Windows\\Fonts\\arial.ttf",
-            ])
+        let sans = bundled_sans.or_else(|| {
+            query_fontdb(&db, &sans_fams, fontdb::Weight::NORMAL).or_else(|| {
+                load_first_font(&[
+                    "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+                    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                    "/usr/share/fonts/inter/Inter-Regular.ttf",
+                    "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                    "C:\\Windows\\Fonts\\segoeui.ttf",
+                    "C:\\Windows\\Fonts\\arial.ttf",
+                ])
+            })
         });
-        let sans_bold = query_fontdb(&db, &sans_fams, fontdb::Weight::BOLD).or_else(|| {
-            load_first_font(&[
-                "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-                "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-                "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf",
-                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
-                "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-                "C:\\Windows\\Fonts\\segoeuib.ttf",
-                "C:\\Windows\\Fonts\\arialbd.ttf",
-            ])
+        let sans_bold = FontVec::try_from_vec(BUNDLED_INTER_TTF.to_vec()).ok().or_else(|| {
+            query_fontdb(&db, &sans_fams, fontdb::Weight::BOLD).or_else(|| {
+                load_first_font(&[
+                    "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
+                    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                    "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+                    "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+                    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                    "C:\\Windows\\Fonts\\segoeuib.ttf",
+                    "C:\\Windows\\Fonts\\arialbd.ttf",
+                ])
+            })
         });
-        let mono = query_fontdb(&db, &mono_fams, fontdb::Weight::NORMAL).or_else(|| {
-            load_first_font(&[
-                "/usr/share/fonts/google-noto/NotoSansMono-Regular.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-                "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
-                "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-                "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf",
-                "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-                "/usr/share/fonts/adwaita-mono-fonts/AdwaitaMono-Regular.ttf",
-                "C:\\Windows\\Fonts\\consola.ttf",
-                "C:\\Windows\\Fonts\\lucon.ttf",
-            ])
+        let mono = bundled_mono.or_else(|| {
+            query_fontdb(&db, &mono_fams, fontdb::Weight::NORMAL).or_else(|| {
+                load_first_font(&[
+                    "/usr/share/fonts/google-noto/NotoSansMono-Regular.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                    "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+                    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+                    "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+                    "/usr/share/fonts/adwaita-mono-fonts/AdwaitaMono-Regular.ttf",
+                    "C:\\Windows\\Fonts\\consola.ttf",
+                    "C:\\Windows\\Fonts\\lucon.ttf",
+                ])
+            })
         });
         let ipa = if sans.as_ref().is_some_and(font_has_symbols) {
             None
@@ -505,12 +517,15 @@ fn draw_text_dpr(
 // --------------------------------------------------------------------------- Skia Primitives & Zero-Copy Slint Bridge
 
 fn pal_fingerprint(pal: &ThemePalette) -> u64 {
-    let mut h: u64 = if pal.is_light { 1 } else { 0 };
+    let mut h: u64 = (if pal.is_light { 1 } else { 0 }) | (if pal.high_contrast { 2 } else { 0 });
     for c in [
         pal.well,
         pal.card_border,
         pal.accent,
         pal.accent2,
+        pal.accent2_hi,
+        pal.input_col,
+        pal.green,
         pal.male_band,
         pal.female_band,
         pal.chart_grid,
@@ -592,7 +607,11 @@ fn fill_solid(pm: &mut PixmapMut<'_>, path: &SkPath, col: Rgba, xf: Transform) {
     pm.fill_path(path, &p, FillRule::Winding, xf, None);
 }
 
-fn catmull_rom_path(pts: &[(f32, f32)], close_to_y: Option<f32>) -> Option<SkPath> {
+fn catmull_rom_path(
+    pts: &[(f32, f32)],
+    close_to_y: Option<f32>,
+    y_bounds: Option<(f32, f32)>,
+) -> Option<SkPath> {
     let n = pts.len();
     if n == 0 {
         return None;
@@ -608,9 +627,13 @@ fn catmull_rom_path(pts: &[(f32, f32)], close_to_y: Option<f32>) -> Option<SkPat
             let p2 = pts[i + 1];
             let p3 = pts[(i + 2).min(n - 1)];
             let c1x = p1.0 + (p2.0 - p0.0) / 6.0;
-            let c1y = p1.1 + (p2.1 - p0.1) / 6.0;
+            let mut c1y = p1.1 + (p2.1 - p0.1) / 6.0;
             let c2x = p2.0 - (p3.0 - p1.0) / 6.0;
-            let c2y = p2.1 - (p3.1 - p1.1) / 6.0;
+            let mut c2y = p2.1 - (p3.1 - p1.1) / 6.0;
+            if let Some((y_min, y_max)) = y_bounds {
+                c1y = clamp_safe(c1y, y_min, y_max);
+                c2y = clamp_safe(c2y, y_min, y_max);
+            }
             pb.cubic_to(c1x, c1y, c2x, c2y, p2.0, p2.1);
         }
     }
@@ -783,9 +806,10 @@ impl PitchGraphState {
 
         // Splines (you + glowing output)
         let now = Instant::now();
+        let span_s = self.span_s.max(0.1);
         let x_of = |t: Instant| -> f32 {
             let age = now.duration_since(t).as_secs_f64();
-            pr - ((age / self.span_s) as f32) * pw
+            pr - ((age / span_s) as f32) * pw
         };
 
         let mut any_visible = false;
@@ -842,7 +866,7 @@ impl PitchGraphState {
             }
             for seg in &segs {
                 if seg.len() >= 2 && glow {
-                    if let Some(fill_p) = catmull_rom_path(seg, Some(pb)) {
+                    if let Some(fill_p) = catmull_rom_path(seg, Some(pb), Some((py, pb))) {
                         if let Some(shader) = LinearGradient::new(
                             Point::from_xy(0.0, py),
                             Point::from_xy(0.0, pb),
@@ -858,7 +882,7 @@ impl PitchGraphState {
                         }
                     }
                 }
-                if let Some(path) = catmull_rom_path(seg, None) {
+                if let Some(path) = catmull_rom_path(seg, None, Some((py, pb))) {
                     if glow {
                         stroke_solid(pm, &path, col.with_alpha_f(0.24), width + 4.4, None, xf);
                     }
@@ -1004,8 +1028,18 @@ impl PitchGraphState {
                     Point::from_xy(px, 0.0),
                     Point::from_xy(pr, 0.0),
                     vec![
-                        GradientStop::new(0.0, col.with_alpha_f(0.03).to_skia()),
-                        GradientStop::new(1.0, col.with_alpha_f(if pal.is_light { 0.16 } else { 0.14 }).to_skia()),
+                        GradientStop::new(0.0, col.with_alpha_f(0.02).to_skia()),
+                        GradientStop::new(
+                            1.0,
+                            col.with_alpha_f(if pal.high_contrast {
+                                0.08
+                            } else if pal.is_light {
+                                0.12
+                            } else {
+                                0.14
+                            })
+                            .to_skia(),
+                        ),
                     ],
                     SpreadMode::Pad,
                     Transform::identity(),
@@ -1025,7 +1059,7 @@ impl PitchGraphState {
                 dpr,
                 FontKind::SansBold,
                 Align::Right,
-                col.with_alpha_f(0.86),
+                col,
             );
         }
 
@@ -1155,7 +1189,7 @@ impl EqCanvasState {
         let mut total = 0.0;
         for (i, b) in EQ_BANDS.iter().enumerate() {
             let db = self.gains[i];
-            if db.abs() < 1e-4 {
+            if !db.is_finite() || db.abs() < 1e-4 {
                 continue;
             }
             let oct_d = (f.max(20.0) / b.freq).log2();
@@ -1219,10 +1253,10 @@ impl EqCanvasState {
                 let norm = ((db + 76.0) / 68.0).clamp(0.0, 1.0);
                 pts.push((Self::x_f(freq, px, pw), pb - norm * ph * 0.92));
             }
-            if let Some(fp) = catmull_rom_path(&pts, Some(pb)) {
+            if let Some(fp) = catmull_rom_path(&pts, Some(pb), Some((py, pb))) {
                 fill_solid(pm, &fp, col.with_alpha_f(alpha * 0.55), xf);
             }
-            if let Some(sp) = catmull_rom_path(&pts, None) {
+            if let Some(sp) = catmull_rom_path(&pts, None, Some((py, pb))) {
                 stroke_solid(pm, &sp, col.with_alpha_f(alpha + 0.32), 1.3, None, xf);
             }
         }
@@ -1235,10 +1269,10 @@ impl EqCanvasState {
             cpts.push((Self::x_f(f, px, pw), Self::y_db(self.eval_curve(f), py, ph)));
         }
         let y0 = Self::y_db(0.0, py, ph);
-        if let Some(cf) = catmull_rom_path(&cpts, Some(y0)) {
+        if let Some(cf) = catmull_rom_path(&cpts, Some(y0), Some((py, pb))) {
             fill_solid(pm, &cf, pal.accent.with_alpha_f(0.16), xf);
         }
-        if let Some(cp) = catmull_rom_path(&cpts, None) {
+        if let Some(cp) = catmull_rom_path(&cpts, None, Some((py, pb))) {
             if let Some(shader) = LinearGradient::new(
                 Point::from_xy(px, 0.0),
                 Point::from_xy(pr, 0.0),
@@ -1337,7 +1371,18 @@ impl EqCanvasState {
                     Point::from_xy(pr, 0.0),
                     vec![
                         GradientStop::new(0.0, pal.accent.with_alpha_f(0.02).to_skia()),
-                        GradientStop::new(1.0, pal.accent2.with_alpha_f(0.16).to_skia()),
+                        GradientStop::new(
+                            1.0,
+                            pal.accent2
+                                .with_alpha_f(if pal.high_contrast {
+                                    0.08
+                                } else if pal.is_light {
+                                    0.10
+                                } else {
+                                    0.16
+                                })
+                                .to_skia(),
+                        ),
                     ],
                     SpreadMode::Pad,
                     Transform::identity(),
@@ -1357,7 +1402,7 @@ impl EqCanvasState {
                 dpr,
                 FontKind::Mono,
                 Align::Right,
-                pal.accent2_hi.with_alpha_f(0.88),
+                pal.accent2_hi,
             );
         }
 
@@ -1550,7 +1595,7 @@ impl VowelSpaceState {
             }
             pb_poly.close();
             if let Some(poly) = pb_poly.finish() {
-                fill_solid(pm, &poly, col.with_alpha_f(0.09), xf);
+                fill_solid(pm, &poly, col.with_alpha_f(if pal.high_contrast { 0.06 } else { 0.09 }), xf);
                 stroke_solid(pm, &poly, col.with_alpha_f(0.45), 1.1, Some(&[4.0, 3.0]), xf);
             }
             for &(sym, f1, f2) in &verts {
@@ -1558,7 +1603,7 @@ impl VowelSpaceState {
                 let lx = clamp_safe(vx, px + 14.0, pr - 14.0);
                 let ly = clamp_safe(vy + dy, py + 7.0, pb - 7.0);
                 // Use Sans (with IPA fallback) so /æ/ and /a/ render crisp at all sizes!
-                draw_text_dpr(pm, sym, lx - 16.0, ly - 7.0, 32.0, 14.0, 10.2, dpr, FontKind::Sans, Align::Center, col.with_alpha_f(0.92));
+                draw_text_dpr(pm, sym, lx - 16.0, ly - 7.0, 32.0, 14.0, 10.2, dpr, FontKind::Sans, Align::Center, col);
             }
         }
 
@@ -1647,9 +1692,9 @@ pub fn render_vocal_weight_hidpi(
 
     let title = if bw < 260.0 { "Vocal weight" } else { "Vocal weight (H1*−H2*)" };
     draw_text_dpr(pm, title, bx, 2.0, bw * 0.50, 15.0, 10.8, eff_dpr, FontKind::SansBold, Align::Left, pal.muted);
-    let val_txt = if !has_data {
+    let val_txt = if !has_data || !h12.is_finite() {
         "waiting…".to_string()
-    } else if show_shift && h1_boost.abs() >= 0.05 {
+    } else if show_shift && h1_boost.is_finite() && h1_boost.abs() >= 0.05 {
         format!("{h12:+.1} dB · Δ{h1_boost:+.1}")
     } else {
         format!("{h12:+.1} dB")
@@ -1731,7 +1776,7 @@ pub fn render_resonance_bar_hidpi(
     }
     draw_text_dpr(pm, "male zone", bx, by + bh + 3.0, 88.0, 14.0, 10.2, eff_dpr, FontKind::Sans, Align::Left, pal.muted);
     draw_text_dpr(pm, "female zone", bx + bw - 92.0, by + bh + 3.0, 92.0, 14.0, 10.2, eff_dpr, FontKind::Sans, Align::Right, pal.muted);
-    if f1 > 0.0 && f2 > 0.0 && bw >= 240.0 {
+    if f1.is_finite() && f2.is_finite() && f1 > 0.0 && f2 > 0.0 && bw >= 240.0 {
         draw_text_dpr(pm, &format!("F1 {f1:.0} · F2 {f2:.0} Hz"), bx + 80.0, by + bh + 3.0, bw - 160.0, 14.0, 10.2, eff_dpr, FontKind::Mono, Align::Center, pal.accent_hi);
     }
     })
@@ -1840,20 +1885,25 @@ impl SignalChainState {
             let hovered = self.hover == i as i32;
             if let Some(box_p) = rounded_rect_path(rx, ry, rw, rh, 9.0) {
                 if st.active && st.accent {
-                    if let Some(shader) = LinearGradient::new(
-                        Point::from_xy(rx, ry),
-                        Point::from_xy(rx + rw, ry + rh),
-                        vec![
-                            GradientStop::new(0.0, pal.accent.with_alpha_f(if hovered { 0.26 } else { 0.18 }).to_skia()),
-                            GradientStop::new(1.0, pal.accent2.with_alpha_f(if hovered { 0.22 } else { 0.14 }).to_skia()),
-                        ],
-                        SpreadMode::Pad,
-                        Transform::identity(),
-                    ) {
-                        let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-                        pm.fill_path(&box_p, &paint, FillRule::Winding, xf, None);
+                    if pal.high_contrast {
+                        fill_solid(pm, &box_p, if hovered { pal.surface_hi } else { pal.surface }, xf);
+                        stroke_solid(pm, &box_p, pal.accent_hi, if hovered { 2.0 } else { 1.6 }, None, xf);
+                    } else {
+                        if let Some(shader) = LinearGradient::new(
+                            Point::from_xy(rx, ry),
+                            Point::from_xy(rx + rw, ry + rh),
+                            vec![
+                                GradientStop::new(0.0, pal.accent.with_alpha_f(if hovered { 0.26 } else { 0.18 }).to_skia()),
+                                GradientStop::new(1.0, pal.accent2.with_alpha_f(if hovered { 0.22 } else { 0.14 }).to_skia()),
+                            ],
+                            SpreadMode::Pad,
+                            Transform::identity(),
+                        ) {
+                            let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+                            pm.fill_path(&box_p, &paint, FillRule::Winding, xf, None);
+                        }
+                        stroke_solid(pm, &box_p, pal.accent_hi.with_alpha_f(if hovered { 0.85 } else { 0.55 }), 1.3, None, xf);
                     }
-                    stroke_solid(pm, &box_p, pal.accent_hi.with_alpha_f(if hovered { 0.85 } else { 0.55 }), 1.3, None, xf);
                 } else {
                     fill_solid(pm, &box_p, if hovered { pal.surface_hi } else { pal.surface }, xf);
                     stroke_solid(pm, &box_p, if hovered { pal.accent_hi } else { pal.card_border }, 1.0, None, xf);
@@ -2227,213 +2277,7 @@ pub fn render_level_meter_hidpi(
     })
 }
 
-// --------------------------------------------------------------------------- 8. Power Button, Brand Logo & HSV Color Picker
-
-pub fn render_logo(size: u32, pal: &ThemePalette) -> Image {
-    render_logo_hidpi(size, 1.0, pal)
-}
-
-pub fn render_logo_hidpi(size_log: u32, dpr: f32, pal: &ThemePalette) -> Image {
-    render_hidpi_direct(size_log, size_log, 16, 16, dpr, |pm, sf, _, eff_dpr| {
-    let xf = Transform::from_scale(eff_dpr, eff_dpr);
-    if let Some(bg) = rounded_rect_path(1.0, 1.0, sf - 2.0, sf - 2.0, (sf - 2.0) * 0.28) {
-        if let Some(shader) = LinearGradient::new(
-            Point::from_xy(0.0, 0.0),
-            Point::from_xy(sf, sf),
-            vec![
-                GradientStop::new(0.0, pal.accent.to_skia()),
-                GradientStop::new(1.0, pal.accent2.to_skia()),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-            pm.fill_path(&bg, &paint, FillRule::Winding, xf, None);
-        }
-    }
-    let heights = [0.22f32, 0.42, 0.62, 0.38, 0.55, 0.28];
-    let n = heights.len();
-    let cy = sf * 0.5;
-    let bar_col = pal.on_accent.with_alpha_f(0.95);
-    let bw = (sf * 0.075).max(1.8);
-    for (i, &bh) in heights.iter().enumerate() {
-        let x = 1.0 + (sf - 2.0) * (0.20 + 0.60 * (i as f32) / ((n - 1) as f32));
-        let half = (sf - 2.0) * bh * 0.5;
-        if let Some(lp) = line_path(x, cy - half, x, cy + half) {
-            stroke_solid(pm, &lp, bar_col, bw, None, xf);
-        }
-    }
-    })
-}
-
-pub fn render_power_button(
-    size: u32,
-    state: &str,
-    phase: f32,
-    level: f32,
-    hover: bool,
-    reduced_motion: bool,
-    pal: &ThemePalette,
-) -> Image {
-    render_power_button_hidpi(size, 1.0, state, phase, level, hover, reduced_motion, pal)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn render_power_button_hidpi(
-    size_log: u32,
-    dpr: f32,
-    state: &str,
-    phase: f32,
-    level: f32,
-    hover: bool,
-    reduced_motion: bool,
-    pal: &ThemePalette,
-) -> Image {
-    render_hidpi_direct(size_log, size_log, 64, 64, dpr, |pm, sf, _, eff_dpr| {
-    let xf = Transform::from_scale(eff_dpr, eff_dpr);
-    let cx = sf * 0.5;
-    let cy = sf * 0.5;
-    let rad = (sf - 24.0) * 0.5;
-    let live = state == "live";
-    let starting = state == "starting" || state == "reconnecting";
-
-    if live {
-        let glow = (0.48 + 0.24 * (phase * 3.0).sin() * 0.5 + 0.65 * level.clamp(0.0, 1.0) + if hover { 0.14 } else { 0.0 }).clamp(0.0, 1.25);
-        if let Some(gp) = circle_path(cx, cy, rad + 12.0) {
-            if let Some(shader) = RadialGradient::new(
-                Point::from_xy(cx, cy),
-                0.0,
-                Point::from_xy(cx, cy),
-                rad + 12.0,
-                vec![
-                    GradientStop::new(0.55, pal.accent2.with_alpha_f(0.0).to_skia()),
-                    GradientStop::new(0.76, pal.accent2.with_alpha_f((0.46 * glow).clamp(0.0, 1.0)).to_skia()),
-                    GradientStop::new(0.88, pal.accent.with_alpha_f((0.20 * glow).clamp(0.0, 1.0)).to_skia()),
-                    GradientStop::new(1.0, pal.accent.with_alpha_f(0.0).to_skia()),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            ) {
-                let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-                pm.fill_path(&gp, &paint, FillRule::Winding, xf, None);
-            }
-        }
-        if level > 0.08 && !reduced_motion {
-            let cyc = (phase * 0.8).fract();
-            let pr = rad + 3.0 + 8.5 * cyc;
-            let pa = (0.38 * level * (1.0 - cyc)).clamp(0.0, 1.0);
-            if let Some(rp) = circle_path(cx, cy, pr) {
-                stroke_solid(pm, &rp, pal.accent2_hi.with_alpha_f(pa), 1.6, None, xf);
-            }
-        }
-    } else if hover {
-        if let Some(gp) = circle_path(cx, cy, rad + 9.0) {
-            if let Some(shader) = RadialGradient::new(
-                Point::from_xy(cx, cy),
-                0.0,
-                Point::from_xy(cx, cy),
-                rad + 9.0,
-                vec![
-                    GradientStop::new(0.60, pal.accent.with_alpha_f(0.0).to_skia()),
-                    GradientStop::new(0.80, pal.accent.with_alpha_f(0.24).to_skia()),
-                    GradientStop::new(1.0, pal.accent.with_alpha_f(0.0).to_skia()),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            ) {
-                let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-                pm.fill_path(&gp, &paint, FillRule::Winding, xf, None);
-            }
-        }
-    }
-
-    // Sphere body
-    if let Some(bp) = circle_path(cx, cy, rad) {
-        if let Some(shader) = RadialGradient::new(
-            Point::from_xy(cx, cy - rad * 0.35),
-            0.0,
-            Point::from_xy(cx, cy),
-            rad * 1.35,
-            vec![
-                GradientStop::new(0.0, if hover { pal.surface_hi } else { pal.surface }.to_skia()),
-                GradientStop::new(1.0, pal.well.to_skia()),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-            pm.fill_path(&bp, &paint, FillRule::Winding, xf, None);
-        }
-        stroke_solid(pm, &bp, if hover { pal.accent_hi.with_alpha_f(0.55) } else { pal.card_border }, 1.1, None, xf);
-    }
-
-    // Ring
-    let ring_r = rad - 5.0;
-    if live {
-        if let Some(rp) = circle_path(cx, cy, ring_r) {
-            if let Some(shader) = LinearGradient::new(
-                Point::from_xy(cx - ring_r, cy - ring_r),
-                Point::from_xy(cx + ring_r, cy + ring_r),
-                vec![
-                    GradientStop::new(0.0, pal.accent.to_skia()),
-                    GradientStop::new(1.0, pal.accent2.to_skia()),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            ) {
-                let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-                let st = Stroke { width: 4.8, line_cap: LineCap::Round, ..Stroke::default() };
-                pm.stroke_path(&rp, &paint, &st, xf, None);
-            }
-        }
-    } else if starting {
-        let start_a = phase * std::f32::consts::TAU * 1.3;
-        let span = 1.9f32;
-        let mut pb = PathBuilder::new();
-        for k in 0..=28 {
-            let a = start_a + span * (k as f32 / 28.0);
-            let x = cx + ring_r * a.cos();
-            let y = cy + ring_r * a.sin();
-            if k == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
-        }
-        if let Some(arc) = pb.finish() {
-            stroke_solid(pm, &arc, pal.amber, 4.8, None, xf);
-        }
-    } else if let Some(rp) = circle_path(cx, cy, ring_r) {
-        stroke_solid(pm, &rp, if state == "error" { pal.red } else if hover { pal.accent.with_alpha_f(0.55) } else { pal.track }, 3.8, None, xf);
-    }
-
-    // Power icon glyph
-    let icon_col = if live && !pal.is_light {
-        Rgba::rgb(255, 255, 255)
-    } else if live {
-        pal.accent
-    } else if hover {
-        pal.text
-    } else {
-        pal.muted
-    };
-    let ir = rad * 0.35;
-    let pw = (rad * 0.10).max(2.8);
-    let mut pb = PathBuilder::new();
-    let a0 = -std::f32::consts::FRAC_PI_2 + 0.52;
-    let a1 = a0 + (std::f32::consts::TAU - 1.04);
-    for k in 0..=36 {
-        let a = a0 + (a1 - a0) * (k as f32 / 36.0);
-        let x = cx + ir * a.cos();
-        let y = cy + ir * a.sin();
-        if k == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
-    }
-    if let Some(arc) = pb.finish() {
-        stroke_solid(pm, &arc, icon_col, pw, None, xf);
-    }
-    if let Some(stem) = line_path(cx, cy - ir * 1.25, cx, cy - ir * 0.15) {
-        stroke_solid(pm, &stem, icon_col, pw, None, xf);
-    }
-    })
-}
-
-// --------------------------------------------------------------------------- 9. Interactive HSV Color Picker (Accent Dialog)
+// --------------------------------------------------------------------------- 8. Interactive HSV Color Picker (Accent Dialog)
 
 pub fn hsv_to_rgb(h_deg: f32, s: f32, v: f32) -> (u8, u8, u8) {
     let h = h_deg.rem_euclid(360.0);
