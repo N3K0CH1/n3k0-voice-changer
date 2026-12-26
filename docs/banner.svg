@@ -1,132 +1,363 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-label="N3K0 Voice Changer — Real-time voice feminization and masculinization studio">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-label="N3K0 Voice Changer — Vocal Prism Optical Kinetic Studio">
   <defs>
+    <!-- Obsidian Studio base & atmospheric optical caustics -->
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0b0d17"/>
-      <stop offset="0.48" stop-color="#150e29"/>
-      <stop offset="1" stop-color="#081a2c"/>
+      <stop offset="0" stop-color="#0d1018"/>
+      <stop offset="0.52" stop-color="#08090d"/>
+      <stop offset="1" stop-color="#05060a"/>
     </linearGradient>
-    <radialGradient id="glowViolet" cx="0.12" cy="0.16" r="0.52">
-      <stop offset="0" stop-color="#8b5cf6" stop-opacity="0.44"/>
-      <stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/>
+    <radialGradient id="atmoViolet" cx="0.16" cy="0.22" r="0.52">
+      <stop offset="0" stop-color="#8b5cf6" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#6d28d9" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#08090d" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="glowPink" cx="0.48" cy="0.96" r="0.48">
-      <stop offset="0" stop-color="#ec4899" stop-opacity="0.24"/>
-      <stop offset="1" stop-color="#ec4899" stop-opacity="0"/>
+    <radialGradient id="atmoOrchid" cx="0.74" cy="0.52" r="0.46">
+      <stop offset="0" stop-color="#f472b6" stop-opacity="0.24"/>
+      <stop offset="0.52" stop-color="#a78bfa" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#08090d" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="glowCyan" cx="0.92" cy="0.22" r="0.48">
-      <stop offset="0" stop-color="#06b6d4" stop-opacity="0.32"/>
-      <stop offset="1" stop-color="#06b6d4" stop-opacity="0"/>
+    <radialGradient id="atmoCyan" cx="0.92" cy="0.14" r="0.42">
+      <stop offset="0" stop-color="#22d3ee" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#08090d" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="iconGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#8b5cf6"/>
-      <stop offset="0.52" stop-color="#ec4899"/>
-      <stop offset="1" stop-color="#06b6d4"/>
-    </linearGradient>
-    <linearGradient id="femLine" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#c084fc"/>
-      <stop offset="0.45" stop-color="#f472b6"/>
-      <stop offset="1" stop-color="#ec4899"/>
-    </linearGradient>
-    <linearGradient id="femFill" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ec4899" stop-opacity="0.24"/>
-      <stop offset="1" stop-color="#ec4899" stop-opacity="0"/>
-    </linearGradient>
-    <linearGradient id="mascLine" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#60a5fa"/>
-      <stop offset="0.5" stop-color="#38bdf8"/>
-      <stop offset="1" stop-color="#22d3ee"/>
-    </linearGradient>
-    <linearGradient id="mascFill" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#22d3ee" stop-opacity="0.18"/>
+    <linearGradient id="causticWaveA" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22d3ee" stop-opacity="0"/>
+      <stop offset="0.32" stop-color="#a78bfa" stop-opacity="0.24"/>
+      <stop offset="0.68" stop-color="#f472b6" stop-opacity="0.26"/>
       <stop offset="1" stop-color="#22d3ee" stop-opacity="0"/>
     </linearGradient>
+    <linearGradient id="causticWaveB" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#a78bfa" stop-opacity="0"/>
+      <stop offset="0.45" stop-color="#22d3ee" stop-opacity="0.18"/>
+      <stop offset="0.78" stop-color="#f9a8d4" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#a78bfa" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Outer banner & hero glass borders -->
+    <linearGradient id="outerRim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22d3ee" stop-opacity="0.38"/>
+      <stop offset="0.45" stop-color="#a78bfa" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#f472b6" stop-opacity="0.40"/>
+    </linearGradient>
+    <linearGradient id="topSpec" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.25" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="0.75" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="heroCardBg" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#131726" stop-opacity="0.86"/>
+      <stop offset="1" stop-color="#0a0c14" stop-opacity="0.90"/>
+    </linearGradient>
+    <linearGradient id="heroCardRim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="0.45" stop-color="#a78bfa" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#f472b6" stop-opacity="0.28"/>
+    </linearGradient>
+
+    <!-- v5.0.0 Vocal Prism Squircle App Icon gradients -->
+    <linearGradient id="icoBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#181d32"/>
+      <stop offset="0.45" stop-color="#0b0e18"/>
+      <stop offset="1" stop-color="#06080f"/>
+    </linearGradient>
+    <linearGradient id="icoDome" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.36"/>
+      <stop offset="0.45" stop-color="#cbd5e1" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="icoRim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#94a3b8" stop-opacity="0.62"/>
+      <stop offset="0.5" stop-color="#6366f1" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#e879f9" stop-opacity="0.48"/>
+    </linearGradient>
+    <radialGradient id="icoFloor" cx="0.5" cy="0.74" r="0.45">
+      <stop offset="0" stop-color="#8b5cf6" stop-opacity="0.38"/>
+      <stop offset="0.6" stop-color="#22d3ee" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bar1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#67e8f9"/>
+      <stop offset="0.5" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#0891b2"/>
+    </linearGradient>
+    <linearGradient id="bar2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#60a5fa"/>
+      <stop offset="0.5" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#4f46e5"/>
+    </linearGradient>
+    <linearGradient id="bar3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c4b5fd"/>
+      <stop offset="0.45" stop-color="#8b5cf6"/>
+      <stop offset="1" stop-color="#6d28d9"/>
+    </linearGradient>
+    <linearGradient id="bar4" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f0abfc"/>
+      <stop offset="0.5" stop-color="#d946ef"/>
+      <stop offset="1" stop-color="#9333ea"/>
+    </linearGradient>
+    <linearGradient id="bar5" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbcfe8"/>
+      <stop offset="0.5" stop-color="#ec4899"/>
+      <stop offset="1" stop-color="#be185d"/>
+    </linearGradient>
+    <linearGradient id="barFacet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.54"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.26"/>
+    </linearGradient>
+
+    <!-- Raymarched Vocal Core Orb & Pitch Ribbon gradients -->
+    <radialGradient id="orbAura" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#f472b6" stop-opacity="0.44"/>
+      <stop offset="0.45" stop-color="#a78bfa" stop-opacity="0.22"/>
+      <stop offset="0.75" stop-color="#22d3ee" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#08090d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbSphere" cx="0.38" cy="0.34" r="0.68">
+      <stop offset="0" stop-color="#f9a8d4" stop-opacity="0.48"/>
+      <stop offset="0.32" stop-color="#8b5cf6" stop-opacity="0.54"/>
+      <stop offset="0.68" stop-color="#2e1065" stop-opacity="0.82"/>
+      <stop offset="0.92" stop-color="#0d1022" stop-opacity="0.96"/>
+      <stop offset="1" stop-color="#070812" stop-opacity="1"/>
+    </radialGradient>
+    <linearGradient id="bezelArc" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a78bfa"/>
+      <stop offset="0.5" stop-color="#f472b6"/>
+      <stop offset="1" stop-color="#fdf2f8"/>
+    </linearGradient>
+    <linearGradient id="ribbonOut" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#a78bfa" stop-opacity="0.25"/>
+      <stop offset="0.25" stop-color="#a78bfa"/>
+      <stop offset="0.68" stop-color="#f472b6"/>
+      <stop offset="1" stop-color="#fdf2f8"/>
+    </linearGradient>
+    <linearGradient id="ribbonOutFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f472b6" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#f472b6" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ribbonIn" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22d3ee" stop-opacity="0.15"/>
+      <stop offset="0.35" stop-color="#38bdf8" stop-opacity="0.72"/>
+      <stop offset="1" stop-color="#67e8f9" stop-opacity="0.85"/>
+    </linearGradient>
+    <linearGradient id="eyebrowGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#a78bfa" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#f472b6" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="titleAccent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#c4b5fd"/>
+      <stop offset="0.5" stop-color="#f9a8d4"/>
+      <stop offset="1" stop-color="#67e8f9"/>
+    </linearGradient>
+
+    <filter id="softBlur" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+    <filter id="glowSm" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.2" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="glowRibbon" x="-20%" y="-80%" width="140%" height="260%">
+      <feGaussianBlur stdDeviation="4.5" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
     <clipPath id="bannerClip">
       <rect width="1280" height="320" rx="24"/>
     </clipPath>
-    <clipPath id="cardClip">
-      <rect x="920" y="54" width="308" height="212" rx="18"/>
+    <clipPath id="heroClip">
+      <rect x="862" y="40" width="378" height="240" rx="20"/>
+    </clipPath>
+    <clipPath id="orbClip">
+      <circle cx="954" cy="148" r="37"/>
     </clipPath>
   </defs>
 
   <g clip-path="url(#bannerClip)">
+    <!-- Layer 1: Obsidian Studio & Optical Caustic Atmosphere -->
     <rect width="1280" height="320" fill="url(#bg)"/>
-    <rect width="1280" height="320" fill="url(#glowViolet)"/>
-    <rect width="1280" height="320" fill="url(#glowPink)"/>
-    <rect width="1280" height="320" fill="url(#glowCyan)"/>
+    <rect width="1280" height="320" fill="url(#atmoViolet)"/>
+    <rect width="1280" height="320" fill="url(#atmoOrchid)"/>
+    <rect width="1280" height="320" fill="url(#atmoCyan)"/>
 
-    <!-- App icon emblem with soft halo -->
-    <g transform="translate(62 92)">
-      <rect x="-8" y="-8" width="152" height="152" rx="44" fill="#8b5cf6" fill-opacity="0.16"/>
-      <rect width="136" height="136" rx="36" fill="url(#iconGrad)"/>
-      <rect x="1" y="1" width="134" height="134" rx="35" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/>
-      <g stroke="#ffffff" stroke-width="10" stroke-linecap="round">
-        <line x1="30" y1="55" x2="30" y2="81"/>
-        <line x1="46" y1="42" x2="46" y2="94"/>
-        <line x1="62" y1="29" x2="62" y2="107"/>
-        <line x1="78" y1="47" x2="78" y2="89"/>
-        <line x1="94" y1="36" x2="94" y2="100"/>
-        <line x1="110" y1="53" x2="110" y2="83"/>
+    <!-- Flowing translucent acoustic caustic filaments -->
+    <g filter="url(#softBlur)" opacity="0.82">
+      <path d="M-40 248 C 180 142, 410 296, 670 162 C 890 48, 1080 226, 1320 96" fill="none" stroke="url(#causticWaveA)" stroke-width="22"/>
+      <path d="M-40 104 C 240 212, 480 42, 760 198 C 960 306, 1130 120, 1320 214" fill="none" stroke="url(#causticWaveB)" stroke-width="16"/>
+    </g>
+
+    <!-- Subtle overhead specular glass catch -->
+    <rect x="24" y="1" width="1232" height="1.5" fill="url(#topSpec)"/>
+
+    <!-- Left Emblem: Redesigned v5.0.0 Vocal Prism Icon (blown obsidian + 5 faceted crystal bars) -->
+    <g transform="translate(50 88)">
+      <!-- Prismatic ambient halo behind icon -->
+      <rect x="-12" y="-12" width="168" height="168" rx="44" fill="#8b5cf6" fill-opacity="0.16" filter="url(#softBlur)"/>
+      <g transform="scale(0.5625)">
+        <rect x="9" y="9" width="238" height="238" rx="56" fill="url(#icoBg)" stroke="url(#icoRim)" stroke-width="3.2"/>
+        <rect x="16" y="13" width="224" height="58" rx="34" fill="url(#icoDome)"/>
+        <ellipse cx="128" cy="184" rx="88" ry="44" fill="url(#icoFloor)"/>
+        <g stroke="#ffffff" stroke-opacity="0.44" stroke-width="1.6">
+          <rect x="44" y="102" width="24" height="58" rx="7" fill="url(#bar1)"/>
+          <rect x="47" y="105" width="18" height="52" rx="5" fill="url(#barFacet)" stroke="none"/>
+
+          <rect x="80" y="68" width="24" height="120" rx="7" fill="url(#bar2)"/>
+          <rect x="83" y="71" width="18" height="114" rx="5" fill="url(#barFacet)" stroke="none"/>
+
+          <rect x="116" y="42" width="24" height="172" rx="7" fill="url(#bar3)"/>
+          <rect x="119" y="45" width="18" height="166" rx="5" fill="url(#barFacet)" stroke="none"/>
+
+          <rect x="152" y="78" width="24" height="106" rx="7" fill="url(#bar4)"/>
+          <rect x="155" y="81" width="18" height="100" rx="5" fill="url(#barFacet)" stroke="none"/>
+
+          <rect x="188" y="102" width="24" height="58" rx="7" fill="url(#bar5)"/>
+          <rect x="191" y="105" width="18" height="52" rx="5" fill="url(#barFacet)" stroke="none"/>
+        </g>
       </g>
     </g>
 
-    <!-- Title & Subtitle -->
-    <text x="230" y="138" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="52" font-weight="800" letter-spacing="-0.8" fill="#f4f6fc">N3K0 Voice Changer</text>
-    <text x="232" y="180" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="21" font-weight="500" fill="#c2cae0">Real-time voice feminization &amp; masculinization studio</text>
+    <!-- Center Typography & Optical Kinetic Metadata -->
+    <g font-family="'Space Grotesk', Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif">
+      <!-- Edition eyebrow pill -->
+      <rect x="224" y="74" width="290" height="25" rx="12.5" fill="url(#eyebrowGrad)" stroke="#a78bfa" stroke-opacity="0.42" stroke-width="1"/>
+      <circle cx="239" cy="86.5" r="3.4" fill="#34d399" filter="url(#glowSm)"/>
+      <text x="251" y="90.5" font-size="10.2" font-weight="700" letter-spacing="1.2" fill="#e9d5ff">VOCAL PRISM · OPTICAL KINETIC STUDIO</text>
 
-    <!-- Sleek capability pills (ends at x=884, 36px gutter before visualizer card) -->
-    <g transform="translate(232 204)" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600">
-      <rect x="0" y="0" width="142" height="30" rx="15" fill="#8b5cf6" fill-opacity="0.18" stroke="#a78bfa" stroke-opacity="0.45" stroke-width="1"/>
-      <text x="71" y="19.5" text-anchor="middle" fill="#e9d5ff">Native Rust + Slint</text>
+      <!-- Main Title -->
+      <text x="224" y="149" font-size="47" font-weight="800" letter-spacing="-0.8" fill="#f4f6fb">
+        <tspan fill="url(#titleAccent)">N3K0</tspan><tspan dx="13" fill="#f4f6fb">Voice Changer</tspan>
+      </text>
 
-      <rect x="150" y="0" width="144" height="30" rx="15" fill="#ec4899" fill-opacity="0.16" stroke="#f472b6" stroke-opacity="0.45" stroke-width="1"/>
-      <text x="222" y="19.5" text-anchor="middle" fill="#fbcfe8">C11 HNM-PSOLA v2</text>
+      <!-- Subtitle -->
+      <text x="224" y="185" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="19.5" font-weight="500" fill="#a8b1c6">Real-time voice feminization &amp; masculinization studio</text>
 
-      <rect x="302" y="0" width="176" height="30" rx="15" fill="#06b6d4" fill-opacity="0.15" stroke="#22d3ee" stroke-opacity="0.42" stroke-width="1"/>
-      <text x="390" y="19.5" text-anchor="middle" fill="#cffafe">GTCRN · FlashSR · RVC v2</text>
+      <!-- 4 Sleek Capability Glass Chips (ends at x=834, 28px clean gutter before hero card) -->
+      <g transform="translate(224 210)" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">
+        <rect x="0" y="0" width="142" height="30" rx="15" fill="#8b5cf6" fill-opacity="0.16" stroke="#a78bfa" stroke-opacity="0.42" stroke-width="1"/>
+        <text x="71" y="19.5" text-anchor="middle" fill="#e9d5ff">OpenGL 3.3 + Slint</text>
 
-      <rect x="486" y="0" width="166" height="30" rx="15" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1"/>
-      <text x="569" y="19.5" text-anchor="middle" fill="#dce3f4">Linux · Windows · CLAP</text>
+        <rect x="150" y="0" width="138" height="30" rx="15" fill="#ec4899" fill-opacity="0.15" stroke="#f472b6" stroke-opacity="0.42" stroke-width="1"/>
+        <text x="219" y="19.5" text-anchor="middle" fill="#fbcfe8">C11 HNM-PSOLA v2</text>
+
+        <rect x="296" y="0" width="168" height="30" rx="15" fill="#06b6d4" fill-opacity="0.14" stroke="#22d3ee" stroke-opacity="0.40" stroke-width="1"/>
+        <text x="380" y="19.5" text-anchor="middle" fill="#cffafe">GTCRN · FlashSR · RVC v2</text>
+
+        <rect x="472" y="0" width="138" height="30" rx="15" fill="#ffffff" fill-opacity="0.065" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1"/>
+        <text x="541" y="19.5" text-anchor="middle" fill="#dce3f4">Linux · Win · CLAP</text>
+      </g>
     </g>
 
-    <!-- Right-side mini Live Pitch Studio visualizer card -->
-    <rect x="920" y="54" width="308" height="212" rx="18" fill="#090b14" fill-opacity="0.62" stroke="#a78bfa" stroke-opacity="0.24" stroke-width="1.2"/>
-    <g clip-path="url(#cardClip)">
-      <!-- Subtle target bands -->
-      <rect x="920" y="96" width="308" height="44" fill="#ec4899" fill-opacity="0.07"/>
-      <rect x="920" y="178" width="308" height="46" fill="#06b6d4" fill-opacity="0.07"/>
+    <!-- Layer 2: Right Optical Kinetic Hero Card (Raymarched Vocal Core + Satellites + Live Pitch Ribbon) -->
+    <rect x="862" y="40" width="378" height="240" rx="20" fill="url(#heroCardBg)" stroke="url(#heroCardRim)" stroke-width="1.2"/>
+    <g clip-path="url(#heroClip)">
+      <!-- Card overhead specular sheen -->
+      <rect x="880" y="40.6" width="342" height="1.2" fill="url(#topSpec)"/>
 
-      <!-- Grid lines -->
-      <g stroke="#ffffff" stroke-opacity="0.07" stroke-width="1">
-        <line x1="920" y1="96" x2="1228" y2="96"/>
-        <line x1="920" y1="140" x2="1228" y2="140"/>
-        <line x1="920" y1="184" x2="1228" y2="184"/>
-        <line x1="920" y1="228" x2="1228" y2="228"/>
+      <!-- Corner-caliper micro accents -->
+      <g stroke="#a78bfa" stroke-opacity="0.48" stroke-width="1.4" fill="none" stroke-linecap="round">
+        <path d="M873 58 L873 51 L880 51"/>
+        <path d="M1222 51 L1229 51 L1229 58"/>
       </g>
 
-      <!-- Target pitch dashed line -->
-      <line x1="928" y1="116" x2="1220" y2="116" stroke="#f59e0b" stroke-opacity="0.55" stroke-width="1.4" stroke-dasharray="5 5"/>
+      <!-- Vocal Core outer ambient bloom -->
+      <circle cx="954" cy="148" r="76" fill="url(#orbAura)"/>
 
-      <!-- Feminine output pitch curve + fill -->
-      <path d="M916 128 C 950 100, 982 146, 1020 118 C 1058 90, 1094 134, 1134 108 C 1170 86, 1198 130, 1232 106 L 1232 266 L 916 266 Z" fill="url(#femFill)"/>
-      <path d="M916 128 C 950 100, 982 146, 1020 118 C 1058 90, 1094 134, 1134 108 C 1170 86, 1198 130, 1232 106" fill="none" stroke="url(#femLine)" stroke-width="4" stroke-linecap="round"/>
+      <!-- 3D Orbit ellipses (subtle optical rings) -->
+      <g fill="none" stroke-width="0.9" opacity="0.28">
+        <ellipse cx="954" cy="148" rx="66" ry="27" transform="rotate(-24 954 148)" stroke="#22d3ee"/>
+        <ellipse cx="954" cy="148" rx="64" ry="26" transform="rotate(26 954 148)" stroke="#f472b6"/>
+      </g>
 
-      <!-- Masculine input pitch curve + fill -->
-      <path d="M916 212 C 950 190, 982 228, 1020 204 C 1058 180, 1094 220, 1134 196 C 1170 176, 1198 216, 1232 194 L 1232 266 L 916 266 Z" fill="url(#mascFill)"/>
-      <path d="M916 212 C 950 190, 982 228, 1020 204 C 1058 180, 1094 220, 1134 196 C 1170 176, 1198 216, 1232 194" fill="none" stroke="url(#mascLine)" stroke-width="3.5" stroke-linecap="round"/>
+      <!-- 60-tick graduated acoustic bezel + spectrum active arc -->
+      <circle cx="954" cy="148" r="54" fill="none" stroke="#cbd5e1" stroke-opacity="0.22" stroke-width="3.2" stroke-dasharray="1.15 4.50"/>
+      <circle cx="954" cy="148" r="54" fill="none" stroke="#e2e8f0" stroke-opacity="0.42" stroke-width="5.2" stroke-dasharray="1.4 26.87"/>
+      <path d="M954 94 A 54 54 0 0 1 1005 166" fill="none" stroke="url(#bezelArc)" stroke-width="2.6" stroke-linecap="round" filter="url(#glowSm)"/>
+      <circle cx="1005" cy="166" r="3.4" fill="#fdf2f8" filter="url(#glowSm)"/>
 
-      <!-- Exact on-curve anchor dots at x=1134 (y=108 & y=196) -->
-      <circle cx="1134" cy="108" r="9" fill="#ec4899" fill-opacity="0.26"/>
-      <circle cx="1134" cy="108" r="4" fill="#fbcfe8"/>
-      <circle cx="1134" cy="196" r="8" fill="#22d3ee" fill-opacity="0.24"/>
-      <circle cx="1134" cy="196" r="3.6" fill="#cffafe"/>
+      <!-- Back satellite tether + bead (Emerald GTCRN top-left) -->
+      <path d="M904 114 Q 930 120, 944 138" fill="none" stroke="#34d399" stroke-opacity="0.65" stroke-width="1.5" filter="url(#glowSm)"/>
+      <circle cx="904" cy="114" r="5.2" fill="#34d399" filter="url(#glowSm)"/>
+      <circle cx="902.6" cy="112.6" r="1.8" fill="#ffffff" fill-opacity="0.85"/>
 
-      <!-- Mini header inside visualizer card -->
-      <circle cx="940" cy="74" r="4" fill="#22c55e"/>
-      <text x="952" y="78" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#e2e8f0">LIVE PITCH</text>
-      <text x="1212" y="78" text-anchor="end" font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#94a3b8">~1.5% CPU</text>
+      <!-- Blown-glass Raymarched Vocal Core sphere -->
+      <circle cx="954" cy="148" r="37" fill="#090b16"/>
+      <circle cx="954" cy="148" r="37" fill="url(#orbSphere)"/>
+      <g clip-path="url(#orbClip)">
+        <!-- Volumetric gyroid vocal plasma ribbons floating inside dark blown glass -->
+        <path d="M910 158 C 928 118, 954 176, 976 134 C 986 118, 998 138, 1002 152" fill="none" stroke="#f472b6" stroke-opacity="0.82" stroke-width="7.5" filter="url(#glowSm)"/>
+        <path d="M910 158 C 928 118, 954 176, 976 134 C 986 118, 998 138, 1002 152" fill="none" stroke="#fdf2f8" stroke-opacity="0.62" stroke-width="2.2"/>
+        <path d="M912 130 C 936 168, 962 114, 996 158" fill="none" stroke="#a78bfa" stroke-opacity="0.72" stroke-width="6.0" filter="url(#glowSm)"/>
+        <path d="M920 172 C 944 146, 968 176, 994 132" fill="none" stroke="#22d3ee" stroke-opacity="0.52" stroke-width="4.2" filter="url(#glowSm)"/>
+        <!-- Soft glowing heart -->
+        <circle cx="954" cy="148" r="14" fill="#f9a8d4" fill-opacity="0.24" filter="url(#softBlur)"/>
+        <!-- Sharp overhead blown-glass specular dome highlight -->
+        <ellipse cx="941" cy="126" rx="17" ry="8.5" transform="rotate(-28 941 126)" fill="#ffffff" fill-opacity="0.38"/>
+        <ellipse cx="936" cy="123" rx="7.5" ry="3.2" transform="rotate(-28 936 123)" fill="#ffffff" fill-opacity="0.84"/>
+      </g>
+      <!-- Chromatic glass rim -->
+      <circle cx="954" cy="148" r="37" fill="none" stroke="url(#bezelArc)" stroke-opacity="0.72" stroke-width="1.5"/>
+
+      <!-- Front tethered DSP satellites (Cyan HNM-PSOLA & Orchid FlashSR) -->
+      <path d="M1006 120 Q 982 128, 964 142" fill="none" stroke="#22d3ee" stroke-opacity="0.72" stroke-width="1.6" filter="url(#glowSm)"/>
+      <circle cx="1006" cy="120" r="5.6" fill="#22d3ee" filter="url(#glowSm)"/>
+      <circle cx="1004.5" cy="118.5" r="2.0" fill="#ffffff" fill-opacity="0.9"/>
+
+      <path d="M991 196 Q 974 176, 962 158" fill="none" stroke="#f472b6" stroke-opacity="0.76" stroke-width="1.6" filter="url(#glowSm)"/>
+      <circle cx="991" cy="196" r="5.2" fill="#f472b6" filter="url(#glowSm)"/>
+      <circle cx="989.6" cy="194.6" r="1.8" fill="#ffffff" fill-opacity="0.9"/>
+
+      <!-- Right Half of Hero Card: Live Telemetry + Glowing Pitch Ribbon -->
+      <g font-family="Inter, 'Noto Sans', 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif">
+        <!-- Eyebrow -->
+        <circle cx="1038" cy="70" r="3.4" fill="#34d399"/>
+        <text x="1048" y="73.5" font-size="9.5" font-weight="700" letter-spacing="1.0" fill="#a8b1c6">FEMININE VOCAL CORE</text>
+
+        <!-- Hero Pitch + Shift chip -->
+        <text x="1032" y="105" font-family="'Space Grotesk', Inter, 'Noto Sans', sans-serif" font-size="25.5" font-weight="800" letter-spacing="-0.5" fill="#34d399">178 Hz</text>
+        <rect x="1123" y="84" width="101" height="22" rx="11" fill="#ec4899" fill-opacity="0.16" stroke="#f472b6" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="1173.5" y="98.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="9.3" font-weight="600" fill="#fbcfe8">+8.0 st · 1.19×</text>
+      </g>
+
+      <!-- Live Pitch Ribbon inset -->
+      <rect x="1034" y="118" width="188" height="94" rx="11" fill="#070910" fill-opacity="0.78" stroke="#ffffff" stroke-opacity="0.09" stroke-width="1"/>
+      <!-- Soft feminine target corridor -->
+      <rect x="1035" y="136" width="186" height="28" fill="#f472b6" fill-opacity="0.09"/>
+      <!-- Subtle pitch grid -->
+      <g stroke="#ffffff" stroke-opacity="0.06" stroke-width="1">
+        <line x1="1035" y1="142" x2="1221" y2="142"/>
+        <line x1="1035" y1="166" x2="1221" y2="166"/>
+        <line x1="1035" y1="190" x2="1221" y2="190"/>
+      </g>
+      <!-- Champagne Gold dashed target line -->
+      <line x1="1038" y1="148" x2="1218" y2="148" stroke="#f5b942" stroke-opacity="0.68" stroke-width="1.3" stroke-dasharray="4 4"/>
+
+      <!-- Raw input voice trace (Ice Cyan) -->
+      <path d="M1038 196 C 1060 182, 1082 204, 1106 188 C 1130 174, 1154 198, 1178 184 C 1194 176, 1206 186, 1216 182" fill="none" stroke="url(#ribbonIn)" stroke-width="2.1" stroke-linecap="round"/>
+
+      <!-- Glowing transformed Pitch Ribbon (Orchid -> Pearl) -->
+      <path d="M1038 158 C 1060 138, 1082 164, 1106 146 C 1130 132, 1154 158, 1178 144 C 1194 135, 1206 148, 1216 144 L 1216 210 L 1038 210 Z" fill="url(#ribbonOutFill)"/>
+      <path d="M1038 158 C 1060 138, 1082 164, 1106 146 C 1130 132, 1154 158, 1178 144 C 1194 135, 1206 148, 1216 144" fill="none" stroke="url(#ribbonOut)" stroke-width="3.4" stroke-linecap="round" filter="url(#glowRibbon)"/>
+      <!-- Glowing live playhead bead -->
+      <circle cx="1216" cy="144" r="6.5" fill="#f472b6" fill-opacity="0.32"/>
+      <circle cx="1216" cy="144" r="3.1" fill="#ffffff"/>
+
+      <!-- Bottom telemetry footer inside hero card -->
+      <line x1="882" y1="230" x2="1220" y2="230" stroke="#ffffff" stroke-opacity="0.08" stroke-width="1"/>
+      <g font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="600">
+        <rect x="882" y="241" width="108" height="22" rx="11" fill="#8b5cf6" fill-opacity="0.16" stroke="#a78bfa" stroke-opacity="0.38" stroke-width="1"/>
+        <text x="936" y="255" text-anchor="middle" fill="#e9d5ff">Hybrid FlashSR</text>
+        <text x="1222" y="255" text-anchor="end" fill="#a8b1c6">~1.5% CPU · 0 Hz Idle</text>
+      </g>
     </g>
   </g>
 
-  <!-- Crisp outer border for light & dark GitHub themes -->
-  <rect x="0.75" y="0.75" width="1278.5" height="318.5" rx="23.5" fill="none" stroke="#a78bfa" stroke-opacity="0.28" stroke-width="1.5"/>
+  <!-- Crisp outer border for both GitHub Dark & Light themes -->
+  <rect x="0.75" y="0.75" width="1278.5" height="318.5" rx="23.5" fill="none" stroke="url(#outerRim)" stroke-width="1.5"/>
 </svg>
