@@ -45,7 +45,7 @@ export component CoachWorkspace inherits Rectangle {
         y: 0px;
         width: 100%;
         height: 100%;
-        spacing: 8px;
+        spacing: Theme.compact-density ? 6px : 8px;
 
         if CoachState.notice-text != "": NoticeBanner {
             text: CoachState.notice-text;
@@ -133,7 +133,9 @@ export component CoachWorkspace inherits Rectangle {
         // ── Collapsible 1:1 Native-Pixel Vocal Sky Observatory + 3 Trophy Cards ──
         GlassSurface {
             visible: OpticalState.coach-sky-visible;
-            height: OpticalState.coach-sky-visible ? clamp(root.height * 0.23, 118px, 156px) : 0px;
+            height: OpticalState.coach-sky-visible
+                ? clamp(root.height * (CoachState.notice-text != "" ? 0.195 : 0.23), CoachState.notice-text != "" ? 108px : 118px, 156px)
+                : 0px;
             corner-radius: Theme.radius-lg;
             // CRITICAL: `clip-content: false` so FemtoVG never freezes live GL FBO textures!
             clip-content: false;
@@ -356,14 +358,14 @@ export component CoachWorkspace inherits Rectangle {
                 horizontal-stretch: 13;
                 min-width: 0px;
                 preferred-width: 0px;
-                pad: 12px;
-                body-spacing: 5px;
+                pad: Theme.compact-density ? 8px : 12px;
+                body-spacing: Theme.compact-density ? 4px : 5px;
 
                 cpitch-box := Rectangle {
                     vertical-stretch: 1;
                     min-width: 0px;
                     preferred-width: 0px;
-                    min-height: 96px;
+                    min-height: 82px;
                     preferred-height: 0px;
                     border-radius: 10px;
                     background: Theme.inset-bg;
@@ -393,14 +395,14 @@ export component CoachWorkspace inherits Rectangle {
 
         // ── Guided Reading Passage + Recent Sessions Row ───────────────────
         HorizontalLayout {
-            spacing: 10px;
+            spacing: Theme.compact-density ? 6px : 10px;
 
             Card {
                 horizontal-stretch: 14;
                 min-width: 0px;
                 preferred-width: 0px;
-                pad: 11px;
-                body-spacing: 5px;
+                pad: Theme.compact-density ? 8px : 11px;
+                body-spacing: Theme.compact-density ? 3px : 5px;
 
                 HorizontalLayout {
                     alignment: space-between;
@@ -425,7 +427,7 @@ export component CoachWorkspace inherits Rectangle {
                 }
 
                 ScrollPane {
-                    height: 68px;
+                    height: root.height < 610px ? 56px : 68px;
                     content-pad-right: 10px;
                     content-pad-bottom: 4px;
                     content-spacing: 0px;
@@ -443,8 +445,8 @@ export component CoachWorkspace inherits Rectangle {
                 horizontal-stretch: 8;
                 min-width: 0px;
                 preferred-width: 0px;
-                pad: 11px;
-                body-spacing: 5px;
+                pad: Theme.compact-density ? 8px : 11px;
+                body-spacing: Theme.compact-density ? 3px : 5px;
 
                 HorizontalLayout {
                     spacing: 8px;
@@ -459,7 +461,7 @@ export component CoachWorkspace inherits Rectangle {
                 }
 
                 ScrollPane {
-                    height: 68px;
+                    height: root.height < 610px ? 56px : 68px;
                     content-pad-right: 10px;
                     content-pad-bottom: 4px;
                     content-spacing: 0px;

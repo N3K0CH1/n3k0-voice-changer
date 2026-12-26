@@ -27,8 +27,8 @@ use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, LogicalSize, PhysicalPosition};
 
 use crate::audio_sys::{
-    any_default_capture_is_virtual, is_own_virtual_mic, list_devices,
-    restore_default_capture_target, EchoCancel, VirtualMic,
+    any_default_capture_is_virtual, is_own_virtual_mic, list_devices_for,
+    restore_default_capture_target, DeviceFlow, EchoCancel, VirtualMic,
 };
 use crate::config::{
     load_config, save_config, AppConfig, AppPaths, IS_WIN, MAX_WINDOW_HEIGHT,
@@ -252,8 +252,10 @@ pub(crate) fn flush_window_ops(
                     let mw = win.as_weak();
                     hud.on_toggle_mute(move || {
                         if let Some(w) = mw.upgrade() {
-                            let next = !c.borrow().muted;
-                            c.borrow_mut().set_mute(&w, next);
+                            callbacks::run_ctrl(&w, &c, callbacks::EditPolicy::Keep, |s| {
+                                let next = !s.muted;
+                                s.set_mute(&w, next);
+                            });
                         }
                     });
                 }
@@ -262,8 +264,10 @@ pub(crate) fn flush_window_ops(
                     let mw = win.as_weak();
                     hud.on_toggle_bypass(move || {
                         if let Some(w) = mw.upgrade() {
-                            let next = !c.borrow().bypass;
-                            c.borrow_mut().set_bypass(&w, next, true);
+                            callbacks::run_ctrl(&w, &c, callbacks::EditPolicy::Keep, |s| {
+                                let next = !s.bypass;
+                                s.set_bypass(&w, next, true);
+                            });
                         }
                     });
                 }
@@ -272,8 +276,10 @@ pub(crate) fn flush_window_ops(
                     let mw = win.as_weak();
                     hud.on_toggle_monitor(move || {
                         if let Some(w) = mw.upgrade() {
-                            let next = !c.borrow().cfg.mon_enable;
-                            c.borrow_mut().set_monitor(&w, next);
+                            callbacks::run_ctrl(&w, &c, callbacks::EditPolicy::Keep, |s| {
+                                let next = !s.cfg.mon_enable;
+                                s.set_monitor(&w, next);
+                            });
                         }
                     });
                 }
@@ -282,13 +288,9 @@ pub(crate) fn flush_window_ops(
                     let mw = win.as_weak();
                     hud.on_preset_clicked(move |p| {
                         if let Some(w) = mw.upgrade() {
-                            w.invoke_cancel_edits_and_refocus();
-                            let ops = {
-                                let mut s = c.borrow_mut();
+                            callbacks::run_ctrl(&w, &c, callbacks::EditPolicy::CancelAlways, |s| {
                                 s.apply_preset(&w, p.as_str());
-                                s.take_window_ops()
-                            };
-                            flush_window_ops(ops, &w, &c);
+                            });
                         }
                     });
                 }
@@ -297,17 +299,16 @@ pub(crate) fn flush_window_ops(
                     let mw = win.as_weak();
                     hud.on_show_main(move || {
                         if let Some(w) = mw.upgrade() {
-                            let ops = {
-                                let mut s = c.borrow_mut();
+                            callbacks::run_ctrl(&w, &c, callbacks::EditPolicy::Keep, |s| {
                                 s.window_visible = true;
                                 s.window_minimized = false;
                                 s.window_occluded = false;
-                                s.dirty.set(DirtyFlags::ALL_CHARTS);
+                                s.dirty.set(
+                                    DirtyFlags::ALL_CHARTS | DirtyFlags::OPTICAL_FORCE_REDRAW,
+                                );
                                 s.pending_win.queue_show_main();
                                 s.wake_ui();
-                                s.take_window_ops()
-                            };
-                            flush_window_ops(ops, &w, &c);
+                            });
                         }
                     });
                 }
@@ -316,12 +317,9 @@ pub(crate) fn flush_window_ops(
                     let mw = win.as_weak();
                     hud.on_close_hud(move || {
                         if let Some(w) = mw.upgrade() {
-                            let ops = {
-                                let mut s = c.borrow_mut();
+                            callbacks::run_ctrl(&w, &c, callbacks::EditPolicy::Keep, |s| {
                                 s.toggle_hud(&w);
-                                s.take_window_ops()
-                            };
-                            flush_window_ops(ops, &w, &c);
+                            });
                         }
                     });
                 }
@@ -415,7 +413,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
             .then_some(loaded.prev_default_source.as_str());
             let ok = saved.is_some_and(|s| restore_default_capture_target(s).is_ok());
             if !ok {
-                if let Some(fb) = list_devices("sources", true)
+                if let Some(fb) = list_devices_for(DeviceFlow::Capture, true)
                     .into_iter()
                     .find(|d| {
                         saved != Some(d.name.as_str())
@@ -720,7 +718,8 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         } else {
             s.refresh_rvc_models(&win);
             s.refresh_takes(&win);
-            s.sync_ui(&win);
+            s.dirty.set(DirtyFlags::ALL_UI);
+            s.commit(&win);
             s.start_integrations(&win);
             if s.cfg.hud_visible {
                 s.toggle_hud(&win);
@@ -734,14 +733,72 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         s.take_window_ops()
     };
 
-    // Event-driven coalesced `ui_rx` drain + idle-pausing 30 Hz UI timer (0 Hz when idle!)
+    // Event-driven coalesced `ui_rx` drain + idle-pausing 60 Hz UI timer + single-shot
+    // housekeeping timer (0 Hz during idle config saves, toast expiries, and reconnect backoff!).
     let ui_rx = Rc::new(RefCell::new(ui_rx));
     let timer = Rc::new(slint::Timer::default());
+    let hk_timer = Rc::new(slint::Timer::default());
+
+    let schedule_timers: Rc<dyn Fn(bool)> = {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        let t_60 = timer.clone();
+        let t_hk = hk_timer.clone();
+        let wake_hk = ui_wake.clone();
+        Rc::new(move |quitting: bool| {
+            if quitting {
+                t_60.stop();
+                t_hk.stop();
+                return;
+            }
+            let Ok(mut s) = c.try_borrow_mut() else {
+                if !t_60.running() {
+                    t_60.restart();
+                }
+                t_hk.stop();
+                return;
+            };
+            if s.needs_60hz_tick() {
+                t_hk.stop();
+                if !t_60.running() {
+                    t_60.restart();
+                }
+            } else {
+                t_60.stop();
+                if let Some(wait) = s.next_housekeeping_deadline(std::time::Instant::now()) {
+                    let c_cb = c.clone();
+                    let w_cb = w.clone();
+                    let wake_cb = wake_hk.clone();
+                    t_hk.start(slint::TimerMode::SingleShot, wait, move || {
+                        if let Some(win) = w_cb.upgrade() {
+                            let ops = {
+                                let Ok(mut st) = c_cb.try_borrow_mut() else {
+                                    wake_cb();
+                                    return;
+                                };
+                                st.run_housekeeping(&win);
+                                st.commit(&win);
+                                st.take_window_ops()
+                            };
+                            let q = ops.quit_loop;
+                            flush_window_ops(ops, &win, &c_cb);
+                            if !q {
+                                wake_cb();
+                            }
+                        }
+                    });
+                } else {
+                    t_hk.stop();
+                }
+            }
+        })
+    };
+
     {
         let c = ctrl.clone();
         let w = win.as_weak();
         let rx_t = ui_rx.clone();
-        let timer_self = timer.clone();
+        let sched_t = schedule_timers.clone();
         let wake_t = ui_wake.clone();
         timer.start(
             slint::TimerMode::Repeated,
@@ -768,13 +825,10 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                     };
                     let quitting = ops.quit_loop;
                     flush_window_ops(ops, &win, &c);
-                    let go_idle = !quitting
-                        && !hit_cap
-                        && c.try_borrow_mut().is_ok_and(|mut s| s.is_fully_idle());
                     if hit_cap && !quitting {
                         wake_t();
-                    } else if go_idle {
-                        timer_self.stop();
+                    } else {
+                        sched_t(quitting);
                     }
                 }
             },
@@ -786,16 +840,14 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
         let c = ctrl.clone();
         let w = win.as_weak();
         let rx_d = ui_rx.clone();
-        let t_d = timer.clone();
+        let sched_d = schedule_timers.clone();
         let wake_d = ui_wake.clone();
         UI_DRAIN_HOOK.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
                 let Some(win) = w.upgrade() else { return; };
                 let (ops, hit_cap) = {
                     let Ok(mut s) = c.try_borrow_mut() else {
-                        if !t_d.running() {
-                            t_d.restart();
-                        }
+                        sched_d(false);
                         return;
                     };
                     #[cfg(unix)]
@@ -839,11 +891,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                 };
                 let quitting = ops.quit_loop;
                 flush_window_ops(ops, &win, &c);
-                let need_timer =
-                    !quitting && c.try_borrow_mut().is_ok_and(|mut s| !s.is_fully_idle());
-                if need_timer && !t_d.running() {
-                    t_d.restart();
-                }
+                sched_d(quitting);
                 if hit_cap && !quitting {
                     wake_d();
                 }

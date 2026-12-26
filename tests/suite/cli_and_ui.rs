@@ -15,7 +15,8 @@ fn version_sync_across_all_manifests() {
         ver,
         "config::VERSION must match Cargo.toml workspace version"
     );
-    let checks: [(&str, String); 14] = [
+    let checks: [(&str, String); 15] = [
+        ("crates/n3k0-engine-sys/Cargo.toml", "version.workspace = true".to_string()),
         ("crates/n3k0-ipc/Cargo.toml", "version.workspace = true".to_string()),
         ("crates/n3k0vc-ctl/Cargo.toml", "version.workspace = true".to_string()),
         ("CMakeLists.txt", format!("VERSION {ver}")),

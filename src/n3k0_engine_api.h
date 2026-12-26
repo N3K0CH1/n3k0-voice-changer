@@ -134,10 +134,9 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
 /* Stops the live session, joins worker threads, and frees `h` (invalidates pointer). */
 void n3k0_host_stop(N3k0Host *h);
 int n3k0_host_is_alive(const N3k0Host *h);
-int n3k0_host_set_param(N3k0Host *h, const char *key, double val);
-int n3k0_host_set_params_batch(N3k0Host *h, const char *const *keys, const double *vals, int count);
 int n3k0_host_set_param_id(N3k0Host *h, int param_id, double val);
 int n3k0_host_set_params_id_batch(N3k0Host *h, const N3k0ParamKv *items, int count);
+int n3k0_host_param_id_from_key(const char *key);
 void n3k0_host_relearn(N3k0Host *h);
 void n3k0_host_record_start(N3k0Host *h, const char *wet_path, const char *dry_path);
 void n3k0_host_record_stop(N3k0Host *h);
@@ -180,15 +179,6 @@ int n3k0_sample_play_f32(const float *pcm, size_t n_samples, const char *device_
 void n3k0_sample_stop(void);
 int n3k0_sample_is_playing(void);
 double n3k0_sample_progress_frac(void);
-
-/* Reentrant isolated offline float32 processor (safe to call concurrently in parallel!) */
-int n3k0_host_process_offline_f32(
-    const float *in_f32, float *out_f32, size_t n_samples,
-    int low_latency, double f0_init, double timbre_init, double h12_init, double conf_init,
-    const char *const *param_keys, const double *param_vals, int param_count,
-    const char *rvc_voice, const char *rvc_voice2, const char *rvc_vec,
-    const char *rvc_fcpe, const char *rvc_index,
-    unsigned *out_latency_samples);
 
 /* Extended offline processor with scheduled parameter changes, trim toggle, cancellation & full stats */
 int n3k0_host_process_offline_ex(

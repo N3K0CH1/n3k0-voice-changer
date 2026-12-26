@@ -181,167 +181,9 @@ export component MainWindow inherits Window {
         key-scope.focus();
     }
 
-    // ================================================================ Callbacks
-    // Frameless Window & Optical Kinetic Chrome Callbacks
-    callback start-window-drag();
-    callback start-window-resize(string); // n|s|e|w|nw|ne|sw|se
-    callback minimize-window();
-    callback toggle-maximize();
-    callback close-window();
-    callback toggle-theme-surface();
-    callback toggle-focus-mode();
-    callback toggle-horizon-compact();
-    callback open-command-palette();
-    callback command-query-changed(string);
-    callback run-command(string);
-    callback set-surface-theme(string);
-    callback set-energy-spectrum(string);
-    callback set-high-contrast(bool);
-    callback set-glow-intensity(string);
-    callback set-compact-density(bool);
-    callback set-frameless-chrome(bool);
-    callback toggle-coach-sky();
-
-    // Existing Core Studio Callbacks (100% preserved!)
-    callback toggle-power();
-    callback engine-mode-selected(int);
-    callback voice-mode-selected(int);
-    callback toggle-monitor();
-    callback set-monitor-explicit(bool);
-    callback toggle-bypass();
-    callback toggle-mute();
-    callback toggle-hud();
-    callback toggle-compact();
-    callback toggle-simple();
-    callback version-clicked();
-    callback switch-workspace(int);
-    callback undo-clicked();
-    callback redo-clicked();
-    callback shortcut-key(string, bool, bool); // (key, ctrl_pressed, shift_pressed)
-    callback dock-mic-gate-drag(float, float, bool); // (x, w, is_press)
-    callback dock-mic-clear-clip();
-    callback dock-out-clear-clip();
-    callback toast-dismiss(int);
-    callback toast-action(int);
-
-    // Stage & Studio
-    callback preset-clicked(string);
-    callback custom-preset-selected(int);
-    callback delete-custom-clicked();
-    callback pitch-mode-changed(int);
-    callback param-changed(string, float);
-    callback param-reset(string);
-    callback param-text-submitted(string, string);
-    callback stage-denoise-clicked(int);
-    callback flag-toggled(string, bool);
-    callback pitch-window-changed(int);
-    callback pitch-graph-down(float, float, float, float);
-    callback pitch-graph-move(float, float, float, float, bool);
-    callback pitch-graph-up();
-    callback pitch-graph-exit();
-    callback calibrate-clicked();
-    callback relearn-clicked();
-    callback signal-chain-click(float, float, float, float);
-    callback signal-chain-hover(float, float, float, float);
-    callback signal-chain-exit();
-    callback eq-pointer-down(float, float, float, float);
-    callback eq-pointer-move(float, float, float, float);
-    callback eq-pointer-hover(float, float, float, float);
-    callback eq-pointer-exit();
-    callback eq-pointer-up();
-    callback eq-double-click(float, float, float, float);
-    callback reset-to-preset();
-    callback denoise-mode-changed(int);
-    callback switch-pure-dsp-clicked();
-
-    // Persona
-    callback rvc-enable-toggled(bool);
-    callback rvc-unload-clicked();
-    callback rvc-import-clicked();
-    callback rvc-open-folder-clicked();
-    callback rvc-refresh-clicked();
-    callback rvc-download-clicked();
-    callback rvc-voice-selected(int);
-    callback rvc-browse-index-clicked();
-    callback rvc-clear-index-clicked();
-    callback rvc-voice2-selected(int);
-    callback rvc-clear-voice2-clicked();
-    callback rvc-auto-pitch-toggled(bool);
-    callback rvc-param-changed(string, float);
-    callback rvc-param-reset(string);
-    callback rvc-param-text-submitted(string, string);
-    callback rvc-compute-ep-changed(int);
-    callback rvc-chunk-changed(int);
-    callback rvc-speaker-id-changed(int);
-
-    // Coach
-    callback coach-goal-changed(int);
-    callback coach-auto-bypass-toggled(bool);
-    callback coach-toggle-practice();
-    callback coach-passage-changed(int);
-    callback coach-clear-history();
-
-    // Test Lab
-    callback lab-open-folder-clicked();
-    callback lab-record-clicked();
-    callback lab-record-seconds-changed(int);
-    callback lab-play-changed-clicked();
-    callback lab-play-original-clicked();
-    callback lab-audition-clicked();
-    callback lab-refresh-takes-clicked();
-    callback lab-delete-take-clicked();
-    callback lab-take-selected(int);
-    callback lab-choose-file-clicked();
-    callback lab-waveform-drag(float);
-    callback lab-waveform-commit(float);
-    callback lab-waveform-cancel();
-    callback lab-waveform-hover(float, float);
-    callback lab-waveform-exit();
-
-    // System
-    callback refresh-devices-clicked();
-    callback mic-selected(int);
-    callback mon-selected(int);
-    callback theme-selected(int);
-    callback pick-accent-clicked(int);
-    callback hud-opacity-changed(float);
-    callback hud-opacity-reset();
-    callback hud-opacity-text-submitted(string);
-    callback osc-changed(bool, int);
-    callback api-changed(bool, int);
-    callback copy-obs-url-clicked();
-    callback open-wizard-clicked();
-    callback open-diagnostics-clicked();
-    callback backup-export-clicked();
-    callback backup-import-clicked();
-    callback check-updates-clicked();
-    callback open-update-url-clicked();
-
-    // Modals
-    callback active-modal-changed(string);
-    callback wiz-mic-selected(int);
-    callback wiz-room-choice-changed(int);
-    callback wiz-recheck-vmic();
-    callback wiz-install-vbcable();
-    callback wiz-download-vbcable();
-    callback open-vmic-setup-clicked();
-    callback wiz-finish(bool); // launch_calib
-    callback wiz-skip();
-    callback cal-restart();
-    callback cal-cancel();
-    callback cal-apply();
-    callback diag-copy();
-    callback diag-save();
-    callback save-custom-confirm(string);
-    callback share-copy-code();
-    callback share-paste-clipboard();
-    callback share-apply-code(string);
-    callback share-export-json();
-    callback share-import-json();
-    callback accent-sv-drag(float, float);
-    callback accent-hue-drag(float);
-    callback accent-hex-edited(string);
-    callback accent-apply();
+    // All domain callbacks live directly on exported Slint globals in `state.slint`
+    // (`OpticalState`, `ShellState`, `StageState`, `StudioState`, `PersonaState`,
+    // `CoachState`, `LabState`, `SystemState`, `ModalState`).
 
     // ================================================================ SOFTWARE AMBIENT BACKDROP (Skipped when Layer 1 GPU Atmosphere Active!)
     if !Theme.gpu-atmosphere-active: Rectangle {
@@ -402,7 +244,7 @@ export component MainWindow inherits Window {
         if ShellState.active-modal != "" {
             OpticalState.command-palette-open = false;
         }
-        root.active-modal-changed(ShellState.active-modal);
+        ShellState.active-modal-changed(ShellState.active-modal);
         if ShellState.active-modal != ""
             && ShellState.active-modal != "save_preset"
             && ShellState.active-modal != "share"
@@ -500,6 +342,7 @@ export component MainWindow inherits Window {
 
     property <bool> _obs-simple-mode: ShellState.simple-mode;
     changed _obs-simple-mode => {
+        TooltipState.hide();
         if ShellState.simple-mode && ShellState.active-modal == "" && FocusBus.text-input-count == 0 && FocusBus.focus-owner == "simple-rail" {
             key-scope.focus();
         }
@@ -539,9 +382,9 @@ export component MainWindow inherits Window {
                 }
                 if ShellState.active-modal != "" {
                     if ShellState.active-modal == "calib" {
-                        root.cal-cancel();
+                        ModalState.cal-cancel();
                     } else if ShellState.active-modal == "wizard" {
-                        root.wiz-skip();
+                        ModalState.wiz-skip();
                     } else {
                         ShellState.active-modal = "";
                     }
@@ -549,7 +392,7 @@ export component MainWindow inherits Window {
                     return accept;
                 }
                 if OpticalState.focus-mode {
-                    root.toggle-focus-mode();
+                    OpticalState.toggle-focus-mode();
                     key-scope.focus();
                     return accept;
                 }
@@ -562,7 +405,7 @@ export component MainWindow inherits Window {
                     OpticalState.command-palette-open = false;
                     key-scope.focus();
                 } else {
-                    root.open-command-palette();
+                    OpticalState.open-command-palette();
                     cmd-overlay.focus-search();
                 }
                 return accept;
@@ -570,7 +413,7 @@ export component MainWindow inherits Window {
 
             // 3. Ctrl+T toggles Obsidian Dark <-> Porcelain Light instantly!
             if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "t" || ev.text == "T") && ShellState.active-modal == "" && !OpticalState.command-palette-open {
-                root.toggle-theme-surface();
+                OpticalState.toggle-theme-surface();
                 return accept;
             }
 
@@ -585,24 +428,24 @@ export component MainWindow inherits Window {
                     || ev.text == "z" || ev.text == "Z" || ev.text == "y" || ev.text == "Y"
                     || ev.text == "1" || ev.text == "2" || ev.text == "3"
                     || ev.text == "4" || ev.text == "5" || ev.text == "6" {
-                    root.shortcut-key(ev.text, true, ev.modifiers.shift);
+                    ShellState.shortcut-key(ev.text, true, ev.modifiers.shift);
                     return accept;
                 }
                 return reject;
             }
             if ev.text == "f" || ev.text == "F" {
-                root.toggle-focus-mode();
+                OpticalState.toggle-focus-mode();
                 return accept;
             }
-            if ev.text == "h" || ev.text == "H" {
-                root.toggle-horizon-compact();
+            if !OpticalState.focus-mode && !ShellState.compact-mode && (ev.text == "h" || ev.text == "H") {
+                OpticalState.toggle-horizon-compact();
                 return accept;
             }
             if ev.text == " " || ev.text == "1" || ev.text == "2" || ev.text == "3"
                 || ev.text == "b" || ev.text == "B" || ev.text == "m" || ev.text == "M"
                 || ev.text == "u" || ev.text == "U" || ev.text == "g" || ev.text == "G"
                 || ev.text == "p" || ev.text == "P" {
-                root.shortcut-key(ev.text, false, ev.modifiers.shift);
+                ShellState.shortcut-key(ev.text, false, ev.modifiers.shift);
                 return accept;
             }
             return reject;
@@ -632,30 +475,30 @@ export component MainWindow inherits Window {
             TitleBar {
                 is-live: root.is-live-ui;
 
-                start-window-drag => { root.start-window-drag(); }
-                minimize-window => { root.minimize-window(); }
-                toggle-maximize => { root.toggle-maximize(); }
-                close-window => { root.close-window(); }
+                start-window-drag => { ShellState.start-window-drag(); }
+                minimize-window => { ShellState.minimize-window(); }
+                toggle-maximize => { ShellState.toggle-maximize(); }
+                close-window => { ShellState.close-window(); }
 
-                engine-mode-selected(m) => { root.engine-mode-selected(m); }
-                voice-mode-selected(m) => { root.voice-mode-selected(m); }
-                toggle-monitor => { root.toggle-monitor(); }
+                engine-mode-selected(m) => { ShellState.engine-mode-selected(m); }
+                voice-mode-selected(m) => { ShellState.voice-mode-selected(m); }
+                toggle-monitor => { ShellState.toggle-monitor(); }
                 open-monitor-popover => {
                     root.commit-and-refocus();
                     ShellState.active-modal = ShellState.active-modal == "mon_pop" ? "" : "mon_pop";
                 }
-                toggle-bypass => { root.toggle-bypass(); }
-                toggle-mute => { root.toggle-mute(); }
-                toggle-hud => { root.toggle-hud(); }
-                toggle-compact => { root.toggle-compact(); }
-                toggle-theme => { root.toggle-theme-surface(); }
-                toggle-focus-mode => { root.toggle-focus-mode(); }
+                toggle-bypass => { ShellState.toggle-bypass(); }
+                toggle-mute => { ShellState.toggle-mute(); }
+                toggle-hud => { ShellState.toggle-hud(); }
+                toggle-compact => { ShellState.toggle-compact(); }
+                toggle-theme => { OpticalState.toggle-theme-surface(); }
+                toggle-focus-mode => { OpticalState.toggle-focus-mode(); }
                 open-route-settings => {
                     if SystemState.vbcable-missing {
-                        root.open-vmic-setup-clicked();
+                        ModalState.open-vmic-setup-clicked();
                     } else {
                         OpticalState.sys-category = "audio";
-                        root.switch-workspace(5);
+                        ShellState.switch-workspace(5);
                     }
                 }
             }
@@ -675,13 +518,13 @@ export component MainWindow inherits Window {
                     width: ShellState.compact-mode ? 0px : 68px;
                     is-live: root.is-live-ui;
 
-                    switch-workspace(idx) => { root.switch-workspace(idx); }
+                    switch-workspace(idx) => { ShellState.switch-workspace(idx); }
                     open-command-palette => {
-                        root.open-command-palette();
+                        OpticalState.open-command-palette();
                         cmd-overlay.focus-search();
                     }
-                    toggle-simple => { root.toggle-simple(); }
-                    toggle-focus-mode => { root.toggle-focus-mode(); }
+                    toggle-simple => { ShellState.toggle-simple(); }
+                    toggle-focus-mode => { OpticalState.toggle-focus-mode(); }
                 }
 
                 // Workspace Viewport Container
@@ -696,42 +539,42 @@ export component MainWindow inherits Window {
                         height: 100%;
                         visible: ShellState.active-workspace == 0 || ShellState.compact-mode;
 
-                        toggle-power => { root.toggle-power(); }
-                        toggle-focus-mode => { root.toggle-focus-mode(); }
-                        toggle-horizon-compact => { root.toggle-horizon-compact(); }
-                        install-vbcable-clicked => { root.wiz-install-vbcable(); }
-                        open-vmic-setup-clicked => { root.open-vmic-setup-clicked(); }
-                        preset-clicked(n) => { root.preset-clicked(n); }
-                        custom-preset-selected(i) => { root.custom-preset-selected(i); }
+                        toggle-power => { ShellState.toggle-power(); }
+                        toggle-focus-mode => { OpticalState.toggle-focus-mode(); }
+                        toggle-horizon-compact => { OpticalState.toggle-horizon-compact(); }
+                        install-vbcable-clicked => { ModalState.wiz-install-vbcable(); }
+                        open-vmic-setup-clicked => { ModalState.open-vmic-setup-clicked(); }
+                        preset-clicked(n) => { StageState.preset-clicked(n); }
+                        custom-preset-selected(i) => { StageState.custom-preset-selected(i); }
                         save-custom-clicked => {
                             root.commit-and-refocus();
                             ModalState.save-preset-input = "";
                             ShellState.active-modal = "save_preset";
                         }
-                        delete-custom-clicked => { root.delete-custom-clicked(); }
+                        delete-custom-clicked => { StageState.delete-custom-clicked(); }
                         share-menu-clicked => {
                             root.commit-and-refocus();
                             ModalState.share-paste-input = "";
                             ShellState.active-modal = "share";
                         }
-                        pitch-mode-changed(m) => { root.pitch-mode-changed(m); }
-                        param-changed(k, v) => { root.param-changed(k, v); }
-                        param-reset(k) => { root.param-reset(k); }
-                        param-text-submitted(k, t) => { root.param-text-submitted(k, t); }
-                        stage-denoise-clicked(c) => { root.stage-denoise-clicked(c); }
-                        tune-clicked => { root.switch-workspace(1); }
-                        open-persona-clicked => { root.switch-workspace(2); }
-                        adapt-toggled(v) => { root.flag-toggled("auto_formant", v); }
-                        pitch-window-changed(s) => { root.pitch-window-changed(s); }
-                        pitch-graph-down(x, y, w, h) => { root.pitch-graph-down(x, y, w, h); }
-                        pitch-graph-move(x, y, w, h, p) => { root.pitch-graph-move(x, y, w, h, p); }
-                        pitch-graph-up => { root.pitch-graph-up(); }
-                        pitch-graph-exit => { root.pitch-graph-exit(); }
-                        calibrate-clicked => { root.calibrate-clicked(); }
-                        relearn-clicked => { root.relearn-clicked(); }
-                        signal-chain-click(x, y, w, h) => { root.signal-chain-click(x, y, w, h); }
-                        signal-chain-hover(x, y, w, h) => { root.signal-chain-hover(x, y, w, h); }
-                        signal-chain-exit => { root.signal-chain-exit(); }
+                        pitch-mode-changed(m) => { StageState.pitch-mode-changed(m); }
+                        param-changed(k, v) => { StageState.param-changed(k, v); }
+                        param-reset(k) => { StageState.param-reset(k); }
+                        param-text-submitted(k, t) => { StageState.param-text-submitted(k, t); }
+                        stage-denoise-clicked(c) => { StageState.stage-denoise-clicked(c); }
+                        tune-clicked => { ShellState.switch-workspace(1); }
+                        open-persona-clicked => { ShellState.switch-workspace(2); }
+                        adapt-toggled(v) => { StageState.flag-toggled("auto_formant", v); }
+                        pitch-window-changed(s) => { StageState.pitch-window-changed(s); }
+                        pitch-graph-down(x, y, w, h) => { StageState.pitch-graph-down(x, y, w, h); }
+                        pitch-graph-move(x, y, w, h, p) => { StageState.pitch-graph-move(x, y, w, h, p); }
+                        pitch-graph-up => { StageState.pitch-graph-up(); }
+                        pitch-graph-exit => { StageState.pitch-graph-exit(); }
+                        calibrate-clicked => { StageState.calibrate-clicked(); }
+                        relearn-clicked => { StageState.relearn-clicked(); }
+                        signal-chain-click(x, y, w, h) => { StageState.signal-chain-click(x, y, w, h); }
+                        signal-chain-hover(x, y, w, h) => { StageState.signal-chain-hover(x, y, w, h); }
+                        signal-chain-exit => { StageState.signal-chain-exit(); }
                         focus-released => { key-scope.focus(); }
                     }
 
@@ -740,20 +583,20 @@ export component MainWindow inherits Window {
                         height: 100%;
                         visible: ShellState.active-workspace == 1 && !ShellState.compact-mode;
 
-                        eq-pointer-down(x, y, w, h) => { root.eq-pointer-down(x, y, w, h); }
-                        eq-pointer-move(x, y, w, h) => { root.eq-pointer-move(x, y, w, h); }
-                        eq-pointer-hover(x, y, w, h) => { root.eq-pointer-hover(x, y, w, h); }
-                        eq-pointer-exit => { root.eq-pointer-exit(); }
-                        eq-pointer-up => { root.eq-pointer-up(); }
-                        eq-double-click(x, y, w, h) => { root.eq-double-click(x, y, w, h); }
-                        reset-to-preset => { root.reset-to-preset(); }
-                        param-changed(k, v) => { root.param-changed(k, v); }
-                        param-reset(k) => { root.param-reset(k); }
-                        param-text-submitted(k, t) => { root.param-text-submitted(k, t); }
-                        flag-toggled(k, v) => { root.flag-toggled(k, v); }
-                        denoise-mode-changed(m) => { root.denoise-mode-changed(m); }
-                        open-persona-clicked => { root.switch-workspace(2); }
-                        switch-pure-dsp-clicked => { root.switch-pure-dsp-clicked(); }
+                        eq-pointer-down(x, y, w, h) => { StudioState.eq-pointer-down(x, y, w, h); }
+                        eq-pointer-move(x, y, w, h) => { StudioState.eq-pointer-move(x, y, w, h); }
+                        eq-pointer-hover(x, y, w, h) => { StudioState.eq-pointer-hover(x, y, w, h); }
+                        eq-pointer-exit => { StudioState.eq-pointer-exit(); }
+                        eq-pointer-up => { StudioState.eq-pointer-up(); }
+                        eq-double-click(x, y, w, h) => { StudioState.eq-double-click(x, y, w, h); }
+                        reset-to-preset => { StudioState.reset-to-preset(); }
+                        param-changed(k, v) => { StageState.param-changed(k, v); }
+                        param-reset(k) => { StageState.param-reset(k); }
+                        param-text-submitted(k, t) => { StageState.param-text-submitted(k, t); }
+                        flag-toggled(k, v) => { StageState.flag-toggled(k, v); }
+                        denoise-mode-changed(m) => { StudioState.denoise-mode-changed(m); }
+                        open-persona-clicked => { ShellState.switch-workspace(2); }
+                        switch-pure-dsp-clicked => { StudioState.switch-pure-dsp-clicked(); }
                         focus-released => { key-scope.focus(); }
                     }
 
@@ -762,24 +605,24 @@ export component MainWindow inherits Window {
                         height: 100%;
                         visible: ShellState.active-workspace == 2 && !ShellState.compact-mode;
 
-                        enable-toggled(v) => { root.rvc-enable-toggled(v); }
-                        unload-clicked => { root.rvc-unload-clicked(); }
-                        import-clicked => { root.rvc-import-clicked(); }
-                        open-folder-clicked => { root.rvc-open-folder-clicked(); }
-                        refresh-clicked => { root.rvc-refresh-clicked(); }
-                        download-clicked => { root.rvc-download-clicked(); }
-                        voice-selected(i) => { root.rvc-voice-selected(i); }
-                        browse-index-clicked => { root.rvc-browse-index-clicked(); }
-                        clear-index-clicked => { root.rvc-clear-index-clicked(); }
-                        voice2-selected(i) => { root.rvc-voice2-selected(i); }
-                        clear-voice2-clicked => { root.rvc-clear-voice2-clicked(); }
-                        auto-pitch-toggled(v) => { root.rvc-auto-pitch-toggled(v); }
-                        param-changed(k, v) => { root.rvc-param-changed(k, v); }
-                        param-reset(k) => { root.rvc-param-reset(k); }
-                        param-text-submitted(k, t) => { root.rvc-param-text-submitted(k, t); }
-                        compute-ep-changed(e) => { root.rvc-compute-ep-changed(e); }
-                        chunk-changed(c) => { root.rvc-chunk-changed(c); }
-                        speaker-id-changed(s) => { root.rvc-speaker-id-changed(s); }
+                        enable-toggled(v) => { PersonaState.rvc-enable-toggled(v); }
+                        unload-clicked => { PersonaState.rvc-unload-clicked(); }
+                        import-clicked => { PersonaState.rvc-import-clicked(); }
+                        open-folder-clicked => { PersonaState.rvc-open-folder-clicked(); }
+                        refresh-clicked => { PersonaState.rvc-refresh-clicked(); }
+                        download-clicked => { PersonaState.rvc-download-clicked(); }
+                        voice-selected(i) => { PersonaState.rvc-voice-selected(i); }
+                        browse-index-clicked => { PersonaState.rvc-browse-index-clicked(); }
+                        clear-index-clicked => { PersonaState.rvc-clear-index-clicked(); }
+                        voice2-selected(i) => { PersonaState.rvc-voice2-selected(i); }
+                        clear-voice2-clicked => { PersonaState.rvc-clear-voice2-clicked(); }
+                        auto-pitch-toggled(v) => { PersonaState.rvc-auto-pitch-toggled(v); }
+                        param-changed(k, v) => { PersonaState.rvc-param-changed(k, v); }
+                        param-reset(k) => { PersonaState.rvc-param-reset(k); }
+                        param-text-submitted(k, t) => { PersonaState.rvc-param-text-submitted(k, t); }
+                        compute-ep-changed(e) => { PersonaState.rvc-compute-ep-changed(e); }
+                        chunk-changed(c) => { PersonaState.rvc-chunk-changed(c); }
+                        speaker-id-changed(s) => { PersonaState.rvc-speaker-id-changed(s); }
                         focus-released => { key-scope.focus(); }
                     }
 
@@ -788,14 +631,14 @@ export component MainWindow inherits Window {
                         height: 100%;
                         visible: ShellState.active-workspace == 3 && !ShellState.compact-mode;
 
-                        start-engine-clicked => { root.toggle-power(); }
-                        goal-changed(i) => { root.coach-goal-changed(i); }
-                        auto-bypass-toggled(v) => { root.coach-auto-bypass-toggled(v); }
-                        toggle-practice => { root.coach-toggle-practice(); }
-                        toggle-focus-mode => { root.toggle-focus-mode(); }
-                        toggle-sky => { root.toggle-coach-sky(); }
-                        passage-changed(i) => { root.coach-passage-changed(i); }
-                        clear-history => { root.coach-clear-history(); }
+                        start-engine-clicked => { ShellState.toggle-power(); }
+                        goal-changed(i) => { CoachState.coach-goal-changed(i); }
+                        auto-bypass-toggled(v) => { CoachState.coach-auto-bypass-toggled(v); }
+                        toggle-practice => { CoachState.coach-toggle-practice(); }
+                        toggle-focus-mode => { OpticalState.toggle-focus-mode(); }
+                        toggle-sky => { OpticalState.toggle-coach-sky(); }
+                        passage-changed(i) => { CoachState.coach-passage-changed(i); }
+                        clear-history => { CoachState.coach-clear-history(); }
                         focus-released => { key-scope.focus(); }
                     }
 
@@ -804,22 +647,22 @@ export component MainWindow inherits Window {
                         height: 100%;
                         visible: ShellState.active-workspace == 4 && !ShellState.compact-mode;
 
-                        open-folder-clicked => { root.lab-open-folder-clicked(); }
-                        record-clicked => { root.lab-record-clicked(); }
-                        record-seconds-changed(s) => { root.lab-record-seconds-changed(s); }
-                        play-changed-clicked => { root.lab-play-changed-clicked(); }
-                        play-original-clicked => { root.lab-play-original-clicked(); }
-                        audition-reprocess-clicked => { root.lab-audition-clicked(); }
-                        preset-clicked(n) => { root.preset-clicked(n); }
-                        refresh-takes-clicked => { root.lab-refresh-takes-clicked(); }
-                        delete-take-clicked => { root.lab-delete-take-clicked(); }
-                        take-selected(i) => { root.lab-take-selected(i); }
-                        choose-file-clicked => { root.lab-choose-file-clicked(); }
-                        waveform-drag(f) => { root.lab-waveform-drag(f); }
-                        waveform-commit(f) => { root.lab-waveform-commit(f); }
-                        waveform-cancel => { root.lab-waveform-cancel(); }
-                        waveform-hover(x, w) => { root.lab-waveform-hover(x, w); }
-                        waveform-exit => { root.lab-waveform-exit(); }
+                        open-folder-clicked => { LabState.lab-open-folder-clicked(); }
+                        record-clicked => { LabState.lab-record-clicked(); }
+                        record-seconds-changed(s) => { LabState.lab-record-seconds-changed(s); }
+                        play-changed-clicked => { LabState.lab-play-changed-clicked(); }
+                        play-original-clicked => { LabState.lab-play-original-clicked(); }
+                        audition-reprocess-clicked => { LabState.lab-audition-clicked(); }
+                        preset-clicked(n) => { StageState.preset-clicked(n); }
+                        refresh-takes-clicked => { LabState.lab-refresh-takes-clicked(); }
+                        delete-take-clicked => { LabState.lab-delete-take-clicked(); }
+                        take-selected(i) => { LabState.lab-take-selected(i); }
+                        choose-file-clicked => { LabState.lab-choose-file-clicked(); }
+                        waveform-drag(f) => { LabState.lab-waveform-drag(f); }
+                        waveform-commit(f) => { LabState.lab-waveform-commit(f); }
+                        waveform-cancel => { LabState.lab-waveform-cancel(); }
+                        waveform-hover(x, w) => { LabState.lab-waveform-hover(x, w); }
+                        waveform-exit => { LabState.lab-waveform-exit(); }
                         focus-released => { key-scope.focus(); }
                     }
 
@@ -828,35 +671,35 @@ export component MainWindow inherits Window {
                         height: 100%;
                         visible: ShellState.active-workspace == 5 && !ShellState.compact-mode;
 
-                        refresh-devices-clicked => { root.refresh-devices-clicked(); }
-                        mic-selected(i) => { root.mic-selected(i); }
-                        mon-selected(i) => { root.mon-selected(i); }
-                        mon-toggled(v) => { root.set-monitor-explicit(v); }
-                        mon-gain-changed(v) => { root.param-changed("mon_gain", v); }
-                        mon-gain-reset => { root.param-reset("mon_gain"); }
-                        mon-gain-text-submitted(t) => { root.param-text-submitted("mon_gain", t); }
-                        flag-toggled(k, v) => { root.flag-toggled(k, v); }
-                        pick-accent-clicked(m) => { root.pick-accent-clicked(m); }
-                        set-surface-theme(s) => { root.set-surface-theme(s); }
-                        set-energy-spectrum(s) => { root.set-energy-spectrum(s); }
-                        set-high-contrast(h) => { root.set-high-contrast(h); }
-                        set-glow-intensity(g) => { root.set-glow-intensity(g); }
-                        set-compact-density(d) => { root.set-compact-density(d); }
-                        set-frameless-chrome(f) => { root.set-frameless-chrome(f); }
-                        hud-opacity-changed(v) => { root.hud-opacity-changed(v); }
-                        hud-opacity-reset => { root.hud-opacity-reset(); }
-                        hud-opacity-text-submitted(t) => { root.hud-opacity-text-submitted(t); }
-                        osc-changed(on, p) => { root.osc-changed(on, p); }
-                        api-changed(on, p) => { root.api-changed(on, p); }
-                        copy-obs-url-clicked => { root.copy-obs-url-clicked(); }
-                        wizard-clicked => { root.open-wizard-clicked(); }
-                        install-vbcable-clicked => { root.wiz-install-vbcable(); }
-                        download-vbcable-clicked => { root.wiz-download-vbcable(); }
-                        diagnostics-clicked => { root.open-diagnostics-clicked(); }
-                        backup-export-clicked => { root.backup-export-clicked(); }
-                        backup-import-clicked => { root.backup-import-clicked(); }
-                        check-updates-clicked => { root.check-updates-clicked(); }
-                        open-update-url-clicked => { root.open-update-url-clicked(); }
+                        refresh-devices-clicked => { SystemState.refresh-devices-clicked(); }
+                        mic-selected(i) => { SystemState.mic-selected(i); }
+                        mon-selected(i) => { SystemState.mon-selected(i); }
+                        mon-toggled(v) => { ShellState.set-monitor-explicit(v); }
+                        mon-gain-changed(v) => { StageState.param-changed("mon_gain", v); }
+                        mon-gain-reset => { StageState.param-reset("mon_gain"); }
+                        mon-gain-text-submitted(t) => { StageState.param-text-submitted("mon_gain", t); }
+                        flag-toggled(k, v) => { StageState.flag-toggled(k, v); }
+                        pick-accent-clicked(m) => { SystemState.pick-accent-clicked(m); }
+                        set-surface-theme(s) => { OpticalState.set-surface-theme(s); }
+                        set-energy-spectrum(s) => { OpticalState.set-energy-spectrum(s); }
+                        set-high-contrast(h) => { OpticalState.set-high-contrast(h); }
+                        set-glow-intensity(g) => { OpticalState.set-glow-intensity(g); }
+                        set-compact-density(d) => { OpticalState.set-compact-density(d); }
+                        set-frameless-chrome(f) => { OpticalState.set-frameless-chrome(f); }
+                        hud-opacity-changed(v) => { SystemState.hud-opacity-changed(v); }
+                        hud-opacity-reset => { SystemState.hud-opacity-reset(); }
+                        hud-opacity-text-submitted(t) => { SystemState.hud-opacity-text-submitted(t); }
+                        osc-changed(on, p) => { SystemState.osc-changed(on, p); }
+                        api-changed(on, p) => { SystemState.api-changed(on, p); }
+                        copy-obs-url-clicked => { SystemState.copy-obs-url-clicked(); }
+                        wizard-clicked => { SystemState.open-wizard-clicked(); }
+                        install-vbcable-clicked => { ModalState.wiz-install-vbcable(); }
+                        download-vbcable-clicked => { ModalState.wiz-download-vbcable(); }
+                        diagnostics-clicked => { SystemState.open-diagnostics-clicked(); }
+                        backup-export-clicked => { SystemState.backup-export-clicked(); }
+                        backup-import-clicked => { SystemState.backup-import-clicked(); }
+                        check-updates-clicked => { SystemState.check-updates-clicked(); }
+                        open-update-url-clicked => { SystemState.open-update-url-clicked(); }
                         focus-released => { key-scope.focus(); }
                     }
                 }
@@ -889,18 +732,18 @@ export component MainWindow inherits Window {
                             y: 9px;
                             border-radius: 5px;
                             border-width: mic-fs.has-focus ? 1px : 0px;
-                            border-color: Theme.pink-hi;
+                            border-color: Theme.focus-ring;
                             background: transparent;
                             accessible-role: button;
                             accessible-label: "Microphone level meter " + ShellState.dock-mic-db + " (drag to set gate threshold, press Enter to clear clip)";
-                            accessible-action-default => { root.dock-mic-clear-clip(); }
+                            accessible-action-default => { ShellState.dock-mic-clear-clip(); }
 
                             mic-fs := FocusScope {
                                 focus-on-tab-navigation: !FocusBus.modal-open;
                                 focus-gained => { FocusBus.focus-owner = ""; }
                                 key-pressed(ev) => {
                                     if ev.text == " " || ev.text == Key.Return {
-                                        root.dock-mic-clear-clip();
+                                        ShellState.dock-mic-clear-clip();
                                         return accept;
                                     }
                                     return reject;
@@ -929,11 +772,11 @@ export component MainWindow inherits Window {
                                     let w = max(1.0, self.width / 1px);
                                     if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
                                         TooltipState.hide();
-                                        root.dock-mic-gate-drag(self.mouse-x / 1px, w, true);
+                                        ShellState.dock-mic-gate-drag(self.mouse-x / 1px, w, true);
                                     } else if self.pressed && ev.kind == PointerEventKind.move {
-                                        root.dock-mic-gate-drag(self.mouse-x / 1px, w, false);
+                                        ShellState.dock-mic-gate-drag(self.mouse-x / 1px, w, false);
                                     } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
-                                        root.dock-mic-clear-clip();
+                                        ShellState.dock-mic-clear-clip();
                                     }
                                 }
                             }
@@ -955,18 +798,18 @@ export component MainWindow inherits Window {
                             y: 9px;
                             border-radius: 5px;
                             border-width: out-fs.has-focus ? 1px : 0px;
-                            border-color: Theme.pink-hi;
+                            border-color: Theme.focus-ring;
                             background: transparent;
                             accessible-role: button;
                             accessible-label: "Output level meter " + ShellState.dock-out-db + " (click to clear clip indicator)";
-                            accessible-action-default => { root.dock-out-clear-clip(); }
+                            accessible-action-default => { ShellState.dock-out-clear-clip(); }
 
                             out-fs := FocusScope {
                                 focus-on-tab-navigation: !FocusBus.modal-open;
                                 focus-gained => { FocusBus.focus-owner = ""; }
                                 key-pressed(ev) => {
                                     if ev.text == " " || ev.text == Key.Return {
-                                        root.dock-out-clear-clip();
+                                        ShellState.dock-out-clear-clip();
                                         return accept;
                                     }
                                     return reject;
@@ -991,7 +834,7 @@ export component MainWindow inherits Window {
                                         TooltipState.hide-owner("dock-out");
                                     }
                                 }
-                                clicked => { TooltipState.hide(); root.dock-out-clear-clip(); }
+                                clicked => { TooltipState.hide(); ShellState.dock-out-clear-clip(); }
                             }
                         }
                         if !ShellState.compact-mode: Text {
@@ -1044,18 +887,18 @@ export component MainWindow inherits Window {
                             height: 26px;
                             border-radius: 7px;
                             border-width: ver-fs.has-focus ? 1.5px : 0px;
-                            border-color: Theme.pink-hi;
+                            border-color: Theme.focus-ring;
                             background: ver-ta.has-hover ? Theme.pill-hover : transparent;
                             accessible-role: button;
                             accessible-label: "N3K0 Voice Changer " + ShellState.version-label + " (check updates and diagnostics)";
-                            accessible-action-default => { root.version-clicked(); }
+                            accessible-action-default => { ShellState.version-clicked(); }
 
                             ver-fs := FocusScope {
                                 focus-on-tab-navigation: !FocusBus.modal-open;
                                 focus-gained => { FocusBus.focus-owner = ""; }
                                 key-pressed(ev) => {
                                     if ev.text == " " || ev.text == Key.Return {
-                                        root.version-clicked();
+                                        ShellState.version-clicked();
                                         return accept;
                                     }
                                     return reject;
@@ -1084,7 +927,7 @@ export component MainWindow inherits Window {
                                         TooltipState.hide-owner("dock-ver");
                                     }
                                 }
-                                clicked => { TooltipState.hide(); root.version-clicked(); }
+                                clicked => { TooltipState.hide(); ShellState.version-clicked(); }
                             }
                         }
 
@@ -1100,7 +943,7 @@ export component MainWindow inherits Window {
                                 min-h: 26px;
                                 h-pad: 8px;
                                 enabled: ShellState.can-undo;
-                                clicked => { root.undo-clicked(); }
+                                clicked => { ShellState.undo-clicked(); }
                             }
                             StudioButton {
                                 text: "↷";
@@ -1109,7 +952,7 @@ export component MainWindow inherits Window {
                                 min-h: 26px;
                                 h-pad: 8px;
                                 enabled: ShellState.can-redo;
-                                clicked => { root.redo-clicked(); }
+                                clicked => { ShellState.redo-clicked(); }
                             }
                         }
                     }
@@ -1126,78 +969,78 @@ export component MainWindow inherits Window {
             opacity: root.focus-t;
             is-live: root.is-live-ui;
 
-            close-focus => { root.toggle-focus-mode(); }
-            toggle-power => { root.toggle-power(); }
-            toggle-monitor => { root.toggle-monitor(); }
-            toggle-bypass => { root.toggle-bypass(); }
-            toggle-mute => { root.toggle-mute(); }
-            toggle-theme => { root.toggle-theme-surface(); }
-            start-window-drag => { root.start-window-drag(); }
-            minimize-window => { root.minimize-window(); }
-            toggle-maximize => { root.toggle-maximize(); }
-            close-window => { root.close-window(); }
+            close-focus => { OpticalState.toggle-focus-mode(); }
+            toggle-power => { ShellState.toggle-power(); }
+            toggle-monitor => { ShellState.toggle-monitor(); }
+            toggle-bypass => { ShellState.toggle-bypass(); }
+            toggle-mute => { ShellState.toggle-mute(); }
+            toggle-theme => { OpticalState.toggle-theme-surface(); }
+            start-window-drag => { ShellState.start-window-drag(); }
+            minimize-window => { ShellState.minimize-window(); }
+            toggle-maximize => { ShellState.toggle-maximize(); }
+            close-window => { ShellState.close-window(); }
         }
 
         // ================================================================ OVERLAY MODALS
         if ShellState.active-modal == "mon_pop": MonitorPopoverModal {
-            changed(v) => { root.param-changed("mon_gain", v); }
-            reset => { root.param-reset("mon_gain"); }
-            text-submitted(t) => { root.param-text-submitted("mon_gain", t); }
-            mon-selected(i) => { root.mon-selected(i); }
-            refresh-devices => { root.refresh-devices-clicked(); }
+            changed(v) => { StageState.param-changed("mon_gain", v); }
+            reset => { StageState.param-reset("mon_gain"); }
+            text-submitted(t) => { StageState.param-text-submitted("mon_gain", t); }
+            mon-selected(i) => { SystemState.mon-selected(i); }
+            refresh-devices => { SystemState.refresh-devices-clicked(); }
             open-audio-settings => {
                 ShellState.active-modal = "";
                 OpticalState.sys-category = "audio";
-                root.switch-workspace(5);
+                ShellState.switch-workspace(5);
             }
             focus-released => { key-scope.focus(); }
             close => { ShellState.active-modal = ""; key-scope.focus(); }
         }
 
         if ShellState.active-modal == "wizard": SetupWizardModal {
-            refresh-mics => { root.refresh-devices-clicked(); }
-            mic-selected(i) => { root.wiz-mic-selected(i); }
-            room-choice-changed(c) => { root.wiz-room-choice-changed(c); }
-            recheck-vmic => { root.wiz-recheck-vmic(); }
-            install-vbcable => { root.wiz-install-vbcable(); }
-            download-vbcable => { root.wiz-download-vbcable(); }
-            finish => { root.wiz-finish(false); }
-            finish-and-calibrate => { root.wiz-finish(true); }
-            skip => { root.wiz-skip(); }
+            refresh-mics => { SystemState.refresh-devices-clicked(); }
+            mic-selected(i) => { ModalState.wiz-mic-selected(i); }
+            room-choice-changed(c) => { ModalState.wiz-room-choice-changed(c); }
+            recheck-vmic => { ModalState.wiz-recheck-vmic(); }
+            install-vbcable => { ModalState.wiz-install-vbcable(); }
+            download-vbcable => { ModalState.wiz-download-vbcable(); }
+            finish => { ModalState.wiz-finish(false); }
+            finish-and-calibrate => { ModalState.wiz-finish(true); }
+            skip => { ModalState.wiz-skip(); }
         }
 
         if ShellState.active-modal == "calib": CalibrationModal {
-            restart => { root.cal-restart(); }
-            cancel => { root.cal-cancel(); }
-            apply-close => { root.cal-apply(); }
+            restart => { ModalState.cal-restart(); }
+            cancel => { ModalState.cal-cancel(); }
+            apply-close => { ModalState.cal-apply(); }
         }
 
         if ShellState.active-modal == "diag": DiagnosticsModal {
-            copy-clicked => { root.diag-copy(); }
-            save-clicked => { root.diag-save(); }
+            copy-clicked => { ModalState.diag-copy(); }
+            save-clicked => { ModalState.diag-save(); }
             close-clicked => { ShellState.active-modal = ""; key-scope.focus(); }
         }
 
         if ShellState.active-modal == "save_preset": SavePresetModal {
-            save(n) => { root.save-custom-confirm(n); }
+            save(n) => { ModalState.save-custom-confirm(n); }
             cancel => { ShellState.active-modal = ""; key-scope.focus(); }
         }
 
         if ShellState.active-modal == "share": SharePresetModal {
-            copy-share-code => { root.share-copy-code(); }
-            paste-from-clipboard => { root.share-paste-clipboard(); }
-            apply-share-code(c) => { root.share-apply-code(c); }
-            export-json => { root.share-export-json(); }
-            import-json => { root.share-import-json(); }
+            copy-share-code => { ModalState.share-copy-code(); }
+            paste-from-clipboard => { ModalState.share-paste-clipboard(); }
+            apply-share-code(c) => { ModalState.share-apply-code(c); }
+            export-json => { ModalState.share-export-json(); }
+            import-json => { ModalState.share-import-json(); }
             close => { ShellState.active-modal = ""; key-scope.focus(); }
         }
 
         if ShellState.active-modal == "accent": AccentPickerModal {
-            sv-drag(s, v) => { root.accent-sv-drag(s, v); }
-            hue-drag(h) => { root.accent-hue-drag(h); }
-            hex-edited(h) => { root.accent-hex-edited(h); }
-            swatch-clicked(h) => { root.accent-hex-edited(h); }
-            apply => { root.accent-apply(); }
+            sv-drag(s, v) => { ModalState.accent-sv-drag(s, v); }
+            hue-drag(h) => { ModalState.accent-hue-drag(h); }
+            hex-edited(h) => { ModalState.accent-hex-edited(h); }
+            swatch-clicked(h) => { ModalState.accent-hex-edited(h); }
+            apply => { ModalState.accent-apply(); }
             cancel => { ShellState.active-modal = ""; key-scope.focus(); }
         }
 
@@ -1210,10 +1053,10 @@ export component MainWindow inherits Window {
             query <=> OpticalState.command-query;
             selected-index <=> OpticalState.command-selected-index;
 
-            query-changed(q) => { root.command-query-changed(q); }
+            query-changed(q) => { OpticalState.command-query-changed(q); }
             run-command(id) => {
                 OpticalState.command-palette-open = false;
-                root.run-command(id);
+                OpticalState.run-command(id);
                 key-scope.focus();
             }
             dismiss => {
@@ -1285,7 +1128,7 @@ export component MainWindow inherits Window {
                         min-h: 24px;
                         h-pad: 9px;
                         font-size: 11px;
-                        clicked => { root.toast-action(t.id); }
+                        clicked => { ShellState.toast-action(t.id); }
                     }
 
                     Rectangle {
@@ -1293,7 +1136,7 @@ export component MainWindow inherits Window {
                         height: 22px;
                         border-radius: 6px;
                         border-width: dis-fs.has-focus ? 1px : 0px;
-                        border-color: Theme.pink-hi;
+                        border-color: Theme.focus-ring;
                         background: dis-ta.has-hover ? Theme.pill-hover : transparent;
 
                         dis-fs := FocusScope {
@@ -1301,7 +1144,7 @@ export component MainWindow inherits Window {
                             focus-gained => { FocusBus.focus-owner = "toast"; }
                             key-pressed(ev) => {
                                 if ev.text == " " || ev.text == Key.Return {
-                                    root.toast-dismiss(t.id);
+                                    ShellState.toast-dismiss(t.id);
                                     return accept;
                                 }
                                 return reject;
@@ -1318,12 +1161,12 @@ export component MainWindow inherits Window {
                         }
                         dis-ta := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.toast-dismiss(t.id); }
+                            clicked => { ShellState.toast-dismiss(t.id); }
                         }
 
                         accessible-role: button;
                         accessible-label: "Dismiss notification";
-                        accessible-action-default => { root.toast-dismiss(t.id); }
+                        accessible-action-default => { ShellState.toast-dismiss(t.id); }
                     }
                 }
             }
@@ -1345,42 +1188,42 @@ export component MainWindow inherits Window {
             TouchArea {
                 x: 8px; y: 0px; width: max(0px, parent.width - 16px); height: 4px;
                 mouse-cursor: row-resize;
-                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("n"); } }
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { ShellState.start-window-resize("n"); } }
             }
             // Bottom edge
             TouchArea {
                 x: 8px; y: parent.height - 4px; width: max(0px, parent.width - 16px); height: 4px;
                 mouse-cursor: row-resize;
-                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("s"); } }
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { ShellState.start-window-resize("s"); } }
             }
             // Left edge
             TouchArea {
                 x: 0px; y: 8px; width: 4px; height: max(0px, parent.height - 16px);
                 mouse-cursor: col-resize;
-                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("w"); } }
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { ShellState.start-window-resize("w"); } }
             }
             // Right edge
             TouchArea {
                 x: parent.width - 4px; y: 8px; width: 4px; height: max(0px, parent.height - 16px);
                 mouse-cursor: col-resize;
-                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("e"); } }
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { ShellState.start-window-resize("e"); } }
             }
             // Corners
             TouchArea {
                 x: 0px; y: 0px; width: 8px; height: 8px; mouse-cursor: nwse-resize;
-                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("nw"); } }
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { ShellState.start-window-resize("nw"); } }
             }
             TouchArea {
                 x: parent.width - 8px; y: 0px; width: 8px; height: 8px; mouse-cursor: nesw-resize;
-                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("ne"); } }
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { ShellState.start-window-resize("ne"); } }
             }
             TouchArea {
                 x: 0px; y: parent.height - 8px; width: 8px; height: 8px; mouse-cursor: nesw-resize;
-                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("sw"); } }
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { ShellState.start-window-resize("sw"); } }
             }
             TouchArea {
                 x: parent.width - 8px; y: parent.height - 8px; width: 8px; height: 8px; mouse-cursor: nwse-resize;
-                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { root.start-window-resize("se"); } }
+                pointer-event(ev) => { if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left { ShellState.start-window-resize("se"); } }
             }
         }
     }

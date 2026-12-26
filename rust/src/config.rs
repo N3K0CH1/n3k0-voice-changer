@@ -568,65 +568,161 @@ impl AppPaths {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub enum ParamFmt {
+    Mult2,
+    Hz0,
+    StSigned1,
+    StSigned0,
+    St1,
+    DbSigned1,
+    Db0,
+    Pct0,
+    Plain2,
+}
+
+impl ParamFmt {
+    pub fn format(self, value: f64) -> String {
+        match self {
+            Self::Mult2 => format!("{value:.2}×"),
+            Self::Hz0 => format!("{value:.0} Hz"),
+            Self::StSigned1 => format!("{value:+.1} st"),
+            Self::StSigned0 => format!("{value:+.0} st"),
+            Self::St1 => format!("{value:.1} st"),
+            Self::DbSigned1 => format!("{value:+.1} dB"),
+            Self::Db0 => format!("{value:.0} dB"),
+            Self::Pct0 => format!("{:.0}%", value * 100.0),
+            Self::Plain2 => format!("{value:.2}"),
+        }
+    }
+
+    pub const fn is_percent(self) -> bool {
+        matches!(self, Self::Pct0)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct ParamMeta {
     pub key: &'static str,
     pub title: &'static str,
+    pub default: f64,
     pub min: f64,
     pub max: f64,
     pub step: f64,
     pub unit: &'static str,
     pub origin: Option<f64>,
+    pub fmt: ParamFmt,
 }
 
-pub const PARAMS: &[ParamMeta] = &[
-    ParamMeta { key: "formant", title: "Timbre", min: 0.75, max: 1.40, step: 0.01, unit: "x", origin: Some(1.0) },
-    ParamMeta { key: "target_hz", title: "Target pitch", min: 85.0, max: 260.0, step: 1.0, unit: "Hz", origin: None },
-    ParamMeta { key: "pitch_st", title: "Pitch shift", min: -12.0, max: 12.0, step: 0.1, unit: "st", origin: Some(0.0) },
-    ParamMeta { key: "max_st", title: "Max auto shift", min: 0.0, max: 12.0, step: 0.5, unit: "st", origin: None },
-    ParamMeta { key: "body", title: "Chest / body", min: -10.0, max: 6.0, step: 0.5, unit: "dB", origin: Some(0.0) },
-    ParamMeta { key: "eq_pres", title: "Presence", min: -6.0, max: 6.0, step: 0.5, unit: "dB", origin: Some(0.0) },
-    ParamMeta { key: "eq_sib", title: "De-Esser / Sibilance", min: -8.0, max: 3.0, step: 0.5, unit: "dB", origin: Some(0.0) },
-    ParamMeta { key: "eq_air", title: "Air", min: -6.0, max: 6.0, step: 0.5, unit: "dB", origin: Some(0.0) },
-    ParamMeta { key: "comp", title: "Smoothing", min: 0.0, max: 1.0, step: 0.01, unit: "%", origin: None },
-    ParamMeta { key: "gate", title: "Noise gate", min: -80.0, max: -25.0, step: 1.0, unit: "dB", origin: None },
-    ParamMeta { key: "input_gain", title: "Mic gain", min: -12.0, max: 18.0, step: 0.5, unit: "dB", origin: Some(0.0) },
-    ParamMeta { key: "makeup", title: "Output gain", min: -12.0, max: 12.0, step: 0.5, unit: "dB", origin: Some(0.0) },
-    ParamMeta { key: "wet", title: "Effect mix", min: 0.0, max: 1.0, step: 0.05, unit: "%", origin: None },
-    ParamMeta { key: "mon_gain", title: "Monitor volume", min: -30.0, max: 6.0, step: 0.5, unit: "dB", origin: Some(0.0) },
-    ParamMeta { key: "intonation", title: "Livelier melody", min: 0.60, max: 1.60, step: 0.01, unit: "x", origin: Some(1.0) },
-    ParamMeta { key: "warp", title: "Female resonance shape", min: 0.0, max: 1.5, step: 0.05, unit: "%", origin: None },
-    ParamMeta { key: "light", title: "Lighter voice weight", min: 0.0, max: 1.0, step: 0.05, unit: "%", origin: None },
-    ParamMeta { key: "breath", title: "Breathiness", min: 0.0, max: 1.0, step: 0.05, unit: "%", origin: None },
-    ParamMeta { key: "fric", title: "Brighter s-sounds", min: 0.80, max: 1.20, step: 0.01, unit: "x", origin: Some(1.0) },
-    ParamMeta { key: "denoise", title: "Pre-denoiser", min: 0.0, max: 1.0, step: 0.05, unit: "%", origin: None },
-    ParamMeta { key: "hnm", title: "High-band clarity (HNM)", min: 0.0, max: 1.0, step: 0.05, unit: "%", origin: None },
-];
+macro_rules! define_slider_params {
+    (
+        dsp: [ $( ( $dk:literal, $df:ident, $dt:literal, $ddef:expr, $dmin:expr, $dmax:expr, $dstep:expr, $du:literal, $dorig:expr, $dfmt:expr ) ),* $(,)? ],
+        rvc: [ $( ( $rk:literal, $rf:ident, $rt:literal, $rdef:expr, $rmin:expr, $rmax:expr, $rstep:expr, $ru:literal, $rorig:expr, $rfmt:expr ) ),* $(,)? ]
+    ) => {
+        pub const PARAMS: &[ParamMeta] = &[
+            $( ParamMeta { key: $dk, title: $dt, default: $ddef, min: $dmin, max: $dmax, step: $dstep, unit: $du, origin: $dorig, fmt: $dfmt }, )*
+        ];
+
+        pub const RVC_PARAMS: &[ParamMeta] = &[
+            $( ParamMeta { key: $rk, title: $rt, default: $rdef, min: $rmin, max: $rmax, step: $rstep, unit: $ru, origin: $rorig, fmt: $rfmt }, )*
+        ];
+
+        pub const ALL_SLIDER_PARAMS: &[ParamMeta] = &[
+            $( ParamMeta { key: $dk, title: $dt, default: $ddef, min: $dmin, max: $dmax, step: $dstep, unit: $du, origin: $dorig, fmt: $dfmt }, )*
+            $( ParamMeta { key: $rk, title: $rt, default: $rdef, min: $rmin, max: $rmax, step: $rstep, unit: $ru, origin: $rorig, fmt: $rfmt }, )*
+        ];
+
+        /// Looks up metadata for one of the 21 Pure-DSP sliders (`PARAMS`).
+        pub fn param_meta(key: &str) -> Option<&'static ParamMeta> {
+            PARAMS.iter().find(|p| p.key == key)
+        }
+
+        /// Looks up metadata for any of the 27 continuous sliders (21 DSP + 6 Persona/RVC).
+        pub fn slider_meta(key: &str) -> Option<&'static ParamMeta> {
+            ALL_SLIDER_PARAMS.iter().find(|p| p.key == key)
+        }
+
+        pub fn param_default(key: &str) -> Option<f64> {
+            slider_meta(key).map(|m| m.default)
+        }
+
+        pub fn clamp_slider_param(key: &str, value: f64) -> Option<f64> {
+            if !value.is_finite() {
+                return None;
+            }
+            slider_meta(key).map(|m| value.clamp(m.min, m.max))
+        }
+
+        pub fn is_percent_param(key: &str) -> bool {
+            key == "hud_opacity" || slider_meta(key).is_some_and(|m| m.fmt.is_percent())
+        }
+
+        pub fn format_param(key: &str, value: f64) -> String {
+            match slider_meta(key) {
+                Some(m) => m.fmt.format(value),
+                None => format!("{value:.2}"),
+            }
+        }
+
+        impl AppConfig {
+            pub fn get_param(&self, key: &str) -> f64 {
+                match key {
+                    $( $dk => self.$df, )*
+                    $( $rk => self.$rf, )*
+                    _ => 0.0,
+                }
+            }
+
+            pub fn set_param(&mut self, key: &str, v: f64) -> bool {
+                let Some(c) = clamp_slider_param(key, v) else { return false };
+                match key {
+                    $( $dk => self.$df = c, )*
+                    $( $rk => self.$rf = c, )*
+                    _ => return false,
+                }
+                true
+            }
+        }
+    };
+}
+
+define_slider_params! {
+    dsp: [
+        ("formant",    formant,    "Timbre",                  1.19,   0.75,   1.40, 0.01, "x",  Some(1.0), ParamFmt::Mult2),
+        ("target_hz",  target_hz,  "Target pitch",           185.0,   85.0,  260.0, 1.00, "Hz", None,      ParamFmt::Hz0),
+        ("pitch_st",   pitch_st,   "Pitch shift",              6.0,  -12.0,   12.0, 0.10, "st", Some(0.0), ParamFmt::StSigned1),
+        ("max_st",     max_st,     "Max auto shift",           8.0,    0.0,   12.0, 0.50, "st", None,      ParamFmt::St1),
+        ("body",       body,       "Chest / body",            -3.0,  -10.0,    6.0, 0.50, "dB", Some(0.0), ParamFmt::DbSigned1),
+        ("eq_pres",    eq_pres,    "Presence",                 1.5,   -6.0,    6.0, 0.50, "dB", Some(0.0), ParamFmt::DbSigned1),
+        ("eq_sib",     eq_sib,     "De-Esser / Sibilance",    -0.5,   -8.0,    3.0, 0.50, "dB", Some(0.0), ParamFmt::DbSigned1),
+        ("eq_air",     eq_air,     "Air",                      1.5,   -6.0,    6.0, 0.50, "dB", Some(0.0), ParamFmt::DbSigned1),
+        ("comp",       comp,       "Smoothing",               0.28,    0.0,    1.0, 0.01, "%",  None,      ParamFmt::Pct0),
+        ("gate",       gate,       "Noise gate",             -55.0,  -80.0,  -25.0, 1.00, "dB", None,      ParamFmt::Db0),
+        ("input_gain", input_gain, "Mic gain",                 0.0,  -12.0,   18.0, 0.50, "dB", Some(0.0), ParamFmt::DbSigned1),
+        ("makeup",     makeup,     "Output gain",              0.0,  -12.0,   12.0, 0.50, "dB", Some(0.0), ParamFmt::DbSigned1),
+        ("wet",        wet,        "Effect mix",               1.0,    0.0,    1.0, 0.05, "%",  None,      ParamFmt::Pct0),
+        ("mon_gain",   mon_gain,   "Monitor volume",          -8.0,  -30.0,    6.0, 0.50, "dB", Some(0.0), ParamFmt::DbSigned1),
+        ("intonation", intonation, "Livelier melody",         1.25,   0.60,   1.60, 0.01, "x",  Some(1.0), ParamFmt::Mult2),
+        ("warp",       warp,       "Female resonance shape",  0.50,    0.0,    1.5, 0.05, "%",  None,      ParamFmt::Pct0),
+        ("light",      light,      "Lighter voice weight",    0.30,    0.0,    1.0, 0.05, "%",  None,      ParamFmt::Pct0),
+        ("breath",     breath,     "Breathiness",             0.30,    0.0,    1.0, 0.05, "%",  None,      ParamFmt::Pct0),
+        ("fric",       fric,       "Brighter s-sounds",       1.00,   0.80,   1.20, 0.01, "x",  Some(1.0), ParamFmt::Mult2),
+        ("denoise",    denoise,    "Pre-denoiser",             0.0,    0.0,    1.0, 0.05, "%",  None,      ParamFmt::Pct0),
+        ("hnm",        hnm,        "High-band clarity (HNM)",  1.0,    0.0,    1.0, 0.05, "%",  None,      ParamFmt::Pct0),
+    ],
+    rvc: [
+        ("rvc_pitch_st",   rvc_pitch_st,   "Persona pitch shift",  0.0, -24.0,  24.0, 1.00, "st", Some(0.0), ParamFmt::StSigned0),
+        ("rvc_target_hz",  rvc_target_hz,  "Persona target pitch", 185.0, 80.0, 320.0, 1.00, "Hz", None,     ParamFmt::Hz0),
+        ("rvc_protect",    rvc_protect,    "Consonant protect",    0.33,  0.0,   0.5, 0.01, "",   None,      ParamFmt::Plain2),
+        ("rvc_index_rate", rvc_index_rate, "Feature index rate",   0.35,  0.0,   1.0, 0.05, "%",  None,      ParamFmt::Pct0),
+        ("rvc_rms_mix",    rvc_rms_mix,    "Volume envelope mix",  0.25,  0.0,   1.0, 0.05, "%",  None,      ParamFmt::Pct0),
+        ("rvc_morph",      rvc_morph,      "Voice morph blend",    0.0,   0.0,   1.0, 0.05, "%",  None,      ParamFmt::Pct0),
+    ]
+}
 
 pub const PRESET_KEYS: &[&str] = &[
     "formant", "target_hz", "pitch_st", "max_st", "body", "eq_pres", "eq_sib", "eq_air",
     "comp", "intonation", "warp", "light", "breath", "fric",
 ];
-
-pub fn param_meta(key: &str) -> Option<&'static ParamMeta> {
-    PARAMS.iter().find(|p| p.key == key)
-}
-
-pub fn format_param(key: &str, value: f64) -> String {
-    match key {
-        "formant" | "intonation" | "fric" => format!("{value:.2}×"),
-        "target_hz" => format!("{value:.0} Hz"),
-        "pitch_st" => format!("{value:+.1} st"),
-        "max_st" => format!("{value:.1} st"),
-        "body" | "eq_pres" | "eq_sib" | "eq_air" | "input_gain" | "makeup" | "mon_gain" => {
-            format!("{value:+.1} dB")
-        }
-        "gate" => format!("{value:.0} dB"),
-        "comp" | "wet" | "warp" | "light" | "breath" | "denoise" | "hnm" => {
-            format!("{:.0}%", value * 100.0)
-        }
-        _ => format!("{value:.2}"),
-    }
-}
 
 /// Parses user-typed inline slider values (stripping units like `%`, `×`, `x`, `dB`, `Hz`, `st`).
 /// Percent-formatted parameters accept `0..=150` (as percent) and convert to `0.0..=1.5`.
@@ -641,21 +737,7 @@ pub fn parse_param_text(key: &str, raw: &str) -> Option<f64> {
     if !val.is_finite() {
         return None;
     }
-    let is_pct = matches!(
-        key,
-        "comp"
-            | "wet"
-            | "warp"
-            | "light"
-            | "breath"
-            | "denoise"
-            | "hnm"
-            | "rvc_index_rate"
-            | "rvc_rms_mix"
-            | "rvc_morph"
-            | "hud_opacity"
-    );
-    if is_pct {
+    if is_percent_param(key) {
         // Accept either percentage (e.g. "50" or "50%") or raw fraction if <= 1.5 with a decimal
         if raw.contains('%') || val > 1.5 || !s.contains('.') {
             Some(val / 100.0)
@@ -1021,66 +1103,6 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    pub fn get_param(&self, key: &str) -> f64 {
-        match key {
-            "formant" => self.formant,
-            "target_hz" => self.target_hz,
-            "pitch_st" => self.pitch_st,
-            "max_st" => self.max_st,
-            "body" => self.body,
-            "eq_pres" => self.eq_pres,
-            "eq_sib" => self.eq_sib,
-            "eq_air" => self.eq_air,
-            "comp" => self.comp,
-            "gate" => self.gate,
-            "input_gain" => self.input_gain,
-            "makeup" => self.makeup,
-            "wet" => self.wet,
-            "mon_gain" => self.mon_gain,
-            "intonation" => self.intonation,
-            "warp" => self.warp,
-            "light" => self.light,
-            "breath" => self.breath,
-            "fric" => self.fric,
-            "denoise" => self.denoise,
-            "hnm" => self.hnm,
-            _ => 0.0,
-        }
-    }
-
-    pub fn set_param(&mut self, key: &str, v: f64) -> bool {
-        if !v.is_finite() {
-            return false;
-        }
-        let Some(meta) = param_meta(key) else { return false };
-        let c = v.clamp(meta.min, meta.max);
-        match key {
-            "formant" => self.formant = c,
-            "target_hz" => self.target_hz = c,
-            "pitch_st" => self.pitch_st = c,
-            "max_st" => self.max_st = c,
-            "body" => self.body = c,
-            "eq_pres" => self.eq_pres = c,
-            "eq_sib" => self.eq_sib = c,
-            "eq_air" => self.eq_air = c,
-            "comp" => self.comp = c,
-            "gate" => self.gate = c,
-            "input_gain" => self.input_gain = c,
-            "makeup" => self.makeup = c,
-            "wet" => self.wet = c,
-            "mon_gain" => self.mon_gain = c,
-            "intonation" => self.intonation = c,
-            "warp" => self.warp = c,
-            "light" => self.light = c,
-            "breath" => self.breath = c,
-            "fric" => self.fric = c,
-            "denoise" => self.denoise = c,
-            "hnm" => self.hnm = c,
-            _ => return false,
-        }
-        true
-    }
-
     pub fn preset_param_snapshot(&self) -> BTreeMap<String, f64> {
         let mut m = BTreeMap::new();
         for &k in PRESET_KEYS {
@@ -1303,7 +1325,7 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
             *dst = s.to_string();
         }
     }
-    for p in PARAMS {
+    for p in ALL_SLIDER_PARAMS {
         if let Some(fv) = obj.get(p.key).and_then(finite_f64) {
             cfg.set_param(p.key, fv);
         }
@@ -1326,24 +1348,6 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
     }
     if let Some(v) = obj.get("profile_conf").and_then(finite_f64) {
         cfg.profile_conf = v.clamp(0.0, 1.0);
-    }
-    if let Some(v) = obj.get("rvc_pitch_st").and_then(finite_f64) {
-        cfg.rvc_pitch_st = v.clamp(-24.0, 24.0);
-    }
-    if let Some(v) = obj.get("rvc_target_hz").and_then(finite_f64) {
-        cfg.rvc_target_hz = v.clamp(80.0, 320.0);
-    }
-    if let Some(v) = obj.get("rvc_protect").and_then(finite_f64) {
-        cfg.rvc_protect = v.clamp(0.0, 0.5);
-    }
-    if let Some(v) = obj.get("rvc_index_rate").and_then(finite_f64) {
-        cfg.rvc_index_rate = v.clamp(0.0, 1.0);
-    }
-    if let Some(v) = obj.get("rvc_rms_mix").and_then(finite_f64) {
-        cfg.rvc_rms_mix = v.clamp(0.0, 1.0);
-    }
-    if let Some(v) = obj.get("rvc_morph").and_then(finite_f64) {
-        cfg.rvc_morph = v.clamp(0.0, 1.0);
     }
     if let Some(v) = obj.get("rvc_chunk_ms").and_then(int_val) {
         cfg.rvc_chunk_ms = *[80i32, 120, 160, 240]
@@ -1587,25 +1591,21 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
             if let Value::Object(ent) = val {
                 let mut p = PersonaProfile::default();
                 let mut any = false;
-                if let Some(v) = ent.get("rvc_pitch_st").and_then(finite_f64) {
-                    p.rvc_pitch_st = Some(v.clamp(-24.0, 24.0));
-                    any = true;
-                }
-                if let Some(v) = ent.get("rvc_protect").and_then(finite_f64) {
-                    p.rvc_protect = Some(v.clamp(0.0, 0.5));
-                    any = true;
-                }
-                if let Some(v) = ent.get("rvc_index_rate").and_then(finite_f64) {
-                    p.rvc_index_rate = Some(v.clamp(0.0, 1.0));
-                    any = true;
-                }
-                if let Some(v) = ent.get("rvc_rms_mix").and_then(finite_f64) {
-                    p.rvc_rms_mix = Some(v.clamp(0.0, 1.0));
-                    any = true;
-                }
-                if let Some(v) = ent.get("rvc_target_hz").and_then(finite_f64) {
-                    p.rvc_target_hz = Some(v.clamp(80.0, 320.0));
-                    any = true;
+                for (k, dst) in [
+                    ("rvc_pitch_st", &mut p.rvc_pitch_st),
+                    ("rvc_protect", &mut p.rvc_protect),
+                    ("rvc_index_rate", &mut p.rvc_index_rate),
+                    ("rvc_rms_mix", &mut p.rvc_rms_mix),
+                    ("rvc_target_hz", &mut p.rvc_target_hz),
+                ] {
+                    if let Some(v) = ent
+                        .get(k)
+                        .and_then(finite_f64)
+                        .and_then(|fv| clamp_slider_param(k, fv))
+                    {
+                        *dst = Some(v);
+                        any = true;
+                    }
                 }
                 if let Some(b) = ent.get("rvc_auto_pitch").and_then(|v| v.as_bool()) {
                     p.rvc_auto_pitch = Some(b);
@@ -1671,6 +1671,9 @@ pub fn load_config(paths: &AppPaths) -> AppConfig {
     let Ok(file) = fs::File::open(&paths.config_path) else {
         return AppConfig::default();
     };
+    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
+        return AppConfig::default();
+    }
     let mut bytes = Vec::new();
     if file
         .take(MAX_CONFIG_BYTES + 1)
@@ -1722,7 +1725,10 @@ pub fn save_config_with_gen(
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let write_res = (|| -> std::io::Result<()> {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         f.write_all(json.as_bytes())?;
         f.sync_all()?;
         Ok(())
@@ -1775,24 +1781,119 @@ pub fn decode_share_code(code: &str) -> Option<Value> {
     if val.is_object() { Some(val) } else { None }
 }
 
-/// Export a portable `.n3k0profile` full settings backup (stripping machine-specific IDs & local paths).
+/// Single SSOT list of machine-specific device IDs, local file paths, local window-layout
+/// state, and privileged host/network/hotkey settings that NEVER travel in portable
+/// `.n3k0profile` backups (stripped identically on export, import, and live restore).
+pub const HOST_LOCAL_STRIP_KEYS: &[&str] = &[
+    "input_device",
+    "monitor_device",
+    "prev_default_source",
+    "rvc_voice_path",
+    "rvc_voice2_path",
+    "rvc_index_path",
+    "last_workspace",
+    "compact_mode",
+    "ws_enable",
+    "ws_port",
+    "osc_enable",
+    "osc_port",
+    "global_hotkeys",
+    "hotkeys",
+    "set_default_mic",
+    "autostart",
+    "tray",
+    "close_to_tray",
+];
+
+/// Typed snapshot of the exact 18 host-local fields in `HOST_LOCAL_STRIP_KEYS` preserved
+/// across `.n3k0profile` backup restoration.
+#[derive(Debug, Clone)]
+pub struct HostLocalConfig {
+    pub input_device: String,
+    pub monitor_device: String,
+    pub prev_default_source: String,
+    pub rvc_voice_path: String,
+    pub rvc_voice2_path: String,
+    pub rvc_index_path: String,
+    pub last_workspace: i32,
+    pub compact_mode: bool,
+    pub ws_enable: bool,
+    pub ws_port: u16,
+    pub osc_enable: bool,
+    pub osc_port: u16,
+    pub global_hotkeys: bool,
+    pub hotkeys: BTreeMap<String, String>,
+    pub set_default_mic: bool,
+    pub autostart: bool,
+    pub tray: bool,
+    pub close_to_tray: bool,
+}
+
+impl HostLocalConfig {
+    pub fn capture(cfg: &AppConfig) -> Self {
+        Self {
+            input_device: cfg.input_device.clone(),
+            monitor_device: cfg.monitor_device.clone(),
+            prev_default_source: cfg.prev_default_source.clone(),
+            rvc_voice_path: cfg.rvc_voice_path.clone(),
+            rvc_voice2_path: cfg.rvc_voice2_path.clone(),
+            rvc_index_path: cfg.rvc_index_path.clone(),
+            last_workspace: cfg.last_workspace,
+            compact_mode: cfg.compact_mode,
+            ws_enable: cfg.ws_enable,
+            ws_port: cfg.ws_port,
+            osc_enable: cfg.osc_enable,
+            osc_port: cfg.osc_port,
+            global_hotkeys: cfg.global_hotkeys,
+            hotkeys: cfg.hotkeys.clone(),
+            set_default_mic: cfg.set_default_mic,
+            autostart: cfg.autostart,
+            tray: cfg.tray,
+            close_to_tray: cfg.close_to_tray,
+        }
+    }
+
+    pub fn restore_into(self, cfg: &mut AppConfig) {
+        cfg.input_device = self.input_device;
+        cfg.monitor_device = self.monitor_device;
+        cfg.prev_default_source = self.prev_default_source;
+        cfg.rvc_voice_path = self.rvc_voice_path;
+        cfg.rvc_voice2_path = self.rvc_voice2_path;
+        cfg.rvc_index_path = self.rvc_index_path;
+        cfg.last_workspace = self.last_workspace;
+        cfg.compact_mode = self.compact_mode;
+        cfg.ws_enable = self.ws_enable;
+        cfg.ws_port = self.ws_port;
+        cfg.osc_enable = self.osc_enable;
+        cfg.osc_port = self.osc_port;
+        cfg.global_hotkeys = self.global_hotkeys;
+        cfg.hotkeys = self.hotkeys;
+        cfg.set_default_mic = self.set_default_mic;
+        cfg.autostart = self.autostart;
+        cfg.tray = self.tray;
+        cfg.close_to_tray = self.close_to_tray;
+    }
+}
+
+pub fn strip_host_local_settings(obj: &mut Map<String, Value>) {
+    for &skip in HOST_LOCAL_STRIP_KEYS {
+        obj.remove(skip);
+    }
+    if let Some(Value::Object(ref mut pp)) = obj.get_mut("persona_profiles") {
+        for ent in pp.values_mut() {
+            if let Value::Object(ref mut em) = ent {
+                em.remove("rvc_index_path");
+            }
+        }
+    }
+}
+
+/// Export a portable `.n3k0profile` full settings backup (stripping all host-local keys).
 pub fn export_full_profile(path: &Path, cfg: &AppConfig) -> std::io::Result<()> {
     let mut val = serde_json::to_value(cfg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     if let Value::Object(ref mut m) = val {
-        for skip in [
-            "input_device", "monitor_device", "prev_default_source",
-            "rvc_voice_path", "rvc_voice2_path", "rvc_index_path",
-        ] {
-            m.remove(skip);
-        }
-        if let Some(Value::Object(ref mut pp)) = m.get_mut("persona_profiles") {
-            for ent in pp.values_mut() {
-                if let Value::Object(ref mut em) = ent {
-                    em.remove("rvc_index_path");
-                }
-            }
-        }
+        strip_host_local_settings(m);
     }
     let bundle = serde_json::json!({
         "format": "n3k0profile",
@@ -1824,34 +1925,7 @@ pub fn import_full_profile(path: &Path) -> Option<Value> {
     }
     let mut settings = obj.remove("settings")?;
     if let Value::Object(ref mut m) = settings {
-        // Strip machine-specific device IDs, local/UNC paths, and privileged host/network settings on import!
-        for skip in [
-            "input_device",
-            "monitor_device",
-            "prev_default_source",
-            "rvc_voice_path",
-            "rvc_voice2_path",
-            "rvc_index_path",
-            "ws_enable",
-            "ws_port",
-            "osc_enable",
-            "osc_port",
-            "global_hotkeys",
-            "hotkeys",
-            "set_default_mic",
-            "autostart",
-            "tray",
-            "close_to_tray",
-        ] {
-            m.remove(skip);
-        }
-        if let Some(Value::Object(ref mut pp)) = m.get_mut("persona_profiles") {
-            for ent in pp.values_mut() {
-                if let Value::Object(ref mut em) = ent {
-                    em.remove("rvc_index_path");
-                }
-            }
-        }
+        strip_host_local_settings(m);
         return Some(settings);
     }
     None

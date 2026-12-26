@@ -93,7 +93,7 @@ export component StudioWorkspace inherits Rectangle {
         HorizontalLayout {
             vertical-stretch: 4;
             max-height: 295px;
-            spacing: 10px;
+            spacing: Theme.compact-density ? 6px : 10px;
 
             Card {
                 title: "Parametric EQ & Live 32-Band Spectrum";
@@ -103,8 +103,8 @@ export component StudioWorkspace inherits Rectangle {
                 horizontal-stretch: 13;
                 min-width: 0px;
                 preferred-width: 0px;
-                pad: 12px;
-                body-spacing: 6px;
+                pad: Theme.card-pad;
+                body-spacing: Theme.compact-density ? 4px : 6px;
 
                 eq-box := Rectangle {
                     vertical-stretch: 1;
@@ -174,12 +174,12 @@ export component StudioWorkspace inherits Rectangle {
         HorizontalLayout {
             vertical-stretch: 6;
             min-height: 240px;
-            spacing: 10px;
+            spacing: Theme.compact-density ? 6px : 10px;
 
             Card {
                 horizontal-stretch: 1;
-                pad: 12px;
-                body-spacing: 6px;
+                pad: Theme.card-pad;
+                body-spacing: Theme.compact-density ? 4px : 6px;
 
                 HorizontalLayout {
                     alignment: space-between;
@@ -195,9 +195,9 @@ export component StudioWorkspace inherits Rectangle {
                                 width: 26px;
                                 height: 26px;
                                 border-radius: 8px;
-                                background: Theme.accent-b.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
+                                background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
                                 border-width: 1px;
-                                border-color: Theme.accent-b.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
+                                border-color: Theme.high-contrast ? Theme.accent-b : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
                                 VectorIcon {
                                     x: 6px; y: 6px; width: 14px; height: 14px;
                                     icon-color: Theme.accent-b;
@@ -361,8 +361,8 @@ export component StudioWorkspace inherits Rectangle {
                 icon-commands: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z";
                 icon-color: Theme.accent-emerald;
                 horizontal-stretch: 1;
-                pad: 12px;
-                body-spacing: 6px;
+                pad: Theme.card-pad;
+                body-spacing: Theme.compact-density ? 4px : 6px;
 
                 ScrollPane {
                     vertical-stretch: 1;

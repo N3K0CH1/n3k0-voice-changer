@@ -5,7 +5,7 @@
 
 import { Theme } from "theme.slint";
 import { CoachState, FocusBus, OpticalState, ShellState, StageState } from "state.slint";
-import { ChipButton, GlassChip, GlassSurface, ScrollPane, StudioButton, TooltipState, VectorIcon } from "components.slint";
+import { ChipButton, GlassChip, GlassSurface, ScrollPane, StudioButton, TooltipState, VectorIcon, WindowChromeControls } from "components.slint";
 
 export component FocusModeOverlay inherits Rectangle {
     in property <bool> is-live: false;
@@ -172,111 +172,13 @@ export component FocusModeOverlay inherits Rectangle {
                     if OpticalState.frameless-chrome: VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 0;
-                        Rectangle {
-                            horizontal-stretch: 0;
-                            height: 28px;
-                            border-radius: Theme.radius-pill;
-                            background: Theme.floating-pill-bg;
-                            border-width: 1px;
-                            border-color: Theme.border-card;
-
-                            HorizontalLayout {
-                                padding-left: 2px;
-                                padding-right: 2px;
-                                spacing: 2px;
-                                alignment: center;
-
-                                Rectangle {
-                                    width: 28px; height: 24px; border-radius: 12px;
-                                    border-width: f-min-fs.has-focus ? 1.5px : 0px;
-                                    border-color: Theme.pink-hi;
-                                    background: f-min-ta.has-hover ? Theme.pill-hover : transparent;
-                                    accessible-role: button;
-                                    accessible-label: "Minimize";
-                                    accessible-action-default => { root.minimize-window(); }
-                                    f-min-fs := FocusScope {
-                                        focus-on-tab-navigation: root.focus-tab-ok;
-                                        focus-gained => { FocusBus.focus-owner = ""; }
-                                        key-pressed(ev) => {
-                                            if ev.text == " " || ev.text == Key.Return { root.minimize-window(); return accept; }
-                                            return reject;
-                                        }
-                                    }
-                                    VectorIcon { x: 8.5px; y: 6.5px; width: 11px; height: 11px; icon-color: Theme.text-secondary; commands: "M5 12h14"; }
-                                    f-min-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        changed has-hover => {
-                                            if self.has-hover { TooltipState.show("Minimize", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height); }
-                                            else { TooltipState.hide-if("Minimize"); }
-                                        }
-                                        clicked => { TooltipState.hide(); root.minimize-window(); }
-                                    }
-                                }
-                                Rectangle {
-                                    width: 28px; height: 24px; border-radius: 12px;
-                                    border-width: f-max-fs.has-focus ? 1.5px : 0px;
-                                    border-color: Theme.pink-hi;
-                                    background: f-max-ta.has-hover ? Theme.pill-hover : transparent;
-                                    accessible-role: button;
-                                    accessible-label: Theme.is-maximized ? "Restore" : "Maximize";
-                                    accessible-action-default => { root.toggle-maximize(); }
-                                    f-max-fs := FocusScope {
-                                        focus-on-tab-navigation: root.focus-tab-ok;
-                                        focus-gained => { FocusBus.focus-owner = ""; }
-                                        key-pressed(ev) => {
-                                            if ev.text == " " || ev.text == Key.Return { root.toggle-maximize(); return accept; }
-                                            return reject;
-                                        }
-                                    }
-                                    VectorIcon {
-                                        x: 8.5px; y: 6.5px; width: 11px; height: 11px; icon-color: Theme.text-secondary;
-                                        commands: Theme.is-maximized ? "M8 8h10v10H8z M6 16H4V4h12v2" : "M5 5h14v14H5z";
-                                    }
-                                    f-max-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        changed has-hover => {
-                                            let lbl = Theme.is-maximized ? "Restore" : "Maximize";
-                                            if self.has-hover { TooltipState.show-owned("focus-max", lbl, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height); }
-                                            else { TooltipState.hide-owner("focus-max"); }
-                                        }
-                                        clicked => { TooltipState.hide(); root.toggle-maximize(); }
-                                    }
-                                }
-                                Rectangle {
-                                    width: 28px; height: 24px; border-radius: 12px;
-                                    border-width: f-cls-fs.has-focus ? 1.5px : 0px;
-                                    border-color: Theme.pink-hi;
-                                    background: f-cls-ta.pressed
-                                        ? (Theme.high-contrast ? #7f1d1d : #be123c)
-                                        : (f-cls-ta.has-hover
-                                            ? (Theme.high-contrast ? (Theme.dark-mode ? #991b1b : #881337) : (Theme.dark-mode ? #e11d48 : Theme.accent-rose))
-                                            : transparent);
-                                    accessible-role: button;
-                                    accessible-label: "Close";
-                                    accessible-action-default => { root.close-window(); }
-                                    f-cls-fs := FocusScope {
-                                        focus-on-tab-navigation: root.focus-tab-ok;
-                                        focus-gained => { FocusBus.focus-owner = ""; }
-                                        key-pressed(ev) => {
-                                            if ev.text == " " || ev.text == Key.Return { root.close-window(); return accept; }
-                                            return reject;
-                                        }
-                                    }
-                                    VectorIcon {
-                                        x: 8.5px; y: 6.5px; width: 11px; height: 11px;
-                                        icon-color: (f-cls-ta.has-hover || f-cls-ta.pressed) ? #ffffff : Theme.text-secondary;
-                                        commands: "M18 6L6 18 M6 6l12 12";
-                                    }
-                                    f-cls-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        changed has-hover => {
-                                            if self.has-hover { TooltipState.show("Close", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height); }
-                                            else { TooltipState.hide-if("Close"); }
-                                        }
-                                        clicked => { TooltipState.hide(); root.close-window(); }
-                                    }
-                                }
-                            }
+                        WindowChromeControls {
+                            tab-nav-enabled: root.focus-tab-ok;
+                            max-tooltip-owner: "focus-max";
+                            elevated-shadow: false;
+                            minimize-window => { root.minimize-window(); }
+                            toggle-maximize => { root.toggle-maximize(); }
+                            close-window => { root.close-window(); }
                         }
                     }
                 }
@@ -298,7 +200,7 @@ export component FocusModeOverlay inherits Rectangle {
                     height: self.width;
                     border-radius: self.width / 2;
                     border-width: orb-fs.has-focus ? 2px : 0px;
-                    border-color: Theme.pink-hi;
+                    border-color: Theme.focus-ring;
                     background: transparent;
                     accessible-role: button;
                     accessible-label: root.is-live ? "Pause voice changer engine" : "Start voice changer engine";

@@ -13,14 +13,14 @@ use slint::{ComponentHandle, SharedString};
 use crate::audio_sys::{find_vbcable_sink, virtual_mic_display_name};
 use crate::charts::hex_to_hsv;
 use crate::config::{
-    import_full_profile, sanitize, virtual_mic_desc, DENOISE_GTCRN, IS_WIN, MODE_MASC, PITCH_AUTO,
-    PRESET_KEYS,
+    import_full_profile, sanitize, virtual_mic_desc, HostLocalConfig, DENOISE_GTCRN, IS_WIN,
+    MODE_MASC, PITCH_AUTO, PRESET_KEYS,
 };
 use crate::integrations::build_diagnostics_report;
 use crate::theme::parse_hex;
 use crate::vbcable::{VbCableInstaller, VbCableOutcomeKind};
 
-use super::core::{ActiveModal, ConfigUndoSnap, EngineState};
+use super::core::{ActiveModal, ConfigUndoSnap};
 use super::state::{
     CalibState, DirtyFlags, FocusOp, StudioController, ToastTone, UiEvent, COACH_BANDS,
 };
@@ -98,19 +98,19 @@ impl StudioController {
 
     pub fn open_setup_wizard_at_step(&mut self, win: &MainWindow, step: i32) {
         let cur_mic_idx = if !self.cfg.input_device.is_empty() {
-            self.sources
+            self.devices.sources
                 .iter()
                 .position(|d| d.name == self.cfg.input_device)
                 .map(|i| i as i32)
-                .unwrap_or(self.selected_mic_idx)
+                .unwrap_or(self.devices.selected_mic_idx)
         } else {
-            self.selected_mic_idx
+            self.devices.selected_mic_idx
         };
         let ms = win.global::<ModalState>();
-        self.wiz_mic_idx = cur_mic_idx;
+        self.devices.wiz_mic_idx = cur_mic_idx;
         ms.set_wiz_mic_idx(cur_mic_idx);
         self.refresh_devices_async(win, true);
-        self.wiz_room_touched = false;
+        self.devices.wiz_room_touched = false;
         ms.set_wiz_step(step.clamp(0, 3));
         // 3-state room choice: 0=Quiet(off), 1=Noisy(GTCRN), -1=Bark DSP active
         let rc = if self.cfg.denoise < 0.02 {
@@ -120,15 +120,15 @@ impl StudioController {
         } else {
             -1
         };
-        self.wiz_room_choice = rc;
+        self.devices.wiz_room_choice = rc;
         ms.set_wiz_room_choice(rc);
         if IS_WIN && self.worker.is_some() && !self.demo_mode {
             // Paint immediately from cached state while `refresh_devices_async(win, true)` runs off-thread
-            if self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
+            if self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
                 self.refresh_wizard_vmic(win);
             } else {
-                let present = !self.vbcable_missing;
-                let vm = self.vmic_display.clone();
+                let present = !self.devices.vbcable_missing;
+                let vm = self.devices.vmic_display.clone();
                 self.apply_wizard_vmic_ui(win, present, &vm);
             }
         } else {
@@ -149,7 +149,7 @@ impl StudioController {
                 ms.set_wiz_vmic_desc(
                     "Windows virtual routing is ready out of the box. You can also toggle 'Make it the system default mic while live' in System.".into(),
                 );
-            } else if self.vbcable_needs_reboot {
+            } else if self.devices.vbcable_needs_reboot {
                 ms.set_wiz_vmic_title(
                     "VB-Cable installed — restart Windows once to finalize".into(),
                 );
@@ -181,15 +181,15 @@ impl StudioController {
         let st = win.global::<StageState>();
         if self.demo_mode {
             let vm = virtual_mic_desc();
-            self.vmic_display = vm.clone();
-            self.vbcable_missing = false;
+            self.devices.vmic_display = vm.clone();
+            self.devices.vbcable_missing = false;
             sys.set_vbcable_missing(false);
             st.set_vmic_name(SharedString::from(vm.as_str()));
             self.apply_wizard_vmic_ui(win, true, &vm);
             return;
         }
         if IS_WIN {
-            if self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
+            if self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
                 ms.set_wiz_vmic_title("Installing VB-Cable…".into());
                 ms.set_wiz_vmic_color(self.pal.accent_hi.to_slint());
                 ms.set_wiz_vmic_desc(
@@ -199,26 +199,26 @@ impl StudioController {
             }
             let present = !find_vbcable_sink(true).is_empty();
             let vm = virtual_mic_display_name(false);
-            self.vmic_display = vm.clone();
+            self.devices.vmic_display = vm.clone();
             if present {
-                self.vbcable_needs_reboot = false;
-                if self.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady) {
+                self.devices.vbcable_needs_reboot = false;
+                if self.devices.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady) {
                     sys.set_vbcable_status("".into());
                     sys.set_vbcable_progress(0.0);
                 }
             }
-            let prev_missing = self.vbcable_missing;
-            self.vbcable_missing = !self.demo_mode && !present;
-            sys.set_vbcable_missing(self.vbcable_missing);
+            let prev_missing = self.devices.vbcable_missing;
+            self.devices.vbcable_missing = !self.demo_mode && !present;
+            sys.set_vbcable_missing(self.devices.vbcable_missing);
             st.set_vmic_name(SharedString::from(vm.as_str()));
             self.apply_wizard_vmic_ui(win, present, &vm);
-            if self.vbcable_missing != prev_missing && !self.engine_state.is_live() {
+            if self.devices.vbcable_missing != prev_missing && !self.engine_state.is_live() {
                 self.step_motion_and_gpu(win, false);
             }
         } else {
             let vm = virtual_mic_desc();
-            self.vmic_display = vm.clone();
-            self.vbcable_missing = false;
+            self.devices.vmic_display = vm.clone();
+            self.devices.vbcable_missing = false;
             sys.set_vbcable_missing(false);
             st.set_vmic_name(SharedString::from(vm.as_str()));
             self.apply_wizard_vmic_ui(win, true, &vm);
@@ -229,13 +229,13 @@ impl StudioController {
         if !IS_WIN || self.demo_mode {
             return;
         }
-        if self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
+        if self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
             return;
         }
-        self.vbcable_needs_reboot = false;
-        self.vbcable_last_outcome = None;
-        self.vbcable_setup_gen = self.vbcable_setup_gen.wrapping_add(1);
-        let setup_gen = self.vbcable_setup_gen;
+        self.devices.vbcable_needs_reboot = false;
+        self.devices.vbcable_last_outcome = None;
+        self.devices.vbcable_setup_gen = self.devices.vbcable_setup_gen.wrapping_add(1);
+        let setup_gen = self.devices.vbcable_setup_gen;
         let sys = win.global::<SystemState>();
         sys.set_vbcable_busy(true);
         sys.set_vbcable_progress(0.05);
@@ -267,7 +267,7 @@ impl StudioController {
                 wake_d();
             }),
         );
-        self.vbcable_installer = Some(inst);
+        self.devices.vbcable_installer = Some(inst);
         self.wake_ui();
     }
 
@@ -289,6 +289,12 @@ impl StudioController {
         let Some(Value::Object(pmap)) = val.get("params") else {
             return false;
         };
+        let has_valid_param = pmap.iter().any(|(k, v)| {
+            PRESET_KEYS.contains(&k.as_str()) && v.as_f64().is_some_and(f64::is_finite)
+        });
+        if !has_valid_param {
+            return false;
+        }
         if let Some(vm) = val.get("voice_mode").and_then(|v| v.as_i64()) {
             self.switch_voice_mode(win, vm as i32);
         }
@@ -385,51 +391,16 @@ impl StudioController {
             return;
         };
         self.pending_win.queue_focus(FocusOp::CancelEditsAndRefocus);
-        let keep_in = self.cfg.input_device.clone();
-        let keep_mon = self.cfg.monitor_device.clone();
-        let keep_prev = self.cfg.prev_default_source.clone();
-        let keep_v1 = self.cfg.rvc_voice_path.clone();
-        let keep_v2 = self.cfg.rvc_voice2_path.clone();
-        let keep_idx = self.cfg.rvc_index_path.clone();
-        let keep_ws = self.cfg.last_workspace;
-        let keep_compact = self.cfg.compact_mode;
-        let keep_ws_enable = self.cfg.ws_enable;
-        let keep_ws_port = self.cfg.ws_port;
-        let keep_osc_enable = self.cfg.osc_enable;
-        let keep_osc_port = self.cfg.osc_port;
-        let keep_global_hotkeys = self.cfg.global_hotkeys;
-        let keep_hotkeys = self.cfg.hotkeys.clone();
-        let keep_set_default_mic = self.cfg.set_default_mic;
-        let keep_autostart = self.cfg.autostart;
-        let keep_tray = self.cfg.tray;
-        let keep_close_to_tray = self.cfg.close_to_tray;
+        let host_local = HostLocalConfig::capture(&self.cfg);
         let prev_ll = self.cfg.low_latency;
         let prev_aec = self.cfg.echo_cancel;
 
         let restored = sanitize(Some(&val));
-        if restored.simple_mode && keep_ws == 3 && self.coach.active {
+        if restored.simple_mode && host_local.last_workspace == 3 && self.coach.active {
             self.finish_coach_session(win);
         }
         self.cfg = restored;
-        self.cfg.input_device = keep_in;
-        self.cfg.monitor_device = keep_mon;
-        self.cfg.prev_default_source = keep_prev;
-        self.cfg.rvc_voice_path = keep_v1;
-        self.cfg.rvc_voice2_path = keep_v2;
-        self.cfg.rvc_index_path = keep_idx;
-        self.cfg.last_workspace = keep_ws;
-        self.cfg.compact_mode = keep_compact;
-        // Preserve privileged local host/network/hotkey/OS settings on backup import!
-        self.cfg.ws_enable = keep_ws_enable;
-        self.cfg.ws_port = keep_ws_port;
-        self.cfg.osc_enable = keep_osc_enable;
-        self.cfg.osc_port = keep_osc_port;
-        self.cfg.global_hotkeys = keep_global_hotkeys;
-        self.cfg.hotkeys = keep_hotkeys;
-        self.cfg.set_default_mic = keep_set_default_mic;
-        self.cfg.autostart = keep_autostart;
-        self.cfg.tray = keep_tray;
-        self.cfg.close_to_tray = keep_close_to_tray;
+        host_local.restore_into(&mut self.cfg);
         if self.cfg.simple_mode && (self.cfg.last_workspace == 1 || self.cfg.last_workspace == 3) {
             self.cfg.last_workspace = 0;
         }
@@ -447,7 +418,7 @@ impl StudioController {
         self.undo.clear();
         self.sync_undo_buttons(win);
         self.set_custom_preset_sel(win, -1);
-        self.rvc_load_error = false;
+        self.persona_lib.load_error = false;
         self.apply_theme(win);
         self.refresh_rvc_models(win);
 
@@ -467,12 +438,7 @@ impl StudioController {
                 self.pending_win.queue_focus(FocusOp::FocusShortcuts);
             }
         }
-        self.dirty.set(DirtyFlags::ALL);
-        self.sync_dirty(win);
-        let active_or_booting = self.engine.is_some()
-            || self.engine_state == EngineState::Starting
-            || self.reconnect.active;
-        if active_or_booting
+        if self.is_engine_active_or_reconnecting()
             && (self.cfg.low_latency != prev_ll || self.cfg.echo_cancel != prev_aec)
         {
             self.restart_engine_if_live(win);
@@ -482,8 +448,13 @@ impl StudioController {
                 self.ensure_rvc_loaded_or_disarm(win, true);
             }
         }
-        self.refresh_status_snapshot();
-        self.mark_dirty();
+        self.dirty.set(
+            DirtyFlags::ALL
+                | DirtyFlags::OPTICAL_SCENE
+                | DirtyFlags::STATUS_SNAP
+                | DirtyFlags::CONFIG_SAVE,
+        );
+        self.commit(win);
         self.flush_save(true);
         self.push_toast(
             win,
@@ -494,18 +465,18 @@ impl StudioController {
     }
 
     pub fn open_accent_picker(&mut self, win: &MainWindow, mode: i32) {
-        self.accent_edit_mode = mode;
+        self.accent_picker.edit_mode = mode;
         let hex = if mode == MODE_MASC {
             self.cfg.custom_accent_masc.clone()
         } else {
             self.cfg.custom_accent_fem.clone()
         };
-        self.accent_staged_hex = hex.clone();
-        self.accent_hsv = hex_to_hsv(&hex);
+        self.accent_picker.staged_hex = hex.clone();
+        self.accent_picker.hsv = hex_to_hsv(&hex);
         let ms = win.global::<ModalState>();
-        ms.set_accent_h(self.accent_hsv.0);
-        ms.set_accent_s(self.accent_hsv.1);
-        ms.set_accent_v(self.accent_hsv.2);
+        ms.set_accent_h(self.accent_picker.hsv.0);
+        ms.set_accent_s(self.accent_picker.hsv.1);
+        ms.set_accent_v(self.accent_picker.hsv.2);
         ms.set_accent_modal_title(SharedString::from(if mode == MODE_MASC {
             "Pick Masculine Custom Accent"
         } else {

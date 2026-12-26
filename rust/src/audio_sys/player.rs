@@ -1,10 +1,8 @@
-//! Cross-platform in-memory monitor-targeted sample player & OS file-explorer launcher.
+//! Cross-platform in-memory monitor-targeted sample player.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "windows"))]
-use std::process::{Child, Stdio};
-use std::process::Command;
+use std::process::Child;
 use std::time::Instant;
 
 use crate::config::{IS_WIN, WIN_VIRTUAL_SINKS};
@@ -166,7 +164,9 @@ impl SamplePlayer {
                     self.fallback_proc = Some(c);
                     self.started_at = Some(Instant::now());
                     self.start_frac = 0.0;
-                    self.total_dur = total_dur.max(0.1);
+                    self.total_dur = (self.cached_pcm.len() as f64 / 48000.0)
+                        .max(total_dur)
+                        .max(0.1);
                     self.playing_dry = dry;
                     Ok(())
                 }
@@ -202,27 +202,5 @@ impl SamplePlayer {
 impl Drop for SamplePlayer {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-pub fn open_folder_in_os(dir: &Path) -> Result<(), String> {
-    let _ = fs::create_dir_all(dir);
-    #[cfg(target_os = "windows")]
-    let res = Command::new("explorer").arg(dir).spawn();
-    #[cfg(not(target_os = "windows"))]
-    let res = Command::new("xdg-open")
-        .arg(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    match res {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            Ok(())
-        }
-        Err(e) => Err(format!("Could not open folder: {e}")),
     }
 }

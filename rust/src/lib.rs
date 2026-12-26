@@ -34,7 +34,7 @@ mod tests {
         build_tray_rgba, parse_osc_packets, redact_sensitive, send_ipc_command_to, LocalApiServer,
         LocalIpcServer, OscArg, TrayState,
     };
-    use crate::theme::{contrast_ratio, parse_hex, resolve_optical_palette, resolve_palette, THEME_CHOICES};
+    use crate::theme::{contrast_ratio, parse_hex, resolve_optical_palette, THEME_CHOICES};
 
     #[test]
     fn test_config_sanitize_and_migrations() {
@@ -111,24 +111,53 @@ mod tests {
 
     #[test]
     fn test_full_profile_backup_roundtrip() {
+        assert_eq!(crate::config::ALL_SLIDER_PARAMS.len(), 27);
         let cfg = AppConfig {
             preset: "Strong".into(),
             formant: 1.21,
+            input_device: "alsa_input.secret".into(),
+            ws_enable: true,
+            global_hotkeys: true,
             ..Default::default()
         };
         let tmp = std::env::temp_dir().join(format!("n3k0-test-prof-{}.n3k0profile", std::process::id()));
         export_full_profile(&tmp, &cfg).expect("export");
+        let raw_txt = std::fs::read_to_string(&tmp).expect("read exported profile");
+        let exported_json: serde_json::Value = serde_json::from_str(&raw_txt).expect("valid json");
+        let exported_settings = exported_json["settings"].as_object().expect("settings obj");
+        for &k in crate::config::HOST_LOCAL_STRIP_KEYS {
+            assert!(
+                !exported_settings.contains_key(k),
+                "export_full_profile leaked host-local key: {k}"
+            );
+        }
         let loaded = import_full_profile(&tmp).expect("import");
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(loaded["preset"], "Strong");
         assert_eq!(loaded["formant"], 1.21);
+        for &k in crate::config::HOST_LOCAL_STRIP_KEYS {
+            assert!(
+                loaded.get(k).is_none(),
+                "import_full_profile leaked host-local key: {k}"
+            );
+        }
     }
 
     #[test]
     fn test_theme_wcag_contrast_all_themes() {
+        // Legacy theme IDs map cleanly through sync_optical_from_legacy_theme -> resolve_optical_palette
         for &(tid, _) in THEME_CHOICES {
             for mode in [MODE_FEM, MODE_MASC] {
-                let pal = resolve_palette(tid, mode, "#facc15", "#0ea5e9");
+                let mut cfg = AppConfig::default();
+                crate::app::optical::sync_optical_from_legacy_theme(&mut cfg, tid);
+                let pal = resolve_optical_palette(
+                    &cfg.surface_theme,
+                    &cfg.energy_spectrum,
+                    cfg.high_contrast,
+                    mode,
+                    "#facc15",
+                    "#0ea5e9",
+                );
                 let text_bg = contrast_ratio(pal.text, pal.card_bg, pal.bg_top);
                 assert!(
                     text_bg >= 4.5,
@@ -169,10 +198,95 @@ mod tests {
                             btn_fg >= 4.5,
                             "Optical {surface}/{spectrum}/hc={hc}/mode={mode}: on_accent/accent {btn_fg:.2} < 4.5"
                         );
+                        for (aname, col) in [
+                            ("accent_hi", pal.accent_hi),
+                            ("accent2_hi", pal.accent2_hi),
+                            ("input_col", pal.input_col),
+                        ] {
+                            let c_card = contrast_ratio(col, pal.card_bg, pal.bg_top);
+                            assert!(
+                                c_card >= 4.5,
+                                "Optical {surface}/{spectrum}/hc={hc}/mode={mode}: {aname}/card {c_card:.2} < 4.5"
+                            );
+                            let c_well = contrast_ratio(col, pal.well, pal.bg_top);
+                            assert!(
+                                c_well >= 4.5,
+                                "Optical {surface}/{spectrum}/hc={hc}/mode={mode}: {aname}/well {c_well:.2} < 4.5"
+                            );
+                        }
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_hsv_900_color_wcag_aa_sweep() {
+        let mut tested = 0usize;
+        for h_step in 0..30 {
+            let h = (h_step as f32) * 12.0;
+            for &s in &[0.20_f32, 0.40, 0.60, 0.80, 1.00] {
+                for &v in &[0.20_f32, 0.35, 0.50, 0.65, 0.80, 1.00] {
+                    let hex = crate::charts::hsv_to_hex(h, s, v);
+                    tested += 1;
+                    for surface in ["obsidian", "oled", "porcelain"] {
+                        let pal = resolve_optical_palette(
+                            surface,
+                            "custom",
+                            false,
+                            MODE_FEM,
+                            &hex,
+                            &hex,
+                        );
+                        let acc_card = contrast_ratio(pal.accent_hi, pal.card_bg, pal.bg_top);
+                        assert!(
+                            acc_card >= 4.5,
+                            "HSV({h:.0},{s:.2},{v:.2}) {hex} on {surface} card_bg: contrast {acc_card:.2} < 4.5"
+                        );
+                        let acc_well = contrast_ratio(pal.accent_hi, pal.well, pal.bg_top);
+                        assert!(
+                            acc_well >= 4.5,
+                            "HSV({h:.0},{s:.2},{v:.2}) {hex} on {surface} well: contrast {acc_well:.2} < 4.5"
+                        );
+                        let btn_fg = contrast_ratio(pal.on_accent, pal.accent, pal.card_bg);
+                        assert!(
+                            btn_fg >= 4.5,
+                            "HSV({h:.0},{s:.2},{v:.2}) {hex} on {surface} accent CTA: contrast {btn_fg:.2} < 4.5"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(tested, 900);
+    }
+
+    #[test]
+    fn test_tokens_toml_ssot_matches_rust_and_theme() {
+        use crate::motion::tokens;
+        let toml_txt = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tokens.toml"))
+            .expect("read tokens.toml");
+        assert!(toml_txt.contains("[surfaces.obsidian]"));
+        assert!(toml_txt.contains("[surfaces.hc_dark]"));
+        assert!(toml_txt.contains("[surfaces.hc_light]"));
+
+        // Verify Obsidian/Porcelain/OLED/HC palettes come directly from generated tokens.toml constants
+        let obs = resolve_optical_palette("obsidian", "fem", false, MODE_FEM, "#8b5cf6", "#2563eb");
+        assert_eq!([obs.bg_top.r, obs.bg_top.g, obs.bg_top.b, obs.bg_top.a], tokens::OBS_BG_BASE_RGBA);
+        assert_eq!([obs.text.r, obs.text.g, obs.text.b, obs.text.a], tokens::OBS_TEXT_PRIMARY_RGBA);
+        assert_eq!([obs.accent_hi.r, obs.accent_hi.g, obs.accent_hi.b, obs.accent_hi.a], tokens::FEM_A_DARK_RGBA);
+
+        let porc = resolve_optical_palette("porcelain", "masc", false, MODE_MASC, "#8b5cf6", "#2563eb");
+        assert_eq!([porc.bg_top.r, porc.bg_top.g, porc.bg_top.b, porc.bg_top.a], tokens::POR_BG_BASE_RGBA);
+        assert_eq!([porc.text.r, porc.text.g, porc.text.b, porc.text.a], tokens::POR_TEXT_PRIMARY_RGBA);
+        assert_eq!([porc.accent_hi.r, porc.accent_hi.g, porc.accent_hi.b, porc.accent_hi.a], tokens::MASC_B_LIGHT_RGBA);
+
+        let oled = resolve_optical_palette("oled", "auto", false, MODE_FEM, "#8b5cf6", "#2563eb");
+        assert_eq!([oled.bg_top.r, oled.bg_top.g, oled.bg_top.b, oled.bg_top.a], tokens::OLED_BG_BASE_RGBA);
+
+        let hc_dark = resolve_optical_palette("obsidian", "auto", true, MODE_FEM, "#8b5cf6", "#2563eb");
+        assert_eq!([hc_dark.bg_top.r, hc_dark.bg_top.g, hc_dark.bg_top.b, hc_dark.bg_top.a], tokens::HC_DARK_BG_BASE_RGBA);
+        let hc_light = resolve_optical_palette("porcelain", "auto", true, MODE_FEM, "#8b5cf6", "#2563eb");
+        assert_eq!([hc_light.bg_top.r, hc_light.bg_top.g, hc_light.bg_top.b, hc_light.bg_top.a], tokens::HC_LIGHT_BG_BASE_RGBA);
     }
 
     #[test]
@@ -520,7 +634,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         // 4. Charts never panic on tiny (0x0, 1x1, 32x32) or HiDPI dimensions; huge clamp verified on make_pixmap + render_logo
-        let pal = resolve_palette("midnight", MODE_FEM, "#8b5cf6", "#2563eb");
+        let pal = resolve_optical_palette("obsidian", "auto", false, MODE_FEM, "#8b5cf6", "#2563eb");
         let pg = crate::charts::PitchGraphState::default();
         let eq = crate::charts::EqCanvasState::default();
         let vs = crate::charts::VowelSpaceState::default();
@@ -840,7 +954,7 @@ mod tests {
         assert!(redacted.contains("bluez_input.<MAC>.1"));
 
         // 3. Cached WaveformState & HSV SV box rendering across hits/misses at 2x HiDPI
-        let pal = crate::theme::resolve_palette("obsidian", 0, "", "");
+        let pal = crate::theme::resolve_optical_palette("obsidian", "auto", false, 0, "", "");
         let mut wf = crate::charts::WaveformState::default();
         wf.wet_peaks = (0..120).map(|i| (i as f32 / 120.0).sin().abs()).collect();
         wf.dry_peaks = wf.wet_peaks.clone();
@@ -1082,6 +1196,28 @@ mod tests {
             "OfflineStats::final_latency_samples offset mismatch"
         );
         assert_eq!(c_lay.off_off_rvc_sr, r_lay.off_off_rvc_sr, "OfflineStats::rvc_sr offset mismatch");
+        assert_eq!(
+            crate::engine_ffi::ParamId::ALL.len(),
+            crate::engine_ffi::ParamId::COUNT,
+            "ParamId::ALL must list every ParamId variant"
+        );
+        for (idx, &(key, id)) in crate::engine_ffi::ParamId::ALL.iter().enumerate() {
+            assert_eq!(id as usize, idx, "ParamId::ALL order mismatch at {key:?}");
+            assert_eq!(
+                crate::engine_ffi::ParamId::from_key(key),
+                Some(id),
+                "Rust ParamId::from_key({key:?}) mismatch"
+            );
+            assert_eq!(
+                crate::engine_ffi::c11_param_id_from_key(key),
+                Some(id as i32),
+                "C11 n3k0_param_id_from_key({key:?}) ordinal mismatch against Rust ParamId"
+            );
+        }
+        assert_eq!(
+            crate::engine_ffi::c11_param_id_from_key("__n3k0_nonexistent_param__"),
+            None
+        );
         for meta in crate::config::PARAMS {
             assert!(
                 crate::engine_ffi::ParamId::from_key(meta.key).is_some(),

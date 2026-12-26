@@ -730,7 +730,7 @@ fn clap_plugin_abi_full_lifecycle() {
         let lat0 = (lat.get.unwrap())(p_ptr);
         assert!(lat0 > 256, "expected initial latency > 256, got {lat0}");
         let npar = (par.count.unwrap())(p_ptr);
-        assert_eq!(npar, 8);
+        assert_eq!(npar, 16);
         for i in 0..npar {
             let mut info: ClapParamInfo = std::mem::zeroed();
             assert!((par.get_info.unwrap())(p_ptr, i, &mut info));
@@ -740,6 +740,21 @@ fn clap_plugin_abi_full_lifecycle() {
                 assert_ne!(info.flags & (1u32 << 4), 0, "param 7 should carry bypass flag");
             }
         }
+        // Human-readable enum formatting + text-to-value roundtrip
+        let mut txt_buf = [0 as std::os::raw::c_char; 64];
+        assert!((par.value_to_text.unwrap())(p_ptr, 0, 1.0, txt_buf.as_mut_ptr(), 64));
+        assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "Masculine");
+        assert!((par.value_to_text.unwrap())(p_ptr, 1, 2.0, txt_buf.as_mut_ptr(), 64));
+        assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "Auto (Speech)");
+        assert!((par.value_to_text.unwrap())(p_ptr, 8, 0.0, txt_buf.as_mut_ptr(), 64));
+        assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "Off");
+        let mut parsed_v = -1.0f64;
+        let c_masc = CString::new("Masculine").unwrap();
+        assert!((par.text_to_value.unwrap())(p_ptr, 0, c_masc.as_ptr(), &mut parsed_v));
+        assert!((parsed_v - 1.0).abs() < 1e-6);
+        let c_pct = CString::new("75%").unwrap();
+        assert!((par.text_to_value.unwrap())(p_ptr, 6, c_pct.as_ptr(), &mut parsed_v));
+        assert!((parsed_v - 0.75).abs() < 1e-6);
 
         // Flush + get_value roundtrip
         let mut fl = EvList {
@@ -956,6 +971,53 @@ fn clap_plugin_abi_full_lifecycle() {
         let mut pv2 = -1.0f64;
         assert!((par.get_value.unwrap())(p2_ptr, 1, &mut pv2) && pv2.abs() < 1e-6);
         assert!((par.get_value.unwrap())(p2_ptr, 6, &mut pv2) && (pv2 - 1.0).abs() < 1e-6);
+
+        // Verify backward-compatible v1 8-param state loading (sets new params to defaults!)
+        let mut v1_bytes = Vec::new();
+        v1_bytes.extend_from_slice(b"N3K0");
+        v1_bytes.extend_from_slice(&1u32.to_ne_bytes());
+        v1_bytes.extend_from_slice(&8u32.to_ne_bytes());
+        v1_bytes.extend_from_slice(&0u32.to_ne_bytes());
+        for v in [1.0f64, 1.0, 0.92, 130.0, -5.0, 0.4, 0.8, 0.0] {
+            v1_bytes.extend_from_slice(&v.to_ne_bytes());
+        }
+        let mut ms_v1 = MemStream { buf: v1_bytes, pos: 0 };
+        let is_v1 = ClapIStream {
+            ctx: &mut ms_v1 as *mut MemStream as *mut c_void,
+            read: Some(ms_read),
+        };
+        assert!((st_ext.load.unwrap())(p2_ptr, &is_v1), "v1 state must load cleanly");
+        assert!((par.get_value.unwrap())(p2_ptr, 2, &mut pv2) && (pv2 - 0.92).abs() < 1e-6);
+        assert!((par.get_value.unwrap())(p2_ptr, 8, &mut pv2) && (pv2 - 1.0).abs() < 1e-6);
+        // v1 migration must preserve exact engine defaults for v2 params (P_INTONATION..P_FRIC)
+        assert!((par.get_value.unwrap())(p2_ptr, 9, &mut pv2) && (pv2 - 1.25).abs() < 1e-6);
+        assert!((par.get_value.unwrap())(p2_ptr, 10, &mut pv2) && (pv2 - 0.50).abs() < 1e-6);
+        assert!((par.get_value.unwrap())(p2_ptr, 11, &mut pv2) && (pv2 - 0.30).abs() < 1e-6);
+        assert!((par.get_value.unwrap())(p2_ptr, 12, &mut pv2) && (pv2 - 0.30).abs() < 1e-6);
+        assert!((par.get_value.unwrap())(p2_ptr, 13, &mut pv2) && (pv2 - 1.00).abs() < 1e-6);
+        assert!((par.value_to_text.unwrap())(p2_ptr, 13, 1.0, txt_buf.as_mut_ptr(), txt_buf.len() as u32));
+        assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "1.00x");
+
+        // Verify forward-compatible v2 state loading with an unknown future param ID (99)
+        let mut v2_fut = Vec::new();
+        v2_fut.extend_from_slice(b"N3K0");
+        v2_fut.extend_from_slice(&2u32.to_ne_bytes());
+        v2_fut.extend_from_slice(&2u32.to_ne_bytes());
+        v2_fut.extend_from_slice(&0u32.to_ne_bytes());
+        // Known param 8 (auto_formant = 0.0) + unknown future param 99
+        v2_fut.extend_from_slice(&8u32.to_ne_bytes());
+        v2_fut.extend_from_slice(&0u32.to_ne_bytes());
+        v2_fut.extend_from_slice(&0.0f64.to_ne_bytes());
+        v2_fut.extend_from_slice(&99u32.to_ne_bytes());
+        v2_fut.extend_from_slice(&0u32.to_ne_bytes());
+        v2_fut.extend_from_slice(&42.0f64.to_ne_bytes());
+        let mut ms_fut = MemStream { buf: v2_fut, pos: 0 };
+        let is_fut = ClapIStream {
+            ctx: &mut ms_fut as *mut MemStream as *mut c_void,
+            read: Some(ms_read),
+        };
+        assert!((st_ext.load.unwrap())(p2_ptr, &is_fut), "future v2 state must skip unknown IDs");
+        assert!((par.get_value.unwrap())(p2_ptr, 8, &mut pv2) && pv2.abs() < 1e-6);
         assert!((p2.start_processing.unwrap())(p2_ptr));
         let pr_p2 = ClapProcess {
             steady_time: 0,

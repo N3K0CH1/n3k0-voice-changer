@@ -35,6 +35,8 @@
 #include "src/n3k0_session.h"
 #ifdef _WIN32
 #include "src/n3k0_win_audio.h"
+#else
+#include "src/n3k0_linux_audio.h"
 #endif
 
 /* Async-signal-safe active session pointer & inflight counter for SIGINT/SIGTERM */
@@ -333,6 +335,7 @@ static int run_offline(const char *inp, const char *outp, const N3k0EngineInitOp
     float in[BLOCK_SIZE], out[BLOCK_SIZE];
     size_t n;
     long blocks = 0;
+    int io_err = 0;
     while ((n = fread(in, sizeof(float), BLOCK_SIZE, fi)) > 0) {
         for (size_t i = n; i < BLOCK_SIZE; i++) in[i] = 0.0f;
         for (int k = 0; k < n_at; k++) {
@@ -348,13 +351,24 @@ static int run_offline(const char *inp, const char *outp, const N3k0EngineInitOp
             }
         }
         n3k0_engine_process(e, in, out);
-        fwrite(out, sizeof(float), BLOCK_SIZE, fo);
+        if (fwrite(out, sizeof(float), BLOCK_SIZE, fo) != BLOCK_SIZE) {
+            io_err = 1;
+            break;
+        }
         if (++blocks % 94 == 0) cli_emit_meter(e, stdout);
     }
+    if (ferror(fi) || ferror(fo)) io_err = 1;
 
     N3k0OfflineStats st;
     memset(&st, 0, sizeof(st));
     n3k0_engine_fill_offline_stats(e, &st);
+    fclose(fi);
+    if (fclose(fo) != 0) io_err = 1;
+    n3k0_engine_destroy(e);
+    if (io_err) {
+        fprintf(stderr, "ERROR offline I/O failed\n");
+        return 1;
+    }
     fprintf(stderr,
             "DONE underflows_dry=%u f0_est=%.1f shift_st=%.2f timbre=%.0f "
             "formant=%.3f noise=%.1f gthr=%.1f lvl=%.1f sf_voiced=%.3f sf_fric=%.3f h12=%.1f h1boost=%.1f "
@@ -364,9 +378,6 @@ static int run_offline(const char *inp, const char *outp, const N3k0EngineInitOp
             st.lvl_gain_db, st.sf_voiced, st.sf_fric, st.h12_ema, st.h1_boost_db, st.ps_underflows,
             st.ps_voiced, st.backend == 2 ? "rvc" : (st.backend == 1 ? "psola" : "cepstral"),
             st.ps_lat, st.final_latency_samples, st.vbins, st.spk_sw, st.rvc_ms, st.rvc_sr);
-    fclose(fi);
-    fclose(fo);
-    n3k0_engine_destroy(e);
     return 0;
 }
 
@@ -494,7 +505,20 @@ int main(int argc, char **argv) {
         return rc;
     }
 #else
-    (void)list_devs;
+    if (list_devs) {
+        char *buf = (char *)malloc(131072);
+        int rc = 1;
+        if (buf && n3k0_la_list_devices_json(buf, 131072) == 0) {
+            printf("%s\n", buf);
+            fflush(stdout);
+            rc = 0;
+        } else {
+            fprintf(stderr, "ERROR cannot enumerate Linux audio devices\n");
+        }
+        free(buf);
+        if (f0dump) fclose(f0dump);
+        return rc;
+    }
 #endif
 
     if (!in_dev || !out_dev) {

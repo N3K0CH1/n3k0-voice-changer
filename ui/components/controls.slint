@@ -1,0 +1,512 @@
+// Cards, StudioButton, ChipButton, LinkButton, ToggleSwitch & ToggleRow.
+import { Theme } from "../theme.slint";
+import { FocusBus } from "../state.slint";
+import { GlassCard, TooltipState, VectorIcon } from "glass.slint";
+
+export component Card inherits GlassCard {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    in property <string> icon-commands: "";
+    in property <color> icon-color: Theme.accent-a;
+    in property <length> title-size: 13.8px;
+    in property <length> pad: Theme.card-pad;
+    in property <length> body-spacing: Theme.card-gap;
+
+    corner-radius: Theme.radius-md;
+
+    VerticalLayout {
+        padding: root.pad;
+        spacing: root.body-spacing;
+        if root.title != "": HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+
+            if root.icon-commands != "": VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 8px;
+                    background: Theme.high-contrast ? Theme.pill-bg : root.icon-color.with-alpha(Theme.dark-mode ? 0.18 : 0.11);
+                    border-width: 1px;
+                    border-color: Theme.high-contrast ? root.icon-color : root.icon-color.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
+                    VectorIcon {
+                        x: 5px;
+                        y: 5px;
+                        width: 16px;
+                        height: 16px;
+                        icon-color: root.icon-color;
+                        commands: root.icon-commands;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 1px;
+                Text {
+                    text: root.title;
+                    font-family: Theme.font-display;
+                    font-size: root.title-size;
+                    font-weight: 700;
+                    letter-spacing: -0.2px;
+                    color: Theme.text-primary;
+                    overflow: elide;
+                }
+                if root.subtitle != "": Text {
+                    text: root.subtitle;
+                    font-size: 10.5px;
+                    color: Theme.text-muted;
+                    overflow: elide;
+                }
+            }
+        }
+        @children
+    }
+}
+
+export component SubCard inherits Rectangle {
+    in property <length> pad: 10px;
+    background: Theme.inset-bg;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border-card;
+    clip: true;
+    VerticalLayout {
+        padding: root.pad;
+        spacing: 6px;
+        @children
+    }
+}
+
+export component StudioButton inherits Rectangle {
+    in property <string> text;
+    in property <string> a11y-label: "";
+    in property <string> tooltip: "";
+    in property <string> icon-commands: "";
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <bool> in-modal: false;
+    in property <bool> tab-focusable: true;
+    in property <string> focus-tag: "";
+    in property <length> font-size: 12px;
+    in property <length> h-pad: 12px;
+    in property <length> min-h: 30px;
+    callback clicked();
+
+    property <bool> is-cta: root.primary || root.checked;
+
+    min-height: root.min-h;
+    border-radius: 9px;
+    transform-scale: !root.enabled ? 1.0 : (ta.pressed ? 0.96 : (ta.has-hover ? 1.015 : 1.0));
+    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    border-color: (fs.has-focus && root.enabled) ? Theme.focus-ring
+        : root.danger ? Theme.accent-rose
+        : root.is-cta ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.28 : 0.45))
+        : ta.has-hover ? Theme.border-strong : Theme.border-card;
+    background: root.danger
+        ? (ta.pressed ? Theme.danger-bg.darker(0.12) : ta.has-hover ? (!Theme.dark-mode ? Theme.danger-bg.darker(0.06) : Theme.danger-bg.brighter(0.08)) : Theme.danger-bg)
+        : root.is-cta
+            ? (ta.pressed ? Theme.cta-pressed-grad : (ta.has-hover ? Theme.cta-hover-grad : Theme.cta-gradient))
+            : (ta.pressed ? Theme.btn-glass-pressed-grad : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.high-contrast ? transparent
+        : (root.is-cta ? rgba(255, 255, 255, 0.34) : Theme.specular-top);
+    drop-shadow-blur: Theme.high-contrast ? 0px
+        : (root.is-cta
+            ? (Theme.dark-mode ? ((ta.has-hover ? 16px : 10px) * Theme.glow-strength) : (ta.has-hover ? 12px : 8px))
+            : (Theme.dark-mode ? 0px : (ta.has-hover ? 9px : 5px)));
+    drop-shadow-offset-y: Theme.high-contrast ? 0px : (ta.pressed ? 1px : 2px);
+    drop-shadow-color: Theme.high-contrast ? transparent
+        : (root.is-cta ? Theme.glow-indigo : rgba(20, 22, 34, 0.08));
+
+    animate border-color, drop-shadow-blur { duration: Theme.motion-enabled ? 120ms : 0ms; easing: ease-out; }
+    animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    if root.is-cta && !Theme.high-contrast: Rectangle {
+        width: 100%;
+        height: 26%;
+        y: 0px;
+        border-radius: parent.border-radius;
+        background: @linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.0) 100%);
+    }
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.tab-focusable && (root.in-modal || !FocusBus.modal-open);
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: root.h-pad;
+        padding-right: root.h-pad;
+        spacing: 5px;
+        alignment: center;
+        if root.icon-commands != "": VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            VectorIcon {
+                width: 13px;
+                height: 13px;
+                icon-color: root.danger ? Theme.danger-fg
+                    : root.is-cta ? Theme.text-on-accent
+                    : Theme.text-primary;
+                commands: root.icon-commands;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: root.font-size;
+            font-weight: (root.is-cta || root.danger) ? 650 : 550;
+            color: root.danger ? Theme.danger-fg
+                : root.is-cta ? Theme.text-on-accent
+                : Theme.text-primary;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        changed has-hover => {
+            if (self.has-hover && root.tooltip != "") {
+                TooltipState.show(root.tooltip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+            } else if (root.tooltip != "") {
+                TooltipState.hide-if(root.tooltip);
+            }
+        }
+        clicked => {
+            TooltipState.hide();
+            root.clicked();
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: root.a11y-label != "" ? root.a11y-label : root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled { root.clicked(); }
+    }
+}
+
+export component ChipButton inherits Rectangle {
+    in property <string> text;
+    in property <string> a11y-label: "";
+    in property <string> tooltip: "";
+    in property <bool> checked: false;
+    in property <bool> danger-when-checked: false;
+    in property <bool> amber-when-checked: false;
+    in property <bool> enabled: true;
+    in property <bool> in-modal: false;
+    in property <bool> tab-focusable: true;
+    in property <string> focus-tag: "";
+    in property <bool> checkable: true;
+    in property <length> font-size: 11.5px;
+    in property <length> h-pad: 10px;
+    in property <length> min-h: 27px;
+    callback clicked();
+
+    min-height: root.min-h;
+    border-radius: 9px;
+    transform-scale: !root.enabled ? 1.0 : (ta.pressed ? 0.95 : 1.0);
+    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    border-color: (fs.has-focus && root.enabled) ? Theme.focus-ring
+        : (root.checked && root.danger-when-checked) ? Theme.accent-rose
+        : (root.checked && root.amber-when-checked) ? Theme.accent-amber
+        : root.checked ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.28 : 0.42))
+        : ta.has-hover ? Theme.border-strong : Theme.border-card;
+    background: (root.checked && root.danger-when-checked) ? Theme.danger-bg
+        : (root.checked && root.amber-when-checked) ? Theme.amber-bg
+        : root.checked ? (ta.pressed ? Theme.cta-pressed-grad : (ta.has-hover ? Theme.cta-hover-grad : Theme.cta-gradient))
+        : (ta.pressed ? Theme.btn-glass-pressed-grad : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.high-contrast ? transparent
+        : (root.checked && !root.danger-when-checked && !root.amber-when-checked
+            ? rgba(255, 255, 255, 0.30) : Theme.specular-top);
+    drop-shadow-blur: Theme.high-contrast ? 0px
+        : (root.checked && !root.danger-when-checked && !root.amber-when-checked
+            ? (Theme.dark-mode ? (10px * Theme.glow-strength) : 8px)
+            : (Theme.dark-mode ? 0px : 6px));
+    drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
+    drop-shadow-color: Theme.high-contrast ? transparent
+        : (root.checked && !root.danger-when-checked && !root.amber-when-checked
+            ? Theme.glow-indigo : rgba(20, 22, 34, 0.07));
+
+    animate border-color, drop-shadow-blur { duration: Theme.motion-enabled ? 120ms : 0ms; easing: ease-out; }
+    animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    if root.checked && !root.danger-when-checked && !root.amber-when-checked && !Theme.high-contrast: Rectangle {
+        width: 100%;
+        height: 26%;
+        y: 0px;
+        border-radius: parent.border-radius;
+        background: @linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.0) 100%);
+    }
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.tab-focusable && (root.in-modal || !FocusBus.modal-open);
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: root.h-pad;
+        padding-right: root.h-pad;
+        alignment: center;
+        Text {
+            text: root.text;
+            font-size: root.font-size;
+            font-weight: root.checked ? 650 : 520;
+            color: (root.checked && root.danger-when-checked) ? Theme.danger-fg
+                : (root.checked && root.amber-when-checked) ? Theme.amber-fg
+                : root.checked ? Theme.text-on-accent
+                : Theme.text-primary;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        changed has-hover => {
+            if (self.has-hover && root.tooltip != "") {
+                TooltipState.show(root.tooltip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+            } else if (root.tooltip != "") {
+                TooltipState.hide-if(root.tooltip);
+            }
+        }
+        clicked => {
+            TooltipState.hide();
+            root.clicked();
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: root.a11y-label != "" ? root.a11y-label : root.text;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled { root.clicked(); }
+    }
+}
+
+export component LinkButton inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 12px;
+    in property <bool> enabled: true;
+    in property <bool> in-modal: false;
+    in property <string> focus-tag: "";
+    callback clicked();
+
+    height: 24px;
+    border-radius: 5px;
+    border-width: (fs.has-focus && root.enabled) ? 1.5px : 0px;
+    border-color: Theme.focus-ring;
+    background: transparent;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.in-modal || !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: 620;
+        color: ta.has-hover ? Theme.accent-b : Theme.accent-a;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled { root.clicked(); }
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <string> a11y-label: "";
+    in property <string> a11y-desc: "";
+    in property <string> focus-tag: "";
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
+    border-color: (fs.has-focus && root.enabled) ? Theme.focus-ring
+        : (root.checked ? (Theme.high-contrast ? Theme.border-strong : Theme.accent-a.with-alpha(0.65)) : Theme.border-strong);
+    background: root.checked ? Theme.switch-checked-grad : Theme.track-bg;
+    drop-shadow-blur: (root.checked && !Theme.high-contrast && Theme.dark-mode) ? (10px * Theme.glow-strength) : 0px;
+    drop-shadow-color: Theme.glow-indigo;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if !root.enabled { return reject; }
+            if ev.text == " " || ev.text == Key.Return {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    thumb := Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        y: 3px;
+        x: root.checked ? 21px : 3px;
+        background: root.checked
+            ? Theme.text-on-accent
+            : (Theme.high-contrast && !Theme.dark-mode ? #0f172a : (!Theme.dark-mode ? #ffffff : #e2e8f0));
+        border-width: Theme.high-contrast ? 1.5px : 0px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: Theme.high-contrast ? 0px : 4px;
+        drop-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+        drop-shadow-color: Theme.high-contrast ? transparent : rgba(0, 0, 0, 0.28);
+        animate x {
+            duration: Theme.motion-enabled ? 170ms : 0ms;
+            easing: cubic-bezier(0.34, 1.56, 0.64, 1.0);
+        }
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    accessible-role: switch;
+    accessible-label: root.a11y-label;
+    accessible-description: root.a11y-desc;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+export component ToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <string> tooltip: "";
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    background: transparent;
+    min-height: root.subtitle == "" ? 26px : 36px;
+
+    TouchArea {
+        enabled: root.enabled || root.tooltip != "";
+        mouse-cursor: root.enabled ? pointer : default;
+        changed has-hover => {
+            if (self.has-hover && root.tooltip != "") {
+                TooltipState.show(root.tooltip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+            } else if (root.tooltip != "") {
+                TooltipState.hide-if(root.tooltip);
+            }
+        }
+        clicked => {
+            if (root.enabled) {
+                TooltipState.hide();
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: 10px;
+            ToggleSwitch {
+                y: (parent.height - self.height) / 2;
+                a11y-label: root.title;
+                a11y-desc: root.subtitle;
+                checked <=> root.checked;
+                enabled: root.enabled;
+                toggled(v) => { root.toggled(v); }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                Text {
+                    text: root.title;
+                    font-size: 12.2px;
+                    font-weight: 600;
+                    color: root.enabled ? Theme.text-primary : Theme.text-muted;
+                    overflow: elide;
+                }
+                if root.subtitle != "": Text {
+                    text: root.subtitle;
+                    font-size: 10.6px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+

@@ -11,7 +11,7 @@ use tiny_skia::{
     RadialGradient, Rect, SpreadMode, Stroke, Transform,
 };
 
-use crate::motion::VocalSceneState;
+use crate::motion::{resolve_spectrum_rgb, tokens, VocalSceneState};
 
 fn f32_rgb(rgb: [f32; 3], alpha: f32) -> Color {
     Color::from_rgba(
@@ -21,6 +21,14 @@ fn f32_rgb(rgb: [f32; 3], alpha: f32) -> Color {
         alpha.clamp(0.0, 1.0),
     )
     .unwrap_or(Color::TRANSPARENT)
+}
+
+fn to_u8_rgb(c: [f32; 3]) -> [u8; 3] {
+    [
+        (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
 }
 
 fn pixmap_to_image(pm: Pixmap) -> Image {
@@ -42,92 +50,10 @@ fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     ]
 }
 
+/// Resolves the 3-stop spectrum in 8-bit RGB from the single CPU token SSOT (`motion::resolve_spectrum_rgb`).
 pub fn spectrum_rgb(scene: &VocalSceneState) -> ([u8; 3], [u8; 3], [u8; 3]) {
-    let dark = scene.dark_mode;
-    if scene.high_contrast {
-        return if dark {
-            ([56, 189, 248], [96, 165, 250], [255, 255, 255])
-        } else {
-            ([3, 105, 161], [30, 58, 138], [0, 0, 0])
-        };
-    }
-    match scene.accent_index {
-        // Prism
-        1 => {
-            if dark {
-                ([34, 211, 238], [99, 102, 241], [232, 121, 249])
-            } else {
-                ([14, 116, 144], [79, 70, 229], [147, 22, 168])
-            }
-        }
-        // Aurora
-        2 => {
-            if dark {
-                ([52, 211, 153], [34, 211, 238], [99, 102, 241])
-            } else {
-                ([4, 120, 87], [14, 116, 144], [79, 70, 229])
-            }
-        }
-        // Ember
-        3 => {
-            if dark {
-                ([251, 113, 133], [232, 121, 249], [249, 115, 22])
-            } else {
-                ([190, 18, 60], [162, 28, 175], [194, 65, 12])
-            }
-        }
-        // Mint
-        4 => {
-            if dark {
-                ([45, 212, 191], [56, 189, 248], [52, 211, 153])
-            } else {
-                ([15, 118, 110], [3, 105, 161], [4, 120, 87])
-            }
-        }
-        // Mono
-        5 => {
-            if dark {
-                ([226, 232, 240], [148, 163, 184], [203, 213, 225])
-            } else {
-                ([51, 65, 85], [71, 85, 105], [71, 85, 105])
-            }
-        }
-        // Custom
-        6 => (
-            [
-                (scene.custom_rgb_a[0] * 255.0) as u8,
-                (scene.custom_rgb_a[1] * 255.0) as u8,
-                (scene.custom_rgb_a[2] * 255.0) as u8,
-            ],
-            [
-                (scene.custom_rgb_b[0] * 255.0) as u8,
-                (scene.custom_rgb_b[1] * 255.0) as u8,
-                (scene.custom_rgb_b[2] * 255.0) as u8,
-            ],
-            [
-                (scene.custom_rgb_c[0] * 255.0) as u8,
-                (scene.custom_rgb_c[1] * 255.0) as u8,
-                (scene.custom_rgb_c[2] * 255.0) as u8,
-            ],
-        ),
-        // Auto Vocal Prism: Feminine Violet/Orchid <-> Masculine Cyan/Cobalt
-        _ => {
-            let m = scene.mode_blend.clamp(0.0, 1.0);
-            if dark {
-                (
-                    mix_rgb([139, 92, 246], [34, 211, 238], m),
-                    mix_rgb([236, 72, 153], [59, 130, 246], m),
-                    mix_rgb([244, 114, 182], [99, 102, 241], m),
-                )
-            } else {
-                (
-                    mix_rgb([109, 40, 217], [3, 105, 161], m),
-                    mix_rgb([190, 24, 93], [29, 78, 216], m),
-                    mix_rgb([157, 23, 77], [67, 56, 202], m),
-                )
-            }
-        }
-    }
+    let (a, b, c) = resolve_spectrum_rgb(scene);
+    (to_u8_rgb(a), to_u8_rgb(b), to_u8_rgb(c))
 }
 
 /// Software-rendered Vocal Core blown-glass orb + spectrum 60-tick bezel + tethered 3D satellites.
@@ -139,7 +65,7 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
     let cx = s as f32 * 0.5;
     let cy = s as f32 * 0.5;
     let r = s as f32 * 0.275;
-    let dark = scene.dark_mode;
+    let dark = scene.dark_blend >= 0.5;
     let hc = scene.high_contrast;
     let energy = scene.energy_norm;
     let gold = scene.gold_flare.clamp(0.0, 1.0);
@@ -161,13 +87,26 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
     let bez_cy = cy + err_dy * 0.16;
 
     let (mut acc_a, mut acc_b, mut acc_c) = spectrum_rgb(scene);
-    if scene.muted {
-        acc_a = [148, 163, 184];
-        acc_b = [100, 116, 139];
-        acc_c = [244, 63, 94];
-    } else if frost > 0.05 {
-        acc_a = mix_rgb(acc_a, [186, 230, 253], frost * 0.78);
-        acc_b = mix_rgb(acc_b, [125, 211, 252], frost * 0.72);
+    if !hc {
+        if scene.muted {
+            if dark {
+                acc_a = [148, 163, 184];
+                acc_b = [100, 116, 139];
+                acc_c = to_u8_rgb(tokens::ROSE_DARK);
+            } else {
+                acc_a = [71, 85, 105];
+                acc_b = [51, 65, 85];
+                acc_c = to_u8_rgb(tokens::ROSE_LIGHT);
+            }
+        } else if frost > 0.05 {
+            let (fa, fb) = if dark {
+                ([186, 230, 253], [125, 211, 252])
+            } else {
+                (to_u8_rgb(tokens::CYAN_LIGHT), [2, 132, 199])
+            };
+            acc_a = mix_rgb(acc_a, fa, frost * 0.78);
+            acc_b = mix_rgb(acc_b, fb, frost * 0.72);
+        }
     }
     if err > 0.005 {
         if hc {
@@ -188,7 +127,8 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
     if !hc {
         if let Some(bg_circle) = PathBuilder::from_circle(orb_cx, orb_cy, r * 1.75) {
             let c_mid = if gold > 0.15 {
-                Color::from_rgba8(245, 185, 66, if dark { 86 } else { 58 })
+                let g = to_u8_rgb(tokens::GOLD_DARK);
+                Color::from_rgba8(g[0], g[1], g[2], if dark { 86 } else { 58 })
             } else if dark {
                 Color::from_rgba8(
                     acc_b[0],
@@ -268,17 +208,19 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
         }
     }
 
-    // 3. Spectrum velocity / live RMS / Calibration sweep arc
+    // 3. Spectrum velocity / live RMS / Calibration sweep arc (matching GPU vocal_core.frag)
     let arc_frac = if scene.calibrating {
         scene.calib_progress.clamp(0.08, 0.99)
-    } else if scene.engine_live {
-        (0.22 + energy.min(1.0) * 0.72).clamp(0.18, 0.96)
     } else {
-        0.18
+        (0.22 + energy.max(err * 0.45) * 0.72).clamp(0.20, 0.94)
     };
     let steps = 48;
     let start_ang = -std::f32::consts::FRAC_PI_2
-        + if scene.calibrating { 0.0 } else { scene.time_secs * 0.42 };
+        + if scene.calibrating {
+            0.0
+        } else {
+            scene.core_bezel_phase * std::f32::consts::TAU
+        };
     let mut arc_pb = PathBuilder::new();
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
@@ -296,10 +238,12 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
         if let Some(grad) = LinearGradient::new(
             Point::from_xy(bez_cx - bezel_r, bez_cy - bezel_r),
             Point::from_xy(bez_cx + bezel_r, bez_cy + bezel_r),
-            if gold > 0.15 {
+            if !hc && gold > 0.15 {
+                let g0 = to_u8_rgb(if dark { tokens::GOLD_DARK } else { tokens::GOLD_LIGHT });
+                let g1 = to_u8_rgb(if dark { tokens::GOLD_HI_DARK } else { tokens::GOLD_HI_LIGHT });
                 vec![
-                    GradientStop::new(0.0, Color::from_rgba8(245, 185, 66, 245)),
-                    GradientStop::new(1.0, Color::from_rgba8(255, 240, 179, 255)),
+                    GradientStop::new(0.0, Color::from_rgba8(g0[0], g0[1], g0[2], 245)),
+                    GradientStop::new(1.0, Color::from_rgba8(g1[0], g1[1], g1[2], 255)),
                 ]
             } else {
                 vec![
@@ -323,10 +267,12 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
 
     // 4. Blown-glass & plasma sphere
     if let Some(orb) = PathBuilder::from_circle(orb_cx, orb_cy, r) {
-        let (c0, c1, c2) = if gold > 0.25 {
+        let (c0, c1, c2) = if !hc && gold > 0.25 {
+            let g = to_u8_rgb(if dark { tokens::GOLD_DARK } else { tokens::GOLD_LIGHT });
+            let gh = to_u8_rgb(if dark { tokens::GOLD_HI_DARK } else { tokens::GOLD_HI_LIGHT });
             (
-                Color::from_rgba8(255, 245, 200, 255),
-                Color::from_rgba8(245, 185, 66, 245),
+                Color::from_rgba8(gh[0], gh[1], gh[2], 255),
+                Color::from_rgba8(g[0], g[1], g[2], 245),
                 Color::from_rgba8(146, 64, 14, 235),
             )
         } else if dark {
@@ -372,10 +318,10 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
         pm.stroke_path(&orb, &rim_paint, &rim_stroke, Transform::identity(), None);
     }
 
-    // 5. Tethered 3D orbiting DSP satellites
-    for (idx, sat) in scene.satellites.iter().take(6).enumerate() {
+    // 5. Tethered 3D orbiting DSP satellites (including warning coral pulse parity!)
+    for (idx, sat) in scene.satellites.iter().take(8).enumerate() {
         let ang = scene.sat_orbit_phases[idx] + sat.phase_offset;
-        let orbit_rx = r * (1.46 + (idx % 2) as f32 * 0.22);
+        let orbit_rx = r * (1.30 + (idx % 2) as f32 * 0.14);
         let orbit_ry = orbit_rx * 0.46;
         let tilt = 0.44 * (idx as f32 - 1.5);
         let lx = ang.cos() * orbit_rx;
@@ -383,20 +329,30 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
         let sx = orb_cx + lx * tilt.cos() - ly * tilt.sin();
         let sy = orb_cy + lx * tilt.sin() + ly * tilt.cos();
         let sr = (3.6 + sat.activity * 5.2) * (s as f32 / 256.0);
+        let sat_rgb = if sat.warning {
+            if hc {
+                if dark { tokens::HC_DARK_ROSE } else { tokens::HC_LIGHT_ROSE }
+            } else {
+                let base = if dark { tokens::ROSE_DARK } else { tokens::ROSE_LIGHT };
+                let pulse = 0.68 + 0.32 * (scene.time_secs * 18.0).sin();
+                [base[0] * pulse, base[1] * pulse, base[2] * pulse]
+            }
+        } else {
+            sat.rgb
+        };
 
-        // Luminous radial energy tether connecting satellite to orb
         let mut tpb = PathBuilder::new();
         tpb.move_to(orb_cx, orb_cy);
         tpb.line_to(sx, sy);
         if let Some(tp) = tpb.finish() {
             let mut tpaint = Paint { anti_alias: true, ..Paint::default() };
-            tpaint.set_color(f32_rgb(sat.rgb, if dark { 0.42 } else { 0.36 }));
+            tpaint.set_color(f32_rgb(sat_rgb, if dark { 0.42 } else { 0.36 }));
             let tstroke = Stroke { width: 1.6 * (s as f32 / 256.0), ..Stroke::default() };
             pm.stroke_path(&tp, &tpaint, &tstroke, Transform::identity(), None);
         }
         if let Some(dot) = PathBuilder::from_circle(sx, sy, sr) {
             let mut paint = Paint { anti_alias: true, ..Paint::default() };
-            paint.set_color(f32_rgb(sat.rgb, 0.96));
+            paint.set_color(f32_rgb(sat_rgb, 0.96));
             pm.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
         }
     }
@@ -413,7 +369,8 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
     };
     let wf = w as f32;
     let hf = h as f32;
-    let dark = scene.dark_mode;
+    let dark = scene.dark_blend >= 0.5;
+    let hc = scene.high_contrast;
     let (acc_a, acc_b, acc_c) = spectrum_rgb(scene);
 
     let pad_x = wf * 0.02;
@@ -421,28 +378,26 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
     let plot_w = (wf - pad_x * 2.0).max(1.0);
     let plot_h = (hf - pad_y * 2.0).max(1.0);
 
-    // Subtle target corridor band
-    let hc = scene.high_contrast;
     let gold_rgb = if hc {
-        if dark { (253u8, 224u8, 71u8) } else { (113u8, 63u8, 18u8) }
+        if dark { to_u8_rgb(tokens::HC_DARK_GOLD) } else { to_u8_rgb(tokens::HC_LIGHT_GOLD) }
     } else if dark {
-        (245u8, 185u8, 66u8)
+        to_u8_rgb(tokens::GOLD_DARK)
     } else {
-        (138u8, 86u8, 0u8)
+        to_u8_rgb(tokens::GOLD_LIGHT)
     };
     let c_top = pad_y + (1.0 - scene.corridor_hi.clamp(0.0, 1.0)) * plot_h;
     let c_bot = pad_y + (1.0 - scene.corridor_lo.clamp(0.0, 1.0)) * plot_h;
     if let Some(rect) = Rect::from_xywh(pad_x, c_top.min(c_bot), plot_w, (c_bot - c_top).abs().max(2.0)) {
         let mut paint = Paint { anti_alias: true, ..Paint::default() };
         paint.set_color(if scene.gold_flare > 0.1 {
-            Color::from_rgba8(gold_rgb.0, gold_rgb.1, gold_rgb.2, if dark { 28 } else { 24 })
+            Color::from_rgba8(gold_rgb[0], gold_rgb[1], gold_rgb[2], if dark { 28 } else { 24 })
         } else {
             Color::from_rgba8(acc_b[0], acc_b[1], acc_b[2], if dark { 22 } else { 18 })
         });
         pm.fill_rect(rect, &paint, Transform::identity(), None);
     }
 
-    // Target line (hidden when Pitch Mode is Manual / Off, matching GPU PITCH_RIBBON_FS)
+    // Target line (hidden when Pitch Mode is Manual / Off, matching GPU pitch_ribbon.frag)
     if scene.target_norm > 0.04 {
         let ty = pad_y + (1.0 - scene.target_norm.clamp(0.05, 0.96)) * plot_h;
         let mut tpb = PathBuilder::new();
@@ -450,7 +405,7 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
         tpb.line_to(wf - pad_x, ty);
         if let Some(tp) = tpb.finish() {
             let mut paint = Paint { anti_alias: true, ..Paint::default() };
-            paint.set_color(Color::from_rgba8(gold_rgb.0, gold_rgb.1, gold_rgb.2, if dark { 125 } else { 165 }));
+            paint.set_color(Color::from_rgba8(gold_rgb[0], gold_rgb[1], gold_rgb[2], if dark { 125 } else { 165 }));
             let stroke = Stroke {
                 width: 1.2,
                 dash: tiny_skia::StrokeDash::new(vec![6.0, 5.0], 0.0),
@@ -460,7 +415,7 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
         }
     }
 
-    // Subtle input voice trace underneath (matches GPU PITCH_RIBBON_FS)
+    // Subtle input voice trace underneath
     if scene.pitch_in_samples.len() >= 2 {
         let n_in = scene.pitch_in_samples.len();
         let mut ipb = PathBuilder::new();
@@ -482,13 +437,13 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
         if let Some(ipath) = ipb.finish() {
             let mut ipaint = Paint { anti_alias: true, ..Paint::default() };
             let in_c = if scene.mode_blend > 0.5 && !hc {
-                if dark { (245u8, 158u8, 11u8) } else { (180u8, 83u8, 9u8) }
+                if dark { to_u8_rgb(tokens::AMBER_DARK) } else { to_u8_rgb(tokens::AMBER_LIGHT) }
             } else if dark {
-                (56u8, 189u8, 248u8)
+                to_u8_rgb(tokens::CYAN_DARK)
             } else {
-                (3u8, 105u8, 161u8)
+                to_u8_rgb(tokens::CYAN_LIGHT)
             };
-            ipaint.set_color(Color::from_rgba8(in_c.0, in_c.1, in_c.2, if hc { 215 } else if dark { 132 } else { 118 }));
+            ipaint.set_color(Color::from_rgba8(in_c[0], in_c[1], in_c[2], if hc { 215 } else if dark { 132 } else { 118 }));
             let istroke = Stroke { width: 1.6, line_cap: LineCap::Round, ..Stroke::default() };
             pm.stroke_path(&ipath, &ipaint, &istroke, Transform::identity(), None);
         }
@@ -517,11 +472,7 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
     if let Some(path) = pb.finish() {
         let err_tint = |rgb: [u8; 3]| -> [u8; 3] {
             let t = if hc || scene.gold_flare > 0.15 { 0.0 } else { (scene.error_blend * 0.68).clamp(0.0, 0.72) };
-            [
-                ((rgb[0] as f32) * (1.0 - t) + 245.0 * t).round() as u8,
-                ((rgb[1] as f32) * (1.0 - t) + 67.0 * t).round() as u8,
-                ((rgb[2] as f32) * (1.0 - t) + 97.0 * t).round() as u8,
-            ]
+            mix_rgb(rgb, [245, 67, 97], t)
         };
         let ea = err_tint(acc_a);
         let eb = err_tint(acc_b);
@@ -531,10 +482,10 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
             Point::from_xy(pad_x, 0.0),
             Point::from_xy(wf - pad_x, 0.0),
             if scene.gold_flare > 0.15 {
-                let g_hi = if dark { (255u8, 240u8, 179u8) } else { (180u8, 83u8, 9u8) };
+                let g_hi = if dark { to_u8_rgb(tokens::GOLD_HI_DARK) } else { to_u8_rgb(tokens::GOLD_HI_LIGHT) };
                 vec![
-                    GradientStop::new(0.0, Color::from_rgba8(gold_rgb.0, gold_rgb.1, gold_rgb.2, 238)),
-                    GradientStop::new(1.0, Color::from_rgba8(g_hi.0, g_hi.1, g_hi.2, 255)),
+                    GradientStop::new(0.0, Color::from_rgba8(gold_rgb[0], gold_rgb[1], gold_rgb[2], 238)),
+                    GradientStop::new(1.0, Color::from_rgba8(g_hi[0], g_hi[1], g_hi[2], 255)),
                 ]
             } else {
                 vec![
@@ -554,20 +505,27 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
             ..Stroke::default()
         };
         pm.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-        if let Some(dot) = PathBuilder::from_circle(last_pt.0, last_pt.1, 4.0) {
-            let mut dp = Paint { anti_alias: true, ..Paint::default() };
-            dp.set_color(if dark {
-                Color::WHITE
-            } else if scene.gold_flare > 0.15 {
-                Color::from_rgba8(gold_rgb.0, gold_rgb.1, gold_rgb.2, 255)
-            } else {
-                Color::from_rgba8(ea[0], ea[1], ea[2], 255)
-            });
-            pm.fill_path(&dot, &dp, FillRule::Winding, Transform::identity(), None);
-            if !dark {
-                let mut ring_p = Paint { anti_alias: true, ..Paint::default() };
-                ring_p.set_color(Color::WHITE);
-                pm.stroke_path(&dot, &ring_p, &Stroke { width: 1.4, ..Stroke::default() }, Transform::identity(), None);
+        let live_tip_voiced = scene
+            .pitch_out_samples
+            .last()
+            .copied()
+            .is_some_and(|v| v.is_finite() && v > 0.008);
+        if live_tip_voiced {
+            if let Some(dot) = PathBuilder::from_circle(last_pt.0, last_pt.1, 4.0) {
+                let mut dp = Paint { anti_alias: true, ..Paint::default() };
+                dp.set_color(if dark {
+                    Color::WHITE
+                } else if scene.gold_flare > 0.15 {
+                    Color::from_rgba8(gold_rgb[0], gold_rgb[1], gold_rgb[2], 255)
+                } else {
+                    Color::from_rgba8(ea[0], ea[1], ea[2], 255)
+                });
+                pm.fill_path(&dot, &dp, FillRule::Winding, Transform::identity(), None);
+                if !dark {
+                    let mut ring_p = Paint { anti_alias: true, ..Paint::default() };
+                    ring_p.set_color(Color::WHITE);
+                    pm.stroke_path(&dot, &ring_p, &Stroke { width: 1.4, ..Stroke::default() }, Transform::identity(), None);
+                }
             }
         }
     }
@@ -600,18 +558,31 @@ fn rounded_rect_path(w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
-/// Software-rendered Voice Coach Vocal Sky Observatory Constellation Map.
+/// Software-rendered Voice Coach Vocal Sky Observatory Constellation Map (full accent/gold/error/record parity).
 pub fn render_vocal_sky_software(scene: &VocalSceneState, width: u32, height: u32) -> Image {
     let w = width.max(160);
     let h = height.max(80);
     let Some(mut pm) = Pixmap::new(w, h) else {
         return Image::default();
     };
-    let dark = scene.dark_mode;
+    let dark = scene.dark_blend >= 0.5;
     let hc = scene.high_contrast;
     let wf = w as f32;
     let hf = h as f32;
-    let corner_r = (19.0 * (hf / 154.0)).clamp(6.0, 28.0);
+    let corner_r = (scene.sky_corner_frac.clamp(0.0, 0.5) * hf).clamp(6.0, hf * 0.5);
+    let (mut acc_a, mut acc_b, _) = spectrum_rgb(scene);
+    let err = scene.error_blend.clamp(0.0, 1.0);
+    let gold = scene.gold_flare.clamp(0.0, 1.0);
+    if err > 0.01 && !hc {
+        acc_a = mix_rgb(acc_a, [245, 56, 92], err * 0.70);
+        acc_b = mix_rgb(acc_b, [189, 26, 66], err * 0.75);
+    }
+    if gold > 0.02 && !hc {
+        let g = to_u8_rgb(if dark { tokens::GOLD_DARK } else { tokens::GOLD_LIGHT });
+        let gh = to_u8_rgb(if dark { tokens::GOLD_HI_DARK } else { tokens::GOLD_HI_LIGHT });
+        acc_a = mix_rgb(acc_a, g, gold * 0.80);
+        acc_b = mix_rgb(acc_b, gh, gold * 0.55);
+    }
 
     let bg_opt = rounded_rect_path(wf, hf, corner_r);
     if let Some(ref bg) = bg_opt {
@@ -619,27 +590,32 @@ pub fn render_vocal_sky_software(scene: &VocalSceneState, width: u32, height: u3
             let mut paint = Paint { anti_alias: true, ..Paint::default() };
             paint.set_color(if dark { Color::BLACK } else { Color::WHITE });
             pm.fill_path(bg, &paint, FillRule::Winding, Transform::identity(), None);
-        } else if let Some(grad) = LinearGradient::new(
-            Point::from_xy(0.0, 0.0),
-            Point::from_xy(wf, hf),
-            if dark {
-                vec![
-                    GradientStop::new(0.0, Color::from_rgba8(6, 8, 16, 255)),
-                    GradientStop::new(0.5, Color::from_rgba8(14, 16, 32, 255)),
-                    GradientStop::new(1.0, Color::from_rgba8(7, 10, 20, 255)),
-                ]
+        } else {
+            let base0 = if dark { [6, 8, 16] } else { [248, 246, 240] };
+            let base1 = if dark {
+                mix_rgb([14, 16, 32], acc_a, 0.16)
             } else {
+                mix_rgb([241, 238, 229], acc_a, 0.09)
+            };
+            let base2 = if dark {
+                mix_rgb([7, 10, 20], acc_b, 0.14)
+            } else {
+                mix_rgb([246, 243, 236], acc_b, 0.08)
+            };
+            if let Some(grad) = LinearGradient::new(
+                Point::from_xy(0.0, 0.0),
+                Point::from_xy(wf, hf),
                 vec![
-                    GradientStop::new(0.0, Color::from_rgba8(248, 246, 240, 255)),
-                    GradientStop::new(0.5, Color::from_rgba8(241, 238, 229, 255)),
-                    GradientStop::new(1.0, Color::from_rgba8(246, 243, 236, 255)),
-                ]
-            },
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint { shader: grad, anti_alias: true, ..Paint::default() };
-            pm.fill_path(bg, &paint, FillRule::Winding, Transform::identity(), None);
+                    GradientStop::new(0.0, Color::from_rgba8(base0[0], base0[1], base0[2], 255)),
+                    GradientStop::new(0.5, Color::from_rgba8(base1[0], base1[1], base1[2], 255)),
+                    GradientStop::new(1.0, Color::from_rgba8(base2[0], base2[1], base2[2], 255)),
+                ],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                let paint = Paint { shader: grad, anti_alias: true, ..Paint::default() };
+                pm.fill_path(bg, &paint, FillRule::Winding, Transform::identity(), None);
+            }
         }
     }
 
@@ -651,8 +627,11 @@ pub fn render_vocal_sky_software(scene: &VocalSceneState, width: u32, height: u3
         } else {
             Color::from_rgba8(0, 0, 0, 48)
         }
+    } else if gold > 0.05 {
+        let g = to_u8_rgb(if dark { tokens::GOLD_DARK } else { tokens::GOLD_LIGHT });
+        Color::from_rgba8(g[0], g[1], g[2], if dark { 42 } else { 32 })
     } else if dark {
-        Color::from_rgba8(160, 190, 240, 22)
+        Color::from_rgba8(160, 190, 240, 24)
     } else {
         Color::from_rgba8(30, 41, 59, 20)
     });
@@ -689,7 +668,8 @@ pub fn render_vocal_sky_software(scene: &VocalSceneState, width: u32, height: u3
         }
     }
 
-    // Pinpoint jewel session stars
+    // Pinpoint jewel session stars (with Champagne Gold double-halo for Personal Best records)
+    let gold_hi = if dark { tokens::GOLD_HI_DARK } else { tokens::GOLD_HI_LIGHT };
     for st in stars {
         let sx = st.x * wf;
         let sy = st.y * hf;
@@ -699,8 +679,15 @@ pub fn render_vocal_sky_software(scene: &VocalSceneState, width: u32, height: u3
         if !hc {
             if let Some(halo) = PathBuilder::from_circle(sx, sy, r * 2.6) {
                 let mut hp = Paint { anti_alias: true, ..Paint::default() };
-                hp.set_color(f32_rgb(rgb, (if st.highlighted { 0.38 } else { 0.20 }) * dim_mult));
+                hp.set_color(f32_rgb(rgb, (if st.highlighted { 0.42 } else { 0.22 }) * dim_mult));
                 pm.fill_path(&halo, &hp, FillRule::Winding, Transform::identity(), None);
+            }
+            if st.is_record {
+                if let Some(ring) = PathBuilder::from_circle(sx, sy, r * 2.0) {
+                    let mut rp = Paint { anti_alias: true, ..Paint::default() };
+                    rp.set_color(f32_rgb(gold_hi, 0.72 * dim_mult));
+                    pm.stroke_path(&ring, &rp, &Stroke { width: 1.2, ..Stroke::default() }, Transform::identity(), None);
+                }
             }
         }
         if let Some(core) = PathBuilder::from_circle(sx, sy, r) {

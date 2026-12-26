@@ -1,0 +1,186 @@
+// Shared frameless glass window controls pill (Minimize / Maximize-Restore / Close)
+// Used by both `GlassTitleBar` and `FocusModeAquarium`.
+import { Theme } from "../theme.slint";
+import { FocusBus } from "../state.slint";
+import { TooltipState, VectorIcon } from "glass.slint";
+
+export component WindowChromeControls inherits Rectangle {
+    in property <bool> tab-nav-enabled: !FocusBus.modal-open;
+    in property <string> max-tooltip-owner: "tb-max";
+    in property <bool> elevated-shadow: true;
+    callback minimize-window();
+    callback toggle-maximize();
+    callback close-window();
+
+    horizontal-stretch: 0;
+    height: 28px;
+    border-radius: Theme.radius-pill;
+    background: Theme.floating-pill-bg;
+    border-width: 1px;
+    border-color: Theme.border-card;
+    drop-shadow-blur: (!root.elevated-shadow || Theme.dark-mode || Theme.high-contrast) ? 0px : 10px;
+    drop-shadow-offset-y: (!root.elevated-shadow || Theme.dark-mode || Theme.high-contrast) ? 0px : 2px;
+    drop-shadow-color: rgba(16, 24, 40, 0.08);
+
+    HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 2px;
+        alignment: center;
+
+        // Minimize
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 28px;
+                height: 24px;
+                border-radius: 12px;
+                transform-scale: min-ta.pressed ? 0.90 : 1.0;
+                border-width: min-fs.has-focus ? 1.5px : 0px;
+                border-color: Theme.focus-ring;
+                background: min-ta.pressed ? Theme.pill-hover.darker(0.10) : (min-ta.has-hover ? Theme.pill-hover : transparent);
+                animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                accessible-role: button;
+                accessible-label: "Minimize";
+                accessible-action-default => { root.minimize-window(); }
+                min-fs := FocusScope {
+                    focus-on-tab-navigation: root.tab-nav-enabled;
+                    focus-gained => { FocusBus.focus-owner = ""; }
+                    key-pressed(ev) => {
+                        if ev.text == " " || ev.text == Key.Return {
+                            root.minimize-window();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                VectorIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 11px;
+                    height: 11px;
+                    icon-color: Theme.text-secondary;
+                    commands: "M5 12h14";
+                }
+                min-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipState.show("Minimize", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                        } else {
+                            TooltipState.hide-if("Minimize");
+                        }
+                    }
+                    clicked => { TooltipState.hide(); root.minimize-window(); }
+                }
+            }
+        }
+
+        // Maximize / Restore
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 28px;
+                height: 24px;
+                border-radius: 12px;
+                transform-scale: max-ta.pressed ? 0.90 : 1.0;
+                border-width: max-fs.has-focus ? 1.5px : 0px;
+                border-color: Theme.focus-ring;
+                background: max-ta.pressed ? Theme.pill-hover.darker(0.10) : (max-ta.has-hover ? Theme.pill-hover : transparent);
+                animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                accessible-role: button;
+                accessible-label: Theme.is-maximized ? "Restore" : "Maximize";
+                accessible-action-default => { root.toggle-maximize(); }
+                max-fs := FocusScope {
+                    focus-on-tab-navigation: root.tab-nav-enabled;
+                    focus-gained => { FocusBus.focus-owner = ""; }
+                    key-pressed(ev) => {
+                        if ev.text == " " || ev.text == Key.Return {
+                            root.toggle-maximize();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                VectorIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 11px;
+                    height: 11px;
+                    icon-color: Theme.text-secondary;
+                    commands: Theme.is-maximized
+                        ? "M8 8h10v10H8z M6 16H4V4h12v2"
+                        : "M5 5h14v14H5z";
+                }
+                max-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        let lbl = Theme.is-maximized ? "Restore" : "Maximize";
+                        if (self.has-hover) {
+                            TooltipState.show-owned(root.max-tooltip-owner, lbl, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                        } else {
+                            TooltipState.hide-owner(root.max-tooltip-owner);
+                        }
+                    }
+                    clicked => { TooltipState.hide(); root.toggle-maximize(); }
+                }
+            }
+        }
+
+        // Close
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 28px;
+                height: 24px;
+                border-radius: 12px;
+                transform-scale: cls-ta.pressed ? 0.90 : 1.0;
+                border-width: cls-fs.has-focus ? 1.5px : 0px;
+                border-color: Theme.focus-ring;
+                background: cls-ta.pressed
+                    ? (Theme.high-contrast ? #7f1d1d : #be123c)
+                    : (cls-ta.has-hover
+                        ? (Theme.high-contrast ? (Theme.dark-mode ? #991b1b : #881337) : (Theme.dark-mode ? #e11d48 : Theme.accent-rose))
+                        : transparent);
+                animate background { duration: Theme.motion-enabled ? 100ms : 0ms; easing: ease-out; }
+                animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                accessible-role: button;
+                accessible-label: "Close";
+                accessible-action-default => { root.close-window(); }
+                cls-fs := FocusScope {
+                    focus-on-tab-navigation: root.tab-nav-enabled;
+                    focus-gained => { FocusBus.focus-owner = ""; }
+                    key-pressed(ev) => {
+                        if ev.text == " " || ev.text == Key.Return {
+                            root.close-window();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                VectorIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 11px;
+                    height: 11px;
+                    icon-color: (cls-ta.has-hover || cls-ta.pressed) ? #ffffff : Theme.text-secondary;
+                    commands: "M18 6L6 18 M6 6l12 12";
+                }
+                cls-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipState.show("Close", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                        } else {
+                            TooltipState.hide-if("Close");
+                        }
+                    }
+                    clicked => { TooltipState.hide(); root.close-window(); }
+                }
+            }
+        }
+    }
+}

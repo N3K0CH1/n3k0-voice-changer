@@ -1,0 +1,607 @@
+// Optical Kinetic Liquid Glass primitives, Tooltip overlay, VectorIcon, Chips, Gauges & ScrollPane.
+import { Theme } from "../theme.slint";
+import { FocusBus } from "../state.slint";
+
+// ═══════════════════════════════════════════════════════════════════════════
+// GLOBAL FLOATING TOOLTIP CONTROLLER & OVERLAY
+// ═══════════════════════════════════════════════════════════════════════════
+export global TooltipState {
+    in-out property <bool> visible: false;
+    in-out property <string> text: "";
+    in-out property <string> owner-id: "";
+    in-out property <length> anchor-x: 0px;
+    in-out property <length> anchor-y: 0px;
+    in-out property <length> anchor-height: 28px;
+    in-out property <bool> align-right: false;
+
+    public function show(txt: string, ax: length, ay: length, ah: length) {
+        if (txt != "") {
+            owner-id = "";
+            text = txt;
+            anchor-x = ax;
+            anchor-y = ay;
+            anchor-height = ah;
+            align-right = false;
+            visible = true;
+        }
+    }
+
+    public function show-owned(id: string, txt: string, ax: length, ay: length, ah: length) {
+        if (txt != "") {
+            owner-id = id;
+            text = txt;
+            anchor-x = ax;
+            anchor-y = ay;
+            anchor-height = ah;
+            align-right = false;
+            visible = true;
+        }
+    }
+
+    public function show-right(txt: string, ax: length, ay: length, ah: length) {
+        if (txt != "") {
+            owner-id = "";
+            text = txt;
+            anchor-x = ax;
+            anchor-y = ay;
+            anchor-height = ah;
+            align-right = true;
+            visible = true;
+        }
+    }
+
+    public function show-right-owned(id: string, txt: string, ax: length, ay: length, ah: length) {
+        if (txt != "") {
+            owner-id = id;
+            text = txt;
+            anchor-x = ax;
+            anchor-y = ay;
+            anchor-height = ah;
+            align-right = true;
+            visible = true;
+        }
+    }
+
+    public function hide() {
+        visible = false;
+        owner-id = "";
+    }
+
+    public function hide-if(owner: string) {
+        if (text == owner) {
+            visible = false;
+            owner-id = "";
+        }
+    }
+
+    public function hide-owner(id: string) {
+        if (owner-id == id) {
+            visible = false;
+            owner-id = "";
+        }
+    }
+}
+
+export component GlassTooltipOverlay inherits Rectangle {
+    background: transparent;
+
+    property <bool> tip-active: TooltipState.visible && TooltipState.text != "";
+    property <float> raw-t: root.tip-active ? 1.0 : 0.0;
+    animate raw-t { duration: Theme.motion-enabled ? 110ms : 0ms; easing: ease-out; }
+    property <float> anim-t: Theme.motion-enabled ? self.raw-t : (root.tip-active ? 1.0 : 0.0);
+
+    Rectangle {
+        property <length> box-w: min(330px, tip-txt.preferred-width + 20px);
+        property <length> box-h: tip-txt.preferred-height + 12px;
+        property <bool> flip-below: TooltipState.anchor-y < box-h + 14px;
+
+        visible: root.anim-t > 0.01 && TooltipState.text != "";
+        opacity: root.anim-t;
+        x: TooltipState.align-right
+            ? clamp(TooltipState.anchor-x, 10px, max(10px, parent.width - box-w - 10px))
+            : clamp(TooltipState.anchor-x - box-w / 2, 10px, max(10px, parent.width - box-w - 10px));
+        y: TooltipState.align-right
+            ? clamp(TooltipState.anchor-y + (TooltipState.anchor-height - box-h) / 2, 8px, max(8px, parent.height - box-h - 8px))
+            : (flip-below
+                ? min(parent.height - box-h - 8px, TooltipState.anchor-y + TooltipState.anchor-height + 6px)
+                : max(8px, TooltipState.anchor-y - box-h - 6px));
+        width: box-w;
+        height: box-h;
+        border-radius: 8px;
+        background: Theme.dropdown-bg;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        backdrop-blur: Theme.blur-chrome;
+        inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+        inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+        inner-shadow-color: Theme.specular-top;
+        drop-shadow-blur: Theme.high-contrast ? 0px : 16px;
+        drop-shadow-offset-y: Theme.high-contrast ? 0px : 4px;
+        drop-shadow-color: Theme.shadow-deep;
+
+        if !Theme.high-contrast: Rectangle {
+            x: 6px;
+            y: 0px;
+            width: max(0px, parent.width - 12px);
+            height: 1px;
+            background: @linear-gradient(90deg, transparent 0%, Theme.specular-top 50%, transparent 100%);
+        }
+
+        tip-txt := Text {
+            x: 10px;
+            y: 6px;
+            width: parent.width - 20px;
+            text: TooltipState.text;
+            font-size: 11.2px;
+            font-weight: 520;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// OPTICAL LIQUID GLASS PRIMITIVES
+// ═══════════════════════════════════════════════════════════════════════════
+export component VectorIcon inherits Path {
+    in property <color> icon-color: Theme.text-secondary;
+    in property <length> icon-stroke: 1.8px;
+    in property <bool> filled: false;
+
+    width: 16px;
+    height: 16px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: filled ? transparent : icon-color;
+    stroke-width: filled ? 0px : icon-stroke;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: filled ? icon-color : transparent;
+}
+
+export component GlassSurface inherits Rectangle {
+    in property <length> corner-radius: Theme.radius-lg;
+    in property <color> surface-bg: Theme.glass-bg;
+    in property <color> surface-border: Theme.border-card;
+    in property <length> blur-amount: Theme.blur-chrome;
+    in property <bool> show-specular: true;
+    // Set false whenever hosting a live BorrowedOpenGLTexture Image so FemtoVG never freezes FBO updates.
+    in property <bool> clip-content: true;
+
+    border-radius: corner-radius;
+    background: surface-bg;
+    border-width: 1px;
+    border-color: surface-border;
+    backdrop-blur: blur-amount;
+    inner-shadow-blur: (show-specular && !Theme.high-contrast) ? 1px : 0px;
+    inner-shadow-offset-y: (show-specular && !Theme.high-contrast) ? 1px : 0px;
+    inner-shadow-color: (show-specular && !Theme.high-contrast) ? Theme.specular-top : transparent;
+    drop-shadow-blur: Theme.surface-shadow-blur;
+    drop-shadow-offset-y: Theme.dark-mode ? 4px : 6px;
+    drop-shadow-color: Theme.surface-shadow-color;
+    clip: root.clip-content;
+
+    animate background, border-color { duration: Theme.motion-enabled ? 200ms : 0ms; easing: ease-out; }
+
+    if show-specular && !Theme.high-contrast: Rectangle {
+        x: corner-radius * 0.6;
+        y: 0px;
+        width: max(0px, parent.width - corner-radius * 1.2);
+        height: 1px;
+        background: @linear-gradient(90deg, transparent 0%, Theme.specular-top 50%, transparent 100%);
+    }
+
+    @children
+}
+
+// GPU-Optimized Liquid Glass Card (Zero per-card backdrop-blur!)
+export component GlassCard inherits Rectangle {
+    in property <bool> hovered: false;
+    in property <bool> selected: false;
+    in property <bool> kb-focused: false;
+    in property <bool> show-accent: false;
+    in property <color> accent-color: Theme.accent-a;
+    in property <length> corner-radius: Theme.radius-md;
+    // Set false on cards hosting live BorrowedOpenGLTexture FBO images!
+    in property <bool> clip-content: true;
+
+    border-radius: corner-radius;
+    background: selected ? Theme.card-selected : (hovered ? Theme.card-hover : Theme.card-bg);
+    border-width: kb-focused ? 1.5px : 1px;
+    border-color: kb-focused
+        ? Theme.focus-ring
+        : (selected
+            ? Theme.aurora-edge
+            : (hovered ? Theme.border-strong : Theme.border-card));
+    drop-shadow-blur: Theme.high-contrast ? 0px
+        : (selected
+            ? (18px * Theme.glow-strength + 6px)
+            : (hovered ? (Theme.dark-mode ? 18px : 26px) : Theme.card-shadow-blur));
+    drop-shadow-offset-y: Theme.high-contrast ? 0px : (selected || hovered ? 7px : Theme.card-shadow-y);
+    drop-shadow-color: Theme.high-contrast ? transparent
+        : (selected
+            ? Theme.glow-indigo
+            : (hovered ? Theme.shadow-deep : Theme.card-shadow-color));
+    clip: root.clip-content;
+
+    animate background, border-color { duration: Theme.motion-enabled ? 140ms : 0ms; easing: ease-out; }
+    animate drop-shadow-blur, drop-shadow-offset-y { duration: Theme.motion-enabled ? 180ms : 0ms; easing: ease-out; }
+
+    // Overhead vertical glass sheen
+    if !Theme.high-contrast: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: parent.border-radius;
+        background: @linear-gradient(180deg, Theme.sheen-hi 0%, transparent 46%);
+    }
+
+    // Optional semantic left wash
+    if show-accent && Theme.dark-mode && !Theme.high-contrast: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width * 0.42;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: @linear-gradient(90deg, accent-color.with-alpha(0.11) 0%, transparent 100%);
+    }
+
+    // 1px top specular catch
+    if !Theme.high-contrast: Rectangle {
+        x: corner-radius * 0.6;
+        y: 0px;
+        width: max(0px, parent.width - corner-radius * 1.2);
+        height: 1px;
+        background: @linear-gradient(90deg, transparent 0%, Theme.specular-top 50%, transparent 100%);
+    }
+
+    // Optional neon left accent bar
+    if show-accent: Rectangle {
+        x: 0px;
+        y: 8px;
+        width: 3px;
+        height: max(0px, parent.height - 16px);
+        border-radius: 2px;
+        background: accent-color;
+        drop-shadow-blur: 8px * Theme.halo-strength;
+        drop-shadow-color: accent-color.with-alpha(0.75);
+    }
+
+    @children
+}
+
+// 4-Corner Curved Optical Caliper Brackets (hugs rounded card corners cleanly!)
+export component CornerCaliper inherits Rectangle {
+    in property <bool> active: false;
+    in property <color> caliper-color: Theme.accent-b;
+    in property <length> arm: 13px;
+    in property <length> thick: 2.2px;
+    in property <length> radius: 12px;
+
+    property <float> vis: root.active ? 1.0 : 0.0;
+    property <length> reach: root.active ? root.arm : 4px;
+
+    animate reach { duration: Theme.motion-enabled ? 200ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+    animate vis { duration: Theme.motion-enabled ? 150ms : 0ms; easing: ease-out; }
+
+    background: transparent;
+    opacity: root.vis;
+    visible: root.vis > 0.02;
+
+    // Top-left curved quadrant
+    Rectangle {
+        x: 0px; y: 0px; width: root.reach; height: root.reach; clip: true; background: transparent;
+        Rectangle {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            border-radius: root.radius; border-width: root.thick; border-color: root.caliper-color;
+            background: transparent;
+        }
+    }
+    // Top-right curved quadrant
+    Rectangle {
+        x: parent.width - root.reach; y: 0px; width: root.reach; height: root.reach; clip: true; background: transparent;
+        Rectangle {
+            x: -(root.width - root.reach); y: 0px; width: root.width; height: root.height;
+            border-radius: root.radius; border-width: root.thick; border-color: root.caliper-color;
+            background: transparent;
+        }
+    }
+    // Bottom-left curved quadrant
+    Rectangle {
+        x: 0px; y: parent.height - root.reach; width: root.reach; height: root.reach; clip: true; background: transparent;
+        Rectangle {
+            x: 0px; y: -(root.height - root.reach); width: root.width; height: root.height;
+            border-radius: root.radius; border-width: root.thick; border-color: root.caliper-color;
+            background: transparent;
+        }
+    }
+    // Bottom-right curved quadrant
+    Rectangle {
+        x: parent.width - root.reach; y: parent.height - root.reach; width: root.reach; height: root.reach; clip: true; background: transparent;
+        Rectangle {
+            x: -(root.width - root.reach); y: -(root.height - root.reach); width: root.width; height: root.height;
+            border-radius: root.radius; border-width: root.thick; border-color: root.caliper-color;
+            background: transparent;
+        }
+    }
+}
+
+// 3D Beveled Keyboard KeyCap
+export component KeyCap inherits Rectangle {
+    in property <string> text;
+
+    height: 20px;
+    min-width: 22px;
+    border-radius: 6px;
+    background: Theme.high-contrast ? Theme.pill-bg : Theme.btn-glass-grad;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.specular-top;
+    drop-shadow-blur: Theme.high-contrast ? 0px : 2px;
+    drop-shadow-offset-y: Theme.high-contrast ? 0px : 1.5px;
+    drop-shadow-color: Theme.dark-mode ? rgba(0, 0, 0, 0.55) : rgba(20, 22, 34, 0.14);
+
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        alignment: center;
+        Text {
+            text: root.text;
+            font-size: 10px;
+            font-weight: 650;
+            font-family: Theme.font-mono;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Semantic Frosted Glass Chip with Optional Breathing Sonar Dot
+export component GlassChip inherits Rectangle {
+    in property <string> text;
+    in property <string> tone: "neutral"; // cyan|indigo|emerald|amber|rose|purple|pink|gold|neutral
+    in property <string> icon-commands: "";
+    in property <string> tooltip: "";
+    in property <bool> clickable: false;
+    in property <bool> monospace: false;
+    in property <bool> dot: false;
+    in property <bool> pulse: false;
+    in property <length> max-chip-width: 9999px;
+    callback clicked();
+
+    property <float> pulse-level: (root.pulse && Theme.motion-enabled)
+        ? (0.5 + 0.5 * sin(mod(animation-tick() / 1400ms, 1.0) * 360deg))
+        : 1.0;
+
+    horizontal-stretch: 0;
+    max-width: root.max-chip-width;
+    height: 22px;
+    border-radius: Theme.radius-pill;
+    transform-scale: (root.clickable && ta.pressed) ? 0.95 : 1.0;
+    background: clickable && ta.has-hover
+        ? (Theme.dark-mode ? Theme.chip-bg(tone).brighter(0.20) : Theme.chip-bg(tone).darker(0.08))
+        : Theme.chip-bg(tone);
+    border-width: 1px;
+    border-color: (clickable && ta.has-hover)
+        ? (Theme.high-contrast ? Theme.border-strong : Theme.chip-fg(tone).with-alpha(0.55))
+        : Theme.chip-border(tone);
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.dark-mode ? rgba(255, 255, 255, 0.10) : rgba(255, 255, 255, 0.65);
+
+    animate background, border-color { duration: Theme.motion-enabled ? 110ms : 0ms; easing: ease-out; }
+    animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    ta := TouchArea {
+        enabled: root.clickable || root.tooltip != "";
+        mouse-cursor: root.clickable ? pointer : default;
+        changed has-hover => {
+            if (self.has-hover && root.tooltip != "") {
+                TooltipState.show(root.tooltip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+            } else {
+                TooltipState.hide-if(root.tooltip);
+            }
+        }
+        clicked => {
+            if (root.clickable) {
+                TooltipState.hide();
+                root.clicked();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: dot ? 7px : 8px;
+        padding-right: 8px;
+        spacing: 5px;
+        alignment: center;
+
+        if dot: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.chip-fg(root.tone);
+                opacity: 0.45 + 0.55 * root.pulse-level;
+                drop-shadow-blur: root.pulse ? (3px + 5px * root.pulse-level) * Theme.halo-strength : 0px;
+                drop-shadow-color: Theme.chip-fg(root.tone);
+            }
+        }
+
+        if icon-commands != "": VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            VectorIcon {
+                width: 11px;
+                height: 11px;
+                icon-stroke: 2.0px;
+                icon-color: Theme.chip-fg(tone);
+                commands: root.icon-commands;
+            }
+        }
+
+        Text {
+            text: root.text;
+            font-size: 11px;
+            font-weight: 600;
+            font-family: root.monospace ? Theme.font-mono : "";
+            color: Theme.chip-fg(tone);
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// Circular Optical Radial Ring Gauge (for Voice Profile & 4-Vowel Calibration!)
+export component RadialGauge inherits Rectangle {
+    in property <float> progress: 0.0;
+    in property <string> tone: "indigo"; // indigo|cyan|emerald|gold|amber|rose
+    in property <bool> active-glow: false;
+    in property <string> center-text: "";
+    in property <length> ring-size: 48px;
+
+    property <length> stroke-px: clamp(root.ring-size * 0.10, 3px, 5px);
+    property <float> p: clamp(progress, 0.0, 1.0);
+    property <angle> end-angle: root.p * 360deg - 90deg;
+    property <float> ex: 32 + 26 * cos(root.end-angle);
+    property <float> ey: 32 + 26 * sin(root.end-angle);
+    property <color> main-col:
+        tone == "emerald" ? Theme.accent-emerald :
+        tone == "gold"    ? Theme.accent-gold :
+        tone == "amber"   ? Theme.accent-amber :
+        tone == "rose"    ? Theme.accent-rose :
+        tone == "cyan"    ? Theme.accent-cyan :
+                            Theme.accent-a;
+
+    accessible-role: progress-indicator;
+    accessible-value: round(root.p * 100) + "%";
+
+    width: ring-size;
+    height: ring-size;
+    background: transparent;
+
+    if active-glow && Theme.halo-strength > 0.01: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: self.width / 2;
+        opacity: clamp(0.85 * Theme.glow-strength, 0.0, 1.0);
+        background: @radial-gradient(circle, root.main-col.with-alpha(0.24) 0%, transparent 70%);
+    }
+
+    // Track ring
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 64;
+        viewbox-height: 64;
+        fill: transparent;
+        stroke: Theme.track-bg;
+        stroke-width: root.stroke-px;
+        commands: "M 32 6 A 26 26 0 1 1 31.99 6";
+    }
+
+    // Active progress arc
+    if root.p > 0.002: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 64;
+        viewbox-height: 64;
+        fill: transparent;
+        stroke: root.main-col;
+        stroke-width: root.stroke-px;
+        stroke-line-cap: round;
+        commands: root.p >= 0.999
+            ? "M 32 6 A 26 26 0 1 1 31.99 6"
+            : ("M 32 6 A 26 26 0 " + (root.p > 0.5 ? "1" : "0") + " 1 " + root.ex + " " + root.ey);
+    }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.center-text;
+        font-size: clamp(root.ring-size * 0.21, 8.5px, 13px);
+        font-weight: 750;
+        font-family: Theme.font-mono;
+        color: Theme.high-contrast ? Theme.text-primary : root.main-col;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ELEVATED STUDIO CORE COMPONENTS (100% Backward Compatible APIs)
+// ═══════════════════════════════════════════════════════════════════════════
+export component ScrollBarThumb inherits Rectangle {
+    in property <length> viewport-h;
+    in property <length> content-h;
+    in property <length> viewport-y;
+
+    width: 5px;
+    visible: root.content-h > root.viewport-h + 2px;
+    background: transparent;
+
+    property <float> ratio: clamp(root.viewport-h / max(1px, root.content-h), 0.14, 1.0);
+    property <float> scroll-frac: clamp((-root.viewport-y) / max(1px, root.content-h - root.viewport-h), 0.0, 1.0);
+
+    Rectangle {
+        x: 0px;
+        width: 5px;
+        height: max(24px, root.ratio * parent.height);
+        y: root.scroll-frac * max(0px, parent.height - self.height);
+        border-radius: 2.5px;
+        background: Theme.high-contrast ? Theme.border-strong
+            : (Theme.dark-mode ? rgba(255, 255, 255, 0.26) : rgba(15, 23, 42, 0.24));
+    }
+}
+
+export component ScrollPane inherits Rectangle {
+    in property <length> content-spacing: 8px;
+    in property <length> content-pad-right: 11px;
+    in property <length> content-pad-bottom: 8px;
+    in property <length> content-pad: 0px;
+    callback background-clicked();
+
+    public function scroll-to-top() {
+        flick.content-y = 0px;
+    }
+
+    background: transparent;
+    clip: true;
+
+    flick := Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: max(self.height, body.preferred-height + 8px);
+
+        TouchArea {
+            width: 100%;
+            height: max(parent.height, body.preferred-height + 8px);
+            clicked => { root.background-clicked(); }
+        }
+
+        body := VerticalLayout {
+            width: parent.width;
+            padding: root.content-pad;
+            padding-right: root.content-pad + root.content-pad-right;
+            padding-bottom: root.content-pad + root.content-pad-bottom;
+            spacing: root.content-spacing;
+            @children
+        }
+    }
+
+    ScrollBarThumb {
+        x: parent.width - 5px;
+        y: 2px;
+        height: max(1px, parent.height - 4px);
+        viewport-h: flick.height;
+        content-h: flick.content-height;
+        viewport-y: flick.content-y;
+    }
+}
+

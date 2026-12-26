@@ -82,13 +82,11 @@ export component PersonaWorkspace inherits Rectangle {
 
         HorizontalLayout {
             vertical-stretch: 1;
-            spacing: 10px;
+            spacing: Theme.compact-density ? 6px : 10px;
 
             // ---- Left Column: Voice Library + Living Sanctuary Drop Portal
             Card {
                 horizontal-stretch: 11;
-                pad: 13px;
-                body-spacing: 8px;
 
                 HorizontalLayout {
                     alignment: space-between;
@@ -101,9 +99,9 @@ export component PersonaWorkspace inherits Rectangle {
                                 width: 26px;
                                 height: 26px;
                                 border-radius: 8px;
-                                background: Theme.accent-b.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
+                                background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
                                 border-width: 1px;
-                                border-color: Theme.accent-b.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
+                                border-color: Theme.high-contrast ? Theme.accent-b : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
                                 VectorIcon {
                                     x: 6px; y: 6px; width: 14px; height: 14px;
                                     icon-color: Theme.accent-b;
@@ -245,9 +243,9 @@ export component PersonaWorkspace inherits Rectangle {
                                 width: 46px;
                                 height: 46px;
                                 border-radius: 23px;
-                                background: Theme.accent-a.with-alpha(Theme.dark-mode ? 0.18 : 0.11);
+                                background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-a.with-alpha(Theme.dark-mode ? 0.18 : 0.11);
                                 border-width: 1px;
-                                border-color: Theme.accent-b.with-alpha(0.48);
+                                border-color: Theme.high-contrast ? Theme.accent-b : Theme.accent-b.with-alpha(0.48);
 
                                 VectorIcon {
                                     x: 12px; y: 12px;
@@ -334,8 +332,6 @@ export component PersonaWorkspace inherits Rectangle {
                 icon-commands: "M13 2L3 14h9l-1 8 10-12h-9l1-8z";
                 icon-color: Theme.accent-cyan;
                 horizontal-stretch: 10;
-                pad: 13px;
-                body-spacing: 8px;
 
                 ToggleRow {
                     title: "Auto-match pitch to target";

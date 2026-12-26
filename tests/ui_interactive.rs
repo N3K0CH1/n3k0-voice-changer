@@ -13,7 +13,8 @@ use std::sync::{mpsc, Arc};
 
 use n3k0_studio::app::state::{CliArgs, StudioController};
 use n3k0_studio::app::{
-    wire_callbacks, FocusBus, MainWindow, ModalState, ShellState, StageState, SystemState,
+    wire_callbacks, FocusBus, MainWindow, ModalState, OpticalState, ShellState, StageState,
+    SystemState,
 };
 use n3k0_studio::audio_sys::{EchoCancel, VirtualMic};
 use n3k0_studio::config::{AppConfig, AppPaths};
@@ -178,18 +179,18 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
 
     // ---- 2. Parameter mutation via `SliderParam`, modified pill & Undo/Redo round-trip
     let orig_formant = win.global::<StageState>().get_formant().value;
-    win.invoke_param_changed("formant".into(), 1.31);
+    win.global::<StageState>().invoke_param_changed("formant".into(), 1.31);
     let updated = win.global::<StageState>().get_formant();
     assert!((updated.value - 1.31).abs() < 0.005);
     assert_eq!(updated.text.as_str(), "1.31×");
     assert!(win.global::<StageState>().get_preset_modified());
     assert!(win.global::<ShellState>().get_can_undo());
 
-    win.invoke_undo_clicked();
+    win.global::<ShellState>().invoke_undo_clicked();
     assert!((win.global::<StageState>().get_formant().value - orig_formant).abs() < 0.005);
     assert!(win.global::<ShellState>().get_can_redo());
 
-    win.invoke_redo_clicked();
+    win.global::<ShellState>().invoke_redo_clicked();
     assert!((win.global::<StageState>().get_formant().value - 1.31).abs() < 0.005);
 
     // ---- 3. Custom preset save, selection & deletion + visual render & Escape on modal TextInputs
@@ -208,14 +209,14 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
 
     win.global::<ShellState>().set_active_modal("save_preset".into());
-    win.invoke_save_custom_confirm("Studio Warm".into());
+    win.global::<ModalState>().invoke_save_custom_confirm("Studio Warm".into());
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
     assert_eq!(
         win.global::<StageState>().get_custom_preset_names().row_count(),
         1
     );
     assert!(win.global::<StageState>().get_has_custom_selected());
-    win.invoke_delete_custom_clicked();
+    win.global::<StageState>().invoke_delete_custom_clicked();
     assert_eq!(
         win.global::<StageState>().get_custom_preset_names().row_count(),
         0
@@ -223,25 +224,25 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     assert!(!win.global::<StageState>().get_has_custom_selected());
 
     // ---- 4. Workspace navigation, Simple Mode & Compact Mode
-    win.invoke_switch_workspace(1);
+    win.global::<ShellState>().invoke_switch_workspace(1);
     assert_eq!(win.global::<ShellState>().get_active_workspace(), 1);
-    win.invoke_toggle_simple();
+    win.global::<ShellState>().invoke_toggle_simple();
     assert!(win.global::<ShellState>().get_simple_mode());
     // Simple Mode forces away from Studio/Coach back to Stage
     assert_eq!(win.global::<ShellState>().get_active_workspace(), 0);
     // Explicitly switching to Studio auto-exits Simple Mode
-    win.invoke_switch_workspace(1);
+    win.global::<ShellState>().invoke_switch_workspace(1);
     assert!(!win.global::<ShellState>().get_simple_mode());
     assert_eq!(win.global::<ShellState>().get_active_workspace(), 1);
 
-    win.invoke_toggle_compact();
+    win.global::<ShellState>().invoke_toggle_compact();
     assert!(win.global::<ShellState>().get_compact_mode());
     assert_eq!(win.global::<ShellState>().get_active_workspace(), 0);
-    win.invoke_toggle_compact();
+    win.global::<ShellState>().invoke_toggle_compact();
     assert!(!win.global::<ShellState>().get_compact_mode());
 
     // ---- 5. Modal lifecycles (Wizard, Diagnostics, Accent Picker) + Escape dismissal
-    win.invoke_open_wizard_clicked();
+    win.global::<SystemState>().invoke_open_wizard_clicked();
     slint::platform::update_timers_and_animations();
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "wizard");
     assert!(win.global::<FocusBus>().get_modal_open());
@@ -250,7 +251,7 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
     assert!(!win.global::<FocusBus>().get_modal_open());
 
-    win.invoke_open_diagnostics_clicked();
+    win.global::<SystemState>().invoke_open_diagnostics_clicked();
     slint::platform::update_timers_and_animations();
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "diag");
     assert!(!win.global::<ModalState>().get_diag_report().is_empty());
@@ -258,17 +259,17 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     press_key(&sw_win, Key::Escape.into());
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
 
-    win.invoke_pick_accent_clicked(0);
+    win.global::<SystemState>().invoke_pick_accent_clicked(0);
     slint::platform::update_timers_and_animations();
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "accent");
     render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "accent_picker_modal");
     // Auto-focused hex TextInput must dismiss cleanly via Escape
     press_key(&sw_win, Key::Escape.into());
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
-    win.invoke_pick_accent_clicked(0);
+    win.global::<SystemState>().invoke_pick_accent_clicked(0);
     slint::platform::update_timers_and_animations();
-    win.invoke_accent_hex_edited("#ec4899".into());
-    win.invoke_accent_apply();
+    win.global::<ModalState>().invoke_accent_hex_edited("#ec4899".into());
+    win.global::<ModalState>().invoke_accent_apply();
     slint::platform::update_timers_and_animations();
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
     assert_eq!(
@@ -278,7 +279,7 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     );
 
     // ---- 5b. Real pointer hit-testing on sidebar rail + Tab keyboard navigation
-    win.invoke_switch_workspace(0);
+    win.global::<ShellState>().invoke_switch_workspace(0);
     render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "before_rail_click");
     // Sidebar rail is x=0..82 below 54px top bar: Stage item ~y=64..118, Studio item ~y=124..178
     click_at(&sw_win, 41.0, 150.0);
@@ -310,19 +311,19 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
         (0, 4, true, "compact_high_contrast"),
     ];
     for &(ws, theme_idx, compact, tag) in views {
-        win.invoke_theme_selected(theme_idx);
+        win.global::<SystemState>().invoke_theme_selected(theme_idx);
         if win.global::<ShellState>().get_compact_mode() != compact {
-            win.invoke_toggle_compact();
+            win.global::<ShellState>().invoke_toggle_compact();
         }
         if !compact {
-            win.invoke_switch_workspace(ws);
+            win.global::<ShellState>().invoke_switch_workspace(ws);
         }
         let (w, h) = if compact { (450, 720) } else { (1180, 744) };
         render_and_assert_nonblank(&sw_win, &win, &ctrl, w, h, tag);
     }
 
     // Calibration modal in compact layout
-    win.invoke_calibrate_clicked();
+    win.global::<StageState>().invoke_calibrate_clicked();
     slint::platform::update_timers_and_animations();
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "calib");
     render_and_assert_nonblank(&sw_win, &win, &ctrl, 450, 720, "calib_modal_compact");
@@ -330,12 +331,77 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
 
     // Engine mode switch snapshot + Undo/Redo regression
-    win.invoke_toggle_compact();
-    win.invoke_engine_mode_selected(1); // Hybrid FlashSR
+    win.global::<ShellState>().invoke_toggle_compact();
+    win.global::<ShellState>().invoke_engine_mode_selected(1); // Hybrid FlashSR
     assert!(ctrl.borrow().cfg.neural_polish, "engine_mode_selected(1) should enable neural_polish");
     assert!(win.global::<ShellState>().get_can_undo(), "engine mode switch must record undo snapshot");
-    win.invoke_undo_clicked();
+    win.global::<ShellState>().invoke_undo_clicked();
     assert!(!ctrl.borrow().cfg.neural_polish, "undo should restore neural_polish=false");
-    win.invoke_redo_clicked();
+    win.global::<ShellState>().invoke_redo_clicked();
     assert!(ctrl.borrow().cfg.neural_polish, "redo should restore neural_polish=true");
+
+    // ---- 7. Optical Kinetic v5.0+ flows: F (Focus Mode), H (Horizon), Ctrl+K, Ctrl+T, Appearance Studio & Vocal Sky
+    win.invoke_focus_shortcuts();
+    slint::platform::update_timers_and_animations();
+
+    // `F` enters Focus Aquarium Mode; Escape exits back to Stage
+    assert!(!win.global::<OpticalState>().get_focus_mode());
+    press_key(&sw_win, SharedString::from("f"));
+    assert!(win.global::<OpticalState>().get_focus_mode(), "`F` must toggle Focus Aquarium Mode on");
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "focus_aquarium_mode");
+    press_key(&sw_win, Key::Escape.into());
+    assert!(!win.global::<OpticalState>().get_focus_mode(), "Escape must exit Focus Mode");
+
+    // `H` toggles Horizon compact mode
+    let was_hc = win.global::<OpticalState>().get_horizon_compact();
+    press_key(&sw_win, SharedString::from("h"));
+    assert_eq!(win.global::<OpticalState>().get_horizon_compact(), !was_hc, "`H` must toggle Horizon compact");
+    press_key(&sw_win, SharedString::from("h"));
+    assert_eq!(win.global::<OpticalState>().get_horizon_compact(), was_hc);
+
+    // Ctrl+T toggles Obsidian Dark <-> Porcelain Light surface
+    win.global::<OpticalState>().invoke_set_surface_theme("obsidian".into());
+    assert_eq!(win.global::<OpticalState>().get_surface_theme().as_str(), "obsidian");
+    sw_win.dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+    press_key(&sw_win, SharedString::from("t"));
+    sw_win.dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+    assert_eq!(win.global::<OpticalState>().get_surface_theme().as_str(), "porcelain", "Ctrl+T must switch Obsidian -> Porcelain");
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "porcelain_light_ctrl_t");
+
+    // Ctrl+K Command Palette open, fuzzy search, execute & dismiss
+    sw_win.dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+    press_key(&sw_win, SharedString::from("k"));
+    sw_win.dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+    assert!(win.global::<OpticalState>().get_command_palette_open(), "Ctrl+K must open Command Palette");
+    win.global::<OpticalState>().invoke_command_query_changed("obsidian".into());
+    let cmd_model = win.global::<OpticalState>().get_command_items();
+    assert!(cmd_model.row_count() >= 1);
+    assert!(
+        (0..cmd_model.row_count())
+            .filter_map(|i| cmd_model.row_data(i))
+            .any(|row| row.id.as_str() == "surface.obsidian"),
+        "Command Palette query 'obsidian' must include 'surface.obsidian'"
+    );
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "command_palette_open");
+    win.global::<OpticalState>().invoke_run_command("surface.obsidian".into());
+    assert!(!win.global::<OpticalState>().get_command_palette_open(), "run_command should close palette");
+    assert_eq!(win.global::<OpticalState>().get_surface_theme().as_str(), "obsidian");
+
+    // Appearance Studio controls & Coach Vocal Sky toggle
+    win.global::<OpticalState>().invoke_set_energy_spectrum("aurora".into());
+    assert_eq!(win.global::<OpticalState>().get_energy_spectrum().as_str(), "aurora");
+    win.global::<OpticalState>().invoke_set_glow_intensity("subtle".into());
+    assert_eq!(win.global::<OpticalState>().get_glow_intensity().as_str(), "subtle");
+    win.global::<OpticalState>().invoke_set_high_contrast(true);
+    assert!(win.global::<OpticalState>().get_high_contrast());
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "appearance_hc_dark");
+    win.global::<OpticalState>().invoke_set_high_contrast(false);
+
+    win.global::<ShellState>().invoke_switch_workspace(3);
+    let was_sky = win.global::<OpticalState>().get_coach_sky_visible();
+    win.global::<OpticalState>().invoke_toggle_coach_sky();
+    assert_eq!(win.global::<OpticalState>().get_coach_sky_visible(), !was_sky);
+    win.global::<OpticalState>().invoke_toggle_coach_sky();
+    assert_eq!(win.global::<OpticalState>().get_coach_sky_visible(), was_sky);
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "coach_vocal_sky");
 }

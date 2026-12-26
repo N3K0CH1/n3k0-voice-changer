@@ -10,16 +10,19 @@ use slint::ComponentHandle;
 use crate::charts::meter_x_to_gate_db;
 use crate::config::{MODE_FEM, MODE_MASC};
 
-use super::super::core::{ConfigUndoSnap, EngineState};
+use super::super::core::ConfigUndoSnap;
 use super::super::state::{DirtyFlags, FocusOp, StudioController, ToastActionKind, ToastTone};
-use super::super::{FocusBus, MainWindow, StudioState};
-use super::run_ctrl;
+use super::super::{MainWindow, OpticalState, ShellState};
+use super::{run_ctrl, EditPolicy};
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
+    let sh = win.global::<ShellState>();
+    let op = win.global::<OpticalState>();
+
     // ---- Frameless Window Controls, Resize & Optical Kinetic Chrome
     {
         let w = win.as_weak();
-        win.on_start_window_drag(move || {
+        sh.on_start_window_drag(move || {
             if let Some(win) = w.upgrade() {
                 win.window().with_winit_window(|ww| {
                     let _ = ww.drag_window();
@@ -29,7 +32,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     }
     {
         let w = win.as_weak();
-        win.on_start_window_resize(move |dir| {
+        sh.on_start_window_resize(move |dir| {
             if let Some(win) = w.upgrade() {
                 use winit::window::ResizeDirection;
                 let rd = match dir.as_str() {
@@ -51,7 +54,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_minimize_window(move || {
+        sh.on_minimize_window(move || {
             if let Some(win) = w.upgrade() {
                 let mut confirmed_min = false;
                 win.window().with_winit_window(|ww| {
@@ -69,10 +72,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_maximize(move || {
+        sh.on_toggle_maximize(move || {
             if let Some(win) = w.upgrade() {
                 if c.borrow().cfg.compact_mode {
-                    run_ctrl(&win, &c, |s| s.toggle_compact(&win));
+                    run_ctrl(&win, &c, EditPolicy::Keep, |s| s.toggle_compact(&win));
                     return;
                 }
                 win.window().with_winit_window(|ww| {
@@ -86,10 +89,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_close_window(move || {
+        sh.on_close_window(move || {
             if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| {
-                    if !s.quitting && !s.demo_mode && s.cfg.tray && s.cfg.close_to_tray && s.tray.is_some() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    if !s.quitting && !s.demo_mode && s.cfg.tray && s.cfg.close_to_tray && s.hub.tray.is_some() {
                         s.capture_window_geometry(&win);
                         s.flush_save(true);
                         s.window_visible = false;
@@ -105,115 +108,46 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_theme_surface(move || {
+        op.on_toggle_theme_surface(move || {
             if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| s.toggle_theme_surface(&win));
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| s.toggle_theme_surface(&win));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_focus_mode(move || {
+        op.on_toggle_focus_mode(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| s.toggle_focus_mode(&win));
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| s.toggle_focus_mode(&win));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_horizon_compact(move || {
+        op.on_toggle_horizon_compact(move || {
             if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| s.toggle_horizon_compact(&win));
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| s.toggle_horizon_compact(&win));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_open_command_palette(move || {
+        op.on_open_command_palette(move || {
             if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| s.open_command_palette(&win));
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| s.open_command_palette(&win));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_command_query_changed(move |q| {
+        op.on_command_query_changed(move |q| {
             if let Some(win) = w.upgrade() {
-                c.borrow_mut().refresh_command_palette(&win, q.as_str());
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_run_command(move |id| {
-            if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| s.execute_command(&win, id.as_str()));
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_set_surface_theme(move |sf| {
-            if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| s.set_surface_theme(&win, sf.as_str()));
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_set_energy_spectrum(move |sp| {
-            if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| s.set_energy_spectrum(&win, sp.as_str()));
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_set_high_contrast(move |hc| {
-            if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| s.set_high_contrast(&win, hc));
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_set_glow_intensity(move |g| {
-            if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| s.set_glow_intensity(&win, g.as_str()));
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_set_compact_density(move |d| {
-            if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| s.set_compact_density(&win, d));
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_set_frameless_chrome(move |fl| {
-            if let Some(win) = w.upgrade() {
-                win.window().with_winit_window(|ww| ww.set_decorations(!fl));
-                run_ctrl(&win, &c, |s| {
-                    s.cfg.frameless_chrome = fl;
-                    s.sync_optical_appearance(&win, false);
-                    s.mark_dirty();
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    s.refresh_command_palette(&win, q.as_str());
                 });
             }
         });
@@ -221,9 +155,77 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_coach_sky(move || {
+        op.on_run_command(move |id| {
             if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| s.toggle_coach_sky(&win));
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| s.execute_command(&win, id.as_str()));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        op.on_set_surface_theme(move |sf| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| s.set_surface_theme(&win, sf.as_str()));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        op.on_set_energy_spectrum(move |sp| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| s.set_energy_spectrum(&win, sp.as_str()));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        op.on_set_high_contrast(move |hc| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| s.set_high_contrast(&win, hc));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        op.on_set_glow_intensity(move |g| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| s.set_glow_intensity(&win, g.as_str()));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        op.on_set_compact_density(move |d| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| s.set_compact_density(&win, d));
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        op.on_set_frameless_chrome(move |fl| {
+            if let Some(win) = w.upgrade() {
+                win.window().with_winit_window(|ww| ww.set_decorations(!fl));
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    s.cfg.frameless_chrome = fl;
+                    s.sync_optical_appearance(&win, false);
+                    s.dirty.set(DirtyFlags::CONFIG_SAVE);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        op.on_toggle_coach_sky(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| s.toggle_coach_sky(&win));
             }
         });
     }
@@ -231,17 +233,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_power(move || {
+        sh.on_toggle_power(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| {
-                    if s.engine.is_some()
-                        || s.engine_state == EngineState::Starting
-                        || s.reconnect.active
-                        || (s.demo_mode && s.engine_state.is_live())
-                    {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    if s.is_engine_active_or_reconnecting() {
                         s.stop_engine(&win, false);
                     } else {
                         s.start_engine(&win);
@@ -253,58 +248,39 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_engine_mode_selected(move |mode| {
+        sh.on_engine_mode_selected(move |mode| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| {
-                    match mode {
-                        0 => {
-                            let before = ConfigUndoSnap::capture(&s.cfg);
-                            let _ = s.set_rvc_enabled(&win, false);
-                            if s.cfg.neural_polish {
-                                s.cfg.neural_polish = false;
-                                s.send_param("neural_polish", 0.0);
-                            }
-                            let after = ConfigUndoSnap::capture(&s.cfg);
-                            s.push_undo_snapshot(before, after, &win);
-                            s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
-                            s.sync_dirty(&win);
-                            if !s.engine_state.is_live() {
-                                s.step_motion_and_gpu(&win, false);
-                            }
-                            s.refresh_status_snapshot();
-                            s.mark_dirty();
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| match mode {
+                    0 => {
+                        let before = ConfigUndoSnap::capture(&s.cfg);
+                        if s.cfg.rvc_enable {
+                            let _ = s.set_rvc_enabled(&win, false, false);
                         }
-                        1 => {
-                            let before = ConfigUndoSnap::capture(&s.cfg);
-                            let _ = s.set_rvc_enabled(&win, false);
-                            s.cfg.neural_polish = true;
-                            let after = ConfigUndoSnap::capture(&s.cfg);
-                            s.push_undo_snapshot(before, after, &win);
-                            s.np_warned = false;
-                            win.global::<StudioState>().set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
-                            s.send_param("neural_polish", 1.0);
-                            s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::HUD);
-                            s.sync_dirty(&win);
-                            if !s.engine_state.is_live() {
-                                s.step_motion_and_gpu(&win, false);
-                            }
-                            s.refresh_status_snapshot();
-                            s.mark_dirty();
+                        if s.cfg.neural_polish {
+                            s.set_neural_polish(&win, false, false);
                         }
-                        2 => {
-                            let before = ConfigUndoSnap::capture(&s.cfg);
-                            if s.set_rvc_enabled(&win, true) {
-                                let after = ConfigUndoSnap::capture(&s.cfg);
-                                s.push_undo_snapshot(before, after, &win);
-                            } else {
-                                s.switch_workspace(&win, 2);
-                            }
-                        }
-                        _ => {}
+                        let after = ConfigUndoSnap::capture(&s.cfg);
+                        s.push_undo_snapshot(before, after, &win);
                     }
+                    1 => {
+                        let before = ConfigUndoSnap::capture(&s.cfg);
+                        if s.cfg.rvc_enable {
+                            let _ = s.set_rvc_enabled(&win, false, false);
+                        }
+                        s.set_neural_polish(&win, true, false);
+                        let after = ConfigUndoSnap::capture(&s.cfg);
+                        s.push_undo_snapshot(before, after, &win);
+                    }
+                    2 => {
+                        let before = ConfigUndoSnap::capture(&s.cfg);
+                        if s.set_rvc_enabled(&win, true, false) {
+                            let after = ConfigUndoSnap::capture(&s.cfg);
+                            s.push_undo_snapshot(before, after, &win);
+                        } else {
+                            s.switch_workspace(&win, 2);
+                        }
+                    }
+                    _ => {}
                 });
             }
         });
@@ -312,162 +288,144 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_voice_mode_selected(move |mode| {
+        sh.on_voice_mode_selected(move |mode| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| s.switch_voice_mode(&win, mode));
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| s.switch_voice_mode(&win, mode));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_monitor(move || {
+        sh.on_toggle_monitor(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                let next = !c.borrow().cfg.mon_enable;
-                c.borrow_mut().set_monitor(&win, next);
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    let next = !s.cfg.mon_enable;
+                    s.set_monitor(&win, next);
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_set_monitor_explicit(move |on| {
+        sh.on_set_monitor_explicit(move |on| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                c.borrow_mut().set_monitor(&win, on);
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| s.set_monitor(&win, on));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_bypass(move || {
+        sh.on_toggle_bypass(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                let next = !c.borrow().bypass;
-                c.borrow_mut().set_bypass(&win, next, true);
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    let next = !s.bypass;
+                    s.set_bypass(&win, next, true);
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_mute(move || {
+        sh.on_toggle_mute(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                let next = !c.borrow().muted;
-                c.borrow_mut().set_mute(&win, next);
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    let next = !s.muted;
+                    s.set_mute(&win, next);
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_hud(move || {
+        sh.on_toggle_hud(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| s.toggle_hud(&win));
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| s.toggle_hud(&win));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_compact(move || {
+        sh.on_toggle_compact(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
-                run_ctrl(&win, &c, |s| s.toggle_compact(&win));
+                run_ctrl(&win, &c, EditPolicy::CommitAlways, |s| s.toggle_compact(&win));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toggle_simple(move || {
+        sh.on_toggle_simple(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| s.toggle_simple(&win));
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| s.toggle_simple(&win));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_version_clicked(move || {
+        sh.on_version_clicked(move || {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
                 win.global::<super::super::OpticalState>()
                     .set_sys_category("integrations".into());
-                run_ctrl(&win, &c, |s| s.switch_workspace(&win, 5));
+                run_ctrl(&win, &c, EditPolicy::CommitAlways, |s| {
+                    s.switch_workspace(&win, 5);
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_switch_workspace(move |idx| {
+        sh.on_switch_workspace(move |idx| {
             if let Some(win) = w.upgrade() {
-                win.invoke_commit_and_refocus();
-                run_ctrl(&win, &c, |s| s.switch_workspace(&win, idx));
+                run_ctrl(&win, &c, EditPolicy::CommitAlways, |s| {
+                    s.switch_workspace(&win, idx);
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_undo_clicked(move || {
+        sh.on_undo_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_cancel_edits_and_refocus();
-                }
-                c.borrow_mut().undo(&win);
+                run_ctrl(&win, &c, EditPolicy::Cancel, |s| s.undo(&win));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_redo_clicked(move || {
+        sh.on_redo_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_cancel_edits_and_refocus();
-                }
-                c.borrow_mut().redo(&win);
+                run_ctrl(&win, &c, EditPolicy::Cancel, |s| s.redo(&win));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_shortcut_key(move |key, ctrl_mod, shift_mod| {
+        sh.on_shortcut_key(move |key, ctrl_mod, shift_mod| {
             if let Some(win) = w.upgrade() {
                 let k = key.to_ascii_lowercase();
-                if (ctrl_mod && matches!(k.as_str(), "z" | "y"))
+                let policy = if (ctrl_mod && matches!(k.as_str(), "z" | "y"))
                     || (!ctrl_mod && matches!(k.as_str(), "1" | "2" | "3"))
                 {
-                    win.invoke_cancel_edits_and_refocus();
+                    EditPolicy::CancelAlways
                 } else if (ctrl_mod && matches!(k.as_str(), "1" | "2" | "3" | "4" | "5" | "6"))
                     || (!ctrl_mod && matches!(k.as_str(), " " | "g" | "p"))
                 {
-                    win.invoke_commit_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| {
+                    EditPolicy::CommitAlways
+                } else {
+                    EditPolicy::Keep
+                };
+                run_ctrl(&win, &c, policy, |s| {
                     if ctrl_mod {
                         match k.as_str() {
                             "q" => {
@@ -499,12 +457,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                 s.switch_voice_mode(&win, nm);
                             }
                             "p" => {
-                                let before = ConfigUndoSnap::capture(&s.cfg);
                                 let n = !s.cfg.rvc_enable;
-                                if s.set_rvc_enabled(&win, n) {
-                                    let after = ConfigUndoSnap::capture(&s.cfg);
-                                    s.push_undo_snapshot(before, after, &win);
-                                }
+                                let _ = s.set_rvc_enabled(&win, n, true);
                             }
                             _ => {}
                         }
@@ -518,7 +472,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_dock_mic_gate_drag(move |x, ww, is_press| {
+        sh.on_dock_mic_gate_drag(move |x, ww, is_press| {
             if let Some(win) = w.upgrade() {
                 let starts_gate = if is_press {
                     let s = c.borrow();
@@ -528,91 +482,89 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 } else {
                     false
                 };
-                if starts_gate {
-                    win.invoke_cancel_edits_and_refocus();
-                }
-                let mut s = c.borrow_mut();
-                if is_press {
-                    // Clicking the latched red clip LED clears clip WITHOUT touching the noise gate!
-                    if s.mic_meter.clipped && x >= ww - 18.0 {
-                        s.mic_meter.clear_clip();
-                        s.mic_gate_dragging = false;
-                        s.dirty.set(DirtyFlags::CHART_DOCK);
-                        s.sync_dirty(&win);
-                        return;
-                    }
-                    // Only begin a gate drag inside the valid gate track region (-80..-25 dB)
-                    let gate_zone_x = ww * (55.0 / 80.0) + 12.0;
-                    if x > gate_zone_x {
-                        s.mic_gate_dragging = false;
-                        return;
-                    }
-                    s.mic_gate_dragging = true;
-                    s.dock_gate_drag_before = Some(ConfigUndoSnap::capture(&s.cfg));
-                } else if !s.mic_gate_dragging {
-                    return;
-                }
-                let db = meter_x_to_gate_db(x, ww);
-                if s.cfg.auto_gate {
-                    s.cfg.auto_gate = false;
-                    s.send_param("auto_gate", 0.0);
-                    s.on_param_changed(&win, "gate", db, false);
-                    s.push_toast(
-                        &win,
-                        &format!("Manual noise gate: {db:.0} dB (auto-gate turned off)"),
-                        ToastTone::Muted,
-                        2200,
-                    );
-                    s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_DOCK);
-                    s.mark_dirty();
-                    s.sync_dirty(&win);
+                let policy = if starts_gate {
+                    EditPolicy::CancelAlways
                 } else {
-                    s.on_param_changed(&win, "gate", db, false);
-                }
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_dock_mic_clear_clip(move || {
-            let mut s = c.borrow_mut();
-            s.mic_gate_dragging = false;
-            if let Some(before) = s.dock_gate_drag_before.take() {
-                if let Some(win) = w.upgrade() {
-                    let after = ConfigUndoSnap::capture(&s.cfg);
-                    if before.auto_gate != after.auto_gate {
-                        s.push_undo_snapshot(before, after, &win);
-                    } else if (before.gate - after.gate).abs() > 1e-6 {
-                        s.undo.push(super::super::core::UndoEntry::Param {
-                            key: "gate".into(),
-                            before: before.gate,
-                            after: after.gate,
-                            at: std::time::Instant::now(),
-                        });
-                        s.sync_undo_buttons(&win);
+                    EditPolicy::Keep
+                };
+                run_ctrl(&win, &c, policy, |s| {
+                    if is_press {
+                        // Clicking the latched red clip LED clears clip WITHOUT touching the noise gate!
+                        if s.mic_meter.clipped && x >= ww - 18.0 {
+                            s.mic_meter.clear_clip();
+                            s.mic_gate_dragging = false;
+                            s.dirty.set(DirtyFlags::CHART_DOCK);
+                            return;
+                        }
+                        // Only begin a gate drag inside the valid gate track region (-80..-25 dB)
+                        let gate_zone_x = ww * (55.0 / 80.0) + 12.0;
+                        if x > gate_zone_x {
+                            s.mic_gate_dragging = false;
+                            return;
+                        }
+                        s.mic_gate_dragging = true;
+                        s.dock_gate_drag_before = Some(ConfigUndoSnap::capture(&s.cfg));
+                    } else if !s.mic_gate_dragging {
+                        return;
                     }
-                }
-            } else if s.mic_meter.clipped {
-                s.mic_meter.clear_clip();
-                s.dirty.set(DirtyFlags::CHART_DOCK);
-                if let Some(win) = w.upgrade() {
-                    s.sync_dirty(&win);
-                }
+                    let db = meter_x_to_gate_db(x, ww);
+                    if s.cfg.auto_gate {
+                        s.cfg.auto_gate = false;
+                        s.send_param("auto_gate", 0.0);
+                        s.on_param_changed(&win, "gate", db, false);
+                        s.push_toast(
+                            &win,
+                            &format!("Manual noise gate: {db:.0} dB (auto-gate turned off)"),
+                            ToastTone::Muted,
+                            2200,
+                        );
+                        s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_DOCK | DirtyFlags::CONFIG_SAVE);
+                    } else {
+                        s.on_param_changed(&win, "gate", db, false);
+                    }
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_dock_out_clear_clip(move || {
+        sh.on_dock_mic_clear_clip(move || {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                if s.out_meter.clipped {
-                    s.out_meter.clear_clip();
-                    s.dirty.set(DirtyFlags::CHART_DOCK);
-                    s.sync_dirty(&win);
-                }
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    s.mic_gate_dragging = false;
+                    if let Some(before) = s.dock_gate_drag_before.take() {
+                        let after = ConfigUndoSnap::capture(&s.cfg);
+                        if before.auto_gate != after.auto_gate {
+                            s.push_undo_snapshot(before, after, &win);
+                        } else if (before.gate - after.gate).abs() > 1e-6 {
+                            s.undo.push(super::super::core::UndoEntry::Param {
+                                key: "gate".into(),
+                                before: before.gate,
+                                after: after.gate,
+                                at: std::time::Instant::now(),
+                            });
+                            s.dirty.set(DirtyFlags::UNDO_BUTTONS);
+                        }
+                    } else if s.mic_meter.clipped {
+                        s.mic_meter.clear_clip();
+                        s.dirty.set(DirtyFlags::CHART_DOCK);
+                    }
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        sh.on_dock_out_clear_clip(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    if s.out_meter.clipped {
+                        s.out_meter.clear_clip();
+                        s.dirty.set(DirtyFlags::CHART_DOCK);
+                    }
+                });
             }
         });
     }
@@ -621,9 +573,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toast_dismiss(move |id| {
+        sh.on_toast_dismiss(move |id| {
             if let Some(win) = w.upgrade() {
-                run_ctrl(&win, &c, |s| {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
                     s.dismiss_toast(&win, id);
                     s.pending_win.queue_focus(FocusOp::FocusShortcuts);
                 });
@@ -633,12 +585,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_toast_action(move |id| {
+        sh.on_toast_action(move |id| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
                     let act = s
                         .toasts
                         .iter()

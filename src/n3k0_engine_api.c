@@ -248,20 +248,16 @@ int n3k0_host_is_alive(const N3k0Host *h) {
     return h ? __atomic_load_n(&h->alive, __ATOMIC_ACQUIRE) : 0;
 }
 
-int n3k0_host_set_param(N3k0Host *h, const char *key, double val) {
-    return (h && h->sess && key) ? n3k0_session_set_param_key(h->sess, key, val) : 0;
-}
-
-int n3k0_host_set_params_batch(N3k0Host *h, const char *const *keys, const double *vals, int count) {
-    return (h && h->sess) ? n3k0_session_set_params_key_batch(h->sess, keys, vals, count) : 0;
-}
-
 int n3k0_host_set_param_id(N3k0Host *h, int param_id, double val) {
     return (h && h->sess) ? n3k0_session_set_param_id(h->sess, param_id, val) : 0;
 }
 
 int n3k0_host_set_params_id_batch(N3k0Host *h, const N3k0ParamKv *items, int count) {
     return (h && h->sess) ? n3k0_session_set_params_id_batch(h->sess, items, count) : 0;
+}
+
+int n3k0_host_param_id_from_key(const char *key) {
+    return n3k0_param_id_from_key(key);
 }
 
 void n3k0_host_relearn(N3k0Host *h) {
@@ -535,23 +531,6 @@ int n3k0_host_process_offline_ex(
     n3k0_engine_destroy(e);
     n3k0_log_set_thread_suppress(0);
     return cancelled ? -4 : 0;
-}
-
-int n3k0_host_process_offline_f32(
-    const float *in_f32, float *out_f32, size_t n_samples,
-    int low_latency, double f0_init, double timbre_init, double h12_init, double conf_init,
-    const char *const *param_keys, const double *param_vals, int param_count,
-    const char *rvc_voice, const char *rvc_voice2, const char *rvc_vec,
-    const char *rvc_fcpe, const char *rvc_index,
-    unsigned *out_latency_samples) {
-    N3k0OfflineStats st;
-    int rc = n3k0_host_process_offline_ex(
-        in_f32, out_f32, n_samples, low_latency, f0_init, timbre_init, h12_init, conf_init,
-        param_keys, param_vals, param_count, NULL, 0,
-        rvc_voice, rvc_voice2, rvc_vec, rvc_fcpe, rvc_index,
-        1, NULL, &st);
-    if (out_latency_samples) *out_latency_samples = (unsigned)st.initial_latency_samples;
-    return rc;
 }
 
 /* Cross-platform in-process GTCRN async-load mid-stream transition regression test.

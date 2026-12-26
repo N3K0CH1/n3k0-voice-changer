@@ -1,5 +1,5 @@
 //! Engine lifecycle, device enumeration, hotplug auto-reconnect, parameter/preset/mode
-//! coordination, 30 Hz idle-gated tick, and real-time telemetry projection.
+//! coordination, 60 Hz idle-gated tick, and real-time telemetry projection.
 
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::audio_sys::{
-    active_virtual_mic_target, any_default_capture_is_virtual, default_device,
-    default_device_fresh, ensure_no_feedback, evacuate_stray_sink_writers, find_vbcable_sink,
-    inspect_virtual_graph, is_own_virtual_mic, linux_graph_event_seq, list_devices,
-    restore_default_capture_target, set_default_source, virtual_mic_display_name,
+    active_virtual_mic_target, any_default_capture_is_virtual, default_device_for,
+    default_device_fresh_for, ensure_no_feedback, evacuate_stray_sink_writers, find_vbcable_sink,
+    inspect_virtual_graph, is_own_virtual_mic, linux_graph_event_seq, list_devices_for,
+    restore_default_capture_target, set_default_source, virtual_mic_display_name, DeviceFlow,
 };
 use crate::config::{parse_param_text, preset_by_name, VoiceMode, IS_WIN};
 use crate::engine_ffi::{EngineEvent, FullTelemetry};
@@ -58,20 +58,20 @@ impl StudioController {
             let sys = win.global::<SystemState>();
             sys.set_mic_names(ModelRc::new(VecModel::from(mics)));
             sys.set_mon_names(ModelRc::new(VecModel::from(mons)));
-            self.selected_mic_idx = 0;
-            self.selected_mon_idx = 0;
-            self.wiz_mic_idx = 0;
+            self.devices.selected_mic_idx = 0;
+            self.devices.selected_mon_idx = 0;
+            self.devices.wiz_mic_idx = 0;
             sys.set_mic_idx(0);
             sys.set_mon_idx(0);
             win.global::<ModalState>().set_wiz_mic_idx(0);
-            self.vbcable_missing = false;
+            self.devices.vbcable_missing = false;
             sys.set_vbcable_missing(false);
             return;
         }
-        let sources = list_devices("sources", force);
-        let sinks = list_devices("sinks", force);
-        let def_src = default_device("sources");
-        let def_sink = default_device("sinks");
+        let sources = list_devices_for(DeviceFlow::Capture, force);
+        let sinks = list_devices_for(DeviceFlow::Render, force);
+        let def_src = default_device_for(DeviceFlow::Capture);
+        let def_sink = default_device_for(DeviceFlow::Render);
         let vbcable_present = !IS_WIN || !find_vbcable_sink(false).is_empty();
         let vmic_display = virtual_mic_display_name(false);
         self.apply_refreshed_devices(
@@ -96,25 +96,25 @@ impl StudioController {
         vbcable_present: bool,
         vmic_display: String,
     ) {
-        let prev_selected_mic = (self.selected_mic_idx >= 0
-            && (self.selected_mic_idx as usize) < self.sources.len())
-        .then(|| self.sources[self.selected_mic_idx as usize].name.clone());
+        let prev_selected_mic = (self.devices.selected_mic_idx >= 0
+            && (self.devices.selected_mic_idx as usize) < self.devices.sources.len())
+        .then(|| self.devices.sources[self.devices.selected_mic_idx as usize].name.clone());
         let prev_wiz_mic = if self.active_modal == ActiveModal::Wizard {
-            (self.wiz_mic_idx >= 0 && (self.wiz_mic_idx as usize) < self.sources.len())
-                .then(|| self.sources[self.wiz_mic_idx as usize].name.clone())
+            (self.devices.wiz_mic_idx >= 0 && (self.devices.wiz_mic_idx as usize) < self.devices.sources.len())
+                .then(|| self.devices.sources[self.devices.wiz_mic_idx as usize].name.clone())
         } else {
             None
         };
-        self.sources = sources;
-        self.sinks = sinks;
+        self.devices.sources = sources;
+        self.devices.sinks = sinks;
 
         let mic_labels: Vec<SharedString> = self
-            .sources
+            .devices.sources
             .iter()
             .map(|d| SharedString::from(d.desc.as_str()))
             .collect();
         let mon_labels: Vec<SharedString> = self
-            .sinks
+            .devices.sinks
             .iter()
             .map(|d| SharedString::from(d.desc.as_str()))
             .collect();
@@ -123,7 +123,7 @@ impl StudioController {
         sys.set_mon_names(ModelRc::new(VecModel::from(mon_labels)));
 
         // When `set_default_mic` is live and `cfg.input_device` is empty, `default_source` points
-        // at our virtual mic (filtered out of `self.sources`) — resolve from `prev_default_source`
+        // at our virtual mic (filtered out of `self.devices.sources`) — resolve from `prev_default_source`
         // or the previously selected physical mic so the dropdown never jumps to `sources[0]`!
         let want_src = if !self.cfg.input_device.is_empty() {
             self.cfg.input_device.clone()
@@ -138,16 +138,16 @@ impl StudioController {
             }
         };
         let mic_idx = self
-            .sources
+            .devices.sources
             .iter()
             .position(|d| d.name == want_src)
             .unwrap_or(0) as i32;
-        self.selected_mic_idx = mic_idx;
+        self.devices.selected_mic_idx = mic_idx;
         sys.set_mic_idx(mic_idx);
         let wiz_idx = prev_wiz_mic
-            .and_then(|nm| self.sources.iter().position(|d| d.name == nm).map(|i| i as i32))
+            .and_then(|nm| self.devices.sources.iter().position(|d| d.name == nm).map(|i| i as i32))
             .unwrap_or(mic_idx);
-        self.wiz_mic_idx = wiz_idx;
+        self.devices.wiz_mic_idx = wiz_idx;
         win.global::<ModalState>().set_wiz_mic_idx(wiz_idx);
 
         let want_sink = if self.cfg.monitor_device.is_empty() {
@@ -156,52 +156,53 @@ impl StudioController {
             self.cfg.monitor_device.clone()
         };
         let mon_idx = self
-            .sinks
+            .devices.sinks
             .iter()
             .position(|d| d.name == want_sink)
             .unwrap_or(0) as i32;
-        self.selected_mon_idx = mon_idx;
+        self.devices.selected_mon_idx = mon_idx;
         sys.set_mon_idx(mon_idx);
 
         if vbcable_present {
-            self.vbcable_needs_reboot = false;
-            if self.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady)
-                && !self.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
+            self.devices.vbcable_needs_reboot = false;
+            if self.devices.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady)
+                && !self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
             {
                 sys.set_vbcable_status("".into());
                 sys.set_vbcable_progress(0.0);
             }
         }
-        let prev_missing = self.vbcable_missing;
-        self.vmic_display = vmic_display.clone();
-        self.vbcable_missing = IS_WIN && !self.demo_mode && !vbcable_present;
-        sys.set_vbcable_missing(self.vbcable_missing);
+        let prev_missing = self.devices.vbcable_missing;
+        self.devices.vmic_display = vmic_display.clone();
+        self.devices.vbcable_missing = IS_WIN && !self.demo_mode && !vbcable_present;
+        sys.set_vbcable_missing(self.devices.vbcable_missing);
         win.global::<StageState>()
             .set_vmic_name(SharedString::from(vmic_display.as_str()));
         if IS_WIN
             && self.active_modal == ActiveModal::Wizard
-            && !self.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
+            && !self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
         {
             self.apply_wizard_vmic_ui(win, vbcable_present, &vmic_display);
         }
-        if self.vbcable_missing != prev_missing && !self.engine_state.is_live() {
-            self.step_motion_and_gpu(win, false);
+        if self.devices.vbcable_missing != prev_missing {
+            self.dirty.set(DirtyFlags::OPTICAL_SCENE);
+            self.commit(win);
         }
     }
 
     pub fn selected_mic_name(&self) -> String {
-        let idx = self.selected_mic_idx;
-        if idx >= 0 && (idx as usize) < self.sources.len() {
-            self.sources[idx as usize].name.clone()
+        let idx = self.devices.selected_mic_idx;
+        if idx >= 0 && (idx as usize) < self.devices.sources.len() {
+            self.devices.sources[idx as usize].name.clone()
         } else {
             self.cfg.input_device.clone()
         }
     }
 
     pub fn selected_mon_name(&self) -> String {
-        let idx = self.selected_mon_idx;
-        if idx >= 0 && (idx as usize) < self.sinks.len() {
-            self.sinks[idx as usize].name.clone()
+        let idx = self.devices.selected_mon_idx;
+        if idx >= 0 && (idx as usize) < self.devices.sinks.len() {
+            self.devices.sinks[idx as usize].name.clone()
         } else {
             self.cfg.monitor_device.clone()
         }
@@ -246,7 +247,7 @@ impl StudioController {
             }
             return;
         }
-        if !is_reconnect && self.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
+        if !is_reconnect && self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
             self.pending_wizard_calib = false;
             self.push_toast(
                 win,
@@ -284,7 +285,7 @@ impl StudioController {
             "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into(),
         );
 
-        if is_restart && self.recording_active {
+        if is_restart && self.lab.recording_active {
             self.cancel_recording(win);
         }
         let existing_host = if is_restart { self.engine.take() } else { None };
@@ -315,7 +316,7 @@ impl StudioController {
             self.last_tel.seq = 0;
             self.last_tel.rvc_state = 0;
             self.last_spk_sw = 0;
-            self.rvc_last_state = 0;
+            self.persona_lib.last_state = 0;
             let sh = win.global::<ShellState>();
             sh.set_dock_level_hint("".into());
             sh.set_dock_badge_text("starting".into());
@@ -332,6 +333,7 @@ impl StudioController {
         self.wake_ui();
         if !dispatched {
             self.engine_busy = false;
+            self.pending_wizard_calib = false;
             self.engine_state = EngineState::Error;
             self.log_warn("Background audio lifecycle worker is unavailable.".into());
             win.global::<ShellState>()
@@ -348,10 +350,12 @@ impl StudioController {
                 | DirtyFlags::RVC
                 | DirtyFlags::CHART_DOCK
                 | DirtyFlags::HUD
-                | DirtyFlags::TRAY,
+                | DirtyFlags::TRAY
+                | DirtyFlags::OPTICAL_SCENE
+                | DirtyFlags::STATUS_SNAP,
         );
-        self.sync_dirty(win);
-        self.refresh_status_snapshot();
+        self.commit(win);
+        self.wake_ui();
     }
 
     pub fn stop_engine(&mut self, win: &MainWindow, keep_vmic: bool) {
@@ -402,7 +406,7 @@ impl StudioController {
             self.set_active_modal(win, ActiveModal::None);
             self.pending_win.queue_focus(FocusOp::FocusShortcuts);
         }
-        if self.recording_active {
+        if self.lab.recording_active {
             self.cancel_recording(win);
         }
         if self.coach.active {
@@ -416,7 +420,7 @@ impl StudioController {
         self.was_live = false;
         let host = self.engine.take();
         let fallback_mic = self
-            .sources
+            .devices.sources
             .first()
             .map(|d| d.name.as_str())
             .unwrap_or("");
@@ -496,9 +500,9 @@ impl StudioController {
         sh.set_dock_badge_amber(false);
         sh.set_dock_badge_danger(false);
         sh.set_dock_stats_text("ready".into());
-        self.rvc_loaded_key = None;
-        self.rvc_load_req_at = None;
-        self.rvc_last_state = 0;
+        self.persona_lib.loaded_key = None;
+        self.persona_lib.load_req_at = None;
+        self.persona_lib.last_state = 0;
 
         self.sync_pitch_hint(win);
         self.sync_signal_chain_idle();
@@ -518,17 +522,16 @@ impl StudioController {
                 | DirtyFlags::CHART_COACH
                 | DirtyFlags::CHART_CHAIN
                 | DirtyFlags::HUD
-                | DirtyFlags::TRAY,
+                | DirtyFlags::TRAY
+                | DirtyFlags::OPTICAL_SCENE
+                | DirtyFlags::STATUS_SNAP,
         );
-        self.sync_dirty(win);
-        self.refresh_status_snapshot();
+        self.commit(win);
+        self.wake_ui();
     }
 
     pub fn restart_engine_if_live(&mut self, win: &MainWindow) {
-        if self.engine.is_some()
-            || self.engine_state == EngineState::Starting
-            || self.reconnect.active
-        {
+        if self.is_engine_active_or_reconnecting() {
             self.start_engine_inner(win, false, true);
         }
     }
@@ -543,7 +546,7 @@ impl StudioController {
             self.set_active_modal(win, ActiveModal::None);
             self.pending_win.queue_focus(FocusOp::FocusShortcuts);
         }
-        if self.recording_active {
+        if self.lab.recording_active {
             self.cancel_recording(win);
         }
         if let Some(dead_host) = self.engine.take() {
@@ -558,9 +561,9 @@ impl StudioController {
             }
         }
         self.engine_busy = false;
-        self.rvc_loaded_key = None;
-        self.rvc_load_req_at = None;
-        self.rvc_last_state = 0;
+        self.persona_lib.loaded_key = None;
+        self.persona_lib.load_req_at = None;
+        self.persona_lib.last_state = 0;
         self.last_tel.rvc_state = 0;
         self.mic_meter.reset();
         self.out_meter.reset();
@@ -595,10 +598,12 @@ impl StudioController {
                 | DirtyFlags::COACH
                 | DirtyFlags::CHART_DOCK
                 | DirtyFlags::HUD
-                | DirtyFlags::TRAY,
+                | DirtyFlags::TRAY
+                | DirtyFlags::OPTICAL_SCENE
+                | DirtyFlags::STATUS_SNAP,
         );
-        self.sync_dirty(win);
-        self.refresh_status_snapshot();
+        self.commit(win);
+        self.wake_ui();
     }
 
     pub fn cancel_reconnect(&mut self, win: &MainWindow, stop_vmic: bool) {
@@ -648,7 +653,7 @@ impl StudioController {
                     self.save_current_persona_profile();
                     self.undo.drop_rvc_entries();
                     self.sync_undo_buttons(win);
-                    self.rvc_load_error = false;
+                    self.persona_lib.load_error = false;
                     self.cfg.rvc_voice_path = last_onnx.clone();
                     self.restore_persona_profile(&last_onnx);
                 }
@@ -661,9 +666,9 @@ impl StudioController {
                     DirtyFlags::PARAMS
                         | DirtyFlags::PROFILE
                         | DirtyFlags::RVC
-                        | DirtyFlags::CHART_PITCH,
+                        | DirtyFlags::CHART_PITCH
+                        | DirtyFlags::OPTICAL_SCENE,
                 );
-                self.sync_dirty(win);
                 if !last_onnx.is_empty() {
                     self.push_all_params_to_engine();
                 }
@@ -677,7 +682,7 @@ impl StudioController {
                     if self.cfg.rvc_enable && self.engine_state.is_live() {
                         self.ensure_rvc_loaded_or_disarm(win, true);
                     }
-                    self.mark_dirty();
+                    self.dirty.set(DirtyFlags::CONFIG_SAVE);
                 } else {
                     self.push_toast(
                         win,
@@ -686,31 +691,39 @@ impl StudioController {
                         2800,
                     );
                 }
+                self.commit(win);
             }
-            WorkerResult::ConfigSaveResult(res) => match res {
-                Ok(()) => {
-                    self.save_err_warned = false;
+            WorkerResult::ConfigSaveResult { gen, res } => {
+                if gen != self.save_gen {
+                    return;
                 }
-                Err(e) => {
-                    if !self.save_err_warned {
-                        self.save_err_warned = true;
-                        self.log_warn(format!("Failed saving config.json: {e}"));
-                        self.push_toast(
-                            win,
-                            &format!("Could not save settings: {e}"),
-                            ToastTone::Amber,
-                            4500,
-                        );
+                match res {
+                    Ok(()) => {
+                        self.save_err_warned = false;
+                        self.save_retry_on_force = false;
+                    }
+                    Err(e) => {
+                        self.save_retry_on_force = true;
+                        if !self.save_err_warned {
+                            self.save_err_warned = true;
+                            self.log_warn(format!("Failed saving config.json: {e}"));
+                            self.push_toast(
+                                win,
+                                &format!("Could not save settings: {e}"),
+                                ToastTone::Amber,
+                                4500,
+                            );
+                        }
                     }
                 }
-            },
+            }
             WorkerResult::WavPeaksReady {
                 gen,
                 wet_peaks,
                 dry_peaks,
                 duration_s,
             } => {
-                if gen != self.wav_peaks_gen {
+                if gen != self.lab.wav_peaks_gen {
                     return;
                 }
                 self.waveform.wet_peaks = wet_peaks;
@@ -741,10 +754,14 @@ impl StudioController {
                     self.engine_state = EngineState::Stopped;
                 }
                 self.dirty.set(
-                    DirtyFlags::STATUS | DirtyFlags::HUD | DirtyFlags::TRAY,
+                    DirtyFlags::STATUS
+                        | DirtyFlags::HUD
+                        | DirtyFlags::TRAY
+                        | DirtyFlags::OPTICAL_SCENE
+                        | DirtyFlags::STATUS_SNAP,
                 );
-                self.sync_dirty(win);
-                self.refresh_status_snapshot();
+                self.commit(win);
+                self.wake_ui();
             }
             WorkerResult::Started {
                 gen,
@@ -789,8 +806,8 @@ impl StudioController {
                         self.push_all_params_to_engine();
                         self.last_tel.seq = 0;
                         self.last_spk_sw = 0;
-                        self.rvc_loaded_key = None;
-                        self.rvc_last_state = 0;
+                        self.persona_lib.loaded_key = None;
+                        self.persona_lib.last_state = 0;
                         self.pitch_graph.live = true;
                         if is_reconnect {
                             self.engine_state = EngineState::Reconnecting;
@@ -826,10 +843,12 @@ impl StudioController {
                                 self.dirty.set(
                                     DirtyFlags::STATUS
                                         | DirtyFlags::HUD
-                                        | DirtyFlags::TRAY,
+                                        | DirtyFlags::TRAY
+                                        | DirtyFlags::OPTICAL_SCENE
+                                        | DirtyFlags::STATUS_SNAP,
                                 );
-                                self.sync_dirty(win);
-                                self.refresh_status_snapshot();
+                                self.commit(win);
+                                self.wake_ui();
                                 return;
                             }
                         }
@@ -838,7 +857,7 @@ impl StudioController {
                         self.engine_state = EngineState::Error;
                         self.log_warn(format!("Engine start failed: {err}"));
                         if IS_WIN && !is_reconnect && err.contains("VB-Cable") {
-                            self.vbcable_missing = true;
+                            self.devices.vbcable_missing = true;
                             win.global::<SystemState>().set_vbcable_missing(true);
                             self.push_toast_with_action(
                                 win,
@@ -896,7 +915,7 @@ impl StudioController {
                 .map(ToString::to_string)
                 .unwrap_or_default();
             if target.is_empty() || restore_default_capture_target(&target).is_err() {
-                if let Some(fb) = list_devices("sources", true)
+                if let Some(fb) = list_devices_for(DeviceFlow::Capture, true)
                     .into_iter()
                     .find(|d| {
                         d.name != target
@@ -952,6 +971,32 @@ impl StudioController {
         self.sync_undo_buttons(win);
     }
 
+    /// Single SSOT helper for toggling FlashSR Neural Polish across all UI/IPC/chain triggers.
+    pub fn set_neural_polish(&mut self, win: &MainWindow, on: bool, record_undo: bool) {
+        let before = record_undo.then(|| ConfigUndoSnap::capture(&self.cfg));
+        self.cfg.neural_polish = on;
+        if on {
+            self.np_warned = false;
+            win.global::<StudioState>().set_neural_polish_sub(
+                "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into(),
+            );
+        }
+        if let Some(b) = before {
+            let after = ConfigUndoSnap::capture(&self.cfg);
+            self.push_undo_snapshot(b, after, win);
+        }
+        self.send_param("neural_polish", if on { 1.0 } else { 0.0 });
+        self.dirty.set(
+            DirtyFlags::PARAMS
+                | DirtyFlags::CHART_CHAIN
+                | DirtyFlags::CHART_STUDIO
+                | DirtyFlags::HUD
+                | DirtyFlags::OPTICAL_SCENE
+                | DirtyFlags::STATUS_SNAP
+                | DirtyFlags::CONFIG_SAVE,
+        );
+    }
+
     pub fn on_param_changed(&mut self, win: &MainWindow, key: &str, raw_val: f64, record_undo: bool) {
         let Some(eff) = apply_param_change(
             &mut self.cfg,
@@ -964,7 +1009,7 @@ impl StudioController {
             return;
         };
         if record_undo {
-            self.sync_undo_buttons(win);
+            self.dirty.set(DirtyFlags::UNDO_BUTTONS);
         }
         self.send_param(eff.engine_key, eff.engine_val);
         if eff.sync_eq {
@@ -976,12 +1021,8 @@ impl StudioController {
         if eff.cleared_custom_preset {
             self.set_custom_preset_sel(win, -1);
         }
-        self.dirty.set(eff.dirty_bits);
-        self.sync_dirty(win);
-        if !self.engine_state.is_live() {
-            self.step_motion_and_gpu(win, false);
-        }
-        self.mark_dirty();
+        self.dirty.set(eff.dirty_bits | DirtyFlags::OPTICAL_SCENE | DirtyFlags::CONFIG_SAVE);
+        self.commit(win);
     }
 
     pub fn on_param_reset(&mut self, win: &MainWindow, key: &str) {
@@ -1000,14 +1041,13 @@ impl StudioController {
             self.on_param_changed(win, key, val, true);
         } else {
             self.dirty.set(DirtyFlags::PARAMS);
-            self.sync_dirty(win);
+            self.commit(win);
         }
     }
 
     pub fn apply_preset(&mut self, win: &MainWindow, name: &str) {
         self.pending_win.queue_focus(FocusOp::CancelEditsAndRefocus);
         apply_builtin_preset(&mut self.cfg, &mut self.undo, name);
-        self.sync_undo_buttons(win);
         self.push_all_params_to_engine();
         self.set_custom_preset_sel(win, -1);
         self.dirty.set(
@@ -1017,14 +1057,13 @@ impl StudioController {
                 | DirtyFlags::CHART_PITCH
                 | DirtyFlags::CHART_STUDIO
                 | DirtyFlags::HUD
-                | DirtyFlags::TRAY,
+                | DirtyFlags::TRAY
+                | DirtyFlags::UNDO_BUTTONS
+                | DirtyFlags::OPTICAL_SCENE
+                | DirtyFlags::STATUS_SNAP
+                | DirtyFlags::CONFIG_SAVE,
         );
-        self.sync_dirty(win);
-        if !self.engine_state.is_live() {
-            self.step_motion_and_gpu(win, false);
-        }
-        self.refresh_status_snapshot();
-        self.mark_dirty();
+        self.commit(win);
     }
 
     pub fn switch_voice_mode(&mut self, win: &MainWindow, new_mode: i32) {
@@ -1087,10 +1126,8 @@ impl StudioController {
                     self.save_current_persona_profile();
                 }
                 if rvc_enable_changed && self.cfg.rvc_enable {
-                    self.rvc_load_error = false;
-                    if self.engine_state.is_live() {
-                        self.ensure_rvc_loaded_or_disarm(win, false);
-                    }
+                    self.persona_lib.load_error = false;
+                    self.ensure_rvc_loaded_or_disarm(win, false);
                 }
             }
         }
@@ -1113,19 +1150,35 @@ impl StudioController {
                 | DirtyFlags::CHART_DOCK
                 | DirtyFlags::CHART_CHAIN
                 | DirtyFlags::HUD
-                | DirtyFlags::TRAY,
+                | DirtyFlags::TRAY
+                | DirtyFlags::UNDO_BUTTONS
+                | DirtyFlags::OPTICAL_SCENE
+                | DirtyFlags::STATUS_SNAP
+                | DirtyFlags::CONFIG_SAVE,
         );
-        self.sync_dirty(win);
-        if !self.engine_state.is_live() {
-            self.step_motion_and_gpu(win, false);
-        }
-        self.refresh_status_snapshot();
-        self.mark_dirty();
+        self.commit(win);
     }
 
     // ========================================================================
-    // Idle-Gated 30 Hz UI Tick & Telemetry Processor
+    // Idle-Gated 60 Hz UI Tick, Single-Shot Housekeeping & Telemetry Processor
     // ========================================================================
+
+    /// Executes slow housekeeping tasks (toast expiry, debounced config save, save-error
+    /// toast, and hotplug reconnect retry) without needing the 60 Hz tick timer to run.
+    pub fn run_housekeeping(&mut self, win: &MainWindow) {
+        let now = Instant::now();
+        self.expire_toasts(win, now);
+        self.flush_save(false);
+        if let Some(msg) = self.pending_save_err_toast.take() {
+            if !self.quitting {
+                self.push_toast(win, &msg, ToastTone::Amber, 4500);
+            }
+        }
+        if !self.engine_busy && self.reconnect.is_retry_due(now) {
+            self.reconnect.next_at = None;
+            self.start_engine_inner(win, true, false);
+        }
+    }
 
     pub fn tick(&mut self, win: &MainWindow) {
         #[cfg(unix)]
@@ -1136,23 +1189,11 @@ impl StudioController {
         }
 
         let now = Instant::now();
-        self.expire_toasts(win, now);
-        self.flush_save(false);
-        if let Some(msg) = self.pending_save_err_toast.take() {
-            if !self.quitting {
-                self.push_toast(win, &msg, ToastTone::Amber, 4500);
-            }
-        }
-
-        // Hotplug Auto-Reconnect timer
-        if !self.engine_busy && self.reconnect.is_retry_due(now) {
-            self.reconnect.next_at = None;
-            self.start_engine_inner(win, true, false);
-        }
+        self.run_housekeeping(win);
 
         // Recording countdown
-        if self.recording_active {
-            if let Some(end) = self.recording_end {
+        if self.lab.recording_active {
+            if let Some(end) = self.lab.recording_end {
                 if now >= end {
                     self.finish_recording(win);
                 } else {
@@ -1180,7 +1221,7 @@ impl StudioController {
                     self.dirty.set(DirtyFlags::CHART_WAVE);
                 }
             }
-        } else if self.lab_playing_wet || self.lab_playing_dry {
+        } else if self.lab.playing_wet || self.lab.playing_dry {
             self.set_lab_playing(win, false, false);
             if !self.waveform.dragging {
                 self.waveform.playhead = 0.0;
@@ -1258,7 +1299,7 @@ impl StudioController {
                     self.engine_state = EngineState::Live;
                     self.was_live = true;
                     {
-                        let cur = default_device_fresh("sources");
+                        let cur = default_device_fresh_for(DeviceFlow::Capture);
                         if self.cfg.set_default_mic {
                             let switched = if !is_own_virtual_mic(&cur) {
                                 if !cur.is_empty() {
@@ -1334,6 +1375,7 @@ impl StudioController {
                         self.dirty.set(
                             DirtyFlags::STATUS
                                 | DirtyFlags::COACH
+                                | DirtyFlags::HUD
                                 | DirtyFlags::TRAY,
                         );
                         self.refresh_status_snapshot();
@@ -1371,14 +1413,20 @@ impl StudioController {
                                     ToastActionKind::CancelReconnect,
                                 );
                                 self.reconnect.toast_id = Some(tid);
+                                self.pitch_graph.live = false;
+                                self.coach_pitch_graph.live = false;
+                                self.sync_signal_chain_idle();
                                 self.dirty.set(
                                     DirtyFlags::STATUS
                                         | DirtyFlags::COACH
+                                        | DirtyFlags::CHART_PITCH
                                         | DirtyFlags::HUD
-                                        | DirtyFlags::TRAY,
+                                        | DirtyFlags::TRAY
+                                        | DirtyFlags::OPTICAL_SCENE
+                                        | DirtyFlags::STATUS_SNAP,
                                 );
-                                self.sync_dirty(win);
-                                self.refresh_status_snapshot();
+                                self.commit(win);
+                                self.wake_ui();
                             } else {
                                 self.cancel_reconnect(win, false);
                                 self.engine_state = EngineState::Error;
@@ -1619,24 +1667,24 @@ impl StudioController {
         }
 
         // Auto-disarm Persona on load failure (-1)
-        let state_changed = tel.rvc_state != self.rvc_last_state;
+        let state_changed = tel.rvc_state != self.persona_lib.last_state;
         if state_changed {
-            self.rvc_last_state = tel.rvc_state;
+            self.persona_lib.last_state = tel.rvc_state;
         }
         if matches!(tel.rvc_state, 1..=3) {
-            self.rvc_load_req_at = None;
+            self.persona_lib.load_req_at = None;
         }
         let repeated_fast_fail = tel.rvc_state == -1
             && self.cfg.rvc_enable
             && self
-                .rvc_load_req_at
+                .persona_lib.load_req_at
                 .is_some_and(|t| t.elapsed() >= Duration::from_millis(250));
         if (state_changed && tel.rvc_state == -1 && self.cfg.rvc_enable) || repeated_fast_fail {
-            self.rvc_load_error = true;
-            self.rvc_load_req_at = None;
+            self.persona_lib.load_error = true;
+            self.persona_lib.load_req_at = None;
             self.cfg.rvc_enable = false;
             win.global::<PersonaState>().set_rvc_enable(false);
-            self.rvc_loaded_key = None;
+            self.persona_lib.loaded_key = None;
             self.send_param("rvc_enable", 0.0);
             self.send_param("target_hz", self.cfg.effective_engine_target_hz());
             self.mark_dirty();
@@ -1655,7 +1703,7 @@ impl StudioController {
             );
         } else if state_changed {
             if tel.rvc_state == 1 {
-                self.rvc_load_error = false;
+                self.persona_lib.load_error = false;
             }
             self.dirty.set(DirtyFlags::RVC);
         }

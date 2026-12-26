@@ -53,9 +53,9 @@ jobs:
             gcc -fsyntax-only -std=gnu11 -O3 -fPIC -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -I. -isystem third_party "$tu"
           done
           cmake -B build_cmake && cmake --build build_cmake -j
-          cp build_cmake/N3K0VoiceChanger.clap N3K0VoiceChanger.clap.cmake
+          cp build_cmake/N3K0VoiceChanger.clap N3K0VoiceChanger.clap
+          cp build_cmake/voicechanger_engine voicechanger_engine
           rm -rf build_cmake
-          N3K0_ENGINE_ONLY=1 ./build.sh
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo build --locked --workspace --bins
           test -x target/debug/n3k0-voice-changer
@@ -70,12 +70,6 @@ jobs:
         uses: ./.github/actions/verify-clap-dlls
         with:
           platform: linux
-          clap-path: N3K0VoiceChanger.clap.cmake
-
-      - name: Verify build.sh Linux CLAP symbol isolation
-        uses: ./.github/actions/verify-clap-dlls
-        with:
-          platform: linux
           clap-path: N3K0VoiceChanger.clap
 
       - name: Run full pure-Rust parallel test suite (unit, DSP, adaptation, CLAP 1.2, ONNX, headless UI)
@@ -84,8 +78,113 @@ jobs:
           N3K0_REQUIRE_ENGINE: "1"
         run: |
           set -euo pipefail
-          rm -f N3K0VoiceChanger.clap.cmake
           cargo test --locked --workspace
+
+  test-sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - name: C11 ASAN + UBSAN & TSAN real-time engine stress
+        run: |
+          set -euo pipefail
+          source <(tr -d '\r' < scripts/c_sources.env)
+          cat > /tmp/n3k0_san_harness.c <<'EOF'
+          #include <math.h>
+          #include <pthread.h>
+          #include <sched.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include "src/n3k0_engine_api.h"
+          #include "src/n3k0_dsp.h"
+          #include "src/rt_ring.h"
+
+          typedef struct { RtRing ring; int stop; } RingStress;
+          static void *ring_prod(void *arg) {
+              RingStress *rs = (RingStress *)arg;
+              float blk[256];
+              for (int i = 0; i < 256; i++) blk[i] = 0.25f * sinf((float)i * 0.1f);
+              for (int n = 0; n < 400; n++) {
+                  while (rt_ring_count(&rs->ring) > 2048u) sched_yield();
+                  rt_ring_push(&rs->ring, blk, 256u, 8192u);
+              }
+              __atomic_store_n(&rs->stop, 1, __ATOMIC_RELEASE);
+              return NULL;
+          }
+          int main(void) {
+              /* 1. Lock-free RtRing SPSC producer/consumer stress (streaming + overrun splice) */
+              RingStress rs;
+              memset(&rs, 0, sizeof(rs));
+              rt_ring_init(&rs.ring, 512.0);
+              pthread_t th;
+              if (pthread_create(&th, NULL, ring_prod, &rs) != 0) return 10;
+              float out_st[512];
+              int pops = 0;
+              while (!__atomic_load_n(&rs.stop, __ATOMIC_ACQUIRE) || rt_ring_count(&rs.ring) >= 256u) {
+                  if (rt_ring_count(&rs.ring) >= 256u) {
+                      rt_ring_pop_play_stereo(&rs.ring, out_st, 256u, 1.0f, 512.0, 512u, 1024u);
+                      pops++;
+                  } else {
+                      sched_yield();
+                  }
+              }
+              pthread_join(th, NULL);
+              if (pops < 50) return 11;
+
+              /* 2. Pure-DSP seqlock + offline processing + CLAP reentrant cycle */
+              N3k0Dsp *d = n3k0_dsp_create(0);
+              if (!d) return 12;
+              n3k0_dsp_set_param_id(d, N3K0_PARAM_PITCH_MODE, 2.0);
+              n3k0_dsp_set_param_id(d, N3K0_PARAM_FORMANT, 1.19);
+              n3k0_dsp_set_param_id(d, N3K0_PARAM_DENOISE, 0.55);
+              float in[256], out[256];
+              for (int b = 0; b < 120; b++) {
+                  for (int i = 0; i < 256; i++) {
+                      double t = (double)(b * 256 + i) / 48000.0;
+                      in[i] = (float)(0.25 * sin(2.0 * 3.141592653589793 * 130.0 * t));
+                  }
+                  if (b == 40) n3k0_dsp_set_param_id_rt(d, N3K0_PARAM_PITCH_MODE, 0.0);
+                  if (b == 80) n3k0_dsp_set_param_id_rt(d, N3K0_PARAM_VOICE_MODE, 1.0);
+                  n3k0_dsp_process_block(d, in, out);
+                  for (int i = 0; i < 256; i++) if (!isfinite(out[i])) return 13;
+              }
+              n3k0_dsp_destroy(d);
+
+              /* 3. Full offline engine API with scheduled mid-stream parameter switches */
+              const size_t N = 48000;
+              float *pcm_in = (float *)calloc(N, sizeof(float));
+              float *pcm_out = (float *)calloc(N, sizeof(float));
+              if (!pcm_in || !pcm_out) return 14;
+              for (size_t i = 0; i < N; i++) {
+                  double t = (double)i / 48000.0;
+                  pcm_in[i] = (float)(0.25 * sin(2.0 * 3.141592653589793 * 125.0 * t));
+              }
+              const char *keys[2] = {"formant", "denoise"};
+              const double vals[2] = {1.19, 0.5};
+              N3k0ScheduledParam sched[1] = {{0.4, "voice_mode", 1.0}};
+              N3k0OfflineStats st;
+              int rc = n3k0_host_process_offline_ex(
+                  pcm_in, pcm_out, N, 0, NAN, NAN, NAN, NAN,
+                  keys, vals, 2, sched, 1, NULL, NULL, NULL, NULL, NULL, 1, NULL, &st);
+              free(pcm_in);
+              free(pcm_out);
+              if (rc != 0) return 15;
+              printf("Sanitizer harness PASS (pops=%d lat=%u)\n", pops, st.final_latency_samples);
+              return 0;
+          }
+          EOF
+          gcc -O1 -g -std=gnu11 -fsanitize=address,undefined -fno-omit-frame-pointer -I. -isystem third_party \
+            /tmp/n3k0_san_harness.c $N3K0_DSP_CORE_SRCS src/n3k0_dsp.c $N3K0_NEURAL_SRCS $N3K0_SESSION_SRCS $N3K0_API_SRCS $N3K0_LINUX_SRCS \
+            -lm -lpthread -ldl -o /tmp/n3k0_asan
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 /tmp/n3k0_asan
+          gcc -O1 -g -std=gnu11 -fsanitize=thread -fno-omit-frame-pointer -I. -isystem third_party \
+            /tmp/n3k0_san_harness.c $N3K0_DSP_CORE_SRCS src/n3k0_dsp.c $N3K0_NEURAL_SRCS $N3K0_SESSION_SRCS $N3K0_API_SRCS $N3K0_LINUX_SRCS \
+            -lm -lpthread -ldl -o /tmp/n3k0_tsan
+          TSAN_OPTIONS=halt_on_error=1 /tmp/n3k0_tsan
+          rm -f /tmp/n3k0_san_harness.c /tmp/n3k0_asan /tmp/n3k0_tsan
 
   test-windows:
     runs-on: windows-latest
@@ -126,10 +225,10 @@ jobs:
           for tu in $N3K0_CLAP_LIB_SRCS $N3K0_CLAP_PLUGIN_SRCS; do
             gcc -fsyntax-only -std=gnu11 -O3 -fvisibility=hidden -DN3K0_DSP_PURE_ONLY=1 -Wall -Wextra -Wundef -Wformat=2 -Wstrict-prototypes -Werror -DWIN32_LEAN_AND_MEAN -I. -isystem third_party "$tu"
           done
-          cmake -G Ninja -B build_cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build_cmake
-          cp build_cmake/N3K0VoiceChanger.clap N3K0VoiceChanger.clap.cmake
+          cmake -G Ninja -B build_cmake -DCMAKE_BUILD_TYPE=Release -DN3K0_REQUIRE_AEC=ON && cmake --build build_cmake
+          cp build_cmake/N3K0VoiceChanger.clap N3K0VoiceChanger.clap
+          cp build_cmake/voicechanger_engine.exe voicechanger_engine.exe
           rm -rf build_cmake
-          N3K0_ENGINE_ONLY=1 ./build_win.sh
           if [[ -x /ucrt64/bin/cargo-clippy.exe || -x /ucrt64/bin/cargo-clippy ]]; then
             cargo clippy --locked --workspace --all-targets -- -D warnings
           else
@@ -138,12 +237,6 @@ jobs:
           cargo build --locked --workspace --bins
 
       - name: Verify CMake Windows CLAP DLL & export isolation
-        uses: ./.github/actions/verify-clap-dlls
-        with:
-          platform: windows
-          clap-path: N3K0VoiceChanger.clap.cmake
-
-      - name: Verify build_win.sh Windows CLAP DLL isolation
         uses: ./.github/actions/verify-clap-dlls
         with:
           platform: windows
@@ -156,7 +249,6 @@ jobs:
           N3K0_REQUIRE_ENGINE: "1"
         run: |
           set -euo pipefail
-          rm -f N3K0VoiceChanger.clap.cmake
           export PATH="$(pwd)/ort:$(printf '%s' "$PATH" | tr ':' '\n' | grep -vi '/\.cargo/bin$' | paste -sd: -)"
           export CARGO_HOME="$(cygpath -w "${RUNNER_TEMP:-/tmp}/msys2-cargo")"
           unset RUSTUP_HOME RUSTUP_TOOLCHAIN

@@ -465,42 +465,17 @@ pub fn apply_rvc_param_to_cfg(
     key: &str,
     raw_val: f64,
 ) -> Option<(f64, &'static str, f64)> {
-    if !raw_val.is_finite() {
+    let meta = crate::config::RVC_PARAMS.iter().find(|p| p.key == key)?;
+    let prev = cfg.get_param(meta.key);
+    if !cfg.set_param(meta.key, raw_val) {
         return None;
     }
-    match key {
-        "rvc_pitch_st" => {
-            let prev = cfg.rvc_pitch_st;
-            cfg.rvc_pitch_st = raw_val.clamp(-24.0, 24.0);
-            Some((prev, "rvc_pitch_st", cfg.rvc_pitch_st))
-        }
-        "rvc_target_hz" => {
-            let prev = cfg.rvc_target_hz;
-            cfg.rvc_target_hz = raw_val.clamp(80.0, 320.0);
-            Some((prev, "target_hz", cfg.effective_engine_target_hz()))
-        }
-        "rvc_protect" => {
-            let prev = cfg.rvc_protect;
-            cfg.rvc_protect = raw_val.clamp(0.0, 0.5);
-            Some((prev, "rvc_protect", cfg.rvc_protect))
-        }
-        "rvc_index_rate" => {
-            let prev = cfg.rvc_index_rate;
-            cfg.rvc_index_rate = raw_val.clamp(0.0, 1.0);
-            Some((prev, "rvc_index_rate", cfg.rvc_index_rate))
-        }
-        "rvc_rms_mix" => {
-            let prev = cfg.rvc_rms_mix;
-            cfg.rvc_rms_mix = raw_val.clamp(0.0, 1.0);
-            Some((prev, "rvc_rms_mix", cfg.rvc_rms_mix))
-        }
-        "rvc_morph" => {
-            let prev = cfg.rvc_morph;
-            cfg.rvc_morph = raw_val.clamp(0.0, 1.0);
-            Some((prev, "rvc_morph", cfg.rvc_morph))
-        }
-        _ => None,
-    }
+    let (engine_key, engine_val) = if meta.key == "rvc_target_hz" {
+        ("target_hz", cfg.effective_engine_target_hz())
+    } else {
+        (meta.key, cfg.get_param(meta.key))
+    };
+    Some((prev, engine_key, engine_val))
 }
 
 /// Applies a Persona/RVC slider mutation with 650 ms coalesced undo tracking and granular dirty flags.
@@ -510,17 +485,9 @@ pub fn apply_rvc_param_change(
     key: &str,
     raw_val: f64,
     now: Instant,
-) -> Option<(&'static str, f64, u32)> {
+) -> Option<(&'static str, f64, u64)> {
     let (prev, engine_key, engine_val) = apply_rvc_param_to_cfg(cfg, key, raw_val)?;
-    let next = match key {
-        "rvc_pitch_st" => cfg.rvc_pitch_st,
-        "rvc_target_hz" => cfg.rvc_target_hz,
-        "rvc_protect" => cfg.rvc_protect,
-        "rvc_index_rate" => cfg.rvc_index_rate,
-        "rvc_rms_mix" => cfg.rvc_rms_mix,
-        "rvc_morph" => cfg.rvc_morph,
-        _ => return None,
-    };
+    let next = cfg.get_param(key);
     if (next - prev).abs() < 1e-6 {
         return None;
     }
@@ -545,7 +512,7 @@ pub fn apply_rvc_param_change(
 pub struct ParamChangeEffect {
     pub engine_key: &'static str,
     pub engine_val: f64,
-    pub dirty_bits: u32,
+    pub dirty_bits: u64,
     pub sync_eq: bool,
     pub sync_chain: bool,
     pub cleared_custom_preset: bool,
@@ -561,28 +528,27 @@ pub fn apply_param_change(
     record_undo: bool,
     now: Instant,
 ) -> Option<ParamChangeEffect> {
-    let prev = cfg.get_param(key);
-    if !cfg.set_param(key, raw_val) {
+    let meta = crate::config::param_meta(key)?;
+    let prev = cfg.get_param(meta.key);
+    if !cfg.set_param(meta.key, raw_val) {
         return None;
     }
-    let next = cfg.get_param(key);
+    let next = cfg.get_param(meta.key);
     if (next - prev).abs() < 1e-6 {
         return None;
     }
     if record_undo {
         undo.push(UndoEntry::Param {
-            key: key.to_string(),
+            key: meta.key.to_string(),
             before: prev,
             after: next,
             at: now,
         });
     }
-    let (engine_key, engine_val) = if key == "target_hz" {
+    let (engine_key, engine_val) = if meta.key == "target_hz" {
         ("target_hz", cfg.effective_engine_target_hz())
     } else {
-        // Return static key for known params
-        let sk = crate::config::param_meta(key).map(|m| m.key).unwrap_or("formant");
-        (sk, next)
+        (meta.key, next)
     };
 
     let mut dirty_bits = DirtyFlags::param_section_for(key);

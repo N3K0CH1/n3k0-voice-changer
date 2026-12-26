@@ -1,0 +1,98 @@
+import { Theme } from "../theme.slint";
+import { FocusBus, ModalState, StageState, SystemState } from "../state.slint";
+import { BadgePill, ChipButton, GlassSurface, LinkButton, ModalDialog, ParamRow, RadialGauge, ScrollBarThumb, ScrollPane, StudioButton, StudioCombo, SubCard, ThinBar } from "../components.slint";
+
+export component MonitorPopoverModal inherits Rectangle {
+    callback changed(float);
+    callback reset();
+    callback text-submitted(string);
+    callback mon-selected(int);
+    callback refresh-devices();
+    callback open-audio-settings();
+    callback focus-released();
+    callback close();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    property <int> _obs-commit: FocusBus.edit-commit-seq;
+    changed _obs-commit => { mon-param.commit(); }
+    property <int> _obs-cancel: FocusBus.edit-cancel-seq;
+    changed _obs-cancel => { mon-param.cancel-edit(); }
+
+    TouchArea {
+        clicked => {
+            mon-param.commit();
+            root.close();
+        }
+    }
+
+    GlassSurface {
+        width: 318px;
+        height: 158px;
+        x: clamp(parent.width - 510px, 16px, max(16px, parent.width - 334px));
+        y: 48px;
+        corner-radius: 13px;
+        surface-bg: Theme.dropdown-bg;
+        surface-border: Theme.border-strong;
+        blur-amount: Theme.blur-overlay;
+        drop-shadow-blur: Theme.high-contrast ? 0px : 28px;
+        drop-shadow-offset-y: Theme.high-contrast ? 0px : 8px;
+        drop-shadow-color: Theme.shadow-deep;
+
+        TouchArea {
+            clicked => {
+                mon-param.commit();
+                root.focus-released();
+            }
+        }
+
+        VerticalLayout {
+            padding: 13px;
+            spacing: 8px;
+
+            Text { text: "Headphone Monitor"; font-size: 12px; font-weight: 700; color: Theme.text-primary; }
+
+            mon-param := ParamRow {
+                in-modal: true;
+                label: "Volume";
+                param: SystemState.mon-gain;
+                label-width: 50px;
+                value-width: 60px;
+                changed(v) => { root.changed(v); }
+                reset => { root.reset(); }
+                text-submitted(t) => { root.text-submitted(t); }
+                focus-released => { root.focus-released(); }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: "Output"; font-size: 11.2px; color: Theme.text-secondary; vertical-alignment: center; width: 50px; }
+                StudioCombo {
+                    in-modal: true;
+                    horizontal-stretch: 1;
+                    a11y-label: "Monitor output device";
+                    model: SystemState.mon-names;
+                    current-index <=> SystemState.mon-idx;
+                    placeholder: "System default headphones";
+                    opened => { mon-param.commit(); root.focus-released(); root.refresh-devices(); }
+                    selected(i) => { root.mon-selected(i); }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                LinkButton {
+                    in-modal: true;
+                    text: "Audio Device Settings…";
+                    font-size: 11.2px;
+                    clicked => {
+                        mon-param.commit();
+                        root.open-audio-settings();
+                    }
+                }
+            }
+        }
+    }
+}

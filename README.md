@@ -16,11 +16,11 @@
 </p>
 
 <p align="center">
-  <a href="#-download--quick-start"><b>Download v5.0.0</b></a> ·
+  <a href="#-download--quick-start"><b>Download v5.1.0</b></a> ·
   <a href="#-choose-your-processing-mode">Modes</a> ·
   <a href="#-studio-workspaces--themes">Screenshots</a> ·
   <a href="#-key-features">Features</a> ·
-  <a href="#-whats-new-in-v500">What's New</a> ·
+  <a href="#-whats-new-in-v510">What's New</a> ·
   <a href="#-how-it-works">How It Works</a> ·
   <a href="#-benchmarks--presets">Benchmarks</a> ·
   <a href="#-integrations-cli--clap-12-plugin">CLI / OBS / OSC / CLAP</a> ·
@@ -42,15 +42,15 @@
 
 | Platform | Package | What's Included |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [**`n3k0-voice-changer-5.0.0-windows-x64-setup.exe`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Per-user installer (no admin required) with **1-Click VB-Cable Setup** inside the wizard. Bundles `N3K0VoiceChanger.exe`, `n3k0vc-ctl.exe`, `N3K0VoiceChanger.clap`, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, and `SwiftF0`. |
-| **Windows Portable (x64)** | [**`n3k0-voice-changer-5.0.0-windows-x64.zip`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` — same complete bundle and 1-Click Setup Wizard. |
+| **Windows 10 / 11 (x64)** | [**`n3k0-voice-changer-5.1.0-windows-x64-setup.exe`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Per-user installer (no admin required) with **1-Click VB-Cable Setup** inside the wizard. Bundles `N3K0VoiceChanger.exe`, `n3k0vc-ctl.exe`, `N3K0VoiceChanger.clap`, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, and `SwiftF0`. |
+| **Windows Portable (x64)** | [**`n3k0-voice-changer-5.1.0-windows-x64.zip`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` — same complete bundle and 1-Click Setup Wizard. |
 | **Linux Prebuilt (x86_64)** | [**`n3k0-voice-changer-linux.tar.gz`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent latest URL — zero Python, zero Qt, zero compiler required. Bundles `n3k0-voice-changer`, `n3k0vc-ctl`, `N3K0VoiceChanger.clap`, `GTCRN`, `FlashSR`, `SwiftF0`, and ONNX Runtime `v1.32.0`. |
 
 <sub>All releases publish verifiable SHA-256 digests in [`SHA256SUMS.txt`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/SHA256SUMS.txt). Packaging manifests for **Scoop**, **WinGet**, **AUR**, **AppImage**, and **Flatpak** live under [`packaging/`](packaging/README.md).</sub>
 
 ### Windows 10 / 11 (x64)
 
-1. Run **`n3k0-voice-changer-5.0.0-windows-x64-setup.exe`** (upgrades cleanly over `v3.x` / `v4.x` installs).
+1. Run **`n3k0-voice-changer-5.1.0-windows-x64-setup.exe`** (upgrades cleanly over `v3.x` / `v4.x` / `v5.0` installs).
    - Because releases are unsigned community builds, Windows SmartScreen may show *"Windows protected your PC"* → click **More info → Run anyway**.
 2. Launch **N3K0 Voice Changer** — if no virtual audio cable is detected, click **Install VB-Cable (1-Click)** in the Setup Wizard (or on Live Stage). N3K0 downloads the verified official driver from [vb-cable.com](https://vb-cable.com/) (donationware by VB-Audio Software) and **automatically restores your original speakers/headphones** if Windows switches default playback to `CABLE Input`. *(Also compatible with [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver).)*
 3. Press the power button (or `Space`) and pick **`CABLE Output (VB-Audio Virtual Cable)`** in Discord / VRChat / OBS — or enable **System → Make it the system default mic while live** for automatic routing.
@@ -164,17 +164,17 @@ Six purpose-built workspaces, **Acoustic Aquarium Focus Mode (`F`)**, **`Ctrl+K`
 
 ---
 
-## 🌟 What's New in v5.0.0
+## 🌟 What's New in v5.1.0
 
-- **Vocal Prism — Optical Kinetic Studio Redesign:** Reimagined the entire desktop UI around a 3-layer hardware-accelerated OpenGL 3.3 / ES 3.0 optical canvas (with seamless `tiny-skia` software fallback): a raymarched blown-glass **Vocal Core** with orbiting DSP satellites, live glowing **Pitch Ribbon**, reactive acoustic atmosphere caustics, deterministic spring physics, monotonically integrated long-session shader phases, and strict **0 FPS** idle/tray/minimized freeze.
-- **Acoustic Aquarium Focus Mode (`F`) & 1:1 Vocal Sky Observatory:** Added an edge-to-edge live performance Focus Mode with instant Dark ↔ Porcelain toggle and frosted floating dock, plus a native-pixel **Voice Coach Vocal Sky Observatory** plotting every practice session as an interactive constellation with scarce Champagne Gold Personal Best & 10s-streak milestones.
-- **Spotlight Command Palette (`Ctrl+K`) & Orthogonal Appearance Studio:** Added a fuzzy-searchable command launcher, embedded **Space Grotesk / Inter / JetBrains Mono** fonts, a redesigned **Vocal Prism** icon, and orthogonal **3 Surfaces** (*Obsidian Studio*, *Sunlit Porcelain Paper*, *Pure OLED*) × **7 Energy Spectra** (*Auto Vocal*, *Prism*, *Aurora*, *Ember*, *Mint*, *Mono*, *Custom HSV*) × **WCAG AAA High-Contrast Dark & Light** modes.
-- **Hardened Across Six Full-Codebase Audit Passes:** Mathematically verified WCAG 2.1 AA/AAA contrast across all 7 spectra, 100% of the Custom HSV picker, and rasterized chart labels, alongside deep C11/GPU/Rust/UI reliability and security sweeps (65 active workspace tests passing on Linux & Windows CI).
+- **Isolated `n3k0-engine-sys` Crate, Faster RVC FAISS IVF & Full 16-Parameter CLAP 1.2 Plugin:** Extracted C11 compilation into `crates/n3k0-engine-sys` (preserving fast incremental Slint/UI rebuilds) with `lto = "thin"`, upgraded native FAISS `IndexIVFFlat` to true coarse-quantizer Voronoi probing, added Windows WASAPI low-latency buffer tuning + PipeWire monitor unplug/replug recovery, and expanded the CLAP 1.2 plugin to all 16 DSP parameters with forward-compatible keyed v2 state serialization (full v1 backward compatibility).
+- **Unified Token SSOT, Modular GPU Shaders & Controller Commit Architecture:** Unified all design tokens into `tokens.toml` (auto-generating Rust & Slint tokens at build time), split the OpenGL 3.3 / ES 3.0 shaders, HiDPI charts, and Slint components/dialogs into clean focused modules with zero-allocation FBO lifecycle management, moved all 145 UI callbacks onto 9 typed Slint domain globals, introduced `DirtyFlags::commit()` + a single-shot housekeeping timer, and unified config/tray/async-task abstractions.
+- **Expanded Verification & 4 Full Scan-and-Fix Convergence Rounds:** Added offline `naga` GLSL AST/IR + uniform binding validation, an exhaustive C11 `rt_ring.h` & FAISS/NumPy parser fuzz harness, a 900-color HSV WCAG AA sweep, deterministic `motion.rs` physics/phase/idle-freeze tests, and dedicated Linux ASAN+UBSAN+LSAN & TSAN CI jobs (74 workspace tests passing with 0 GLib dependencies), followed by four full codebase + live AMD dGPU visual polish rounds.
 
 <details>
-<summary><b>Earlier v4.x highlights (v4.3.0, v4.2.3, v4.2, v4.1) — see full <a href="CHANGELOG.md">CHANGELOG.md</a></b></summary>
+<summary><b>Earlier highlights (v5.0.0, v4.3.0, v4.2.3, v4.2, v4.1) — see full <a href="CHANGELOG.md">CHANGELOG.md</a></b></summary>
 <br>
 <ul>
+  <li><b>v5.0.0:</b> Introduced the <b>Vocal Prism — Optical Kinetic Studio</b> redesign: 3-layer OpenGL 3.3 / ES 3.0 optical canvas (with <code>tiny-skia</code> software fallback), raymarched Vocal Core &amp; orbiting DSP satellites, Acoustic Aquarium Focus Mode (<code>F</code>), 1:1 Voice Coach Vocal Sky Observatory, Spotlight Command Palette (<code>Ctrl+K</code>), orthogonal Surfaces × 7 Energy Spectra × WCAG AAA themes, embedded SIL OFL fonts, and redesigned Vocal Prism icon.</li>
   <li><b>v4.3.0:</b> Modularized C11 engine with SSOT parameters, wait-free SPSC neural workers (GTCRN/FlashSR/RVC), 0 Hz reactive Rust event loop, serialized atomic config saves, field-diff Undo/Redo, complete AccessKit support, and hardened HTTP/OSC/installer security.</li>
   <li><b>v4.2.3:</b> Fixed fractional/HiDPI chart width feedback across Voice Coach &amp; Voice Studio (pinned by multi-DPR <code>1.0× / 1.5× / 2.0×</code> layout stability tests) and decoupled live <code>F1 × F2</code> Vowel Space &amp; Vocal Weight tracking so both always work even when <i>Adapt to my voice</i> is off.</li>
   <li><b>v4.2:</b> Added <b>1-Click Windows VB-Cable Setup</b> with automatic speaker restoration, Windows Core Audio <i>Make it the system default mic while live</i>, and strict WASAPI feedback-loop &amp; AEC3 loopback isolation.</li>

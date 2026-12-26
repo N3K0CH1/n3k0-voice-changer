@@ -11,7 +11,7 @@ use crate::integrations::valid_base_file;
 
 use super::engine_worker::WorkerJob;
 use super::state::{DirtyFlags, StudioController, ToastTone, EP_NAMES};
-use super::ui_sync::slider_param_custom;
+use super::ui_sync::slider_param_for;
 use super::{MainWindow, ModalState, PersonaCardRow, PersonaState, ShellState};
 
 impl StudioController {
@@ -31,7 +31,7 @@ impl StudioController {
         let has_swiftf0 = self.paths.assets_dir.join("models/swiftf0.onnx").exists();
 
         let per = win.global::<PersonaState>();
-        if self.rvc_downloader.as_ref().is_none_or(|d| !d.is_running()) {
+        if self.persona_lib.downloader.as_ref().is_none_or(|d| !d.is_running()) {
             if has_vec && has_fcpe {
                 per.set_base_text(SharedString::from(if has_swiftf0 {
                     "Base models ready: ContentVec v2 + FCPE + bundled SwiftF0"
@@ -62,7 +62,7 @@ impl StudioController {
             }
         }
 
-        self.rvc_voices.clear();
+        self.persona_lib.voices.clear();
         if let Ok(rd) = fs::read_dir(&self.paths.rvc_voices_dir) {
             for ent in rd.flatten() {
                 let p = ent.path();
@@ -71,22 +71,22 @@ impl StudioController {
                         .and_then(|e| e.to_str())
                         .is_some_and(|e| e.eq_ignore_ascii_case("onnx"))
                 {
-                    self.rvc_voices.push(p);
+                    self.persona_lib.voices.push(p);
                 }
             }
         }
-        self.rvc_voices.sort();
+        self.persona_lib.voices.sort();
 
         // Preserve valid external `.onnx` paths outside `rvc_voices_dir`!
         if !self.cfg.rvc_voice_path.is_empty() {
             let cur = PathBuf::from(&self.cfg.rvc_voice_path);
             if cur.is_file() {
                 if !self
-                    .rvc_voices
+                    .persona_lib.voices
                     .iter()
                     .any(|p| p.to_string_lossy() == self.cfg.rvc_voice_path)
                 {
-                    self.rvc_voices.push(cur);
+                    self.persona_lib.voices.push(cur);
                 }
             } else {
                 self.cfg.rvc_voice_path.clear();
@@ -95,7 +95,7 @@ impl StudioController {
         }
 
         let names: Vec<SharedString> = self
-            .rvc_voices
+            .persona_lib.voices
             .iter()
             .map(|p| SharedString::from(p.file_stem().and_then(|s| s.to_str()).unwrap_or("voice")))
             .collect();
@@ -122,10 +122,10 @@ impl StudioController {
         };
         let mut rows: Vec<PersonaCardRow> = Vec::new();
         let mut i = 0;
-        while i < self.rvc_voices.len() {
-            let (ln, lm) = card_meta(&self.rvc_voices[i]);
-            let (has_r, rn, rm) = if i + 1 < self.rvc_voices.len() {
-                let (n, m) = card_meta(&self.rvc_voices[i + 1]);
+        while i < self.persona_lib.voices.len() {
+            let (ln, lm) = card_meta(&self.persona_lib.voices[i]);
+            let (has_r, rn, rm) = if i + 1 < self.persona_lib.voices.len() {
+                let (n, m) = card_meta(&self.persona_lib.voices[i + 1]);
                 (true, n, m)
             } else {
                 (false, String::new(), String::new())
@@ -151,8 +151,8 @@ impl StudioController {
                 || !Path::new(&self.cfg.rvc_voice_path).is_file())
         {
             self.cfg.rvc_enable = false;
-            self.rvc_loaded_key = None;
-            self.rvc_load_req_at = None;
+            self.persona_lib.loaded_key = None;
+            self.persona_lib.load_req_at = None;
             per.set_rvc_enable(false);
             win.global::<ShellState>()
                 .set_engine_mode(self.cfg.engine_mode().as_i32());
@@ -166,20 +166,21 @@ impl StudioController {
                     | DirtyFlags::PROFILE
                     | DirtyFlags::COACH
                     | DirtyFlags::HUD
-                    | DirtyFlags::CHART_PITCH,
+                    | DirtyFlags::CHART_PITCH
+                    | DirtyFlags::OPTICAL_SCENE,
             );
             self.refresh_status_snapshot();
             self.mark_dirty();
         }
 
         let vidx = self
-            .rvc_voices
+            .persona_lib.voices
             .iter()
             .position(|p| p.to_string_lossy() == self.cfg.rvc_voice_path)
             .map(|i| i as i32)
-            .unwrap_or(if self.rvc_voices.is_empty() { -1 } else { 0 });
+            .unwrap_or(if self.persona_lib.voices.is_empty() { -1 } else { 0 });
         if vidx >= 0 && self.cfg.rvc_voice_path.is_empty() {
-            let vp = self.rvc_voices[vidx as usize].to_string_lossy().into_owned();
+            let vp = self.persona_lib.voices[vidx as usize].to_string_lossy().into_owned();
             self.cfg.rvc_voice_path = vp.clone();
             self.restore_persona_profile(&vp);
             self.dirty.set(DirtyFlags::PARAMS_RVC);
@@ -187,14 +188,14 @@ impl StudioController {
         }
         per.set_voice_idx(vidx);
 
-        self.rvc_voice2_paths = self
-            .rvc_voices
+        self.persona_lib.voice2_paths = self
+            .persona_lib.voices
             .iter()
             .filter(|p| p.to_string_lossy() != self.cfg.rvc_voice_path)
             .cloned()
             .collect();
         let mut v2_names = vec![SharedString::from("None (single Persona)")];
-        v2_names.extend(self.rvc_voice2_paths.iter().map(|p| {
+        v2_names.extend(self.persona_lib.voice2_paths.iter().map(|p| {
             SharedString::from(p.file_stem().and_then(|s| s.to_str()).unwrap_or("voice"))
         }));
         per.set_voice2_names(ModelRc::new(VecModel::from(v2_names)));
@@ -205,7 +206,7 @@ impl StudioController {
         {
             self.cfg.rvc_voice2_path.clear();
             self.cfg.rvc_morph = 0.0;
-            per.set_morph(slider_param_custom(0.0, "0%".into(), 0.0, 1.0, 0.05, None));
+            per.set_morph(slider_param_for("rvc_morph", 0.0, None));
             self.send_param("rvc_morph", 0.0);
             self.mark_dirty();
         }
@@ -213,7 +214,7 @@ impl StudioController {
         let v2idx = if self.cfg.rvc_voice2_path.is_empty() {
             0
         } else {
-            self.rvc_voice2_paths
+            self.persona_lib.voice2_paths
                 .iter()
                 .position(|p| p.to_string_lossy() == self.cfg.rvc_voice2_path)
                 .map(|i| (i + 1) as i32)
@@ -253,7 +254,7 @@ impl StudioController {
         let per = win.global::<PersonaState>();
         let live = self.engine_state.is_live();
         let loaded_in_mem = live && (self.last_tel.rvc_state == 1 || self.last_tel.rvc_state == 2);
-        if self.rvc_load_error {
+        if self.persona_lib.load_error {
             per.set_status_text("Status: load failed — reverted to Pure DSP".into());
             per.set_status_color(p.red.to_slint());
             per.set_show_unload(loaded_in_mem);
@@ -432,7 +433,7 @@ impl StudioController {
             self.cfg.rvc_index_path,
             self.cfg.rvc_ep
         );
-        if !force && self.rvc_loaded_key.as_deref() == Some(key.as_str()) {
+        if !force && self.persona_lib.loaded_key.as_deref() == Some(key.as_str()) {
             return true;
         }
         if let Some(ref host) = self.engine {
@@ -445,8 +446,8 @@ impl StudioController {
                 &fcpe_s,
                 &self.cfg.rvc_index_path,
             );
-            self.rvc_loaded_key = Some(key);
-            self.rvc_load_req_at = Some(Instant::now());
+            self.persona_lib.loaded_key = Some(key);
+            self.persona_lib.load_req_at = Some(Instant::now());
         }
         true
     }
@@ -454,26 +455,33 @@ impl StudioController {
     pub fn ensure_rvc_loaded_or_disarm(&mut self, win: &MainWindow, force: bool) {
         if self.cfg.rvc_enable && !self.request_rvc_load_if_ready(win, force) {
             self.cfg.rvc_enable = false;
-            self.rvc_loaded_key = None;
-            self.rvc_load_req_at = None;
+            self.persona_lib.loaded_key = None;
+            self.persona_lib.load_req_at = None;
             win.global::<PersonaState>().set_rvc_enable(false);
             self.send_param("rvc_enable", 0.0);
             self.send_param("target_hz", self.cfg.effective_engine_target_hz());
             self.dirty.set(
                 DirtyFlags::PARAMS
+                    | DirtyFlags::PROFILE
                     | DirtyFlags::RVC
                     | DirtyFlags::COACH
                     | DirtyFlags::HUD
-                    | DirtyFlags::CHART_PITCH,
+                    | DirtyFlags::CHART_PITCH
+                    | DirtyFlags::OPTICAL_SCENE
+                    | DirtyFlags::STATUS_SNAP
+                    | DirtyFlags::CONFIG_SAVE,
             );
-            self.sync_dirty(win);
-            self.refresh_status_snapshot();
-            self.mark_dirty();
+            self.commit(win);
         }
     }
 
-    pub fn set_rvc_enabled(&mut self, win: &MainWindow, want: bool) -> bool {
-        self.rvc_load_error = false;
+    pub fn set_rvc_enabled(&mut self, win: &MainWindow, want: bool, record_undo: bool) -> bool {
+        let before = if record_undo {
+            Some(super::core::ConfigUndoSnap::capture(&self.cfg))
+        } else {
+            None
+        };
+        self.persona_lib.load_error = false;
         if want {
             let (vec, _) = self.rvc_base_paths();
             if !valid_base_file(&vec)
@@ -490,24 +498,26 @@ impl StudioController {
                     3400,
                 );
                 if was_enabled {
-                    self.rvc_loaded_key = None;
-                    self.rvc_load_req_at = None;
+                    self.persona_lib.loaded_key = None;
+                    self.persona_lib.load_req_at = None;
                     self.send_param("rvc_enable", 0.0);
                     self.send_param("target_hz", self.cfg.effective_engine_target_hz());
                     self.dirty.set(
                         DirtyFlags::PARAMS
+                            | DirtyFlags::PROFILE
                             | DirtyFlags::RVC
                             | DirtyFlags::COACH
                             | DirtyFlags::HUD
                             | DirtyFlags::CHART_PITCH
-                            | DirtyFlags::CHART_CHAIN,
+                            | DirtyFlags::CHART_CHAIN
+                            | DirtyFlags::OPTICAL_SCENE
+                            | DirtyFlags::STATUS_SNAP
+                            | DirtyFlags::CONFIG_SAVE,
                     );
-                    self.sync_dirty(win);
-                    self.refresh_status_snapshot();
-                    self.mark_dirty();
+                    self.commit(win);
                 } else {
                     self.dirty.set(DirtyFlags::PARAMS | DirtyFlags::RVC);
-                    self.sync_dirty(win);
+                    self.commit(win);
                 }
                 return false;
             }
@@ -524,6 +534,10 @@ impl StudioController {
             win.global::<ModalState>()
                 .set_cal_warn_text(SharedString::from(self.calib_warning_text()));
         }
+        if let Some(before) = before {
+            let after = super::core::ConfigUndoSnap::capture(&self.cfg);
+            self.push_undo_snapshot(before, after, win);
+        }
         self.dirty.set(
             DirtyFlags::PARAMS
                 | DirtyFlags::PROFILE
@@ -531,41 +545,43 @@ impl StudioController {
                 | DirtyFlags::COACH
                 | DirtyFlags::HUD
                 | DirtyFlags::CHART_PITCH
-                | DirtyFlags::CHART_CHAIN,
+                | DirtyFlags::CHART_CHAIN
+                | DirtyFlags::OPTICAL_SCENE
+                | DirtyFlags::STATUS_SNAP
+                | DirtyFlags::CONFIG_SAVE,
         );
-        self.sync_dirty(win);
-        if !self.engine_state.is_live() {
-            self.step_motion_and_gpu(win, false);
-        }
-        self.refresh_status_snapshot();
-        self.mark_dirty();
+        self.commit(win);
         true
     }
 
     pub fn select_rvc_voice(&mut self, win: &MainWindow, idx: i32) -> bool {
-        if idx < 0 || (idx as usize) >= self.rvc_voices.len() {
+        if idx < 0 || (idx as usize) >= self.persona_lib.voices.len() {
             return false;
         }
-        let vp = self.rvc_voices[idx as usize].to_string_lossy().into_owned();
-        if vp == self.cfg.rvc_voice_path && !self.rvc_load_error {
+        let vp = self.persona_lib.voices[idx as usize].to_string_lossy().into_owned();
+        if vp == self.cfg.rvc_voice_path && !self.persona_lib.load_error {
             return true;
         }
         self.save_current_persona_profile();
         self.undo.drop_rvc_entries();
-        self.sync_undo_buttons(win);
-        self.rvc_load_error = false;
+        self.persona_lib.load_error = false;
         self.cfg.rvc_voice_path = vp.clone();
         self.restore_persona_profile(&vp);
         self.refresh_rvc_models(win);
-        self.dirty.set(
-            DirtyFlags::PARAMS | DirtyFlags::PROFILE | DirtyFlags::RVC | DirtyFlags::CHART_PITCH,
-        );
-        self.sync_dirty(win);
         self.push_all_params_to_engine();
         if self.cfg.rvc_enable && self.engine_state.is_live() {
             self.ensure_rvc_loaded_or_disarm(win, true);
         }
-        self.mark_dirty();
+        self.dirty.set(
+            DirtyFlags::PARAMS
+                | DirtyFlags::PROFILE
+                | DirtyFlags::RVC
+                | DirtyFlags::CHART_PITCH
+                | DirtyFlags::UNDO_BUTTONS
+                | DirtyFlags::OPTICAL_SCENE
+                | DirtyFlags::CONFIG_SAVE,
+        );
+        self.commit(win);
         true
     }
 

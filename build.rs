@@ -1,5 +1,5 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn render_win_manifest(ver_quad: &str) -> String {
@@ -118,18 +118,57 @@ fn parse_tokens_toml(src: &str) -> std::collections::BTreeMap<String, String> {
     map
 }
 
-fn hex_to_rgb_f32(hex: &str) -> (f32, f32, f32) {
-    let h = hex.trim().trim_start_matches('#');
-    if h.len() != 6 || !h.is_ascii() {
-        return (0.5, 0.5, 0.5);
+fn parse_color_rgba(raw: &str) -> [u8; 4] {
+    let s = raw.trim();
+    if let Some(hex) = s.strip_prefix('#') {
+        assert!(hex.is_ascii(), "Non-ASCII hex color in tokens.toml: {raw:?}");
+        if hex.len() == 6 {
+            let r = u8::from_str_radix(&hex[0..2], 16).expect("invalid hex R");
+            let g = u8::from_str_radix(&hex[2..4], 16).expect("invalid hex G");
+            let b = u8::from_str_radix(&hex[4..6], 16).expect("invalid hex B");
+            return [r, g, b, 255];
+        } else if hex.len() == 8 {
+            let r = u8::from_str_radix(&hex[0..2], 16).expect("invalid hex R");
+            let g = u8::from_str_radix(&hex[2..4], 16).expect("invalid hex G");
+            let b = u8::from_str_radix(&hex[4..6], 16).expect("invalid hex B");
+            let a = u8::from_str_radix(&hex[6..8], 16).expect("invalid hex A");
+            return [r, g, b, a];
+        }
+        panic!("Unsupported hex color length in tokens.toml: {raw:?}");
     }
-    let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(128) as f32 / 255.0;
-    let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(128) as f32 / 255.0;
-    let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(128) as f32 / 255.0;
-    (r, g, b)
+    if let Some(inner) = s.strip_prefix("rgba(").and_then(|x| x.strip_suffix(')')) {
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        assert_eq!(parts.len(), 4, "Invalid rgba() color in tokens.toml: {raw:?}");
+        let r: u8 = parts[0].parse().expect("invalid rgba R");
+        let g: u8 = parts[1].parse().expect("invalid rgba G");
+        let b: u8 = parts[2].parse().expect("invalid rgba B");
+        let af: f32 = parts[3].parse().expect("invalid rgba A");
+        let a = (af.clamp(0.0, 1.0) * 255.0).round() as u8;
+        return [r, g, b, a];
+    }
+    panic!("Unsupported color syntax in tokens.toml: {raw:?}");
 }
 
-fn generate_design_tokens(manifest_dir: &std::path::Path, out_dir: &std::path::Path) {
+fn rgba_to_rgb_f32(c: [u8; 4]) -> (f32, f32, f32) {
+    (c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0)
+}
+
+fn watch_dir_recursive(dir: &Path, ext: &str) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            watch_dir_recursive(&p, ext);
+        } else if p.extension().and_then(|e| e.to_str()) == Some(ext) {
+            println!("cargo:rerun-if-changed={}", p.display());
+        }
+    }
+}
+
+fn generate_design_tokens(manifest_dir: &Path, out_dir: &Path) {
     println!("cargo:rerun-if-changed=tokens.toml");
     for f in [
         "assets/fonts/SpaceGrotesk.ttf",
@@ -162,7 +201,8 @@ fn generate_design_tokens(manifest_dir: &std::path::Path, out_dir: &std::path::P
         slint_out.push_str(&format!("    out property <string> {prop}: \"{}\";\n", get(key)));
     }
 
-    let color_keys = [
+    let color_keys: &[(&str, &str)] = &[
+        // 7 Energy Spectra + Scarce Champagne Gold + Semantic
         ("fem-a-dark", "palette.fem.a_dark"),
         ("fem-b-dark", "palette.fem.b_dark"),
         ("fem-c-dark", "palette.fem.c_dark"),
@@ -219,6 +259,7 @@ fn generate_design_tokens(manifest_dir: &std::path::Path, out_dir: &std::path::P
         ("purple-light", "palette.semantic.purple_light"),
         ("cyan-dark", "palette.semantic.cyan_dark"),
         ("cyan-light", "palette.semantic.cyan_light"),
+        // Obsidian Studio (Dark)
         ("obs-bg-base", "surfaces.obsidian.bg_base"),
         ("obs-bg-elevated", "surfaces.obsidian.bg_elevated"),
         ("obs-chrome-bg", "surfaces.obsidian.chrome_bg"),
@@ -241,6 +282,7 @@ fn generate_design_tokens(manifest_dir: &std::path::Path, out_dir: &std::path::P
         ("obs-text-primary", "surfaces.obsidian.text_primary"),
         ("obs-text-secondary", "surfaces.obsidian.text_secondary"),
         ("obs-text-muted", "surfaces.obsidian.text_muted"),
+        // Porcelain Paper (Light)
         ("por-bg-base", "surfaces.porcelain.bg_base"),
         ("por-bg-elevated", "surfaces.porcelain.bg_elevated"),
         ("por-chrome-bg", "surfaces.porcelain.chrome_bg"),
@@ -263,6 +305,7 @@ fn generate_design_tokens(manifest_dir: &std::path::Path, out_dir: &std::path::P
         ("por-text-primary", "surfaces.porcelain.text_primary"),
         ("por-text-secondary", "surfaces.porcelain.text_secondary"),
         ("por-text-muted", "surfaces.porcelain.text_muted"),
+        // Pure OLED
         ("oled-bg-base", "surfaces.oled.bg_base"),
         ("oled-bg-elevated", "surfaces.oled.bg_elevated"),
         ("oled-chrome-bg", "surfaces.oled.chrome_bg"),
@@ -285,8 +328,70 @@ fn generate_design_tokens(manifest_dir: &std::path::Path, out_dir: &std::path::P
         ("oled-text-primary", "surfaces.oled.text_primary"),
         ("oled-text-secondary", "surfaces.oled.text_secondary"),
         ("oled-text-muted", "surfaces.oled.text_muted"),
+        // High Contrast AAA Dark
+        ("hc-dark-bg-base", "surfaces.hc_dark.bg_base"),
+        ("hc-dark-bg-elevated", "surfaces.hc_dark.bg_elevated"),
+        ("hc-dark-card-bg", "surfaces.hc_dark.card_bg"),
+        ("hc-dark-card-hover", "surfaces.hc_dark.card_hover"),
+        ("hc-dark-card-selected", "surfaces.hc_dark.card_selected"),
+        ("hc-dark-inset-bg", "surfaces.hc_dark.inset_bg"),
+        ("hc-dark-input-bg", "surfaces.hc_dark.input_bg"),
+        ("hc-dark-pill-bg", "surfaces.hc_dark.pill_bg"),
+        ("hc-dark-pill-hover", "surfaces.hc_dark.pill_hover"),
+        ("hc-dark-dropdown-bg", "surfaces.hc_dark.dropdown_bg"),
+        ("hc-dark-track-bg", "surfaces.hc_dark.track_bg"),
+        ("hc-dark-segment-bg", "surfaces.hc_dark.segment_bg"),
+        ("hc-dark-border-chrome", "surfaces.hc_dark.border_chrome"),
+        ("hc-dark-border-card", "surfaces.hc_dark.border_card"),
+        ("hc-dark-border-strong", "surfaces.hc_dark.border_strong"),
+        ("hc-dark-divider", "surfaces.hc_dark.divider"),
+        ("hc-dark-text-primary", "surfaces.hc_dark.text_primary"),
+        ("hc-dark-text-secondary", "surfaces.hc_dark.text_secondary"),
+        ("hc-dark-text-muted", "surfaces.hc_dark.text_muted"),
+        ("hc-dark-accent-a", "surfaces.hc_dark.accent_a"),
+        ("hc-dark-accent-b", "surfaces.hc_dark.accent_b"),
+        ("hc-dark-cta-a", "surfaces.hc_dark.cta_a"),
+        ("hc-dark-cta-b", "surfaces.hc_dark.cta_b"),
+        ("hc-dark-emerald", "surfaces.hc_dark.emerald"),
+        ("hc-dark-amber", "surfaces.hc_dark.amber"),
+        ("hc-dark-rose", "surfaces.hc_dark.rose"),
+        ("hc-dark-purple", "surfaces.hc_dark.purple"),
+        ("hc-dark-cyan", "surfaces.hc_dark.cyan"),
+        ("hc-dark-gold", "surfaces.hc_dark.gold"),
+        ("hc-dark-gold-hi", "surfaces.hc_dark.gold_hi"),
+        // High Contrast AAA Light
+        ("hc-light-bg-base", "surfaces.hc_light.bg_base"),
+        ("hc-light-bg-elevated", "surfaces.hc_light.bg_elevated"),
+        ("hc-light-card-bg", "surfaces.hc_light.card_bg"),
+        ("hc-light-card-hover", "surfaces.hc_light.card_hover"),
+        ("hc-light-card-selected", "surfaces.hc_light.card_selected"),
+        ("hc-light-inset-bg", "surfaces.hc_light.inset_bg"),
+        ("hc-light-input-bg", "surfaces.hc_light.input_bg"),
+        ("hc-light-pill-bg", "surfaces.hc_light.pill_bg"),
+        ("hc-light-pill-hover", "surfaces.hc_light.pill_hover"),
+        ("hc-light-dropdown-bg", "surfaces.hc_light.dropdown_bg"),
+        ("hc-light-track-bg", "surfaces.hc_light.track_bg"),
+        ("hc-light-segment-bg", "surfaces.hc_light.segment_bg"),
+        ("hc-light-border-chrome", "surfaces.hc_light.border_chrome"),
+        ("hc-light-border-card", "surfaces.hc_light.border_card"),
+        ("hc-light-border-strong", "surfaces.hc_light.border_strong"),
+        ("hc-light-divider", "surfaces.hc_light.divider"),
+        ("hc-light-text-primary", "surfaces.hc_light.text_primary"),
+        ("hc-light-text-secondary", "surfaces.hc_light.text_secondary"),
+        ("hc-light-text-muted", "surfaces.hc_light.text_muted"),
+        ("hc-light-accent-a", "surfaces.hc_light.accent_a"),
+        ("hc-light-accent-b", "surfaces.hc_light.accent_b"),
+        ("hc-light-cta-a", "surfaces.hc_light.cta_a"),
+        ("hc-light-cta-b", "surfaces.hc_light.cta_b"),
+        ("hc-light-emerald", "surfaces.hc_light.emerald"),
+        ("hc-light-amber", "surfaces.hc_light.amber"),
+        ("hc-light-rose", "surfaces.hc_light.rose"),
+        ("hc-light-purple", "surfaces.hc_light.purple"),
+        ("hc-light-cyan", "surfaces.hc_light.cyan"),
+        ("hc-light-gold", "surfaces.hc_light.gold"),
+        ("hc-light-gold-hi", "surfaces.hc_light.gold_hi"),
     ];
-    for (prop, key) in color_keys {
+    for &(prop, key) in color_keys {
         slint_out.push_str(&format!("    out property <color> {prop}: {};\n", get(key)));
     }
     for (prop, key) in [
@@ -308,70 +413,16 @@ fn generate_design_tokens(manifest_dir: &std::path::Path, out_dir: &std::path::P
 
     let mut rs_out = String::new();
     rs_out.push_str("// AUTO-GENERATED from tokens.toml by build.rs\n");
-    let rgb_consts = [
-        ("FEM_A_DARK", "palette.fem.a_dark"),
-        ("FEM_B_DARK", "palette.fem.b_dark"),
-        ("FEM_C_DARK", "palette.fem.c_dark"),
-        ("FEM_A_LIGHT", "palette.fem.a_light"),
-        ("FEM_B_LIGHT", "palette.fem.b_light"),
-        ("FEM_C_LIGHT", "palette.fem.c_light"),
-        ("MASC_A_DARK", "palette.masc.a_dark"),
-        ("MASC_B_DARK", "palette.masc.b_dark"),
-        ("MASC_C_DARK", "palette.masc.c_dark"),
-        ("MASC_A_LIGHT", "palette.masc.a_light"),
-        ("MASC_B_LIGHT", "palette.masc.b_light"),
-        ("MASC_C_LIGHT", "palette.masc.c_light"),
-        ("PRISM_A_DARK", "palette.prism.a_dark"),
-        ("PRISM_B_DARK", "palette.prism.b_dark"),
-        ("PRISM_C_DARK", "palette.prism.c_dark"),
-        ("PRISM_A_LIGHT", "palette.prism.a_light"),
-        ("PRISM_B_LIGHT", "palette.prism.b_light"),
-        ("PRISM_C_LIGHT", "palette.prism.c_light"),
-        ("AURORA_A_DARK", "palette.aurora.a_dark"),
-        ("AURORA_B_DARK", "palette.aurora.b_dark"),
-        ("AURORA_C_DARK", "palette.aurora.c_dark"),
-        ("AURORA_A_LIGHT", "palette.aurora.a_light"),
-        ("AURORA_B_LIGHT", "palette.aurora.b_light"),
-        ("AURORA_C_LIGHT", "palette.aurora.c_light"),
-        ("EMBER_A_DARK", "palette.ember.a_dark"),
-        ("EMBER_B_DARK", "palette.ember.b_dark"),
-        ("EMBER_C_DARK", "palette.ember.c_dark"),
-        ("EMBER_A_LIGHT", "palette.ember.a_light"),
-        ("EMBER_B_LIGHT", "palette.ember.b_light"),
-        ("EMBER_C_LIGHT", "palette.ember.c_light"),
-        ("MINT_A_DARK", "palette.mint.a_dark"),
-        ("MINT_B_DARK", "palette.mint.b_dark"),
-        ("MINT_C_DARK", "palette.mint.c_dark"),
-        ("MINT_A_LIGHT", "palette.mint.a_light"),
-        ("MINT_B_LIGHT", "palette.mint.b_light"),
-        ("MINT_C_LIGHT", "palette.mint.c_light"),
-        ("MONO_A_DARK", "palette.mono.a_dark"),
-        ("MONO_B_DARK", "palette.mono.b_dark"),
-        ("MONO_C_DARK", "palette.mono.c_dark"),
-        ("MONO_A_LIGHT", "palette.mono.a_light"),
-        ("MONO_B_LIGHT", "palette.mono.b_light"),
-        ("MONO_C_LIGHT", "palette.mono.c_light"),
-        ("GOLD_DARK", "palette.gold.primary_dark"),
-        ("GOLD_HI_DARK", "palette.gold.highlight_dark"),
-        ("GOLD_LIGHT", "palette.gold.primary_light"),
-        ("GOLD_HI_LIGHT", "palette.gold.highlight_light"),
-        ("EMERALD_DARK", "palette.semantic.emerald_dark"),
-        ("EMERALD_LIGHT", "palette.semantic.emerald_light"),
-        ("AMBER_DARK", "palette.semantic.amber_dark"),
-        ("AMBER_LIGHT", "palette.semantic.amber_light"),
-        ("ROSE_DARK", "palette.semantic.rose_dark"),
-        ("ROSE_LIGHT", "palette.semantic.rose_light"),
-        ("PURPLE_DARK", "palette.semantic.purple_dark"),
-        ("PURPLE_LIGHT", "palette.semantic.purple_light"),
-        ("CYAN_DARK", "palette.semantic.cyan_dark"),
-        ("CYAN_LIGHT", "palette.semantic.cyan_light"),
-        ("OBS_BG_BASE", "surfaces.obsidian.bg_base"),
-        ("POR_BG_BASE", "surfaces.porcelain.bg_base"),
-    ];
-    for (name, key) in rgb_consts {
-        let (r, g, b) = hex_to_rgb_f32(get(key));
+    for &(prop, key) in color_keys {
+        let rgba = parse_color_rgba(get(key));
+        let (r, g, b) = rgba_to_rgb_f32(rgba);
+        let const_name = prop.to_ascii_uppercase().replace('-', "_");
         rs_out.push_str(&format!(
-            "#[allow(dead_code)] pub const {name}: [f32; 3] = [{r:.5}, {g:.5}, {b:.5}];\n"
+            "#[allow(dead_code)] pub const {const_name}: [f32; 3] = [{r:.5}, {g:.5}, {b:.5}];\n"
+        ));
+        rs_out.push_str(&format!(
+            "#[allow(dead_code)] pub const {const_name}_RGBA: [u8; 4] = [{}, {}, {}, {}];\n",
+            rgba[0], rgba[1], rgba[2], rgba[3]
         ));
     }
     for preset in ["snappy", "bouncy", "smooth", "heavy"] {
@@ -387,243 +438,16 @@ fn generate_design_tokens(manifest_dir: &std::path::Path, out_dir: &std::path::P
         .expect("Failed to write design_tokens.rs");
 }
 
-fn parse_c_sources_env(path: &std::path::Path) -> std::collections::BTreeMap<String, Vec<String>> {
-    let txt = std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-    let mut map = std::collections::BTreeMap::new();
-    for line in txt.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let unquoted = v.trim().trim_matches('"');
-            let items: Vec<String> = unquoted
-                .split_whitespace()
-                .map(ToString::to_string)
-                .collect();
-            map.insert(k.trim().to_string(), items);
-        }
-    }
-    map
-}
-
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-    let host = env::var("HOST").unwrap_or_default();
-    let target = env::var("TARGET").unwrap_or_default();
 
-    if target_os == "windows" && target_env == "msvc" {
-        panic!(
-            "MSVC target is not supported for N3K0's C11 engine (uses GNU11/pthreads). \
-             Build with the Windows GNU/MSYS2 UCRT64 target (`x86_64-pc-windows-gnu`)."
-        );
-    }
-
-    // Watch C/C++ engine manifest, headers, and Slint UI files
-    for rel in [
-        "scripts/c_sources.env",
-        "voicechanger_engine.c",
-        "third_party/miniaudio.h",
-        "third_party/ort/onnxruntime_c_api.h",
-        "third_party/ort/onnxruntime_error_code.h",
-        "third_party/ort/onnxruntime_ep_c_api.h",
-        "third_party/ort/onnxruntime_ep_device_ep_metadata_keys.h",
-        "src/n3k0_params.h",
-        "src/n3k0_log.h",
-        "src/n3k0_dsp.h",
-        "src/n3k0_neural.h",
-        "src/n3k0_neural.c",
-        "src/n3k0_engine_internal.h",
-        "src/n3k0_dsp_core.c",
-        "src/n3k0_session.h",
-        "src/n3k0_session.c",
-        "src/n3k0_linux_audio.h",
-        "src/n3k0_linux_audio.c",
-        "src/n3k0_win_audio.h",
-        "src/n3k0_win_audio.c",
-        "src/n3k0_miniaudio.c",
-        "src/n3k0_engine_api.h",
-        "src/n3k0_engine_api.c",
-        "src/neural_polish.h",
-        "src/aec_win.h",
-        "src/aec_win.cpp",
-        "src/dsp_math.h",
-        "src/psola.h",
-        "src/cepstral.h",
-        "src/source_filter.h",
-        "src/denoise.h",
-        "src/gtcrn_denoise.h",
-        "src/trackers.h",
-        "src/rt_ring.h",
-        "src/ort_shared.h",
-        "src/rvc_engine.h",
-        "src/linux_audio.h",
-        "ui/main.slint",
-        "ui/theme.slint",
-        "ui/state.slint",
-        "ui/components.slint",
-        "ui/stage.slint",
-        "ui/studio.slint",
-        "ui/persona.slint",
-        "ui/coach.slint",
-        "ui/test_lab.slint",
-        "ui/system.slint",
-        "ui/dialogs.slint",
-        "ui/hud.slint",
-        "ui/titlebar.slint",
-        "ui/sidebar.slint",
-        "ui/focus_mode.slint",
-        "ui/overlays.slint",
-    ] {
-        println!("cargo:rerun-if-changed={rel}");
-    }
-    println!("cargo:rerun-if-env-changed=REQUIRE_AEC");
-    println!("cargo:rerun-if-env-changed=N3K0_MARCH_V2");
-    println!("cargo:rerun-if-env-changed=PKG_CONFIG");
-    println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
-    println!("cargo:rerun-if-env-changed=PKG_CONFIG_ALLOW_CROSS");
+    // Watch ONLY Slint UI files & Windows icon resources (C11/C++ build is isolated in crates/n3k0-engine-sys)
+    watch_dir_recursive(&manifest_dir.join("ui"), "slint");
     println!("cargo:rerun-if-env-changed=WINDRES");
 
-    // 1. Compile battle-tested modular C11 in-process engine library from canonical `scripts/c_sources.env`
-    let src_manifest = parse_c_sources_env(&manifest_dir.join("scripts/c_sources.env"));
-    for srcs in src_manifest.values() {
-        for rel in srcs {
-            println!("cargo:rerun-if-changed={rel}");
-        }
-    }
-    let mut c_build = cc::Build::new();
-    for key in [
-        "N3K0_DSP_CORE_SRCS",
-        "N3K0_NEURAL_SRCS",
-        "N3K0_SESSION_SRCS",
-        "N3K0_API_SRCS",
-    ] {
-        for rel in src_manifest
-            .get(key)
-            .unwrap_or_else(|| panic!("missing {key} in scripts/c_sources.env"))
-        {
-            c_build.file(manifest_dir.join(rel));
-        }
-    }
-    let plat_key = if target_os == "windows" {
-        "N3K0_WIN_SRCS"
-    } else {
-        "N3K0_LINUX_SRCS"
-    };
-    for rel in src_manifest
-        .get(plat_key)
-        .unwrap_or_else(|| panic!("missing {plat_key} in scripts/c_sources.env"))
-    {
-        c_build.file(manifest_dir.join(rel));
-    }
-    c_build
-        .include(&manifest_dir)
-        .opt_level(3)
-        .flag_if_supported("-std=gnu11")
-        .flag_if_supported("-ftree-vectorize")
-        .flag_if_supported("-Wall")
-        .flag_if_supported("-Wextra")
-        .flag_if_supported("-Wno-unused-parameter");
-    if env::var("N3K0_MARCH_V2").unwrap_or_default() == "1" && target_arch == "x86_64" {
-        c_build.flag_if_supported("-march=x86-64-v2");
-    }
-    let third_party = manifest_dir.join("third_party");
-    if c_build.get_compiler().is_like_gnu() || c_build.get_compiler().is_like_clang() {
-        c_build.flag("-isystem").flag(&third_party);
-    } else {
-        c_build.include(&third_party);
-    }
-
-    let mut win_aec_flags: Option<(Vec<String>, Vec<String>)> = None;
     if target_os == "windows" {
-        c_build.define("WIN32_LEAN_AND_MEAN", None);
-        let require_aec = env::var("REQUIRE_AEC").unwrap_or_default() == "1";
-        let allow_pkg_config = host == target
-            || env::var_os("PKG_CONFIG").is_some()
-            || env::var("PKG_CONFIG_ALLOW_CROSS").unwrap_or_default() == "1";
-        let pkg_cfg_bin = env::var("PKG_CONFIG").unwrap_or_else(|_| "pkg-config".to_string());
-        if allow_pkg_config {
-            let aec_cflags = Command::new(&pkg_cfg_bin)
-                .args(["--cflags", "webrtc-audio-processing-1"])
-                .output();
-            let aec_libs = Command::new(&pkg_cfg_bin)
-                .args(["--libs", "webrtc-audio-processing-1"])
-                .output();
-            match (aec_cflags, aec_libs) {
-                (Ok(cf), Ok(lf)) if cf.status.success() && lf.status.success() => {
-                    c_build.define("N3K0_HAVE_AEC", "1");
-                    let cflags: Vec<String> = String::from_utf8_lossy(&cf.stdout)
-                        .split_whitespace()
-                        .map(str::to_string)
-                        .collect();
-                    let libs: Vec<String> = String::from_utf8_lossy(&lf.stdout)
-                        .split_whitespace()
-                        .map(str::to_string)
-                        .collect();
-                    win_aec_flags = Some((cflags, libs));
-                }
-                _ => {
-                    if require_aec {
-                        panic!("REQUIRE_AEC=1 but {pkg_cfg_bin} could not find webrtc-audio-processing-1");
-                    }
-                }
-            }
-        } else if require_aec {
-            panic!("REQUIRE_AEC=1 during cross-compilation requires PKG_CONFIG or PKG_CONFIG_ALLOW_CROSS=1");
-        }
-    }
-
-    c_build.compile("n3k0_engine_api");
-
-    if let Some((cflags, libs)) = win_aec_flags {
-        let mut cpp_build = cc::Build::new();
-        cpp_build.cpp(true).cpp_link_stdlib(None);
-        for rel in src_manifest
-            .get("N3K0_WIN_AEC_SRCS")
-            .unwrap_or_else(|| panic!("missing N3K0_WIN_AEC_SRCS in scripts/c_sources.env"))
-        {
-            cpp_build.file(manifest_dir.join(rel));
-        }
-        cpp_build
-            .include(&manifest_dir)
-            .opt_level(3)
-            .flag_if_supported("-std=c++17");
-        if env::var("N3K0_MARCH_V2").unwrap_or_default() == "1" && target_arch == "x86_64" {
-            cpp_build.flag_if_supported("-march=x86-64-v2");
-        }
-        let mut ci = cflags.iter();
-        while let Some(tok) = ci.next() {
-            if tok == "-I" {
-                if let Some(inc) = ci.next() {
-                    cpp_build.flag("-isystem").flag(inc);
-                }
-            } else if let Some(inc) = tok.strip_prefix("-I") {
-                cpp_build.flag("-isystem").flag(inc);
-            } else {
-                cpp_build.flag(tok);
-            }
-        }
-        cpp_build.compile("n3k0_aec_win");
-
-        for tok in &libs {
-            if let Some(dir) = tok.strip_prefix("-L") {
-                println!("cargo:rustc-link-search=native={dir}");
-            } else if let Some(lib) = tok.strip_prefix("-l") {
-                println!("cargo:rustc-link-lib={lib}");
-            }
-        }
-        println!("cargo:rustc-link-lib=stdc++");
-    }
-
-    if target_os == "windows" {
-        for lib in ["ole32", "winmm", "ksuser", "shell32", "uuid", "pthread"] {
-            println!("cargo:rustc-link-lib={lib}");
-        }
-        // Embed assets/icon.ico + VS_VERSION_INFO + Per-Monitor DPI v2 / asInvoker manifest
         let icon = manifest_dir.join("assets/icon.ico");
         println!("cargo:rerun-if-changed=assets/icon.ico");
         if icon.is_file() {
@@ -682,13 +506,9 @@ fn main() {
                 println!("cargo:warning=Could not embed Windows resources via windres; Windows exe will lack icon/manifest/version info.");
             }
         }
-    } else if target_os == "linux" {
-        for lib in ["dl", "m", "pthread"] {
-            println!("cargo:rustc-link-lib={lib}");
-        }
     }
 
-    // 2. Generate Optical Kinetic design tokens (`tokens.toml` -> Slint + Rust) & compile Slint UI
+    // Generate Optical Kinetic design tokens (`tokens.toml` -> Slint + Rust) & compile Slint UI
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR must be set by Cargo"));
     generate_design_tokens(&manifest_dir, &out_dir);
 

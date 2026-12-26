@@ -13,6 +13,7 @@ pub mod hotkeys;
 pub mod http_api;
 pub mod lock;
 pub mod osc;
+pub mod task_util;
 pub mod tray;
 pub mod updater;
 
@@ -25,6 +26,9 @@ pub use n3k0_ipc::{
     LocalIpcServer, StatusProvider,
 };
 pub use osc::{parse_osc_packets, OscArg, OscCallback, VrchatOscListener};
+pub use task_util::{open_folder_in_os, CancellableTask};
+#[cfg(unix)]
+pub use task_util::{unix_wake_pipe, UnixWakeRead, UnixWakeWrite};
 pub use tray::{build_tray_rgba, SystemTrayController, TrayAction, TrayState};
 pub use updater::{
     build_http_agent, check_github_updates, max_base_file_size, min_base_file_size,

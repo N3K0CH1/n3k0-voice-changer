@@ -1,0 +1,181 @@
+import { Theme } from "../theme.slint";
+import { FocusBus, ModalState, StageState, SystemState } from "../state.slint";
+import { BadgePill, ChipButton, GlassSurface, LinkButton, ModalDialog, ParamRow, RadialGauge, ScrollBarThumb, ScrollPane, StudioButton, StudioCombo, SubCard, ThinBar } from "../components.slint";
+
+export component CalibrationModal inherits Rectangle {
+    callback restart();
+    callback cancel();
+    callback apply-close();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    cal-dlg := ModalDialog {
+        max-w: 580px;
+        max-h: 560px;
+        margin: 40px;
+        pad: cal-dlg.card-width < 440px ? 14px : 20px;
+        body-spacing: cal-dlg.card-width < 440px ? 8px : 11px;
+        radius: 16px;
+        dismiss => { root.cancel(); }
+
+        Text {
+            text: ModalState.cal-phase-title;
+            font-size: 14px;
+            font-weight: 700;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+
+        if ModalState.cal-show-quiet: ThinBar { progress: ModalState.cal-quiet-prog; }
+
+        if ModalState.cal-warn-text != "": Text {
+            text: ModalState.cal-warn-text;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: Theme.accent-amber;
+            wrap: word-wrap;
+        }
+
+        SubCard {
+            pad: 14px;
+            Text {
+                text: "“When the sunlight strikes raindrops in the air, they act as a prism and form a rainbow. See how easily blue moon shadows fade into bright autumn afternoon skies.”";
+                font-size: 13px;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+        }
+
+        // Circular Optical Gauges: Pitch Lock + 4-Vowel Lock (responsive stack in Compact Mode!)
+        if cal-dlg.card-width >= 440px: HorizontalLayout {
+            spacing: 14px;
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 10px;
+                RadialGauge {
+                    ring-size: 56px;
+                    progress: ModalState.cal-pitch-prog;
+                    tone: ModalState.cal-pitch-prog >= 0.99 ? "emerald" : "indigo";
+                    active-glow: ModalState.cal-pitch-prog >= 0.99;
+                    center-text: ModalState.cal-pitch-pct;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Pitch lock"; font-family: Theme.font-display; font-size: 12.5px; font-weight: 700; color: Theme.text-primary; }
+                    Text {
+                        text: ModalState.cal-pitch-prog >= 0.99 ? "Baseline locked" : "Speak naturally…";
+                        font-size: 10.5px;
+                        color: ModalState.cal-pitch-prog >= 0.99 ? Theme.accent-emerald : Theme.text-muted;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                RadialGauge {
+                    ring-size: 56px;
+                    progress: clamp(ModalState.cal-vbins / 4.0, 0.0, 1.0);
+                    tone: ModalState.cal-vbins >= 4 ? "gold" : "cyan";
+                    active-glow: ModalState.cal-vbins >= 4;
+                    center-text: ModalState.cal-vbins + "/4";
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Vowel clusters"; font-family: Theme.font-display; font-size: 12.5px; font-weight: 700; color: Theme.text-primary; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        BadgePill { text: "/i/"; live: ModalState.cal-vbins >= 1; }
+                        BadgePill { text: "/æ/"; live: ModalState.cal-vbins >= 2; }
+                        BadgePill { text: "/ɑ/"; live: ModalState.cal-vbins >= 3; }
+                        BadgePill { text: "/u/"; live: ModalState.cal-vbins >= 4; }
+                    }
+                }
+            }
+        }
+
+        if cal-dlg.card-width < 440px: VerticalLayout {
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                RadialGauge {
+                    ring-size: 46px;
+                    progress: ModalState.cal-pitch-prog;
+                    tone: ModalState.cal-pitch-prog >= 0.99 ? "emerald" : "indigo";
+                    active-glow: ModalState.cal-pitch-prog >= 0.99;
+                    center-text: ModalState.cal-pitch-pct;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Pitch lock"; font-family: Theme.font-display; font-size: 12px; font-weight: 700; color: Theme.text-primary; }
+                    Text {
+                        text: ModalState.cal-pitch-prog >= 0.99 ? "Baseline locked" : "Speak naturally…";
+                        font-size: 10.5px;
+                        color: ModalState.cal-pitch-prog >= 0.99 ? Theme.accent-emerald : Theme.text-muted;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                RadialGauge {
+                    ring-size: 46px;
+                    progress: clamp(ModalState.cal-vbins / 4.0, 0.0, 1.0);
+                    tone: ModalState.cal-vbins >= 4 ? "gold" : "cyan";
+                    active-glow: ModalState.cal-vbins >= 4;
+                    center-text: ModalState.cal-vbins + "/4";
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Vowel clusters"; font-family: Theme.font-display; font-size: 12px; font-weight: 700; color: Theme.text-primary; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        BadgePill { text: "/i/"; live: ModalState.cal-vbins >= 1; }
+                        BadgePill { text: "/æ/"; live: ModalState.cal-vbins >= 2; }
+                        BadgePill { text: "/ɑ/"; live: ModalState.cal-vbins >= 3; }
+                        BadgePill { text: "/u/"; live: ModalState.cal-vbins >= 4; }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 18px;
+            min-width: 0px;
+            preferred-width: 0px;
+            background: transparent;
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: ModalState.cal-meter-img;
+                image-fit: contain;
+            }
+        }
+
+        Text {
+            text: ModalState.cal-summary;
+            font-size: 11.5px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        Rectangle { vertical-stretch: 1; background: transparent; }
+
+        HorizontalLayout {
+            spacing: 8px;
+            StudioButton { in-modal: true; text: "Restart"; clicked => { root.restart(); } }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            StudioButton { in-modal: true; text: "Cancel"; clicked => { root.cancel(); } }
+            StudioButton { in-modal: true; text: "Apply & Close"; primary: true; clicked => { root.apply-close(); } }
+        }
+    }
+}
+

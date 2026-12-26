@@ -1,0 +1,10 @@
+[package]
+name = "n3k0-engine-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+links = "n3k0_engine_api"
+description = "Native C11/C++ in-process audio & DSP engine build crate for N3K0 Voice Changer"
+
+[build-dependencies]
+cc = "1"

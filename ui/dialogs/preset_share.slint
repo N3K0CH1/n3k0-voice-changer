@@ -1,0 +1,110 @@
+import { Theme } from "../theme.slint";
+import { FocusBus, ModalState, StageState, SystemState } from "../state.slint";
+import { BadgePill, ChipButton, GlassSurface, LinkButton, ModalDialog, ParamRow, RadialGauge, ScrollBarThumb, ScrollPane, StudioButton, StudioCombo, SubCard, ThinBar } from "../components.slint";
+
+export component SharePresetModal inherits Rectangle {
+    callback copy-share-code();
+    callback apply-share-code(string);
+    callback paste-from-clipboard();
+    callback export-json();
+    callback import-json();
+    callback close();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    init => {
+        paste-ti.focus();
+    }
+
+    share-dlg := ModalDialog {
+        max-w: 470px;
+        max-h: 270px;
+        margin: 32px;
+        pad: 18px;
+        body-spacing: 10px;
+        radius: 14px;
+        dismiss => { root.close(); }
+
+        Text { text: "Share & Import Voice Preset"; font-size: 14px; font-weight: 700; color: Theme.text-primary; }
+        Text {
+            text: "Copy a compact Discord-friendly `n3k0://preset/…` code, paste one below, or export/import a `.json` file.";
+            font-size: 11px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: share-dlg.card-width < 430px ? 6px : 8px;
+            StudioButton {
+                in-modal: true;
+                horizontal-stretch: 1;
+                h-pad: share-dlg.card-width < 430px ? 8px : 12px;
+                font-size: share-dlg.card-width < 430px ? 11.2px : 12px;
+                text: share-dlg.card-width < 430px ? "Copy Code" : "Copy Share Code";
+                primary: true;
+                clicked => { root.copy-share-code(); }
+            }
+            StudioButton {
+                in-modal: true;
+                horizontal-stretch: 1;
+                h-pad: share-dlg.card-width < 430px ? 8px : 12px;
+                font-size: share-dlg.card-width < 430px ? 11.2px : 12px;
+                text: "Export JSON…";
+                clicked => { root.export-json(); }
+            }
+            StudioButton {
+                in-modal: true;
+                horizontal-stretch: 1;
+                h-pad: share-dlg.card-width < 430px ? 8px : 12px;
+                font-size: share-dlg.card-width < 430px ? 11.2px : 12px;
+                text: "Import JSON…";
+                clicked => { root.import-json(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 32px;
+                border-radius: 8px;
+                background: Theme.input-bg;
+                border-width: paste-ti.has-focus ? 1.5px : 1px;
+                border-color: paste-ti.has-focus ? Theme.focus-ring : Theme.border-strong;
+                paste-ti := TextInput {
+                    accessible-label: "Preset share code";
+                    changed has-focus => { if self.has-focus { FocusBus.focus-owner = ""; } }
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text <=> ModalState.share-paste-input;
+                    font-size: 11.5px;
+                    color: Theme.text-primary;
+                    selection-background-color: Theme.cta-start;
+                    selection-foreground-color: Theme.text-on-accent;
+                    vertical-alignment: center;
+                    accepted => { root.apply-share-code(ModalState.share-paste-input); }
+                    key-pressed(ev) => {
+                        if ev.text == Key.Escape {
+                            root.close();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+            StudioButton { in-modal: true; text: "Paste"; clicked => { root.paste-from-clipboard(); } }
+            StudioButton { in-modal: true; text: "Apply"; primary: true; clicked => { root.apply-share-code(ModalState.share-paste-input); } }
+        }
+
+        Rectangle { vertical-stretch: 1; background: transparent; }
+
+        HorizontalLayout {
+            alignment: end;
+            StudioButton { in-modal: true; text: "Close"; clicked => { root.close(); } }
+        }
+    }
+}
+

@@ -10,10 +10,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::audio_sys::{
-    active_virtual_mic_target, any_default_capture_is_virtual, default_device,
-    default_device_fresh, detach_virtual_clients, extract_wav_peaks, find_vbcable_sink,
-    is_own_virtual_mic, list_devices, restore_default_capture_target, set_default_source,
-    virtual_mic_display_name, AudioDevice, EchoCancel, VirtualMic,
+    active_virtual_mic_target, any_default_capture_is_virtual, default_device_for,
+    default_device_fresh_for, detach_virtual_clients, extract_wav_peaks, find_vbcable_sink,
+    is_own_virtual_mic, list_devices_for, restore_default_capture_target, set_default_source,
+    virtual_mic_display_name, AudioDevice, DeviceFlow, EchoCancel, VirtualMic,
 };
 use crate::config::{echo_mic, virtual_sink, AppConfig, AppPaths, IS_WIN};
 use crate::engine_ffi::{EngineHost, HostStartConfig};
@@ -104,7 +104,10 @@ pub enum WorkerResult {
         last_onnx: String,
         last_idx: String,
     },
-    ConfigSaveResult(Result<(), String>),
+    ConfigSaveResult {
+        gen: u64,
+        res: Result<(), String>,
+    },
     WavPeaksReady {
         gen: u64,
         wet_peaks: Vec<f32>,
@@ -187,7 +190,7 @@ fn worker_loop(
                 .as_deref()
                 .is_some_and(|t| restore_default_capture_target(t).is_ok());
             if !restored {
-                if let Some(fb) = list_devices("sources", true)
+                if let Some(fb) = list_devices_for(DeviceFlow::Capture, true)
                     .into_iter()
                     .find(|d| {
                         target.as_deref() != Some(d.name.as_str())
@@ -221,7 +224,7 @@ fn worker_loop(
                 WorkerJob::SaveConfig { gen, paths, cfg } => {
                     let res = crate::config::save_config_with_gen(&paths, &cfg, Some(gen))
                         .map_err(|e| e.to_string());
-                    let _ = ui_tx.send(UiEvent::Worker(WorkerResult::ConfigSaveResult(res)));
+                    let _ = ui_tx.send(UiEvent::Worker(WorkerResult::ConfigSaveResult { gen, res }));
                     wake();
                 }
                 WorkerJob::ExtractWavPeaks { gen, wet, dry } => {
@@ -261,12 +264,12 @@ fn worker_loop(
                 }
             }
             WorkerJob::RefreshDevices { gen, force } => {
-                let sources = list_devices("sources", force);
-                // On Windows, `list_devices("sources", force)` already refreshed `WIN_DEV_CACHE`
+                let sources = list_devices_for(DeviceFlow::Capture, force);
+                // On Windows, `list_devices_for(Capture, force)` already refreshed `WIN_DEV_CACHE`
                 // with both capture and playback endpoints; avoid enumerating WASAPI twice!
-                let sinks = list_devices("sinks", if IS_WIN { false } else { force });
-                let default_source = default_device("sources");
-                let default_sink = default_device("sinks");
+                let sinks = list_devices_for(DeviceFlow::Render, if IS_WIN { false } else { force });
+                let default_source = default_device_for(DeviceFlow::Capture);
+                let default_sink = default_device_for(DeviceFlow::Render);
                 let vbcable_present = !IS_WIN || !find_vbcable_sink(false).is_empty();
                 let vmic_display = virtual_mic_display_name(false);
                 let _ = ui_tx.send(UiEvent::Worker(WorkerResult::DevicesRefreshed {
@@ -383,34 +386,13 @@ fn worker_loop(
                 let mut aec_warn = None;
                 // Capture OS default source BEFORE vmic.ensure() / default-mic switch so
                 // WirePlumber or Windows Core Audio switching cannot hide the user's real default mic!
-                let pre_vmic_def = default_device_fresh("sources");
+                let pre_vmic_def = default_device_fresh_for(DeviceFlow::Capture);
 
-                // Ensure virtual mic / VB-Cable exists
-                if IS_WIN {
-                    let sink = find_vbcable_sink(true);
-                    if sink.is_empty() {
-                        let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Started {
-                            gen: spec.gen,
-                            res: Err(
-                                "VB-Cable / virtual audio driver not found — click 'Install VB-Cable (1-Click)' in Setup Wizard"
-                                    .into(),
-                            ),
-                            prev_default_saved,
-                            switched_default_mic: false,
-                            used_fallback_mic,
-                            aec_warn,
-                            is_reconnect: spec.is_reconnect,
-                        }));
-                        wake();
-                        return true;
-                    }
-                } else if !vmic.ensure() {
+                // Ensure virtual mic / VB-Cable exists (propagating exact OS failure reason!)
+                if let Err(err) = vmic.ensure() {
                     let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Started {
                         gen: spec.gen,
-                        res: Err(
-                            "Could not create PipeWire virtual mic — check that PipeWire / pactl is running"
-                                .into(),
-                        ),
+                        res: Err(err),
                         prev_default_saved,
                         switched_default_mic: false,
                         used_fallback_mic,
@@ -423,7 +405,7 @@ fn worker_loop(
 
                 // Resolve microphone (also falls back on autostart when saved device is unplugged!)
                 let mut real_mic = spec.real_mic.clone();
-                let srcs = list_devices("sources", spec.is_reconnect);
+                let srcs = list_devices_for(DeviceFlow::Capture, spec.is_reconnect);
                 let exists = !real_mic.is_empty()
                     && !is_own_virtual_mic(&real_mic)
                     && srcs.iter().any(|d| d.name == real_mic);
@@ -436,7 +418,7 @@ fn worker_loop(
                     {
                         pre_vmic_def.clone()
                     } else {
-                        let d = default_device("sources");
+                        let d = default_device_for(DeviceFlow::Capture);
                         if !d.is_empty() && !is_own_virtual_mic(&d) && !d.ends_with(".monitor") {
                             d
                         } else if !spec.prev_default_source.is_empty()
@@ -492,13 +474,11 @@ fn worker_loop(
                 if spec.echo_cancel {
                     if IS_WIN {
                         aec.set_win_active(true);
-                    } else if aec.ensure(&spec.paths, &real_mic, &spec.mon_dev) {
-                        cap_dev = echo_mic();
                     } else {
-                        aec_warn = Some(
-                            "PipeWire WebRTC AEC3 module unavailable; running without echo cancel"
-                                .into(),
-                        );
+                        match aec.ensure(&spec.paths, &real_mic, &spec.mon_dev) {
+                            Ok(()) => cap_dev = echo_mic(),
+                            Err(msg) => aec_warn = Some(msg),
+                        }
                     }
                 }
 
@@ -517,7 +497,7 @@ fn worker_loop(
                     {
                         pre_vmic_def
                     } else if spec.set_default_mic {
-                        default_device_fresh("sources")
+                        default_device_fresh_for(DeviceFlow::Capture)
                     } else {
                         String::new()
                     };

@@ -4,6 +4,7 @@
 //   7 Color-Dot Energy Spectrum Pills, Glow Tiers, Card Density, Frameless Chrome) + Devices, Hotkeys & OSC/OBS.
 
 import { Theme } from "theme.slint";
+import { Tokens } from "tokens_generated.slint";
 import { FocusBus, OpticalState, ShellState, StageState, SystemState } from "state.slint";
 import {
     Card,
@@ -32,7 +33,7 @@ component AccentSwatchButton inherits Rectangle {
     transform-scale: ta.pressed ? 0.96 : 1.0;
     background: root.active ? Theme.card-selected : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad);
     border-width: (fs.has-focus || root.active) ? 1.5px : 1px;
-    border-color: fs.has-focus ? Theme.pink-hi : (root.active ? Theme.accent-b : (ta.has-hover ? Theme.border-strong : Theme.border-card));
+    border-color: fs.has-focus ? Theme.focus-ring : (root.active ? Theme.accent-b : (ta.has-hover ? Theme.border-strong : Theme.border-card));
     animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
 
     fs := FocusScope {
@@ -54,7 +55,9 @@ component AccentSwatchButton inherits Rectangle {
             width: 11px; height: 11px; y: (parent.height - self.height) / 2;
             border-radius: 5.5px;
             background: root.swatch;
-            border-width: 1px; border-color: rgba(255, 255, 255, 0.45);
+            border-width: 1px;
+            border-color: Theme.high-contrast ? Theme.border-strong
+                : (Theme.dark-mode ? rgba(255, 255, 255, 0.45) : rgba(15, 23, 42, 0.28));
         }
         Text { text: root.label; font-size: 11.4px; font-weight: 550; color: Theme.text-primary; vertical-alignment: center; }
     }
@@ -66,6 +69,8 @@ component AccentSwatchButton inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.active;
     accessible-action-default => { root.clicked(); }
 }
 
@@ -83,6 +88,8 @@ component SurfaceSwatchCard inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
     accessible-action-default => { root.clicked(); }
 
     height: 76px;
@@ -90,12 +97,12 @@ component SurfaceSwatchCard inherits Rectangle {
     border-radius: 12px;
     transform-scale: sw-ta.pressed ? 0.96 : (sw-ta.has-hover ? 1.02 : 1.0);
     background: root.kind == "oled"
-        ? @linear-gradient(135deg, #000000 0%, #07080d 100%)
+        ? @linear-gradient(135deg, Tokens.oled-bg-base 0%, Tokens.oled-segment-bg 100%)
         : (root.kind == "obsidian"
-            ? @linear-gradient(135deg, #08090d 0%, #111524 65%, #1a2033 100%)
-            : @linear-gradient(135deg, #f6f4ee 0%, #ffffff 62%, #ece6d9 100%));
+            ? @linear-gradient(135deg, Tokens.obs-bg-base 0%, Tokens.obs-bg-elevated 65%, #1a2033 100%)
+            : @linear-gradient(135deg, Tokens.por-bg-base 0%, Tokens.por-card-hover 62%, Tokens.por-segment-bg 100%));
     border-width: (root.selected || sw-fs.has-focus) ? 2px : 1px;
-    border-color: sw-fs.has-focus ? Theme.pink-hi : (root.selected ? Theme.accent-b : (sw-ta.has-hover ? Theme.border-strong : Theme.border-card));
+    border-color: sw-fs.has-focus ? Theme.focus-ring : (root.selected ? Theme.accent-b : (sw-ta.has-hover ? Theme.border-strong : Theme.border-card));
     drop-shadow-blur: Theme.high-contrast ? 0px
         : (root.selected ? (12px * max(0.5, Theme.glow-strength)) : (sw-ta.has-hover ? 8px : 0px));
     drop-shadow-color: root.selected ? Theme.glow-indigo : Theme.shadow-soft;
@@ -188,7 +195,7 @@ component SurfaceSwatchCard inherits Rectangle {
                     background: Theme.cta-start;
                     VectorIcon {
                         x: 3px; y: 3px; width: 10px; height: 10px;
-                        icon-color: Theme.on-accent; icon-stroke: 2.5px;
+                        icon-color: Theme.text-on-accent; icon-stroke: 2.5px;
                         commands: "M20 6L9 17l-5-5";
                     }
                 }
@@ -219,8 +226,8 @@ component SpectrumPill inherits Rectangle {
         : (sp-ta.pressed ? Theme.btn-glass-pressed-grad
             : (sp-ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
     border-width: sp-fs.has-focus ? 1.5px : 1px;
-    border-color: sp-fs.has-focus ? Theme.pink-hi
-        : (root.active ? rgba(255, 255, 255, 0.35)
+    border-color: sp-fs.has-focus ? Theme.focus-ring
+        : (root.active ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, 0.35))
             : (sp-ta.has-hover ? Theme.border-strong : Theme.border-card));
     animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
 
@@ -247,14 +254,16 @@ component SpectrumPill inherits Rectangle {
                 width: 10px; height: 10px; border-radius: 5px;
                 background: @linear-gradient(135deg, root.stop-a 0%, root.stop-b 52%, root.stop-c 100%);
                 border-width: 1px;
-                border-color: root.active ? rgba(255, 255, 255, 0.72) : rgba(255, 255, 255, 0.25);
+                border-color: Theme.high-contrast ? (root.active ? Theme.text-on-accent : Theme.border-strong)
+                    : (root.active ? rgba(255, 255, 255, 0.72)
+                        : (Theme.dark-mode ? rgba(255, 255, 255, 0.25) : rgba(15, 23, 42, 0.25)));
             }
         }
         Text {
             text: root.label;
             font-size: 11px;
             font-weight: root.active ? 650 : 540;
-            color: root.active ? Theme.on-accent : Theme.text-primary;
+            color: root.active ? Theme.text-on-accent : Theme.text-primary;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -267,6 +276,8 @@ component SpectrumPill inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.label + " energy spectrum";
+    accessible-checkable: true;
+    accessible-checked: root.active;
     accessible-action-default => { root.clicked(); }
 }
 
@@ -399,7 +410,7 @@ export component SystemWorkspace inherits Rectangle {
 
             // ---- Row 1: Visual Appearance Studio + Audio Devices & Routing
             if root.show-appearance || root.show-audio: HorizontalLayout {
-                spacing: 10px;
+                spacing: Theme.compact-density ? 6px : 10px;
 
                 // Card 1: Visual Appearance Studio (AetherDL Crown Jewel!)
                 if root.show-appearance: Card {
@@ -412,8 +423,6 @@ export component SystemWorkspace inherits Rectangle {
                     subtitle: "Obsidian / Porcelain / OLED · Orthogonal WCAG AAA · 7 Energy Spectra";
                     icon-commands: "M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z";
                     icon-color: Theme.accent-b;
-                    pad: 12px;
-                    body-spacing: 8px;
 
                     // Live Interactive Appearance Preview Bar
                     Rectangle {
@@ -507,25 +516,33 @@ export component SystemWorkspace inherits Rectangle {
                         SpectrumPill {
                             label: "Auto";
                             active: OpticalState.energy-spectrum == "auto";
-                            stop-a: #a855f7; stop-b: #f472b6; stop-c: #38bdf8;
+                            stop-a: Theme.dark-mode ? Tokens.fem-a-dark : Tokens.fem-a-light;
+                            stop-b: Theme.dark-mode ? Tokens.fem-b-dark : Tokens.fem-b-light;
+                            stop-c: Theme.dark-mode ? Tokens.masc-a-dark : Tokens.masc-a-light;
                             clicked => { root.set-energy-spectrum("auto"); }
                         }
                         SpectrumPill {
                             label: "Prism";
                             active: OpticalState.energy-spectrum == "prism";
-                            stop-a: #22d3ee; stop-b: #6366f1; stop-c: #e879f9;
+                            stop-a: Theme.dark-mode ? Tokens.prism-a-dark : Tokens.prism-a-light;
+                            stop-b: Theme.dark-mode ? Tokens.prism-b-dark : Tokens.prism-b-light;
+                            stop-c: Theme.dark-mode ? Tokens.prism-c-dark : Tokens.prism-c-light;
                             clicked => { root.set-energy-spectrum("prism"); }
                         }
                         SpectrumPill {
                             label: "Aurora";
                             active: OpticalState.energy-spectrum == "aurora";
-                            stop-a: #34d399; stop-b: #22d3ee; stop-c: #6366f1;
+                            stop-a: Theme.dark-mode ? Tokens.aurora-a-dark : Tokens.aurora-a-light;
+                            stop-b: Theme.dark-mode ? Tokens.aurora-b-dark : Tokens.aurora-b-light;
+                            stop-c: Theme.dark-mode ? Tokens.aurora-c-dark : Tokens.aurora-c-light;
                             clicked => { root.set-energy-spectrum("aurora"); }
                         }
                         SpectrumPill {
                             label: "Ember";
                             active: OpticalState.energy-spectrum == "ember";
-                            stop-a: #fb7185; stop-b: #e879f9; stop-c: #f97316;
+                            stop-a: Theme.dark-mode ? Tokens.ember-a-dark : Tokens.ember-a-light;
+                            stop-b: Theme.dark-mode ? Tokens.ember-b-dark : Tokens.ember-b-light;
+                            stop-c: Theme.dark-mode ? Tokens.ember-c-dark : Tokens.ember-c-light;
                             clicked => { root.set-energy-spectrum("ember"); }
                         }
                     }
@@ -534,13 +551,17 @@ export component SystemWorkspace inherits Rectangle {
                         SpectrumPill {
                             label: "Mint";
                             active: OpticalState.energy-spectrum == "mint";
-                            stop-a: #2dd4bf; stop-b: #38bdf8; stop-c: #34d399;
+                            stop-a: Theme.dark-mode ? Tokens.mint-a-dark : Tokens.mint-a-light;
+                            stop-b: Theme.dark-mode ? Tokens.mint-b-dark : Tokens.mint-b-light;
+                            stop-c: Theme.dark-mode ? Tokens.mint-c-dark : Tokens.mint-c-light;
                             clicked => { root.set-energy-spectrum("mint"); }
                         }
                         SpectrumPill {
                             label: "Mono";
                             active: OpticalState.energy-spectrum == "mono";
-                            stop-a: #e2e8f0; stop-b: #94a3b8; stop-c: #475569;
+                            stop-a: Theme.dark-mode ? Tokens.mono-a-dark : Tokens.mono-a-light;
+                            stop-b: Theme.dark-mode ? Tokens.mono-b-dark : Tokens.mono-b-light;
+                            stop-c: Theme.dark-mode ? Tokens.mono-c-dark : Tokens.mono-c-light;
                             clicked => { root.set-energy-spectrum("mono"); }
                         }
                         AccentSwatchButton {
@@ -622,8 +643,6 @@ export component SystemWorkspace inherits Rectangle {
                     subtitle: "hotplug-safe device selection with auto-reconnect";
                     icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2 M12 19v3 M8 22h8";
                     icon-color: Theme.accent-emerald;
-                    pad: 12px;
-                    body-spacing: 7px;
 
                     HorizontalLayout {
                         spacing: 8px;
@@ -733,7 +752,7 @@ export component SystemWorkspace inherits Rectangle {
 
             // ---- Row 2: App Behaviour & Hotkeys + Integrations, Backup & Diagnostics
             if root.show-hotkeys || root.show-integrations: HorizontalLayout {
-                spacing: 10px;
+                spacing: Theme.compact-density ? 6px : 10px;
 
                 if root.show-hotkeys: Card {
                     horizontal-stretch: 1;
@@ -743,8 +762,6 @@ export component SystemWorkspace inherits Rectangle {
                     subtitle: "startup, system tray, and system-wide shortcuts";
                     icon-commands: "M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z";
                     icon-color: Theme.accent-cyan;
-                    pad: 12px;
-                    body-spacing: 6px;
 
                     ToggleRow {
                         title: "Start live on launch";
@@ -788,8 +805,6 @@ export component SystemWorkspace inherits Rectangle {
                     subtitle: "VRChat OSC · OBS Overlay · Stream Deck · Bug Report";
                     icon-commands: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71";
                     icon-color: Theme.accent-amber;
-                    pad: 12px;
-                    body-spacing: 6px;
 
                     HorizontalLayout {
                         spacing: 8px;

@@ -43,11 +43,14 @@ document.getElementById('s').textContent=sub;
 }catch(e){document.getElementById('d').className='dot off';document.getElementById('s').textContent='Disconnected';}}setInterval(poll,250);poll();
 </script></body></html>"#;
 
+#[cfg(unix)]
+use super::task_util::{unix_wake_pipe, UnixWakeRead, UnixWakeWrite};
+
 struct ActiveHttpServer {
     port: u16,
     stop: Arc<AtomicBool>,
     #[cfg(unix)]
-    wake_wr: std::os::unix::io::RawFd,
+    wake_wr: UnixWakeWrite,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -55,12 +58,7 @@ impl ActiveHttpServer {
     fn shutdown(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         #[cfg(unix)]
-        if self.wake_wr >= 0 {
-            let b: u8 = 1;
-            unsafe {
-                let _ = libc::write(self.wake_wr, &b as *const u8 as *const libc::c_void, 1);
-            }
-        }
+        self.wake_wr.wake();
         #[cfg(windows)]
         {
             // Poke loopback listener so blocking accept() wakes immediately (0 ms shutdown).
@@ -68,13 +66,6 @@ impl ActiveHttpServer {
         }
         if let Some(th) = self.thread.take() {
             let _ = th.join();
-        }
-        #[cfg(unix)]
-        if self.wake_wr >= 0 {
-            unsafe {
-                libc::close(self.wake_wr);
-            }
-            self.wake_wr = -1;
         }
     }
 }
@@ -119,24 +110,9 @@ impl LocalApiServer {
         };
 
         #[cfg(unix)]
-        let (wake_rd, wake_wr) = {
-            let mut fds = [-1i32; 2];
-            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-                return false;
-            }
-            unsafe {
-                for fd in fds {
-                    let fl = libc::fcntl(fd, libc::F_GETFL);
-                    if fl >= 0 {
-                        let _ = libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
-                    }
-                    let cl = libc::fcntl(fd, libc::F_GETFD);
-                    if cl >= 0 {
-                        let _ = libc::fcntl(fd, libc::F_SETFD, cl | libc::FD_CLOEXEC);
-                    }
-                }
-            }
-            (fds[0], fds[1])
+        let (wake_rd, wake_wr) = match unix_wake_pipe() {
+            Ok(p) => p,
+            Err(_) => return false,
         };
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -153,14 +129,7 @@ impl LocalApiServer {
                 http_accept_loop(listener, stop_bg, bound_port, status_fn, cmd_fn);
             }) {
             Ok(t) => t,
-            Err(_) => {
-                #[cfg(unix)]
-                unsafe {
-                    libc::close(wake_rd);
-                    libc::close(wake_wr);
-                }
-                return false;
-            }
+            Err(_) => return false,
         };
 
         let old = self.active.replace(ActiveHttpServer {
@@ -202,7 +171,7 @@ fn http_accept_loop(
     bound_port: u16,
     status_provider: StatusProvider,
     cmd_dispatcher: CommandDispatcher,
-    #[cfg(unix)] wake_rd: std::os::unix::io::RawFd,
+    #[cfg(unix)] wake_rd: UnixWakeRead,
 ) {
     let active_conns = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Relaxed) {
@@ -216,7 +185,7 @@ fn http_accept_loop(
                     revents: 0,
                 },
                 libc::pollfd {
-                    fd: wake_rd,
+                    fd: wake_rd.as_raw_fd(),
                     events: libc::POLLIN,
                     revents: 0,
                 },
@@ -273,12 +242,6 @@ fn http_accept_loop(
                 }
                 thread::sleep(Duration::from_millis(40));
             }
-        }
-    }
-    #[cfg(unix)]
-    if wake_rd >= 0 {
-        unsafe {
-            libc::close(wake_rd);
         }
     }
 }

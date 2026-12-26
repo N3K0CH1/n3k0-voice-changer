@@ -448,6 +448,7 @@ struct LinuxAudio {
     int fatal_err; /* atomic 0=ok, 5=cap err, 6=out err */
     int64_t cap_paused_since_ms;
     int64_t out_paused_since_ms;
+    int64_t mon_paused_since_ms;
     char err_msg[256];
 
     /* Native PipeWire handles */
@@ -483,7 +484,10 @@ static void la_pw_on_state(void *data, int old_s, int new_s, const char *err) {
     __atomic_store_n(&sl->state, new_s, __ATOMIC_RELEASE);
     if (new_s == N3K0_PW_STATE_STREAMING) {
         __atomic_store_n(&sl->ever_streamed, 1, __ATOMIC_RELEASE);
-    } else if (new_s == N3K0_PW_STATE_ERROR && sl->kind != 2) {
+        if (sl->kind == 2) la_wake_fd(sl->la->mon_ev_fd);
+    } else if (sl->kind == 2) {
+        la_wake_fd(sl->la->mon_ev_fd);
+    } else if (new_s == N3K0_PW_STATE_ERROR) {
         if (err && err[0] && sl->la->err_msg[0] == '\0')
             snprintf(sl->la->err_msg, sizeof(sl->la->err_msg), "%s", err);
         __atomic_store_n(&sl->la->fatal_err, sl->kind == 0 ? 5 : 6, __ATOMIC_RELEASE);
@@ -977,10 +981,16 @@ static void *la_mon_ctrl_thread(void *arg) {
         la_mon_ctrl_step(la);
         int want = __atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE);
         int open = __atomic_load_n(&la->mon_open, __ATOMIC_ACQUIRE);
-        /* Sleep indefinitely in poll() when steady-state PipeWire; 500 ms retry/health poll only when needed */
+        /* Sleep indefinitely in poll() when steady-state PipeWire; 500 ms retry/health poll when paused or PulseAudio */
         int tmo = -1;
         if (want && !open) tmo = 500;
         else if (open && la->backend == LA_PULSE_ASYNC) tmo = 500;
+        else if (open && la->backend == LA_PIPEWIRE) {
+            if (__atomic_load_n(&la->pw_mon.state, __ATOMIC_ACQUIRE) != N3K0_PW_STATE_STREAMING)
+                tmo = 500;
+            else
+                la->mon_paused_since_ms = 0;
+        }
         struct pollfd pfd = {.fd = la->mon_ev_fd, .events = POLLIN};
         int pr = poll(&pfd, 1, tmo);
         if (pr > 0) la_drain_fd(la->mon_ev_fd);
@@ -1149,7 +1159,15 @@ static void la_mon_ctrl_step(LinuxAudio *la) {
         int dead = 0;
         if (la->backend == LA_PIPEWIRE) {
             int ms = __atomic_load_n(&la->pw_mon.state, __ATOMIC_ACQUIRE);
-            if (ms == N3K0_PW_STATE_ERROR) dead = 1;
+            if (ms == N3K0_PW_STATE_ERROR) {
+                dead = 1;
+            } else if (ms != N3K0_PW_STATE_STREAMING) {
+                int64_t now = la_now_ms();
+                if (la->mon_paused_since_ms == 0) la->mon_paused_since_ms = now;
+                else if (now - la->mon_paused_since_ms > 2500LL) dead = 1;
+            } else {
+                la->mon_paused_since_ms = 0;
+            }
         } else if (la->backend == LA_PULSE_ASYNC && la->pa_ml && la->pa_mon) {
             la->pa.ml_lock(la->pa_ml);
             int ps = la->pa.st_get_state(la->pa_mon);
@@ -1176,10 +1194,12 @@ static void la_mon_ctrl_step(LinuxAudio *la) {
                 la->pa.ml_unlock(la->pa_ml);
             }
             open = 0;
+            la->mon_paused_since_ms = 0;
             la->mon_retry_ms = la_now_ms() + 1000LL;
         }
     }
     if (!want) {
+        la->mon_paused_since_ms = 0;
         if (open) {
             __atomic_store_n(&la->mon_open, 0, __ATOMIC_SEQ_CST);
             la_mon_wait_push_idle(la);
@@ -1244,6 +1264,7 @@ static void la_mon_ctrl_step(LinuxAudio *la) {
             la->pa.ml_unlock(la->pa_ml);
         }
         if (ok) {
+            la->mon_paused_since_ms = 0;
             __atomic_store_n(&la->mon_open, 1, __ATOMIC_RELEASE);
             la->mon_open_fails = 0;
         } else {
@@ -1329,10 +1350,6 @@ static void linux_audio_close(LinuxAudio *la) {
         pthread_join(la->mon_th, NULL);
         la->mon_th_started = 0;
     }
-    if (la->mon_ev_fd >= 0) {
-        close(la->mon_ev_fd);
-        la->mon_ev_fd = -1;
-    }
     __atomic_store_n(&la->mon_open, 0, __ATOMIC_RELEASE);
     if (la->backend == LA_PIPEWIRE && la->pw_loop) {
         la->pw.tloop_stop(la->pw_loop);
@@ -1350,6 +1367,10 @@ static void linux_audio_close(LinuxAudio *la) {
         la->pa.ml_free(la->pa_ml);
         la->pa_ml = NULL;
         if (la->pa.dl) { dlclose(la->pa.dl); la->pa.dl = NULL; }
+    }
+    if (la->mon_ev_fd >= 0) {
+        close(la->mon_ev_fd);
+        la->mon_ev_fd = -1;
     }
     if (la->wake_fd >= 0) {
         close(la->wake_fd);

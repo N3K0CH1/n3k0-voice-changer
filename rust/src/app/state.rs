@@ -15,7 +15,7 @@ use crate::charts::{
     WaveformState,
 };
 use crate::config::{
-    save_config, AppConfig, AppPaths, MODE_FEM, MODE_MASC, PITCH_AUTO, VERSION,
+    AppConfig, AppPaths, MODE_FEM, MODE_MASC, PITCH_AUTO, VERSION,
 };
 use crate::engine_ffi::{EngineHost, FullTelemetry};
 use crate::integrations::{
@@ -176,49 +176,62 @@ pub fn parse_cli_args() -> CliArgs {
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct DirtyFlags(pub u32);
+pub struct DirtyFlags(pub u64);
 
 impl DirtyFlags {
-    pub const PARAMS_STAGE_DSP: u32 = 1 << 0;
-    pub const PRESETS: u32 = 1 << 1;
-    pub const STATUS: u32 = 1 << 2;
-    pub const PROFILE: u32 = 1 << 3;
-    pub const RVC: u32 = 1 << 4;
-    pub const COACH: u32 = 1 << 5;
-    pub const CHART_DOCK: u32 = 1 << 7;
-    pub const CHART_PITCH: u32 = 1 << 8;
-    pub const CHART_RES: u32 = 1 << 9;
-    pub const CHART_CHAIN: u32 = 1 << 10;
-    pub const CHART_STUDIO_EQ: u32 = 1 << 11;
-    pub const CHART_COACH_PITCH: u32 = 1 << 12;
-    pub const CHART_WAVE: u32 = 1 << 13;
-    pub const CHART_CALIB: u32 = 1 << 14;
-    pub const CHART_ACCENT: u32 = 1 << 15;
-    pub const HUD: u32 = 1 << 16;
-    pub const TRAY: u32 = 1 << 17;
-    pub const CHART_STUDIO_VOWEL: u32 = 1 << 18;
-    pub const CHART_STUDIO_WEIGHT: u32 = 1 << 19;
-    pub const CHART_COACH_VOWEL: u32 = 1 << 20;
-    pub const CHART_COACH_WEIGHT: u32 = 1 << 21;
-    pub const PARAMS_STUDIO_TONE: u32 = 1 << 22;
-    pub const PARAMS_RVC: u32 = 1 << 23;
-    pub const PARAMS_COACH_LAB: u32 = 1 << 24;
-    pub const PARAMS_SYSTEM: u32 = 1 << 25;
-    pub const PARAMS_SHELL: u32 = 1 << 26;
+    pub const PARAMS_STAGE_DSP: u64 = 1 << 0;
+    pub const PRESETS: u64 = 1 << 1;
+    pub const STATUS: u64 = 1 << 2;
+    pub const PROFILE: u64 = 1 << 3;
+    pub const RVC: u64 = 1 << 4;
+    pub const COACH: u64 = 1 << 5;
+    pub const CHART_DOCK: u64 = 1 << 7;
+    pub const CHART_PITCH: u64 = 1 << 8;
+    pub const CHART_RES: u64 = 1 << 9;
+    pub const CHART_CHAIN: u64 = 1 << 10;
+    pub const CHART_STUDIO_EQ: u64 = 1 << 11;
+    pub const CHART_COACH_PITCH: u64 = 1 << 12;
+    pub const CHART_WAVE: u64 = 1 << 13;
+    pub const CHART_CALIB: u64 = 1 << 14;
+    pub const CHART_ACCENT: u64 = 1 << 15;
+    pub const HUD: u64 = 1 << 16;
+    pub const TRAY: u64 = 1 << 17;
+    pub const CHART_STUDIO_VOWEL: u64 = 1 << 18;
+    pub const CHART_STUDIO_WEIGHT: u64 = 1 << 19;
+    pub const CHART_COACH_VOWEL: u64 = 1 << 20;
+    pub const CHART_COACH_WEIGHT: u64 = 1 << 21;
+    pub const PARAMS_STUDIO_TONE: u64 = 1 << 22;
+    pub const PARAMS_RVC: u64 = 1 << 23;
+    pub const PARAMS_COACH_LAB: u64 = 1 << 24;
+    pub const PARAMS_SYSTEM: u64 = 1 << 25;
+    pub const PARAMS_SHELL: u64 = 1 << 26;
+    /// Post-mutation commit flags consumed exclusively by `StudioController::commit()`
+    /// (NEVER inside `sync_dirty()`, preserving fixed-`dt` headless/showcase rendering).
+    pub const OPTICAL_SCENE: u64 = 1 << 27;
+    pub const OPTICAL_FORCE_REDRAW: u64 = 1 << 28;
+    pub const STATUS_SNAP: u64 = 1 << 29;
+    pub const UNDO_BUTTONS: u64 = 1 << 30;
+    pub const CONFIG_SAVE: u64 = 1 << 31;
 
-    pub const PARAMS: u32 = Self::PARAMS_SHELL
+    pub const COMMIT_META: u64 = Self::OPTICAL_SCENE
+        | Self::OPTICAL_FORCE_REDRAW
+        | Self::STATUS_SNAP
+        | Self::UNDO_BUTTONS
+        | Self::CONFIG_SAVE;
+
+    pub const PARAMS: u64 = Self::PARAMS_SHELL
         | Self::PARAMS_STAGE_DSP
         | Self::PARAMS_STUDIO_TONE
         | Self::PARAMS_RVC
         | Self::PARAMS_COACH_LAB
         | Self::PARAMS_SYSTEM;
 
-    pub const CHART_STUDIO: u32 =
+    pub const CHART_STUDIO: u64 =
         Self::CHART_STUDIO_EQ | Self::CHART_STUDIO_VOWEL | Self::CHART_STUDIO_WEIGHT;
-    pub const CHART_COACH: u32 =
+    pub const CHART_COACH: u64 =
         Self::CHART_COACH_PITCH | Self::CHART_COACH_VOWEL | Self::CHART_COACH_WEIGHT;
 
-    pub const ALL_UI: u32 = Self::PARAMS
+    pub const ALL_UI: u64 = Self::PARAMS
         | Self::PRESETS
         | Self::STATUS
         | Self::PROFILE
@@ -227,7 +240,7 @@ impl DirtyFlags {
         | Self::HUD
         | Self::TRAY;
 
-    pub const ALL_CHARTS: u32 = Self::CHART_DOCK
+    pub const ALL_CHARTS: u64 = Self::CHART_DOCK
         | Self::CHART_PITCH
         | Self::CHART_RES
         | Self::CHART_CHAIN
@@ -237,9 +250,9 @@ impl DirtyFlags {
         | Self::CHART_CALIB
         | Self::CHART_ACCENT;
 
-    pub const ALL: u32 = Self::ALL_UI | Self::ALL_CHARTS;
+    pub const ALL: u64 = Self::ALL_UI | Self::ALL_CHARTS;
 
-    pub fn param_section_for(key: &str) -> u32 {
+    pub fn param_section_for(key: &str) -> u64 {
         match key {
             "body" | "eq_pres" | "eq_sib" | "eq_air" | "intonation" | "warp" | "light"
             | "breath" | "fric" | "max_st" | "hnm" => Self::PARAMS_STUDIO_TONE,
@@ -248,21 +261,21 @@ impl DirtyFlags {
         }
     }
 
-    pub fn set(&mut self, bits: u32) {
+    pub fn set(&mut self, bits: u64) {
         self.0 |= bits;
     }
 
-    pub fn has(&self, bits: u32) -> bool {
+    pub fn has(&self, bits: u64) -> bool {
         (self.0 & bits) != 0
     }
 
-    pub fn take(&mut self, bits: u32) -> bool {
+    pub fn take(&mut self, bits: u64) -> bool {
         let hit = (self.0 & bits) != 0;
         self.0 &= !bits;
         hit
     }
 
-    pub fn take_mask(&mut self, mask: u32) -> u32 {
+    pub fn take_mask(&mut self, mask: u64) -> u64 {
         let hit = self.0 & mask;
         self.0 &= !mask;
         hit
@@ -426,6 +439,207 @@ impl WindowOps {
 }
 
 // ============================================================================
+// Host Environment Capability Boundary (Consolidates `--demo` Guards)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostEnv {
+    Live,
+    Demo,
+}
+
+impl HostEnv {
+    pub const fn is_demo(self) -> bool {
+        matches!(self, Self::Demo)
+    }
+
+    /// True when host OS I/O (file dialogs, clipboard, browser/folder open, config writes,
+    /// background network/integrations, driver installers) is permitted.
+    pub const fn allow_host_io(self) -> bool {
+        matches!(self, Self::Live)
+    }
+
+    /// True when real OS audio devices, virtual mic, AEC, recording, and sample playback are allowed.
+    pub const fn allow_audio_io(self) -> bool {
+        matches!(self, Self::Live)
+    }
+}
+
+// ============================================================================
+// Cohesive Owned Sub-Structs Clustered Inside `StudioController`
+// ============================================================================
+
+pub struct DeviceRegistry {
+    pub sources: Vec<AudioDevice>,
+    pub sinks: Vec<AudioDevice>,
+    pub selected_mic_idx: i32,
+    pub selected_mon_idx: i32,
+    pub wiz_mic_idx: i32,
+    pub wiz_room_choice: i32,
+    pub wiz_room_touched: bool,
+    pub vmic_display: String,
+    pub vbcable_installer: Option<VbCableInstaller>,
+    pub vbcable_setup_gen: u64,
+    pub vbcable_missing: bool,
+    pub vbcable_needs_reboot: bool,
+    pub vbcable_last_outcome: Option<VbCableOutcomeKind>,
+}
+
+impl Default for DeviceRegistry {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            sinks: Vec::new(),
+            selected_mic_idx: 0,
+            selected_mon_idx: 0,
+            wiz_mic_idx: 0,
+            wiz_room_choice: 0,
+            wiz_room_touched: false,
+            vmic_display: crate::config::virtual_mic_desc(),
+            vbcable_installer: None,
+            vbcable_setup_gen: 0,
+            vbcable_missing: false,
+            vbcable_needs_reboot: false,
+            vbcable_last_outcome: None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct PersonaLibrary {
+    pub voices: Vec<PathBuf>,
+    pub voice2_paths: Vec<PathBuf>,
+    pub loaded_key: Option<String>,
+    pub load_req_at: Option<Instant>,
+    pub last_state: i32,
+    pub load_error: bool,
+    pub downloader: Option<BaseModelDownloader>,
+    pub dl_gen: u64,
+}
+
+pub struct TestLabState {
+    pub takes: Vec<(PathBuf, Option<PathBuf>)>,
+    pub last_wet: Option<PathBuf>,
+    pub last_dry: Option<PathBuf>,
+    pub selected_take_idx: i32,
+    pub playing_wet: bool,
+    pub playing_dry: bool,
+    pub recording_active: bool,
+    pub recording_end: Option<Instant>,
+    pub recording_wet: Option<PathBuf>,
+    pub recording_dry: Option<PathBuf>,
+    pub busy: bool,
+    pub offline_cancel: Arc<AtomicI32>,
+    pub wav_peaks_gen: u64,
+}
+
+impl Default for TestLabState {
+    fn default() -> Self {
+        Self {
+            takes: Vec::new(),
+            last_wet: None,
+            last_dry: None,
+            selected_take_idx: -1,
+            playing_wet: false,
+            playing_dry: false,
+            recording_active: false,
+            recording_end: None,
+            recording_wet: None,
+            recording_dry: None,
+            busy: false,
+            offline_cancel: Arc::new(AtomicI32::new(0)),
+            wav_peaks_gen: 0,
+        }
+    }
+}
+
+pub struct AccentPickerState {
+    pub edit_mode: i32,
+    pub staged_hex: String,
+    pub hsv: (f32, f32, f32),
+}
+
+impl Default for AccentPickerState {
+    fn default() -> Self {
+        Self {
+            edit_mode: MODE_FEM,
+            staged_hex: "#8b5cf6".into(),
+            hsv: (258.0, 0.63, 0.96),
+        }
+    }
+}
+
+pub struct OpticalBridge {
+    pub bound_gl_epoch: u64,
+    pub bound_core_tex: u32,
+    pub bound_ribbon_tex: u32,
+    pub bound_sky_tex: u32,
+    pub last_motion_at: Instant,
+    pub subtle_frame_odd: bool,
+    pub last_gpu_scene_fp: u64,
+    pub last_sky_stars_hash: Option<u64>,
+    pub last_sw_core_key: Option<(u64, u32)>,
+    pub last_sw_ribbon_key: Option<(u64, u32, u32)>,
+    pub last_sw_sky_key: Option<(u64, u32, u32)>,
+    pub focus_mode: bool,
+    pub command_query: String,
+    pub coach_hovered_session: i32,
+    pub live_in_zone_streak_s: f32,
+    pub best_in_zone_streak_s: f32,
+}
+
+impl Default for OpticalBridge {
+    fn default() -> Self {
+        Self {
+            bound_gl_epoch: 0,
+            bound_core_tex: 0,
+            bound_ribbon_tex: 0,
+            bound_sky_tex: 0,
+            last_motion_at: Instant::now(),
+            subtle_frame_odd: false,
+            last_gpu_scene_fp: 0,
+            last_sky_stars_hash: None,
+            last_sw_core_key: None,
+            last_sw_ribbon_key: None,
+            last_sw_sky_key: None,
+            focus_mode: false,
+            command_query: String::new(),
+            coach_hovered_session: -1,
+            live_in_zone_streak_s: 0.0,
+            best_in_zone_streak_s: 0.0,
+        }
+    }
+}
+
+pub struct IntegrationsHub {
+    pub status_snap: Arc<Mutex<Value>>,
+    pub ipc_server: Option<LocalIpcServer>,
+    pub api_server: Option<LocalApiServer>,
+    pub osc_listener: Option<VrchatOscListener>,
+    pub tray: Option<SystemTrayController>,
+    pub hotkeys: Option<GlobalHotkeyManager>,
+    pub osc_inflight: Arc<std::sync::atomic::AtomicUsize>,
+    pub update_check_in_flight: Arc<std::sync::atomic::AtomicBool>,
+    pub update_url: String,
+}
+
+impl Default for IntegrationsHub {
+    fn default() -> Self {
+        Self {
+            status_snap: Arc::new(Mutex::new(json!({ "version": VERSION, "live": false }))),
+            ipc_server: None,
+            api_server: None,
+            osc_listener: None,
+            tray: None,
+            hotkeys: None,
+            osc_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            update_check_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            update_url: String::new(),
+        }
+    }
+}
+
+// ============================================================================
 // Main StudioController
 // ============================================================================
 
@@ -468,39 +682,17 @@ pub struct StudioController {
     pub last_spk_sw: i32,
     pub reconnect: ReconnectState,
 
-    // Rust-authoritative UI state (eliminating Slint authoritative read-backs)
+    // Rust-authoritative UI & Domain Sub-Structs
     pub active_modal: ActiveModal,
-    pub selected_mic_idx: i32,
-    pub selected_mon_idx: i32,
-    pub wiz_mic_idx: i32,
-    pub wiz_room_choice: i32,
     pub custom_preset_idx: i32,
-    pub selected_take_idx: i32,
-    pub diag_report: String,
-    pub update_url: String,
-    pub lab_playing_wet: bool,
-    pub lab_playing_dry: bool,
-
-    // Devices
-    pub sources: Vec<AudioDevice>,
-    pub sinks: Vec<AudioDevice>,
     pub custom_names_cache: Vec<String>,
-    pub vmic_display: String,
-    pub vbcable_installer: Option<VbCableInstaller>,
-    pub vbcable_setup_gen: u64,
-    pub vbcable_missing: bool,
-    pub vbcable_needs_reboot: bool,
-    pub vbcable_last_outcome: Option<VbCableOutcomeKind>,
-
-    // Persona / RVC
-    pub rvc_voices: Vec<PathBuf>,
-    pub rvc_voice2_paths: Vec<PathBuf>,
-    pub rvc_loaded_key: Option<String>,
-    pub rvc_load_req_at: Option<Instant>,
-    pub rvc_last_state: i32,
-    pub rvc_load_error: bool,
-    pub rvc_downloader: Option<BaseModelDownloader>,
-    pub rvc_dl_gen: u64,
+    pub diag_report: String,
+    pub devices: DeviceRegistry,
+    pub persona_lib: PersonaLibrary,
+    pub lab: TestLabState,
+    pub accent_picker: AccentPickerState,
+    pub optical: OpticalBridge,
+    pub hub: IntegrationsHub,
 
     // Visualizers & smooth level meters
     pub pitch_graph: PitchGraphState,
@@ -527,24 +719,7 @@ pub struct StudioController {
     // Coach & Calibration
     pub coach: CoachState,
     pub calib: CalibState,
-    pub wiz_room_touched: bool,
     pub pending_wizard_calib: bool,
-
-    // Test Lab recording / offline processing (cancellable on quit!)
-    pub takes: Vec<(PathBuf, Option<PathBuf>)>,
-    pub last_wet: Option<PathBuf>,
-    pub last_dry: Option<PathBuf>,
-    pub recording_active: bool,
-    pub recording_end: Option<Instant>,
-    pub recording_wet: Option<PathBuf>,
-    pub recording_dry: Option<PathBuf>,
-    pub lab_busy: bool,
-    pub offline_cancel: Arc<AtomicI32>,
-
-    // Custom Accent HSV picker staging
-    pub accent_edit_mode: i32,
-    pub accent_staged_hex: String,
-    pub accent_hsv: (f32, f32, f32),
 
     // Multi-item toast queue
     pub toasts: Vec<ToastEntry>,
@@ -557,36 +732,15 @@ pub struct StudioController {
     pub pw_graph_ever_probed: bool,
     pub graph_probe_busy: Arc<std::sync::atomic::AtomicBool>,
     pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
-    pub update_check_in_flight: Arc<std::sync::atomic::AtomicBool>,
     pub save_err_warned: bool,
+    pub save_retry_on_force: bool,
+    pub save_gen: u64,
     pub pending_save_err_toast: Option<String>,
-    pub wav_peaks_gen: u64,
     pub ui_wake: Arc<dyn Fn() + Send + Sync>,
 
-    // Optical Kinetic motion & 3-layer GPU pipeline state
+    // Motion, GPU, Mini-HUD & Window Ops
     pub motion: MotionEngine,
     pub gpu_shared: Arc<Mutex<GpuSharedState>>,
-    pub bound_gl_epoch: u64,
-    pub bound_core_tex: u32,
-    pub bound_ribbon_tex: u32,
-    pub bound_sky_tex: u32,
-    pub last_motion_at: Instant,
-    pub subtle_frame_odd: bool,
-    pub last_gpu_scene_fp: u64,
-    pub focus_mode: bool,
-    pub command_query: String,
-    pub coach_hovered_session: i32,
-    pub live_in_zone_streak_s: f32,
-    pub best_in_zone_streak_s: f32,
-    pub osc_inflight: Arc<std::sync::atomic::AtomicUsize>,
-
-    // Integrations & Mini-HUD
-    pub status_snap: Arc<Mutex<Value>>,
-    pub ipc_server: Option<LocalIpcServer>,
-    pub api_server: Option<LocalApiServer>,
-    pub osc_listener: Option<VrchatOscListener>,
-    pub tray: Option<SystemTrayController>,
-    pub hotkeys: Option<GlobalHotkeyManager>,
     pub hud_win: Option<MiniHudWindow>,
     pub hud_pos: (i32, i32),
     pub hud_clickthrough_dirty: bool,
@@ -714,33 +868,15 @@ impl StudioController {
             last_spk_sw: 0,
             reconnect: ReconnectState::default(),
             active_modal: ActiveModal::None,
-            selected_mic_idx: 0,
-            selected_mon_idx: 0,
-            wiz_mic_idx: 0,
-            wiz_room_choice: 0,
             custom_preset_idx: -1,
-            selected_take_idx: -1,
-            diag_report: String::new(),
-            update_url: String::new(),
-            lab_playing_wet: false,
-            lab_playing_dry: false,
-            sources: Vec::new(),
-            sinks: Vec::new(),
             custom_names_cache: Vec::new(),
-            vmic_display: crate::config::virtual_mic_desc(),
-            vbcable_installer: None,
-            vbcable_setup_gen: 0,
-            vbcable_missing: false,
-            vbcable_needs_reboot: false,
-            vbcable_last_outcome: None,
-            rvc_voices: Vec::new(),
-            rvc_voice2_paths: Vec::new(),
-            rvc_loaded_key: None,
-            rvc_load_req_at: None,
-            rvc_last_state: 0,
-            rvc_load_error: false,
-            rvc_downloader: None,
-            rvc_dl_gen: 0,
+            diag_report: String::new(),
+            devices: DeviceRegistry::default(),
+            persona_lib: PersonaLibrary::default(),
+            lab: TestLabState::default(),
+            accent_picker: AccentPickerState::default(),
+            optical: OpticalBridge::default(),
+            hub: IntegrationsHub::default(),
             pitch_graph: PitchGraphState::default(),
             mic_gate_dragging: false,
             eq_canvas: EqCanvasState::default(),
@@ -761,20 +897,7 @@ impl StudioController {
             dock_gate_drag_before: None,
             coach,
             calib: CalibState::default(),
-            wiz_room_touched: false,
             pending_wizard_calib: false,
-            takes: Vec::new(),
-            last_wet: None,
-            last_dry: None,
-            recording_active: false,
-            recording_end: None,
-            recording_wet: None,
-            recording_dry: None,
-            lab_busy: false,
-            offline_cancel: Arc::new(AtomicI32::new(0)),
-            accent_edit_mode: MODE_FEM,
-            accent_staged_hex: "#8b5cf6".into(),
-            accent_hsv: (258.0, 0.63, 0.96),
             toasts: Vec::new(),
             next_toast_id: 1,
             warnings_log: Vec::new(),
@@ -783,32 +906,13 @@ impl StudioController {
             pw_graph_ever_probed: false,
             graph_probe_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            update_check_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             save_err_warned: false,
+            save_retry_on_force: false,
+            save_gen: 0,
             pending_save_err_toast: None,
-            wav_peaks_gen: 0,
             ui_wake: Arc::new(|| {}),
             motion,
             gpu_shared: Arc::new(Mutex::new(GpuSharedState::default())),
-            bound_gl_epoch: 0,
-            bound_core_tex: 0,
-            bound_ribbon_tex: 0,
-            bound_sky_tex: 0,
-            last_motion_at: Instant::now(),
-            subtle_frame_odd: false,
-            last_gpu_scene_fp: 0,
-            focus_mode: false,
-            command_query: String::new(),
-            coach_hovered_session: -1,
-            live_in_zone_streak_s: 0.0,
-            best_in_zone_streak_s: 0.0,
-            osc_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            status_snap: Arc::new(Mutex::new(json!({ "version": VERSION, "live": false }))),
-            ipc_server: None,
-            api_server: None,
-            osc_listener: None,
-            tray: None,
-            hotkeys: None,
             hud_win: None,
             hud_pos,
             hud_clickthrough_dirty: false,
@@ -922,13 +1026,14 @@ impl StudioController {
     }
 
     pub fn flush_save(&mut self, force: bool) {
-        if self.demo_mode || !self.config_dirty {
+        if self.demo_mode || (!self.config_dirty && !(force && self.save_retry_on_force)) {
             return;
         }
         if force || self.last_save.elapsed() >= Duration::from_millis(600) {
+            let gen = crate::config::next_save_config_gen();
+            self.save_gen = gen;
             if !force {
                 if let Some(ref w) = self.worker {
-                    let gen = crate::config::next_save_config_gen();
                     if w.send(super::engine_worker::WorkerJob::SaveConfig {
                         gen,
                         paths: Box::new(self.paths.clone()),
@@ -940,12 +1045,14 @@ impl StudioController {
                     }
                 }
             }
-            match save_config(&self.paths, &self.cfg) {
+            match crate::config::save_config_with_gen(&self.paths, &self.cfg, Some(gen)) {
                 Ok(()) => {
                     self.config_dirty = false;
                     self.save_err_warned = false;
+                    self.save_retry_on_force = false;
                 }
                 Err(e) => {
+                    self.save_retry_on_force = true;
                     if !self.save_err_warned {
                         self.save_err_warned = true;
                         self.log_warn(format!("Failed saving config.json: {e}"));
@@ -957,11 +1064,65 @@ impl StudioController {
         }
     }
 
+    pub fn host_env(&self) -> HostEnv {
+        if self.demo_mode {
+            HostEnv::Demo
+        } else {
+            HostEnv::Live
+        }
+    }
+
+    pub fn host_clipboard_set(&self, text: &str) {
+        if self.host_env().allow_host_io() {
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                let _ = cb.set_text(text.to_string());
+            }
+        }
+    }
+
+    pub fn host_clipboard_get(&self) -> Option<String> {
+        if !self.host_env().allow_host_io() {
+            return None;
+        }
+        arboard::Clipboard::new().ok()?.get_text().ok()
+    }
+
+    pub fn host_open_url(&self, url: &str) {
+        if self.host_env().allow_host_io() {
+            let _ = webbrowser::open(url);
+        }
+    }
+
+    pub fn host_open_folder(&self, dir: &std::path::Path) {
+        if self.host_env().allow_host_io() {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = crate::audio_sys::open_folder_in_os(dir);
+        }
+    }
+
+    /// Spawns an async host file-picker future on Slint's local executor, sending any
+    /// resulting `UiEvent` back to the UI drain hook. Completely inert in `--demo` mode.
+    pub fn spawn_host_dialog<F>(&self, fut: F)
+    where
+        F: std::future::Future<Output = Option<UiEvent>> + 'static,
+    {
+        if !self.host_env().allow_host_io() {
+            return;
+        }
+        let tx = self.ui_tx.clone();
+        let wake = self.ui_wake.clone();
+        let _ = slint::spawn_local(async move {
+            if let Some(ev) = fut.await {
+                let _ = tx.send(ev);
+                wake();
+            }
+        });
+    }
+
     pub fn set_active_modal(&mut self, win: &MainWindow, modal: ActiveModal) {
-        if modal != ActiveModal::None && self.focus_mode {
-            self.focus_mode = false;
+        if modal != ActiveModal::None && self.optical.focus_mode {
+            self.optical.focus_mode = false;
             win.global::<super::OpticalState>().set_focus_mode(false);
-            win.global::<super::Theme>().set_focus_mode(false);
             self.motion.set_focus_mode(false);
         }
         self.active_modal = modal;
@@ -977,15 +1138,15 @@ impl StudioController {
     }
 
     pub fn set_selected_take_idx(&mut self, win: &MainWindow, idx: i32) {
-        self.selected_take_idx = idx;
+        self.lab.selected_take_idx = idx;
         let lab = win.global::<LabState>();
         lab.set_selected_take_idx(idx);
-        lab.set_has_selected_take(idx >= 0 && (idx as usize) < self.takes.len());
+        lab.set_has_selected_take(idx >= 0 && (idx as usize) < self.lab.takes.len());
     }
 
     pub fn set_lab_playing(&mut self, win: &MainWindow, wet: bool, dry: bool) {
-        self.lab_playing_wet = wet;
-        self.lab_playing_dry = dry;
+        self.lab.playing_wet = wet;
+        self.lab.playing_dry = dry;
         let lab = win.global::<LabState>();
         lab.set_playing_wet(wet);
         lab.set_playing_dry(dry);
@@ -998,9 +1159,9 @@ impl StudioController {
     }
 
     pub fn set_update_url(&mut self, win: &MainWindow, url: String) {
-        self.update_url = url;
+        self.hub.update_url = url;
         win.global::<SystemState>()
-            .set_update_url(SharedString::from(self.update_url.as_str()));
+            .set_update_url(SharedString::from(self.hub.update_url.as_str()));
     }
 
     pub fn sync_undo_buttons(&self, win: &MainWindow) {
@@ -1009,11 +1170,18 @@ impl StudioController {
         sh.set_can_redo(self.undo.can_redo());
     }
 
-    /// Dirty bits that `sync_dirty()` can actually consume right now given visibility,
+    /// True when the audio engine is live, starting, or waiting to reconnect (including demo live).
+    pub fn is_engine_active_or_reconnecting(&self) -> bool {
+        self.engine.is_some()
+            || self.engine_state.is_running_or_pending()
+            || self.reconnect.active
+    }
+
+    /// Dirty bits that `sync_dirty()` / `commit()` can actually consume right now given visibility,
     /// compact mode, active workspace, and active modal. Unconsumable off-tab chart bits
-    /// remain set until the user opens that tab/window without keeping the 30 Hz timer awake!
-    pub fn actionable_dirty_mask(&self) -> u32 {
-        let mut mask = DirtyFlags::ALL_UI;
+    /// remain set until the user opens that tab/window without keeping the 60 Hz timer awake!
+    pub fn actionable_dirty_mask(&self) -> u64 {
+        let mut mask = DirtyFlags::ALL_UI | DirtyFlags::COMMIT_META;
         if self.window_visible && !self.window_occluded && !self.window_minimized {
             mask |= DirtyFlags::CHART_DOCK;
             if !self.cfg.compact_mode {
@@ -1039,44 +1207,83 @@ impl StudioController {
         mask
     }
 
-    /// Returns true when no audio, animations, timers, downloads, playback, or actionable
-    /// UI updates are pending — allowing the 60 Hz UI timer to pause at 0 Hz until an event arrives.
-    pub fn is_fully_idle(&mut self) -> bool {
+    /// Returns `true` ONLY when high-frequency (60 Hz) audio/telemetry/animation polling is
+    /// genuinely required. Slow deadlines (600 ms config debounce, 3–8 s toast expiries,
+    /// 2 s reconnect backoff) are decoupled into `next_housekeeping_deadline()` so the UI
+    /// stays at 0 Hz between them instead of running 37–300 wasted ticks per second!
+    pub fn needs_60hz_tick(&mut self) -> bool {
         let visible = self.window_visible && !self.window_occluded && !self.window_minimized;
         let (gpu_active, gl_needs_bind, gl_teardown_pending) = self
             .gpu_shared
             .lock()
             .map(|g| {
-                let teardown = g.gl_epoch != self.bound_gl_epoch && !g.active_gpu;
-                let needs_bind = g.gl_epoch != self.bound_gl_epoch
-                    || (g.active_gpu && g.sky_tex.map(|t| t.0) != Some(self.bound_sky_tex));
+                let teardown = g.gl_epoch != self.optical.bound_gl_epoch && !g.active_gpu;
+                let needs_bind = g.gl_epoch != self.optical.bound_gl_epoch
+                    || (g.active_gpu && g.sky_tex.map(|t| t.0) != Some(self.optical.bound_sky_tex));
                 (g.active_gpu, needs_bind, teardown)
             })
             .unwrap_or((false, false, false));
-        !gl_teardown_pending
-            && !self.engine_state.is_running_or_pending()
-            && !self.engine_busy
-            && !self.recording_active
-            && !self.player.is_playing()
-            && !self.calib.active
-            && !self.coach.active
-            && !self.reconnect.active
-            && !self.config_dirty
-            && !self.hud_clickthrough_dirty
-            && self.pending_save_err_toast.is_none()
-            && self.toasts.is_empty()
-            && !self.lab_busy
-            && self.rvc_downloader.as_ref().is_none_or(|d| !d.is_running())
-            && self.vbcable_installer.as_ref().is_none_or(|v| !v.is_running())
-            && self.mic_meter.rms_db <= -89.0
-            && self.mic_meter.peak_hold_db <= -89.0
-            && self.out_meter.rms_db <= -89.0
-            && self.out_meter.peak_hold_db <= -89.0
-            && (!visible
-                || (!gl_needs_bind
-                    && !self.motion.has_unsettled_springs()
-                    && (!gpu_active || self.motion.is_idle_frozen())))
-            && (self.dirty.0 & self.actionable_dirty_mask()) == 0
+        let engine_needs_tick = self.engine.is_some()
+            || matches!(
+                self.engine_state,
+                EngineState::Live | EngineState::Starting
+            );
+        gl_teardown_pending
+            || engine_needs_tick
+            || self.engine_busy
+            || self.lab.recording_active
+            || self.player.is_playing()
+            || self.lab.playing_wet
+            || self.lab.playing_dry
+            || self.calib.active
+            || self.coach.active
+            || self.hud_clickthrough_dirty
+            || self.pending_save_err_toast.is_some()
+            || self.lab.busy
+            || self.persona_lib.downloader.as_ref().is_some_and(|d| d.is_running())
+            || self.devices.vbcable_installer.as_ref().is_some_and(|v| v.is_running())
+            || self.mic_meter.rms_db > -89.0
+            || self.mic_meter.peak_hold_db > -89.0
+            || self.out_meter.rms_db > -89.0
+            || self.out_meter.peak_hold_db > -89.0
+            || (visible
+                && (gl_needs_bind
+                    || self.motion.has_unsettled_springs()
+                    || self.motion.has_active_error_agitation()
+                    || (gpu_active && !self.motion.is_idle_frozen())))
+            || (self.dirty.0 & self.actionable_dirty_mask()) != 0
+    }
+
+    /// Returns the shortest remaining wait until the next slow housekeeping deadline
+    /// (debounced config save, toast expiration, or hotplug reconnect retry).
+    pub fn next_housekeeping_deadline(&self, now: Instant) -> Option<Duration> {
+        let mut min_wait: Option<Duration> = None;
+        let mut consider = |target: Instant| {
+            let wait = target
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(1));
+            min_wait = Some(match min_wait {
+                Some(prev) => prev.min(wait),
+                None => wait,
+            });
+        };
+        if self.config_dirty && !self.demo_mode {
+            consider(self.last_save + Duration::from_millis(600));
+        }
+        for t in &self.toasts {
+            consider(t.until);
+        }
+        if self.reconnect.active && !self.engine_busy {
+            if let Some(next_at) = self.reconnect.next_at {
+                consider(next_at);
+            }
+        }
+        min_wait
+    }
+
+    /// Returns true when no 60 Hz polling AND no slow housekeeping deadlines are pending.
+    pub fn is_fully_idle(&mut self) -> bool {
+        !self.needs_60hz_tick() && self.next_housekeeping_deadline(Instant::now()).is_none()
     }
 
     pub fn hud_is_open(&self) -> bool {
@@ -1151,5 +1358,54 @@ mod tests {
         assert!(!s.is_fully_idle());
         s.hud_clickthrough_dirty = false;
         assert!(s.is_fully_idle());
+    }
+
+    #[test]
+    fn slow_housekeeping_deadlines_do_not_require_60hz_tick() {
+        let mut s = test_ctrl();
+        s.window_visible = true;
+        s.window_occluded = false;
+        let now = Instant::now();
+        s.last_save = now;
+
+        // Debounced config save uses single-shot housekeeping timer, NOT 60 Hz tick
+        s.config_dirty = true;
+        assert!(!s.needs_60hz_tick(), "config_dirty must not spin 60 Hz timer");
+        let wait = s.next_housekeeping_deadline(now).expect("must report config save deadline");
+        assert!(wait <= Duration::from_millis(600) && wait >= Duration::from_millis(500));
+        assert!(!s.is_fully_idle());
+        s.config_dirty = false;
+
+        // Active toast uses single-shot housekeeping timer, NOT 60 Hz tick
+        s.toasts.push(ToastEntry {
+            id: 1,
+            text: "Saved".into(),
+            tone: ToastTone::Green,
+            action_label: String::new(),
+            action: ToastActionKind::None,
+            until: now + Duration::from_secs(3),
+        });
+        assert!(!s.needs_60hz_tick(), "toasts must not spin 60 Hz timer");
+        let twait = s.next_housekeeping_deadline(now).expect("must report toast expiry deadline");
+        assert!(twait <= Duration::from_secs(3) && twait >= Duration::from_millis(2500));
+        s.toasts.clear();
+
+        // Reconnect backoff wait uses single-shot housekeeping timer, NOT 60 Hz tick
+        s.engine_state = EngineState::Reconnecting;
+        s.reconnect.begin(now);
+        assert!(!s.needs_60hz_tick(), "reconnect backoff wait must not spin 60 Hz timer");
+        let rwait = s.next_housekeeping_deadline(now).expect("must report reconnect retry deadline");
+        assert!(rwait <= ReconnectState::BACKOFF && rwait >= Duration::from_millis(1800));
+        s.reconnect = ReconnectState::default();
+        s.engine_state = EngineState::Stopped;
+
+        // Test Lab playing flag keeps 60 Hz tick awake for one cleanup tick even after player finishes
+        s.lab.playing_wet = true;
+        assert!(s.needs_60hz_tick(), "playing_wet must trigger final cleanup tick");
+        s.lab.playing_wet = false;
+        s.lab.playing_dry = true;
+        assert!(s.needs_60hz_tick(), "playing_dry must trigger final cleanup tick");
+        s.lab.playing_dry = false;
+        assert!(!s.needs_60hz_tick());
     }
 }

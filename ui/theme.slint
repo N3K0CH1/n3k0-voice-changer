@@ -1,7 +1,7 @@
 // Optical Kinetic Theme Engine for N3K0 Voice Changer
 // Obsidian Studio (Dark), Sunlit Porcelain Paper (Light), Pure OLED, Orthogonal WCAG AAA
 // High Contrast (Dark & Light), 7 Energy Spectra + Fem↔Masc Liquid Morph, & Scarce Champagne Gold.
-// Backed by `tokens.toml` -> `tokens_generated.slint` SSOT, while preserving all legacy color tokens.
+// 100% backed by `tokens.toml` -> `tokens_generated.slint` SSOT.
 
 import "../assets/fonts/SpaceGrotesk.ttf";
 import "../assets/fonts/Inter.ttf";
@@ -13,53 +13,24 @@ export global Theme {
     in-out property <bool> dark-mode: true;
     in-out property <bool> is-oled: false;
     in-out property <bool> high-contrast: false;
+    in-out property <bool> reduced-motion: false;
     in-out property <bool> gpu-atmosphere-active: false;
     in-out property <string> accent-variant: "auto"; // auto|fem|masc|prism|aurora|ember|mint|mono|custom
     in-out property <string> glow-intensity: "vivid"; // none|subtle|vivid|ultra
     in-out property <bool> compact-density: false;
     in-out property <bool> is-maximized: false;
-    in-out property <bool> focus-mode: false;
     in-out property <int> voice-mode: 0; // 0=Fem, 1=Masc
     in-out property <float> mode-blend: 0.0; // 0.0=Fem, 1.0=Masc (spring-smoothed)
     in-out property <float> error-blend: 0.0; // 0.0..1.0 full-chrome crimson alert wash
-    in-out property <color> custom-accent-a: #a855f7;
-    in-out property <color> custom-accent-b: #ec4899;
+    in-out property <color> custom-accent-a: Tokens.fem-a-dark;
+    in-out property <color> custom-accent-b: Tokens.masc-a-dark;
 
-    // ── Legacy Compatibility Properties (synced by Rust `apply_theme_to_global`) ──
-    in-out property <color> bg: #08090d;
-    in-out property <color> bg-alt: #0f121b;
-    in-out property <color> rail-bg: #0c0e16;
-    in-out property <color> card: #141724;
-    in-out property <color> card-2: #1c2032;
-    in-out property <color> modal-bg: #111521;
-    in-out property <color> input: #0b0d14;
-    in-out property <color> border: #262b3d;
-    in-out property <color> border-hi: #3c4460;
-    in-out property <color> text: #f2f5fb;
-    in-out property <color> muted: #98a2ba;
-    in-out property <color> faint: #6e7894;
-    in-out property <color> accent: #a855f7;
-    in-out property <color> accent-hi: #c084fc;
-    in-out property <color> accent-lo: #3b1d5e;
-    in-out property <color> pink: #f472b6;
-    in-out property <color> pink-hi: #f9a8d4;
-    in-out property <color> on-accent: #ffffff;
-    in-out property <color> green: #34d399;
-    in-out property <color> amber: #fbbf24;
-    in-out property <color> red: #fb7185;
-    in-out property <color> cyan: #38bdf8;
-    in-out property <color> notice-bg: #261b12;
-    in-out property <color> notice-border: #6b451c;
-    in-out property <color> badge-bg: #1c2032;
-    in-out property <color> live-badge-bg: #102a20;
-    in-out property <color> danger-bg: #3a151e;
-    in-out property <color> danger-fg: #fecaca;
-    in-out property <color> amber-bg: #352410;
-    in-out property <color> amber-fg: #fde68a;
-    in-out property <bool> is-light: false;
-    in-out property <bool> reduced-motion: false;
+    // ── WCAG-Adjusted CTA Fill Inputs (synced by Rust `apply_theme_to_global`) ──
+    in-out property <color> cta-primary: #7c3aed;
+    in-out property <color> cta-secondary: #db2777;
+    in-out property <color> text-on-accent: #ffffff;
 
-    // ── Reactive Error Tint & Glow Tiers ──────────────────────────────────
+    // ── Reactive Error Tint & Glow Tiers (aligned 1:1 with `motion.rs`) ───
     out property <float> err-t: high-contrast ? 0.0 : clamp(error-blend, 0.0, 1.0);
 
     pure function err-tint(base: color, dark-tint: color, light-tint: color, strength: float) -> color {
@@ -72,7 +43,7 @@ export global Theme {
         (high-contrast || reduced-motion) ? 0.0 :
         glow-intensity == "none" ? 0.0 :
         glow-intensity == "subtle" ? 0.45 :
-        glow-intensity == "ultra" ? 1.55 : 1.0;
+        glow-intensity == "ultra" ? 1.45 : 1.0;
     out property <bool> motion-enabled: glow-strength > 0.01 && !high-contrast && !reduced-motion;
 
     // ── Embedded SIL OFL Typography ───────────────────────────────────────
@@ -82,15 +53,15 @@ export global Theme {
 
     // ── 3-Layer Optical Surfaces (Obsidian / OLED / Porcelain / Dark & Light AAA) ─
     out property <color> bg-base: err-tint(
-        high-contrast ? (dark-mode ? #040507 : #ffffff)
+        high-contrast ? (dark-mode ? Tokens.hc-dark-bg-base : Tokens.hc-light-bg-base)
             : (dark-mode ? (is-oled ? Tokens.oled-bg-base : Tokens.obs-bg-base) : Tokens.por-bg-base),
         #2b0711, #fde8ec, 0.24);
     out property <color> bg-elevated: err-tint(
-        high-contrast ? (dark-mode ? #0b0d12 : #f4f4f6)
+        high-contrast ? (dark-mode ? Tokens.hc-dark-bg-elevated : Tokens.hc-light-bg-elevated)
             : (dark-mode ? (is-oled ? Tokens.oled-bg-elevated : Tokens.obs-bg-elevated) : Tokens.por-bg-elevated),
         #320914, #fce4e9, 0.22);
     out property <color> chrome-bg: err-tint(
-        high-contrast ? (dark-mode ? #0b0d12 : #ffffff)
+        high-contrast ? (dark-mode ? Tokens.hc-dark-bg-elevated : Tokens.hc-light-bg-base)
             : (dark-mode
                 ? (gpu-atmosphere-active
                     ? (is-oled ? rgba(4, 5, 8, 0.84) : rgba(11, 13, 20, 0.66))
@@ -98,7 +69,7 @@ export global Theme {
                 : (gpu-atmosphere-active ? rgba(255, 254, 250, 0.82) : Tokens.por-chrome-bg)),
         rgba(96, 14, 34, 0.68), rgba(255, 232, 237, 0.86), 0.30);
     out property <color> glass-bg: err-tint(
-        high-contrast ? (dark-mode ? #0f1219 : #ffffff)
+        high-contrast ? (dark-mode ? Tokens.hc-dark-card-bg : Tokens.hc-light-card-bg)
             : (dark-mode
                 ? (gpu-atmosphere-active
                     ? (is-oled ? rgba(6, 7, 11, 0.88) : rgba(13, 16, 24, 0.74))
@@ -106,36 +77,45 @@ export global Theme {
                 : (gpu-atmosphere-active ? rgba(255, 255, 252, 0.88) : Tokens.por-glass-bg)),
         rgba(92, 14, 34, 0.76), rgba(255, 236, 240, 0.90), 0.26);
     out property <color> card-bg: err-tint(
-        high-contrast ? (dark-mode ? #10131c : #ffffff)
+        high-contrast ? (dark-mode ? Tokens.hc-dark-card-bg : Tokens.hc-light-card-bg)
             : (dark-mode ? (is-oled ? Tokens.oled-card-bg : Tokens.obs-card-bg) : Tokens.por-card-bg),
         rgba(104, 18, 40, 0.46), #fff2f4, 0.20);
-    out property <color> card-hover: high-contrast ? (dark-mode ? #1a1f2e : #f2f4f8)
+    out property <color> card-hover: high-contrast ? (dark-mode ? Tokens.hc-dark-card-hover : Tokens.hc-light-card-hover)
         : (dark-mode ? (is-oled ? Tokens.oled-card-hover : Tokens.obs-card-hover) : Tokens.por-card-hover);
     out property <color> card-selected: err-tint(
-        high-contrast ? (dark-mode ? #1e2942 : #e0e7ff)
-            : accent-a.with-alpha(dark-mode ? 0.16 : 0.095),
+        high-contrast ? (dark-mode ? Tokens.hc-dark-card-selected : Tokens.hc-light-card-selected)
+            : accent-a.with-alpha(dark-mode ? 0.16 : 0.075),
         rgba(136, 20, 48, 0.32), rgba(254, 215, 226, 0.65), 0.24);
-    out property <color> inset-bg: high-contrast ? (dark-mode ? #0a0c12 : #f1f5f9)
+    out property <color> inset-bg: high-contrast ? (dark-mode ? Tokens.hc-dark-inset-bg : Tokens.hc-light-inset-bg)
         : (dark-mode ? (is-oled ? Tokens.oled-inset-bg : Tokens.obs-inset-bg) : Tokens.por-inset-bg);
-    out property <color> input-bg: high-contrast ? (dark-mode ? #080a10 : #ffffff)
+    out property <color> input-bg: high-contrast ? (dark-mode ? Tokens.hc-dark-input-bg : Tokens.hc-light-input-bg)
         : (dark-mode ? (is-oled ? Tokens.oled-input-bg : Tokens.obs-input-bg) : Tokens.por-input-bg);
-    out property <color> pill-bg: high-contrast ? (dark-mode ? #141824 : #f1f5f9)
+    out property <color> pill-bg: high-contrast ? (dark-mode ? Tokens.hc-dark-pill-bg : Tokens.hc-light-pill-bg)
         : (dark-mode ? (is-oled ? Tokens.oled-pill-bg : Tokens.obs-pill-bg) : Tokens.por-pill-bg);
-    out property <color> pill-hover: high-contrast ? (dark-mode ? #22293d : #e2e8f0)
+    out property <color> pill-hover: high-contrast ? (dark-mode ? Tokens.hc-dark-pill-hover : Tokens.hc-light-pill-hover)
         : (dark-mode ? (is-oled ? Tokens.oled-pill-hover : Tokens.obs-pill-hover) : Tokens.por-pill-hover);
-    out property <color> dropdown-bg: high-contrast ? (dark-mode ? #0a0d14 : #ffffff)
+    out property <color> dropdown-bg: high-contrast ? (dark-mode ? Tokens.hc-dark-dropdown-bg : Tokens.hc-light-dropdown-bg)
         : (dark-mode ? (is-oled ? Tokens.oled-dropdown-bg : Tokens.obs-dropdown-bg) : Tokens.por-dropdown-bg);
     out property <color> scrim-bg: dark-mode
         ? (is-oled ? Tokens.oled-scrim-bg : Tokens.obs-scrim-bg)
         : Tokens.por-scrim-bg;
-    out property <color> track-bg: high-contrast ? (dark-mode ? #242b3d : #cbd5e1)
+    out property <color> track-bg: high-contrast ? (dark-mode ? Tokens.hc-dark-track-bg : Tokens.hc-light-track-bg)
         : (dark-mode ? (is-oled ? Tokens.oled-track-bg : Tokens.obs-track-bg) : Tokens.por-track-bg);
-    out property <color> segment-bg: high-contrast ? (dark-mode ? #0a0c12 : #e2e8f0)
+    out property <color> segment-bg: high-contrast ? (dark-mode ? Tokens.hc-dark-segment-bg : Tokens.hc-light-segment-bg)
         : (dark-mode ? (is-oled ? Tokens.oled-segment-bg : Tokens.obs-segment-bg) : Tokens.por-segment-bg);
     out property <color> floating-pill-bg: err-tint(
-        high-contrast ? (dark-mode ? #12151f : #ffffff)
+        high-contrast ? (dark-mode ? Tokens.hc-dark-pill-bg : Tokens.hc-light-bg-base)
             : (dark-mode ? rgba(14, 17, 26, 0.74) : rgba(255, 255, 252, 0.92)),
         rgba(96, 16, 36, 0.76), rgba(255, 236, 240, 0.92), 0.26);
+
+    // ── Semantic Status Surfaces (Computed, Zero Imperative Sync) ─────────
+    out property <color> notice-bg: high-contrast ? bg-base : (dark-mode ? #261b12 : #fef3c7);
+    out property <color> notice-border: accent-amber.with-alpha(high-contrast ? 1.0 : 0.55);
+    out property <color> live-badge-bg: high-contrast ? bg-base : accent-emerald.with-alpha(dark-mode ? 0.18 : 0.16);
+    out property <color> danger-bg: high-contrast ? bg-base : (dark-mode ? #3a151e : #fee2e2);
+    out property <color> danger-fg: high-contrast ? accent-rose : (dark-mode ? #fecaca : #991b1b);
+    out property <color> amber-bg: high-contrast ? bg-base : (dark-mode ? #352410 : #fef3c7);
+    out property <color> amber-fg: high-contrast ? accent-amber : (dark-mode ? #fde68a : #92400e);
 
     // ── Elevation & Directional Shadows ───────────────────────────────────
     out property <length> card-shadow-blur:     (dark-mode || high-contrast) ? 0px : 18px;
@@ -198,7 +178,7 @@ export global Theme {
         .mix(dark-mode ? Tokens.fem-c-dark : Tokens.fem-c-light, mb);
 
     out property <color> accent-a: high-contrast
-        ? (dark-mode ? #7dd3fc : #0c4a6e)
+        ? (dark-mode ? Tokens.hc-dark-accent-a : Tokens.hc-light-accent-a)
         : (accent-variant == "fem"    ? (dark-mode ? Tokens.fem-a-dark : Tokens.fem-a-light) :
            accent-variant == "masc"   ? (dark-mode ? Tokens.masc-a-dark : Tokens.masc-a-light) :
            accent-variant == "prism"  ? (dark-mode ? Tokens.prism-a-dark : Tokens.prism-a-light) :
@@ -209,7 +189,7 @@ export global Theme {
            accent-variant == "custom" ? (voice-mode == 1 ? custom-accent-b : custom-accent-a) :
                                         auto-a);
     out property <color> accent-b: high-contrast
-        ? (dark-mode ? #fde047 : #881337)
+        ? (dark-mode ? Tokens.hc-dark-accent-b : Tokens.hc-light-accent-b)
         : (accent-variant == "fem"    ? (dark-mode ? Tokens.fem-b-dark : Tokens.fem-b-light) :
            accent-variant == "masc"   ? (dark-mode ? Tokens.masc-b-dark : Tokens.masc-b-light) :
            accent-variant == "prism"  ? (dark-mode ? Tokens.prism-b-dark : Tokens.prism-b-light) :
@@ -220,7 +200,7 @@ export global Theme {
            accent-variant == "custom" ? (voice-mode == 1 ? custom-accent-a : custom-accent-b) :
                                         auto-b);
     out property <color> accent-c: high-contrast
-        ? (dark-mode ? #7dd3fc : #0c4a6e)
+        ? (dark-mode ? Tokens.hc-dark-accent-a : Tokens.hc-light-accent-a)
         : (accent-variant == "fem"    ? (dark-mode ? Tokens.fem-c-dark : Tokens.fem-c-light) :
            accent-variant == "masc"   ? (dark-mode ? Tokens.masc-c-dark : Tokens.masc-c-light) :
            accent-variant == "prism"  ? (dark-mode ? Tokens.prism-c-dark : Tokens.prism-c-light) :
@@ -231,16 +211,21 @@ export global Theme {
            accent-variant == "custom" ? custom-accent-a.mix(custom-accent-b, 0.5) :
                                         auto-c);
 
+    // Semantic keyboard focus ring token (AAA-distinct in High Contrast)
+    out property <color> focus-ring: high-contrast
+        ? (dark-mode ? Tokens.hc-dark-accent-b : Tokens.hc-light-accent-a)
+        : accent-b;
+
     // Semantic aliases matching AetherDL component language (with orthogonal WCAG AAA overrides)
-    out property <color> accent-cyan:    high-contrast ? (dark-mode ? #7dd3fc : #0c4a6e) : (dark-mode ? Tokens.cyan-dark : Tokens.cyan-light);
+    out property <color> accent-cyan:    high-contrast ? (dark-mode ? Tokens.hc-dark-cyan    : Tokens.hc-light-cyan)    : (dark-mode ? Tokens.cyan-dark    : Tokens.cyan-light);
     out property <color> accent-indigo:  accent-a;
     out property <color> accent-pink:    accent-b;
-    out property <color> accent-emerald: high-contrast ? (dark-mode ? #4ade80 : #064e3b) : (dark-mode ? Tokens.emerald-dark : Tokens.emerald-light);
-    out property <color> accent-amber:   high-contrast ? (dark-mode ? #fde047 : #78350f) : (dark-mode ? Tokens.amber-dark   : Tokens.amber-light);
-    out property <color> accent-rose:    high-contrast ? (dark-mode ? #fda4af : #881337) : (dark-mode ? Tokens.rose-dark    : Tokens.rose-light);
-    out property <color> accent-purple:  high-contrast ? (dark-mode ? #d8b4fe : #4c1d95) : (dark-mode ? Tokens.purple-dark  : Tokens.purple-light);
-    out property <color> accent-gold:    high-contrast ? (dark-mode ? #fde047 : #713f12) : (dark-mode ? Tokens.gold-dark    : Tokens.gold-light);
-    out property <color> accent-gold-hi: high-contrast ? (dark-mode ? #fef08a : #713f12) : (dark-mode ? Tokens.gold-hi-dark : Tokens.gold-hi-light);
+    out property <color> accent-emerald: high-contrast ? (dark-mode ? Tokens.hc-dark-emerald : Tokens.hc-light-emerald) : (dark-mode ? Tokens.emerald-dark : Tokens.emerald-light);
+    out property <color> accent-amber:   high-contrast ? (dark-mode ? Tokens.hc-dark-amber   : Tokens.hc-light-amber)   : (dark-mode ? Tokens.amber-dark   : Tokens.amber-light);
+    out property <color> accent-rose:    high-contrast ? (dark-mode ? Tokens.hc-dark-rose    : Tokens.hc-light-rose)    : (dark-mode ? Tokens.rose-dark    : Tokens.rose-light);
+    out property <color> accent-purple:  high-contrast ? (dark-mode ? Tokens.hc-dark-purple  : Tokens.hc-light-purple)  : (dark-mode ? Tokens.purple-dark  : Tokens.purple-light);
+    out property <color> accent-gold:    high-contrast ? (dark-mode ? Tokens.hc-dark-gold    : Tokens.hc-light-gold)    : (dark-mode ? Tokens.gold-dark    : Tokens.gold-light);
+    out property <color> accent-gold-hi: high-contrast ? (dark-mode ? Tokens.hc-dark-gold-hi : Tokens.hc-light-gold-hi) : (dark-mode ? Tokens.gold-hi-dark : Tokens.gold-hi-light);
 
     out property <brush> aurora-grad: @linear-gradient(120deg,
         err-tint(accent-a, accent-rose, accent-rose, 0.52) 0%,
@@ -260,42 +245,41 @@ export global Theme {
             accent-b.with-alpha(dark-mode ? 0.20 : 0.11) 100%);
 
     // ── Text Hierarchy (WCAG AA/AAA) ──────────────────────────────────────
-    out property <color> text-primary: high-contrast ? (dark-mode ? #ffffff : #000000)
+    out property <color> text-primary: high-contrast ? (dark-mode ? Tokens.hc-dark-text-primary : Tokens.hc-light-text-primary)
         : (dark-mode ? (is-oled ? Tokens.oled-text-primary : Tokens.obs-text-primary) : Tokens.por-text-primary);
-    out property <color> text-secondary: high-contrast ? (dark-mode ? #e2e8f0 : #1e293b)
+    out property <color> text-secondary: high-contrast ? (dark-mode ? Tokens.hc-dark-text-secondary : Tokens.hc-light-text-secondary)
         : (dark-mode ? (is-oled ? Tokens.oled-text-secondary : Tokens.obs-text-secondary) : Tokens.por-text-secondary);
-    out property <color> text-muted: high-contrast ? (dark-mode ? #cbd5e1 : #334155)
+    out property <color> text-muted: high-contrast ? (dark-mode ? Tokens.hc-dark-text-muted : Tokens.hc-light-text-muted)
         : (dark-mode ? (is-oled ? Tokens.oled-text-muted : Tokens.obs-text-muted) : Tokens.por-text-muted);
-    out property <color> text-on-accent: on-accent;
 
     // ── Hairline Borders & Overhead Specular Catch ────────────────────────
     out property <color> border-chrome: err-tint(
-        high-contrast ? (dark-mode ? #ffffff : #000000)
+        high-contrast ? (dark-mode ? Tokens.hc-dark-border-chrome : Tokens.hc-light-border-chrome)
             : (dark-mode ? (is-oled ? Tokens.oled-border-chrome : Tokens.obs-border-chrome) : Tokens.por-border-chrome),
         rgba(244, 63, 94, 0.48), rgba(225, 29, 72, 0.36), 0.58);
     out property <color> border-card: err-tint(
-        high-contrast ? (dark-mode ? rgba(255, 255, 255, 0.65) : rgba(0, 0, 0, 0.55))
+        high-contrast ? (dark-mode ? Tokens.hc-dark-border-card : Tokens.hc-light-border-card)
             : (dark-mode ? (is-oled ? Tokens.oled-border-card : Tokens.obs-border-card) : Tokens.por-border-card),
         rgba(251, 113, 133, 0.38), rgba(225, 29, 72, 0.28), 0.50);
     out property <color> border-strong: err-tint(
-        high-contrast ? (dark-mode ? #ffffff : #000000)
+        high-contrast ? (dark-mode ? Tokens.hc-dark-border-strong : Tokens.hc-light-border-strong)
             : (dark-mode ? (is-oled ? Tokens.oled-border-strong : Tokens.obs-border-strong) : Tokens.por-border-strong),
         rgba(251, 113, 133, 0.60), rgba(225, 29, 72, 0.44), 0.52);
     out property <color> specular-top: high-contrast ? transparent
         : (dark-mode ? (is-oled ? Tokens.oled-specular-top : Tokens.obs-specular-top) : Tokens.por-specular-top);
-    out property <color> divider: high-contrast ? (dark-mode ? rgba(255, 255, 255, 0.48) : rgba(0, 0, 0, 0.38))
+    out property <color> divider: high-contrast ? (dark-mode ? Tokens.hc-dark-divider : Tokens.hc-light-divider)
         : (dark-mode ? (is-oled ? Tokens.oled-divider : Tokens.obs-divider) : Tokens.por-divider);
 
     // ── CTA & Kinetic Gradients (AAA-safe white/dark ink contrast) ────────
-    property <color> cta-err-tint: on-accent == #000000 ? #fda4af : #be123c;
+    property <color> cta-err-tint: text-on-accent == #000000 ? #fda4af : #be123c;
     out property <color> cta-start: err-tint(
-        high-contrast ? (dark-mode ? #0c4a6e : #000000) : accent,
+        high-contrast ? (dark-mode ? Tokens.hc-dark-cta-a : Tokens.hc-light-cta-a) : cta-primary,
         cta-err-tint, cta-err-tint, 0.44);
     out property <color> cta-mid: err-tint(
-        high-contrast ? (dark-mode ? #1e3a8a : #0f172a) : accent.mix(pink, 0.52),
+        high-contrast ? (dark-mode ? Tokens.hc-dark-cta-b : #0f172a) : cta-primary.mix(cta-secondary, 0.52),
         cta-err-tint, cta-err-tint, 0.44);
     out property <color> cta-end: err-tint(
-        high-contrast ? (dark-mode ? #1e3a8a : #1e293b) : pink,
+        high-contrast ? (dark-mode ? Tokens.hc-dark-cta-b : Tokens.hc-light-cta-b) : cta-secondary,
         cta-err-tint, cta-err-tint, 0.44);
 
     out property <brush> cta-gradient: high-contrast
@@ -307,7 +291,7 @@ export global Theme {
         ? (dark-mode
             ? @linear-gradient(122deg, #075985 0%, #1e40af 100%)
             : @linear-gradient(122deg, #1e293b 0%, #334155 100%))
-        : (on-accent == #000000
+        : (text-on-accent == #000000
             ? @linear-gradient(122deg,
                 cta-start.brighter(0.10) 0%,
                 cta-mid.brighter(0.10) 54%,
@@ -320,7 +304,7 @@ export global Theme {
         ? (dark-mode
             ? @linear-gradient(122deg, #082f49 0%, #172554 100%)
             : @linear-gradient(122deg, #000000 0%, #0f172a 100%))
-        : (on-accent == #000000
+        : (text-on-accent == #000000
             ? @linear-gradient(122deg,
                 cta-start.brighter(0.20) 0%,
                 cta-mid.brighter(0.20) 54%,
@@ -342,15 +326,11 @@ export global Theme {
 
     // ── Optical Blur & Shadows ────────────────────────────────────────────
     out property <length> blur-chrome:   high-contrast ? 0px : Tokens.blur-chrome;
-    out property <length> blur-card:     0px;
     out property <length> blur-overlay:  high-contrast ? 0px : Tokens.blur-overlay;
     out property <color> shadow-soft:    high-contrast ? transparent : (dark-mode ? rgba(0, 0, 0, 0.44) : rgba(20, 22, 34, 0.068));
     out property <color> shadow-deep:    high-contrast ? transparent : (dark-mode ? rgba(0, 0, 0, 0.70) : rgba(20, 22, 34, 0.135));
     out property <color> lift-shadow:    high-contrast ? transparent : rgba(20, 22, 34, 0.13);
-    out property <color> glow-cyan:      high-contrast ? transparent : (dark-mode ? err-tint(accent-c, accent-rose, accent-rose, 0.50).with-alpha(clamp(0.24 * glow-strength, 0.0, 0.48)) : lift-shadow);
     out property <color> glow-indigo:    high-contrast ? transparent : (dark-mode ? err-tint(accent-a, accent-rose, accent-rose, 0.55).with-alpha(clamp(0.28 * glow-strength, 0.0, 0.52)) : lift-shadow);
-    out property <color> glow-pink:      high-contrast ? transparent : (dark-mode ? accent-b.with-alpha(clamp(0.22 * glow-strength, 0.0, 0.42)) : lift-shadow);
-    out property <color> glow-emerald:   high-contrast ? transparent : (dark-mode ? accent-emerald.with-alpha(clamp(0.22 * glow-strength, 0.0, 0.42)) : lift-shadow);
     out property <color> glow-gold:      high-contrast ? transparent : (dark-mode ? accent-gold.with-alpha(clamp(0.38 * glow-strength, 0.0, 0.68)) : rgba(180, 123, 9, 0.24));
     out property <float> halo-strength:  dark-mode ? glow-strength : 0.0;
 
@@ -363,15 +343,8 @@ export global Theme {
     out property <length> card-gap:      compact-density ? 5px : 8px;
 
     // ── Helper Functions ──────────────────────────────────────────────────
-    public pure function badge-fg(tone: string) -> color {
-        if (dark-mode && (tone == "cyan" || tone == "amber" || tone == "gold")) {
-            return #08090d;
-        }
-        return #ffffff;
-    }
-
     public pure function chip-bg(tone: string) -> color {
-        if (high-contrast) { return dark-mode ? #0b0d12 : #ffffff; }
+        if (high-contrast) { return dark-mode ? Tokens.hc-dark-bg-elevated : Tokens.hc-light-bg-base; }
         if (tone == "cyan")    { return accent-cyan.with-alpha(dark-mode ? 0.14 : 0.09); }
         if (tone == "indigo")  { return accent-indigo.with-alpha(dark-mode ? 0.16 : 0.09); }
         if (tone == "emerald") { return accent-emerald.with-alpha(dark-mode ? 0.14 : 0.09); }

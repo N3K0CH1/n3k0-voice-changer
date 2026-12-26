@@ -52,13 +52,11 @@ void n3k0_engine_process(N3k0Engine *e, const float *in_256, float *out_256);
 int n3k0_engine_set_param_id(N3k0Engine *e, int param_id, double value);
 int n3k0_engine_set_param_key(N3k0Engine *e, const char *key, double value);
 int n3k0_engine_set_params_id_batch(N3k0Engine *e, const N3k0ParamKv *items, int count);
-int n3k0_engine_set_params_key_batch(N3k0Engine *e, const char *const *keys, const double *vals, int count);
 void n3k0_engine_relearn(N3k0Engine *e);
 
 /* Wait-free audio-thread / offline parameter setters (never locks!) */
 int n3k0_engine_set_param_id_rt(N3k0Engine *e, int param_id, double value);
 int n3k0_engine_set_param_key_rt(N3k0Engine *e, const char *key, double value);
-void n3k0_engine_relearn_rt(N3k0Engine *e);
 
 /* Wait-free atomic RT monitor queries (zero lock / zero pow() on RT loop) */
 int n3k0_engine_rt_mon_enable(const N3k0Engine *e);

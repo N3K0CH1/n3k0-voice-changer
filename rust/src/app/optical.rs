@@ -12,7 +12,8 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::config::{AppConfig, DENOISE_GTCRN, MODE_FEM, MODE_MASC, PITCH_AUTO, PITCH_OFF};
 use crate::gpu_renderer::borrowed_gl_image;
 use crate::motion::{
-    accent_name_to_index, glow_name_to_tier_scale, tokens, DspSatellite, VocalSkyStar,
+    accent_name_to_index, glow_name_to_tier_scale, scene_core_fbo_key, scene_ribbon_fbo_key,
+    scene_sky_fbo_key, scene_static_visual_key, tokens, DspSatellite, VocalSkyStar,
 };
 use crate::software_canvas::{
     render_core_software, render_pitch_ribbon_software, render_vocal_sky_software,
@@ -95,74 +96,6 @@ fn rgbf_contrasted(hex: &str, dark: bool, fallback: [f32; 3]) -> [f32; 3] {
         .unwrap_or(fallback)
 }
 
-fn gpu_scene_visual_fingerprint(
-    scene: &crate::motion::VocalSceneState,
-    sky_vis: bool,
-    desired_sky_px: (u32, u32),
-) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut mix = |v: u64| {
-        h ^= v;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    };
-    let flags = (scene.dark_mode as u64)
-        | ((scene.is_oled as u64) << 1)
-        | ((scene.high_contrast as u64) << 2)
-        | ((scene.engine_live as u64) << 3)
-        | ((scene.focus_mode as u64) << 4)
-        | ((scene.calibrating as u64) << 5)
-        | ((scene.muted as u64) << 6)
-        | ((scene.has_error as u64) << 7)
-        | ((sky_vis as u64) << 8);
-    mix(flags);
-    mix(((scene.accent_index as u64) << 8) | (scene.effects_tier as u64));
-    if sky_vis {
-        mix(((desired_sky_px.0 as u64) << 16) | (desired_sky_px.1 as u64));
-    }
-    let q = |v: f32| -> u64 { ((v.clamp(-4.0, 4.0) * 1000.0).round() as i64) as u64 };
-    for c in [scene.custom_rgb_a, scene.custom_rgb_b, scene.custom_rgb_c] {
-        mix(q(c[0]));
-        mix(q(c[1]));
-        mix(q(c[2]));
-    }
-    for v in [
-        scene.energy_norm,
-        scene.target_norm,
-        scene.corridor_lo,
-        scene.corridor_hi,
-        scene.mode_blend,
-        scene.dark_blend,
-        scene.frost_amount,
-        scene.gold_flare,
-        scene.focus_blend,
-        scene.error_blend,
-        scene.error_agitation,
-        scene.calib_progress,
-    ] {
-        mix(q(v));
-    }
-    mix(scene.satellites.len() as u64);
-    for sat in &scene.satellites {
-        mix(q(sat.rgb[0]) ^ (q(sat.rgb[1]) << 12) ^ (q(sat.rgb[2]) << 24));
-        mix(q(sat.activity) ^ ((sat.outward as u64) << 16) ^ ((sat.warning as u64) << 17));
-    }
-    for &v in &scene.pitch_out_samples {
-        mix(q(v));
-    }
-    for &v in &scene.pitch_in_samples {
-        mix(q(v));
-    }
-    if sky_vis {
-        mix(scene.sky_stars.len() as u64);
-        for st in &scene.sky_stars {
-            mix(q(st.x) ^ (q(st.y) << 16) ^ (q(st.size) << 32));
-            mix(q(st.rgb[0]) ^ (q(st.rgb[1]) << 12) ^ (q(st.rgb[2]) << 24));
-            mix((st.highlighted as u64) | ((st.dimmed as u64) << 1) | ((st.is_record as u64) << 2));
-        }
-    }
-    h
-}
-
 fn f0_to_norm(hz: f64) -> f32 {
     if !hz.is_finite() || hz <= 50.0 {
         return 0.0;
@@ -221,24 +154,12 @@ impl StudioController {
             self.motion.clear_overlay_fx();
         }
 
-        // Spectrum mapping: "auto" uses voice-mode blend (0), explicit "fem"/"masc" override via custom/mode
+        // Spectrum mapping: unified through `motion::resolve_spectrum_rgb` (zero auto vs fem/masc drift!)
         if self.cfg.energy_spectrum == "auto_vocal" {
             self.cfg.energy_spectrum = "auto".into();
         }
         let spec = self.cfg.energy_spectrum.as_str();
         self.motion.scene.accent_index = match spec {
-            "fem" => {
-                self.motion.scene.custom_rgb_a = if dark { tokens::FEM_A_DARK } else { tokens::FEM_A_LIGHT };
-                self.motion.scene.custom_rgb_b = if dark { tokens::FEM_B_DARK } else { tokens::FEM_B_LIGHT };
-                self.motion.scene.custom_rgb_c = if dark { tokens::FEM_C_DARK } else { tokens::FEM_C_LIGHT };
-                6
-            }
-            "masc" => {
-                self.motion.scene.custom_rgb_a = if dark { tokens::MASC_A_DARK } else { tokens::MASC_A_LIGHT };
-                self.motion.scene.custom_rgb_b = if dark { tokens::MASC_B_DARK } else { tokens::MASC_B_LIGHT };
-                self.motion.scene.custom_rgb_c = if dark { tokens::MASC_C_DARK } else { tokens::MASC_C_LIGHT };
-                6
-            }
             "custom" => {
                 let ca = rgbf_contrasted(
                     &self.cfg.custom_accent_fem,
@@ -298,14 +219,22 @@ impl StudioController {
         let live = self.engine_state.is_live();
         let dark = self.cfg.surface_theme != "porcelain";
         let hc = self.cfg.high_contrast;
-        let mut sats = Vec::with_capacity(6);
-        let mut sat_labels: Vec<&str> = Vec::new();
+        self.motion.scene.satellites.clear();
+        let sats = &mut self.motion.scene.satellites;
+        let mut sat_labels: [&str; 6] = [""; 6];
+        let mut sat_label_len: usize = 0;
+        let mut push_label = |lbl: &'static str| {
+            if sat_label_len < sat_labels.len() {
+                sat_labels[sat_label_len] = lbl;
+                sat_label_len += 1;
+            }
+        };
 
         // Primary voice transform module
         if self.cfg.rvc_enable {
             sats.push(DspSatellite {
                 rgb: if hc {
-                    if dark { [0.490, 0.827, 0.988] } else { [0.012, 0.412, 0.631] }
+                    if dark { tokens::HC_DARK_CYAN } else { tokens::HC_LIGHT_CYAN }
                 } else if dark {
                     tokens::CYAN_DARK
                 } else {
@@ -313,14 +242,14 @@ impl StudioController {
                 },
                 activity: if live { 0.95 } else { 0.35 },
                 outward: false,
-                warning: self.rvc_load_error,
+                warning: self.persona_lib.load_error,
                 phase_offset: 0.0,
             });
-            sat_labels.push("Persona RVC v2");
+            push_label("Persona RVC v2");
         } else if self.cfg.pitch_mode == PITCH_OFF {
             sats.push(DspSatellite {
                 rgb: if hc {
-                    if dark { [0.847, 0.706, 0.996] } else { [0.298, 0.114, 0.584] }
+                    if dark { tokens::HC_DARK_PURPLE } else { tokens::HC_LIGHT_PURPLE }
                 } else if dark {
                     tokens::PURPLE_DARK
                 } else {
@@ -331,11 +260,11 @@ impl StudioController {
                 warning: false,
                 phase_offset: 0.0,
             });
-            sat_labels.push("True-Env Cepstral");
+            push_label("True-Env Cepstral");
         } else {
             sats.push(DspSatellite {
                 rgb: if hc {
-                    if dark { [0.992, 0.878, 0.278] } else { [0.118, 0.227, 0.541] }
+                    if dark { tokens::HC_DARK_GOLD } else { tokens::HC_LIGHT_CTA_B }
                 } else if self.cfg.voice_mode == MODE_MASC {
                     if dark { tokens::MASC_B_DARK } else { tokens::MASC_B_LIGHT }
                 } else if dark {
@@ -348,14 +277,14 @@ impl StudioController {
                 warning: false,
                 phase_offset: 0.0,
             });
-            sat_labels.push("HNM-PSOLA");
+            push_label("HNM-PSOLA");
         }
 
         // Neural Polish FlashSR (radiant outward filaments!)
         if self.cfg.neural_polish && !self.cfg.rvc_enable {
             sats.push(DspSatellite {
                 rgb: if hc {
-                    if dark { [0.490, 0.827, 0.988] } else { [0.616, 0.090, 0.302] }
+                    if dark { tokens::HC_DARK_ACCENT_A } else { tokens::HC_LIGHT_ACCENT_B }
                 } else if dark {
                     tokens::FEM_C_DARK
                 } else {
@@ -366,14 +295,14 @@ impl StudioController {
                 warning: self.np_warned,
                 phase_offset: 1.25,
             });
-            sat_labels.push("FlashSR 48k");
+            push_label("FlashSR 48k");
         }
 
         // Denoiser (GTCRN / Bark)
         if self.cfg.denoise >= 0.02 {
             sats.push(DspSatellite {
                 rgb: if hc {
-                    if dark { [0.290, 0.871, 0.502] } else { [0.024, 0.373, 0.275] }
+                    if dark { tokens::HC_DARK_EMERALD } else { tokens::HC_LIGHT_EMERALD }
                 } else if dark {
                     tokens::EMERALD_DARK
                 } else {
@@ -384,7 +313,7 @@ impl StudioController {
                 warning: false,
                 phase_offset: 2.4,
             });
-            sat_labels.push(if self.cfg.denoise_mode == DENOISE_GTCRN {
+            push_label(if self.cfg.denoise_mode == DENOISE_GTCRN {
                 "GTCRN AI"
             } else {
                 "Bark Denoise"
@@ -395,7 +324,7 @@ impl StudioController {
         if self.cfg.echo_cancel {
             sats.push(DspSatellite {
                 rgb: if hc {
-                    if dark { [0.992, 0.878, 0.278] } else { [0.471, 0.208, 0.059] }
+                    if dark { tokens::HC_DARK_AMBER } else { tokens::HC_LIGHT_AMBER }
                 } else if dark {
                     tokens::AMBER_DARK
                 } else {
@@ -406,14 +335,14 @@ impl StudioController {
                 warning: self.aec_bad_mon_warned,
                 phase_offset: 3.6,
             });
-            sat_labels.push("AEC3");
+            push_label("AEC3");
         }
 
         // Adaptive Voice Profiler / Auto-Formant
         if self.cfg.auto_formant && !self.cfg.rvc_enable {
             sats.push(DspSatellite {
                 rgb: if hc {
-                    if dark { [0.490, 0.827, 0.988] } else { [0.012, 0.412, 0.631] }
+                    if dark { tokens::HC_DARK_ACCENT_A } else { tokens::HC_LIGHT_ACCENT_A }
                 } else if dark {
                     tokens::PRISM_A_DARK
                 } else {
@@ -424,15 +353,14 @@ impl StudioController {
                 warning: false,
                 phase_offset: 4.8,
             });
-            sat_labels.push("Auto-Formant");
+            push_label("Auto-Formant");
         }
 
-        self.motion.scene.satellites = sats;
-
-        // Resample pitch history onto 60 uniform timestamps over [now - span_s, now]
-        // (linearly interpolating voiced samples <= 0.28 s apart so 5 s windows & RVC chunks never punch blank gaps!)
-        let mut out_samples = vec![0.0f32; 60];
-        let mut in_samples = vec![0.0f32; 60];
+        // Resample pitch history in-place onto 60 uniform timestamps (zero 60 Hz heap allocations!)
+        self.motion.scene.pitch_out_samples.resize(60, 0.0);
+        self.motion.scene.pitch_in_samples.resize(60, 0.0);
+        self.motion.scene.pitch_out_samples.fill(0.0);
+        self.motion.scene.pitch_in_samples.fill(0.0);
         let pts = &self.pitch_graph.points;
         if !pts.is_empty() {
             const MAX_GAP_S: f64 = 0.28;
@@ -488,15 +416,13 @@ impl StudioController {
                         }
                     };
                     if is_out {
-                        out_samples[i] = norm;
+                        self.motion.scene.pitch_out_samples[i] = norm;
                     } else {
-                        in_samples[i] = norm;
+                        self.motion.scene.pitch_in_samples[i] = norm;
                     }
                 }
             }
         }
-        self.motion.scene.pitch_out_samples = out_samples;
-        self.motion.scene.pitch_in_samples = in_samples;
         self.motion.scene.target_norm = self
             .pitch_graph
             .target_hz
@@ -506,12 +432,12 @@ impl StudioController {
         self.motion.scene.corridor_lo = f0_to_norm(lo_hz);
         self.motion.scene.corridor_hi = f0_to_norm(hi_hz);
 
-        // Project Voice Coach history into the 1:1 Vocal Sky Observatory starfield
+        // Project Voice Coach history into the 1:1 Vocal Sky Observatory starfield (dirty-gated!)
         self.rebuild_vocal_sky_stars(win);
 
         // Populate live OpticalState labels & Virtual Mic Route Shield
         let op = win.global::<OpticalState>();
-        op.set_active_satellites_text(SharedString::from(sat_labels.join(" · ")));
+        op.set_active_satellites_text(SharedString::from(sat_labels[..sat_label_len].join(" · ")));
         op.set_live_engine_pill(SharedString::from(if self.cfg.rvc_enable {
             "Persona RVC v2"
         } else if self.cfg.neural_polish {
@@ -586,7 +512,7 @@ impl StudioController {
         }));
 
         // Virtual Mic Routing Shield pill
-        let (shield_lbl, shield_tone) = if self.vbcable_missing {
+        let (shield_lbl, shield_tone) = if self.devices.vbcable_missing {
             ("Install Virtual Mic".to_string(), "amber")
         } else if self.engine_state == EngineState::Error {
             ("Audio Error".to_string(), "rose")
@@ -605,7 +531,36 @@ impl StudioController {
     }
 
     pub fn rebuild_vocal_sky_stars(&mut self, win: &MainWindow) {
-        let mut stars = Vec::new();
+        let dark = self.cfg.surface_theme != "porcelain";
+        let hc = self.cfg.high_contrast;
+        let streak_s = self
+            .optical.best_in_zone_streak_s
+            .max(self.optical.live_in_zone_streak_s)
+            .max(if self.demo_mode { 14.2 } else { 0.0 });
+        let sky_sig = {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            self.cfg.coach_history.len().hash(&mut h);
+            for sess in self.cfg.coach_history.iter().rev().take(36) {
+                sess.date.hash(&mut h);
+                sess.goal.hash(&mut h);
+                sess.seconds.hash(&mut h);
+                (sess.in_zone_pct.round() as i32).hash(&mut h);
+            }
+            self.demo_mode.hash(&mut h);
+            self.optical.coach_hovered_session.hash(&mut h);
+            dark.hash(&mut h);
+            hc.hash(&mut h);
+            ((streak_s * 10.0).round() as i32).hash(&mut h);
+            h.finish()
+        };
+        if self.optical.last_sky_stars_hash == Some(sky_sig) {
+            return;
+        }
+        self.optical.last_sky_stars_hash = Some(sky_sig);
+
+        self.motion.scene.sky_stars.clear();
         let mut best_zone = 0.0_f64;
         let mut total_sec = 0.0_f64;
 
@@ -620,16 +575,14 @@ impl StudioController {
             total_sec += sess.seconds as f64;
         }
 
-        let dark = self.cfg.surface_theme != "porcelain";
-        let hc = self.cfg.high_contrast;
         let star_rgb = |rec: bool, cl: u32| -> [f32; 3] {
             if hc {
                 return if dark {
-                    if rec { [0.992, 0.878, 0.278] } else { [0.490, 0.827, 0.988] }
+                    if rec { tokens::HC_DARK_GOLD } else { tokens::HC_DARK_ACCENT_A }
                 } else if rec {
-                    [0.522, 0.302, 0.055]
+                    tokens::HC_LIGHT_GOLD
                 } else {
-                    [0.012, 0.412, 0.631]
+                    tokens::HC_LIGHT_ACCENT_A
                 };
             }
             if dark {
@@ -654,7 +607,6 @@ impl StudioController {
         };
 
         if hist.is_empty() && self.demo_mode {
-            // Seed rich constellation in Demo / Showcase mode inside the open upper sky band (top-down y ∈ [0.29, 0.56])
             let demo_pts: &[(f32, f32, f32, u32, bool)] = &[
                 (0.09, 0.55, 0.55, 0, false),
                 (0.18, 0.50, 0.65, 0, false),
@@ -667,15 +619,15 @@ impl StudioController {
                 (0.89, 0.29, 0.96, 0, true),
             ];
             for (i, &(x, y, sz, cl, rec)) in demo_pts.iter().enumerate() {
-                stars.push(VocalSkyStar {
+                self.motion.scene.sky_stars.push(VocalSkyStar {
                     x,
                     y,
                     size: sz,
                     rgb: star_rgb(rec, cl),
                     cluster: cl,
-                    highlighted: self.coach_hovered_session == i as i32,
-                    dimmed: self.coach_hovered_session >= 0
-                        && self.coach_hovered_session != i as i32,
+                    highlighted: self.optical.coach_hovered_session == i as i32,
+                    dimmed: self.optical.coach_hovered_session >= 0
+                        && self.optical.coach_hovered_session != i as i32,
                     is_record: rec,
                 });
             }
@@ -691,8 +643,6 @@ impl StudioController {
                 } else {
                     0.08 + (i as f32 / (n - 1) as f32) * 0.84
                 };
-                // Top-down screen fraction in the open observatory sky band [0.29..0.56]:
-                // higher in-zone % floats HIGHER in the sky (smaller y), clear of top caption & bottom Trophy cards!
                 let pct = sess.in_zone_pct.clamp(0.0, 100.0) as f32 / 100.0;
                 let y = (0.56 - pct * 0.27).clamp(0.29, 0.56);
                 let sz = (0.35_f32 + (sess.seconds as f32 / 300.0).min(0.65)).clamp(0.35, 1.0);
@@ -705,31 +655,26 @@ impl StudioController {
                 };
                 let orig_i = start + i;
                 let is_rec = best_idx == Some(orig_i) && best_zone >= COACH_PB_MIN_PCT;
-                stars.push(VocalSkyStar {
+                self.motion.scene.sky_stars.push(VocalSkyStar {
                     x,
                     y,
                     size: sz,
                     rgb: star_rgb(is_rec, cl),
                     cluster: cl,
-                    highlighted: self.coach_hovered_session == i as i32,
-                    dimmed: self.coach_hovered_session >= 0
-                        && self.coach_hovered_session != i as i32,
+                    highlighted: self.optical.coach_hovered_session == i as i32,
+                    dimmed: self.optical.coach_hovered_session >= 0
+                        && self.optical.coach_hovered_session != i as i32,
                     is_record: is_rec,
                 });
             }
         }
 
-        self.motion.scene.sky_stars = stars;
         let op = win.global::<OpticalState>();
         op.set_coach_best_zone_text(SharedString::from(if best_zone > 0.5 {
             format!("{best_zone:.0}%")
         } else {
             "—".into()
         }));
-        let streak_s = self
-            .best_in_zone_streak_s
-            .max(self.live_in_zone_streak_s)
-            .max(if self.demo_mode { 14.2 } else { 0.0 });
         op.set_coach_best_streak_text(SharedString::from(if streak_s >= 0.5 {
             format!("{streak_s:.1} s")
         } else {
@@ -748,6 +693,86 @@ impl StudioController {
         });
     }
 
+    /// Uploads current `MotionEngine` scene to `GpuSharedState` and binds zero-copy OpenGL FBO
+    /// textures onto `OpticalState`. Shared by production `step_motion_and_gpu` and `render_gpu_showcase`.
+    /// Returns `(active_gpu, bound_changed, desired_sky_px)`.
+    pub fn sync_gpu_bindings(&mut self, win: &MainWindow, force_software: bool) -> (bool, bool, (u32, u32)) {
+        let dpr = win.window().scale_factor().max(1.0);
+        let sky_vis = win.get_sky_visible();
+        let sky_w = win.get_sky_logical_w().max(320.0);
+        let sky_h = win.get_sky_logical_h().max(120.0);
+        self.motion.scene.sky_corner_frac = (19.0 / sky_h.max(40.0)).clamp(0.0, 0.5);
+        let desired_sky_px = (
+            (sky_w * dpr).round().clamp(320.0, 3840.0) as u32,
+            (sky_h * dpr).round().clamp(120.0, 1024.0) as u32,
+        );
+
+        let (epoch, core_t, rib_t, sky_t, active_gpu) = {
+            let mut g = self.gpu_shared.lock().unwrap_or_else(|e| e.into_inner());
+            g.scene = self.motion.scene.clone();
+            g.render_sky = sky_vis;
+            g.sky_desired_size = desired_sky_px;
+            (g.gl_epoch, g.core_tex, g.ribbon_tex, g.sky_tex, g.active_gpu)
+        };
+
+        let op = win.global::<OpticalState>();
+        let th = win.global::<Theme>();
+
+        if active_gpu && !force_software {
+            let epoch_changed = epoch != self.optical.bound_gl_epoch;
+            let mut bound_changed = epoch_changed;
+            if epoch_changed {
+                self.optical.bound_gl_epoch = epoch;
+                self.optical.bound_core_tex = 0;
+                self.optical.bound_ribbon_tex = 0;
+                self.optical.bound_sky_tex = 0;
+            }
+            if let Some(ct) = core_t {
+                if ct.0 != self.optical.bound_core_tex {
+                    if let Some(img) = borrowed_gl_image(ct) {
+                        op.set_core_image(img);
+                        self.optical.bound_core_tex = ct.0;
+                        bound_changed = true;
+                    }
+                }
+            }
+            if let Some(rt) = rib_t {
+                if rt.0 != self.optical.bound_ribbon_tex {
+                    if let Some(img) = borrowed_gl_image(rt) {
+                        op.set_pitch_ribbon_image(img);
+                        self.optical.bound_ribbon_tex = rt.0;
+                        bound_changed = true;
+                    }
+                }
+            }
+            if let Some(st) = sky_t {
+                if st.0 != self.optical.bound_sky_tex {
+                    if let Some(img) = borrowed_gl_image(st) {
+                        op.set_vocal_sky_image(img);
+                        self.optical.bound_sky_tex = st.0;
+                        bound_changed = true;
+                        let mut g = self.gpu_shared.lock().unwrap_or_else(|e| e.into_inner());
+                        g.bound_sky_tex_id = st.0;
+                    }
+                }
+            }
+            let atmo_on = !self.motion.scene.high_contrast
+                && !self.motion.scene.is_oled
+                && self.motion.scene.effects_tier >= 1;
+            th.set_gpu_atmosphere_active(atmo_on);
+            (true, bound_changed, desired_sky_px)
+        } else {
+            if !force_software {
+                self.optical.bound_gl_epoch = epoch;
+            }
+            self.optical.bound_core_tex = 0;
+            self.optical.bound_ribbon_tex = 0;
+            self.optical.bound_sky_tex = 0;
+            th.set_gpu_atmosphere_active(false);
+            (false, false, desired_sky_px)
+        }
+    }
+
     /// Advances `MotionEngine` physics, syncs GPU `GpuSharedState` (or software fallback canvases),
     /// and binds zero-copy `BorrowedOpenGLTexture`s onto `OpticalState` whenever ready.
     pub fn step_motion_and_gpu(&mut self, win: &MainWindow, force_software: bool) {
@@ -756,18 +781,17 @@ impl StudioController {
                 let g = self.gpu_shared.lock().unwrap_or_else(|e| e.into_inner());
                 (g.gl_epoch, g.active_gpu)
             };
-            if epoch != self.bound_gl_epoch && !active_gpu {
+            if epoch != self.optical.bound_gl_epoch && !active_gpu {
                 // GL context tore down (e.g. tray hide / device reset): clear stale BorrowedOpenGLTexture handles immediately
                 // and sync bound_gl_epoch so idle freeze never spins on a non-GL fallback.
-                self.bound_gl_epoch = epoch;
-                self.bound_core_tex = 0;
-                self.bound_ribbon_tex = 0;
-                self.bound_sky_tex = 0;
+                self.optical.bound_gl_epoch = epoch;
+                self.optical.bound_core_tex = 0;
+                self.optical.bound_ribbon_tex = 0;
+                self.optical.bound_sky_tex = 0;
                 let op = win.global::<OpticalState>();
                 op.set_core_image(slint::Image::default());
                 op.set_pitch_ribbon_image(slint::Image::default());
                 op.set_vocal_sky_image(slint::Image::default());
-                op.set_gpu_live_fbo(false);
                 win.global::<Theme>().set_gpu_atmosphere_active(false);
             }
         }
@@ -776,10 +800,10 @@ impl StudioController {
         }
         let now = Instant::now();
         let dt = now
-            .saturating_duration_since(self.last_motion_at)
+            .saturating_duration_since(self.optical.last_motion_at)
             .as_secs_f32()
             .clamp(0.001, 0.05);
-        self.last_motion_at = now;
+        self.optical.last_motion_at = now;
 
         let live = self.engine_state.is_live();
         let f_out = if live {
@@ -797,7 +821,7 @@ impl StudioController {
         self.motion
             .set_voice_telemetry(live, rms, f_out as f32, voiced);
         self.motion.set_bypass_frost(live && self.bypass);
-        self.motion.set_focus_mode(self.focus_mode);
+        self.motion.set_focus_mode(self.optical.focus_mode);
         self.motion.set_error_alert(self.engine_state == EngineState::Error);
         if !win.global::<OpticalState>().get_drag_portal_active()
             && !win.global::<ShellState>().get_drop_hover()
@@ -817,16 +841,16 @@ impl StudioController {
         // Track continuous in-zone streak for scarce Champagne Gold celebration (10s+!)
         let (lo_hz, hi_hz, _) = self.coach.band();
         if voiced && f_out >= lo_hz && f_out <= hi_hz {
-            self.live_in_zone_streak_s += dt;
-            if self.live_in_zone_streak_s > self.best_in_zone_streak_s {
-                self.best_in_zone_streak_s = self.live_in_zone_streak_s;
+            self.optical.live_in_zone_streak_s += dt;
+            if self.optical.live_in_zone_streak_s > self.optical.best_in_zone_streak_s {
+                self.optical.best_in_zone_streak_s = self.optical.live_in_zone_streak_s;
             }
         } else if !live || self.muted {
-            self.live_in_zone_streak_s = 0.0;
+            self.optical.live_in_zone_streak_s = 0.0;
         } else {
-            self.live_in_zone_streak_s = (self.live_in_zone_streak_s - dt * 2.5).max(0.0);
+            self.optical.live_in_zone_streak_s = (self.optical.live_in_zone_streak_s - dt * 2.5).max(0.0);
         }
-        let gold_streak = self.live_in_zone_streak_s >= 10.0;
+        let gold_streak = self.optical.live_in_zone_streak_s >= 10.0;
         self.motion.set_gold_streak(gold_streak);
 
         // DPI-exact optical FX centers from Slint layout
@@ -853,86 +877,34 @@ impl StudioController {
 
         let op = win.global::<OpticalState>();
         op.set_live_streak_gold(gold_streak);
-        if self.live_in_zone_streak_s >= 3.0 {
+        if self.optical.live_in_zone_streak_s >= 3.0 {
             op.set_live_streak_text(SharedString::from(if gold_streak {
-                format!("⚡ {:.0}s gold streak", self.live_in_zone_streak_s)
+                format!("⚡ {:.0}s gold streak", self.optical.live_in_zone_streak_s)
             } else {
-                format!("{:.0}s in zone", self.live_in_zone_streak_s)
+                format!("{:.0}s in zone", self.optical.live_in_zone_streak_s)
             }));
         } else {
             op.set_live_streak_text("".into());
         }
 
         // Sync GPU SharedState & bind zero-copy FBO textures when OpenGL is active
-        let mut gpu_ready = false;
+        let (active_gpu, bound_changed, desired_sky_px) = self.sync_gpu_bindings(win, force_software);
         let dpr = win.window().scale_factor().max(1.0);
-        let desired_sky_px = (
-            (sky_w * dpr).round().clamp(320.0, 3840.0) as u32,
-            (sky_h * dpr).round().clamp(120.0, 1024.0) as u32,
-        );
 
-        let (epoch, core_t, rib_t, sky_t, active_gpu) = {
-            let mut g = self.gpu_shared.lock().unwrap_or_else(|e| e.into_inner());
-            g.scene = self.motion.scene.clone();
-            g.render_sky = sky_vis;
-            g.sky_desired_size = desired_sky_px;
-            (g.gl_epoch, g.core_tex, g.ribbon_tex, g.sky_tex, g.active_gpu)
-        };
-
-        if active_gpu && !force_software {
-            gpu_ready = true;
-            let epoch_changed = epoch != self.bound_gl_epoch;
-            let mut bound_changed = epoch_changed;
-            if epoch_changed {
-                self.bound_gl_epoch = epoch;
-                self.bound_core_tex = 0;
-                self.bound_ribbon_tex = 0;
-                self.bound_sky_tex = 0;
-            }
-            if let Some(ct) = core_t {
-                if ct.0 != self.bound_core_tex {
-                    if let Some(img) = borrowed_gl_image(ct) {
-                        op.set_core_image(img);
-                        self.bound_core_tex = ct.0;
-                        bound_changed = true;
-                    }
-                }
-            }
-            if let Some(rt) = rib_t {
-                if rt.0 != self.bound_ribbon_tex {
-                    if let Some(img) = borrowed_gl_image(rt) {
-                        op.set_pitch_ribbon_image(img);
-                        self.bound_ribbon_tex = rt.0;
-                        bound_changed = true;
-                    }
-                }
-            }
-            if let Some(st) = sky_t {
-                if st.0 != self.bound_sky_tex {
-                    if let Some(img) = borrowed_gl_image(st) {
-                        op.set_vocal_sky_image(img);
-                        self.bound_sky_tex = st.0;
-                        bound_changed = true;
-                        let mut g = self.gpu_shared.lock().unwrap_or_else(|e| e.into_inner());
-                        g.bound_sky_tex_id = st.0;
-                    }
-                }
-            }
-            let atmo_on = !self.motion.scene.high_contrast
-                && !self.motion.scene.is_oled
-                && self.motion.scene.effects_tier >= 1;
-            th.set_gpu_atmosphere_active(atmo_on);
-            op.set_gpu_live_fbo(true);
-            let scene_fp = gpu_scene_visual_fingerprint(&self.motion.scene, sky_vis, desired_sky_px);
-            let scene_changed = scene_fp != self.last_gpu_scene_fp;
-            self.last_gpu_scene_fp = scene_fp;
+        if active_gpu {
+            self.optical.last_sw_core_key = None;
+            self.optical.last_sw_ribbon_key = None;
+            self.optical.last_sw_sky_key = None;
+            let scene_fp = scene_static_visual_key(&self.motion.scene, sky_vis, desired_sky_px);
+            let scene_changed = scene_fp != self.optical.last_gpu_scene_fp;
+            self.optical.last_gpu_scene_fp = scene_fp;
             if self.window_visible && !self.window_occluded && !self.window_minimized {
                 let animated_redraw = if !self.motion.is_idle_frozen() {
                     if self.motion.scene.effects_tier == 1
                         && !self.motion.has_unsettled_springs()
                     {
-                        self.subtle_frame_odd = !self.subtle_frame_odd;
-                        self.subtle_frame_odd
+                        self.optical.subtle_frame_odd = !self.optical.subtle_frame_odd;
+                        self.optical.subtle_frame_odd
                     } else {
                         true
                     }
@@ -944,31 +916,34 @@ impl StudioController {
                 }
             }
         } else {
-            if !force_software {
-                self.bound_gl_epoch = epoch;
-            }
-            self.bound_core_tex = 0;
-            self.bound_ribbon_tex = 0;
-            self.bound_sky_tex = 0;
-            th.set_gpu_atmosphere_active(false);
-            op.set_gpu_live_fbo(false);
-            // High-craft tiny-skia software canvases for software renderer / --screenshot / CI
+            // High-craft tiny-skia software canvases (skip unchanged re-rasterization unless forced)
             let core_px = ((196.0 * dpr).round() as u32).clamp(160, 420);
-            op.set_core_image(render_core_software(&self.motion.scene, core_px));
-            op.set_pitch_ribbon_image(render_pitch_ribbon_software(
-                &self.motion.scene,
-                (640.0 * dpr.min(1.5)).round() as u32,
-                (110.0 * dpr.min(1.5)).round() as u32,
-            ));
-            if sky_vis || force_software {
-                op.set_vocal_sky_image(render_vocal_sky_software(
+            let core_key = (scene_core_fbo_key(&self.motion.scene), core_px);
+            if force_software || self.optical.last_sw_core_key != Some(core_key) {
+                op.set_core_image(render_core_software(&self.motion.scene, core_px));
+                self.optical.last_sw_core_key = Some(core_key);
+            }
+            let rib_w = (640.0 * dpr.min(1.5)).round() as u32;
+            let rib_h = (110.0 * dpr.min(1.5)).round() as u32;
+            let rib_key = (scene_ribbon_fbo_key(&self.motion.scene), rib_w, rib_h);
+            if force_software || self.optical.last_sw_ribbon_key != Some(rib_key) {
+                op.set_pitch_ribbon_image(render_pitch_ribbon_software(
                     &self.motion.scene,
-                    (sky_w * dpr.min(1.5)).round().clamp(320.0, 1600.0) as u32,
-                    (sky_h * dpr.min(1.5)).round().clamp(120.0, 420.0) as u32,
+                    rib_w,
+                    rib_h,
                 ));
+                self.optical.last_sw_ribbon_key = Some(rib_key);
+            }
+            if sky_vis || force_software {
+                let sw = (sky_w * dpr.min(1.5)).round().clamp(320.0, 1600.0) as u32;
+                let sh = (sky_h * dpr.min(1.5)).round().clamp(120.0, 420.0) as u32;
+                let sky_key = (scene_sky_fbo_key(&self.motion.scene, sw, sh), sw, sh);
+                if force_software || self.optical.last_sw_sky_key != Some(sky_key) {
+                    op.set_vocal_sky_image(render_vocal_sky_software(&self.motion.scene, sw, sh));
+                    self.optical.last_sw_sky_key = Some(sky_key);
+                }
             }
         }
-        let _ = gpu_ready;
     }
 
     // ========================================================================
@@ -1059,10 +1034,9 @@ impl StudioController {
     }
 
     pub fn toggle_focus_mode(&mut self, win: &MainWindow) {
-        self.focus_mode = !self.focus_mode;
-        win.global::<OpticalState>().set_focus_mode(self.focus_mode);
-        win.global::<Theme>().set_focus_mode(self.focus_mode);
-        self.motion.set_focus_mode(self.focus_mode);
+        self.optical.focus_mode = !self.optical.focus_mode;
+        win.global::<OpticalState>().set_focus_mode(self.optical.focus_mode);
+        self.motion.set_focus_mode(self.optical.focus_mode);
         self.motion.wake();
         self.step_motion_and_gpu(win, false);
         self.wake_ui();
@@ -1096,7 +1070,7 @@ impl StudioController {
     // ========================================================================
 
     pub fn open_command_palette(&mut self, win: &MainWindow) {
-        self.command_query.clear();
+        self.optical.command_query.clear();
         let op = win.global::<OpticalState>();
         op.set_command_query("".into());
         op.set_command_selected_index(0);
@@ -1105,7 +1079,7 @@ impl StudioController {
     }
 
     pub fn refresh_command_palette(&mut self, win: &MainWindow, query: &str) {
-        self.command_query = query.to_string();
+        self.optical.command_query = query.to_string();
         let q = query.trim().to_ascii_lowercase();
         let tokens_q: Vec<&str> = q.split_whitespace().collect();
 
@@ -1160,7 +1134,7 @@ impl StudioController {
             "Toggle Focus / Acoustic Aquarium Mode",
             "Aquarium",
             "F",
-            self.focus_mode,
+            self.optical.focus_mode,
         );
         push(
             "audio.mode_fem",
@@ -1262,9 +1236,9 @@ impl StudioController {
             );
         }
 
-        // 4. Persona Voices (live library — keep exact 1:1 indices with `self.rvc_voices`)
+        // 4. Persona Voices (live library — keep exact 1:1 indices with `self.persona_lib.voices`)
         let voices: Vec<(usize, String, bool)> = self
-            .rvc_voices
+            .persona_lib.voices
             .iter()
             .enumerate()
             .map(|(i, p)| {
@@ -1364,9 +1338,10 @@ impl StudioController {
     }
 
     pub fn execute_command(&mut self, win: &MainWindow, cmd_id: &str) {
+        win.global::<OpticalState>().set_command_palette_open(false);
         if let Some(ws_s) = cmd_id.strip_prefix("ws.") {
             if let Ok(idx) = ws_s.parse::<i32>() {
-                if self.focus_mode {
+                if self.optical.focus_mode {
                     self.toggle_focus_mode(win);
                 }
                 self.switch_workspace(win, idx);
@@ -1410,11 +1385,11 @@ impl StudioController {
         }
         if let Some(ps) = cmd_id.strip_prefix("persona.") {
             if let Ok(idx) = ps.parse::<i32>() {
-                if self.focus_mode {
+                if self.optical.focus_mode {
                     self.toggle_focus_mode(win);
                 }
                 if self.select_rvc_voice(win, idx) {
-                    let _ = self.set_rvc_enabled(win, true);
+                    let _ = self.set_rvc_enabled(win, true, true);
                     self.switch_workspace(win, 2);
                 }
             }
@@ -1464,11 +1439,7 @@ impl StudioController {
             "tool.diag" => self.open_diagnostics(win),
             "tool.obs" => {
                 let url = format!("http://127.0.0.1:{}/overlay", self.cfg.ws_port);
-                if !self.demo_mode {
-                    if let Ok(mut cb) = arboard::Clipboard::new() {
-                        let _ = cb.set_text(url.clone());
-                    }
-                }
+                self.host_clipboard_set(&url);
                 if self.cfg.ws_enable {
                     self.push_toast(
                         win,

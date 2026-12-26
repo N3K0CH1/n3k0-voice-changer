@@ -18,13 +18,38 @@ use crate::config::{
     all_virtual_names, virtual_mic_desc, virtual_sink, AppPaths, IS_WIN, WIN_VIRTUAL_SINKS,
 };
 
+pub use crate::integrations::open_folder_in_os;
 pub use codecs::{
     decode_audio_symphonia, decode_audio_to_48k_mono, extract_wav_peaks, find_paired_dry,
     write_wav_16bit_48k_mono,
 };
 pub use linux::{analyze_virtual_graph_snapshot, pactl, GraphSnapshot};
-pub use player::{open_folder_in_os, SamplePlayer};
+pub use player::SamplePlayer;
 pub use windows::{is_virtual_audio_name, match_endpoint_by_name, WinDefaultSnapshot};
+
+/// Typed audio endpoint flow direction (replaces stringly-typed `"sources"` / `"sinks"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceFlow {
+    Capture,
+    Render,
+}
+
+impl DeviceFlow {
+    pub const fn as_kind_str(self) -> &'static str {
+        match self {
+            Self::Capture => "sources",
+            Self::Render => "sinks",
+        }
+    }
+
+    pub fn from_kind_str(kind: &str) -> Self {
+        if kind == "sources" {
+            Self::Capture
+        } else {
+            Self::Render
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AudioDevice {
@@ -142,29 +167,44 @@ pub fn is_own_virtual_mic(name: &str) -> bool {
     false
 }
 
-pub fn list_devices(kind: &str, force: bool) -> Vec<AudioDevice> {
+pub fn list_devices_checked(flow: DeviceFlow, force: bool) -> Result<Vec<AudioDevice>, String> {
     if IS_WIN {
         let (sources, sinks) = windows::win_raw_devices(force);
-        let raw = if kind == "sources" { sources } else { sinks };
-        return raw
+        let raw = match flow {
+            DeviceFlow::Capture => sources,
+            DeviceFlow::Render => sinks,
+        };
+        return Ok(raw
             .into_iter()
             .filter(|d| {
                 let low = d.name.to_lowercase();
                 !WIN_VIRTUAL_SINKS.iter().any(|&(play, cap, _)| {
-                    low.contains(if kind == "sources" { cap } else { play })
+                    low.contains(match flow {
+                        DeviceFlow::Capture => cap,
+                        DeviceFlow::Render => play,
+                    })
                 })
             })
-            .collect();
+            .collect());
     }
     #[cfg(not(target_os = "windows"))]
     {
-        linux::linux_list_devices(kind, force)
+        linux::linux_list_devices_checked(flow.as_kind_str(), force)
     }
     #[cfg(target_os = "windows")]
     unreachable!()
 }
 
-pub fn default_device(kind: &str) -> String {
+pub fn list_devices_for(flow: DeviceFlow, force: bool) -> Vec<AudioDevice> {
+    list_devices_checked(flow, force).unwrap_or_default()
+}
+
+pub fn list_devices(kind: &str, force: bool) -> Vec<AudioDevice> {
+    list_devices_for(DeviceFlow::from_kind_str(kind), force)
+}
+
+pub fn default_device_for(flow: DeviceFlow) -> String {
+    let kind = flow.as_kind_str();
     if IS_WIN {
         return windows::win_default_endpoint_name(kind, false);
     }
@@ -176,7 +216,12 @@ pub fn default_device(kind: &str) -> String {
     unreachable!()
 }
 
-pub fn default_device_fresh(kind: &str) -> String {
+pub fn default_device(kind: &str) -> String {
+    default_device_for(DeviceFlow::from_kind_str(kind))
+}
+
+pub fn default_device_fresh_for(flow: DeviceFlow) -> String {
+    let kind = flow.as_kind_str();
     if IS_WIN {
         return windows::win_default_endpoint_name(kind, true);
     }
@@ -186,6 +231,10 @@ pub fn default_device_fresh(kind: &str) -> String {
     }
     #[cfg(target_os = "windows")]
     unreachable!()
+}
+
+pub fn default_device_fresh(kind: &str) -> String {
+    default_device_fresh_for(DeviceFlow::from_kind_str(kind))
 }
 
 pub fn set_default_source(name: &str) -> Result<(), String> {
@@ -305,9 +354,13 @@ impl VirtualMic {
         }
     }
 
-    pub fn ensure(&self) -> bool {
+    pub fn ensure(&self) -> Result<(), String> {
         if IS_WIN {
-            return !find_vbcable_sink(true).is_empty();
+            return if !find_vbcable_sink(true).is_empty() {
+                Ok(())
+            } else {
+                Err("VB-Cable / virtual audio driver not found — click 'Install VB-Cable (1-Click)' in Setup Wizard".into())
+            };
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -376,11 +429,11 @@ impl EchoCancel {
         self.active_flag.store(on, Ordering::Release);
     }
 
-    pub fn ensure(&self, paths: &AppPaths, mic_name: &str, mon_sink: &str) -> bool {
+    pub fn ensure(&self, paths: &AppPaths, mic_name: &str, mon_sink: &str) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         {
             let _ = (paths, mic_name, mon_sink);
-            true
+            Ok(())
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -391,9 +444,9 @@ impl EchoCancel {
                 mon_sink: ref mut mon_slot,
                 ..
             } = *g;
-            let ok = linux::linux_ensure_echo_cancel(proc, mic, mon_slot, paths, mic_name, mon_sink);
-            self.active_flag.store(ok, Ordering::Release);
-            ok
+            let res = linux::linux_ensure_echo_cancel(proc, mic, mon_slot, paths, mic_name, mon_sink);
+            self.active_flag.store(res.is_ok(), Ordering::Release);
+            res
         }
     }
 

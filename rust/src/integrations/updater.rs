@@ -4,14 +4,14 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::config::{AppPaths, RVC_BASE_DOWNLOADS, RVC_FCPE_FILENAME, RVC_VEC_FILENAME, VERSION};
+use super::task_util::CancellableTask;
 use n3k0_ipc::hex_lower;
 
 pub fn build_http_agent(
@@ -117,10 +117,7 @@ pub fn valid_base_file(path: &Path) -> bool {
 }
 
 pub struct BaseModelDownloader {
-    cancel_flag: Arc<AtomicBool>,
-    running: Arc<AtomicBool>,
-    done: Arc<(Mutex<bool>, Condvar)>,
-    thread: Option<JoinHandle<()>>,
+    task: CancellableTask,
 }
 
 impl BaseModelDownloader {
@@ -130,54 +127,25 @@ impl BaseModelDownloader {
         on_progress: Arc<dyn Fn(u32, String) + Send + Sync>,
         on_done: Arc<dyn Fn(bool, String) + Send + Sync>,
     ) -> Self {
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let running = Arc::new(AtomicBool::new(true));
-        let done = Arc::new((Mutex::new(false), Condvar::new()));
-        let c_bg = cancel_flag.clone();
-        let r_bg = running.clone();
-        let done_bg = done.clone();
-        let on_done_bg = on_done.clone();
-
-        let th = match thread::Builder::new()
-            .name("n3k0-dl".into())
-            .spawn(move || {
-                let res = run_base_download(&paths, verify_existing, &c_bg, &on_progress);
-                r_bg.store(false, Ordering::SeqCst);
-                match res {
-                    Ok(msg) => on_done_bg(true, msg),
-                    Err(msg) => on_done_bg(false, msg),
-                }
-                let (lk, cv) = &*done_bg;
-                if let Ok(mut g) = lk.lock() {
-                    *g = true;
-                    cv.notify_all();
-                }
-            }) {
-            Ok(h) => Some(h),
-            Err(e) => {
-                running.store(false, Ordering::SeqCst);
-                if let Ok(mut g) = done.0.lock() {
-                    *g = true;
-                }
-                on_done(false, format!("Could not start download worker thread: {e}"));
-                None
-            }
-        };
-
-        Self {
-            cancel_flag,
-            running,
-            done,
-            thread: th,
-        }
+        let on_done_err = on_done.clone();
+        let task = CancellableTask::spawn(
+            "n3k0-dl",
+            move |cancel| run_base_download(&paths, verify_existing, &cancel, &on_progress),
+            move |res| match res {
+                Ok(msg) => on_done(true, msg),
+                Err(msg) => on_done(false, msg),
+            },
+            move |e| on_done_err(false, format!("Could not start download worker thread: {e}")),
+        );
+        Self { task }
     }
 
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::Acquire)
+        self.task.is_running()
     }
 
     pub fn cancel(&self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
+        self.task.cancel();
     }
 
     pub fn join(&mut self) {
@@ -187,39 +155,7 @@ impl BaseModelDownloader {
     /// Cancels and waits up to `timeout` for the background thread to exit cleanly,
     /// detaching instead of hanging app shutdown if a socket is stalled.
     pub fn join_timeout(&mut self, timeout: Duration) {
-        self.cancel();
-        let Some(th) = self.thread.take() else {
-            return;
-        };
-        let (lk, cv) = &*self.done;
-        let deadline = Instant::now() + timeout;
-        let finished = if let Ok(mut g) = lk.lock() {
-            while !*g {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                if rem.is_zero() {
-                    break;
-                }
-                match cv.wait_timeout(g, rem) {
-                    Ok((ng, _)) => g = ng,
-                    Err(e) => {
-                        g = e.into_inner().0;
-                        break;
-                    }
-                }
-            }
-            *g
-        } else {
-            false
-        };
-        if finished {
-            let _ = th.join();
-        }
-    }
-}
-
-impl Drop for BaseModelDownloader {
-    fn drop(&mut self) {
-        self.cancel();
+        self.task.join_timeout(timeout);
     }
 }
 

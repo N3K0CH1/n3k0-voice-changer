@@ -19,16 +19,12 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef __linux__
-#include <poll.h>
-#include <sys/eventfd.h>
 #include <sys/resource.h>
-#include <unistd.h>
-#elif defined(_WIN32)
-#include <windows.h>
 #endif
 #include "dsp_math.h"
 #include "ort_shared.h"
 #include "n3k0_log.h"
+#include "n3k0_wake.h"
 
 #define GT_N 512
 #define GT_HOP16 256
@@ -66,11 +62,7 @@ typedef struct {
     pthread_t work_th;
     int work_started; /* atomic */
     int work_stop;    /* atomic */
-#ifdef __linux__
-    int work_ev_fd;
-#elif defined(_WIN32)
-    HANDLE work_ev;
-#endif
+    N3k0Wake work_wake;
     uint32_t job_seq;         /* atomic: RT increments after filling job_in / prime_ring */
     uint32_t done_seq;        /* atomic: worker writes == job_seq after filling done_out */
     uint32_t expected_seq;    /* RT-owned */
@@ -137,17 +129,7 @@ static inline unsigned gtcrn_latency_samples(const GtcrnDenoiser *g) {
 }
 
 static inline void gtcrn_wake_worker(GtcrnDenoiser *g) {
-#ifdef __linux__
-    if (g->work_ev_fd >= 0) {
-        uint64_t one = 1;
-        ssize_t r = write(g->work_ev_fd, &one, sizeof(one));
-        (void)r;
-    }
-#elif defined(_WIN32)
-    if (g->work_ev) SetEvent(g->work_ev);
-#else
-    (void)g;
-#endif
+    n3k0_wake_signal(&g->work_wake);
 }
 
 static void gtcrn_reset_worker_state(GtcrnDenoiser *g) {
@@ -277,43 +259,20 @@ static void *gtcrn_worker_loop(void *arg) {
             __atomic_store_n(&g->done_seq, jseq, __ATOMIC_RELEASE);
             continue;
         }
-#ifdef __linux__
-        if (g->work_ev_fd >= 0) {
-            struct pollfd pfd = {.fd = g->work_ev_fd, .events = POLLIN};
-            if (poll(&pfd, 1, 200) > 0) {
-                uint64_t v = 0;
-                ssize_t r = read(g->work_ev_fd, &v, sizeof(v));
-                (void)r;
-            }
-        }
-#elif defined(_WIN32)
-        if (g->work_ev) WaitForSingleObject(g->work_ev, 200);
-#endif
+        n3k0_wake_wait_ms(&g->work_wake, 200);
     }
     return NULL;
 }
 
 static int gtcrn_start_worker_if_pipe(GtcrnDenoiser *g) {
     if (!g->use_pipe || __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE)) return 0;
-#ifdef __linux__
-    g->work_ev_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (g->work_ev_fd < 0) return -1;
-#elif defined(_WIN32)
-    g->work_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
-    if (!g->work_ev) return -1;
-#endif
+    if (n3k0_wake_init(&g->work_wake) != 0) return -1;
     __atomic_store_n(&g->work_stop, 0, __ATOMIC_RELEASE);
     if (pthread_create(&g->work_th, NULL, gtcrn_worker_loop, g) == 0) {
         __atomic_store_n(&g->work_started, 1, __ATOMIC_RELEASE);
         return 0;
     } else {
-#ifdef __linux__
-        close(g->work_ev_fd);
-        g->work_ev_fd = -1;
-#elif defined(_WIN32)
-        CloseHandle(g->work_ev);
-        g->work_ev = NULL;
-#endif
+        n3k0_wake_close(&g->work_wake);
         return -1;
     }
 }
@@ -416,9 +375,7 @@ static int gtcrn_load_session(GtcrnDenoiser *g) {
 
 static void gtcrn_init_struct(GtcrnDenoiser *g, int use_pipe) {
     memset(g, 0, sizeof(*g));
-#ifdef __linux__
-    g->work_ev_fd = -1;
-#endif
+    n3k0_wake_reset(&g->work_wake);
     __atomic_store_n(&g->use_pipe, use_pipe ? 1 : 0, __ATOMIC_RELEASE);
     if (pthread_mutex_init(&g->load_lock, NULL) == 0) {
         g->load_lock_init = 1;
@@ -464,9 +421,6 @@ static void gtcrn_start_load_async_ex(GtcrnDenoiser *g, int use_pipe) {
     }
     __atomic_store_n(&g->loading, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g->use_pipe, use_pipe ? 1 : 0, __ATOMIC_RELEASE);
-#ifdef __linux__
-    if (g->work_ev_fd == 0) g->work_ev_fd = -1;
-#endif
     if (pthread_create(&g->load_th, NULL, gtcrn_loader_thread, g) == 0) {
         g->load_started = 1;
     } else {
@@ -500,17 +454,7 @@ static void gtcrn_free(GtcrnDenoiser *g) {
         pthread_join(g->work_th, NULL);
         __atomic_store_n(&g->work_started, 0, __ATOMIC_RELEASE);
     }
-#ifdef __linux__
-    if (g->work_ev_fd >= 0) {
-        close(g->work_ev_fd);
-        g->work_ev_fd = -1;
-    }
-#elif defined(_WIN32)
-    if (g->work_ev) {
-        CloseHandle(g->work_ev);
-        g->work_ev = NULL;
-    }
-#endif
+    n3k0_wake_close(&g->work_wake);
     int avail = __atomic_load_n(&g->available, __ATOMIC_ACQUIRE);
     if (avail || g->sess || g->opts) {
         if (g->api) {
@@ -594,7 +538,11 @@ static void gtcrn_run_frame(GtcrnDenoiser *g, const float *in48, float *out48) {
 
     double enh_hf_e = 1e-12;
     int ran_ok = 0;
-    if (ok && outs[0] && outs[1] && outs[2] && outs[3]) {
+    if (ok && outs[0] && outs[1] && outs[2] && outs[3] &&
+        gtcrn_validate_tensor_f32(g->api, outs[0], (size_t)(GT_NB * 2)) &&
+        gtcrn_validate_tensor_f32(g->api, outs[1], (size_t)GT_CONV_LEN) &&
+        gtcrn_validate_tensor_f32(g->api, outs[2], (size_t)GT_TRA_LEN) &&
+        gtcrn_validate_tensor_f32(g->api, outs[3], (size_t)GT_INTER_LEN)) {
         float *enh_p = NULL, *c_p = NULL, *t_p = NULL, *i_p = NULL;
         OrtStatus *s0 = g->api->GetTensorMutableData(outs[0], (void **)&enh_p);
         OrtStatus *s1 = g->api->GetTensorMutableData(outs[1], (void **)&c_p);

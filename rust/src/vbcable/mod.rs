@@ -10,14 +10,13 @@ pub mod zip;
 
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use n3k0_ipc::hex_lower;
 use sha2::{Digest, Sha256};
 
-use crate::integrations::build_http_agent;
+use crate::integrations::{build_http_agent, CancellableTask};
 pub use zip::{extract_zip_safe, VBCABLE_MAX_EXTRACTED_BYTES, VBCABLE_MAX_FILES};
 
 pub const VBCABLE_HOME_URL: &str = "https://vb-cable.com/";
@@ -140,6 +139,7 @@ mod win_installer {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::ptr::null;
+    use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use windows_sys::Win32::Foundation::{
@@ -490,10 +490,7 @@ mod win_installer {
 
 /// Background controller for the user-initiated 1-click VB-Cable setup flow on Windows.
 pub struct VbCableInstaller {
-    cancel_flag: Arc<AtomicBool>,
-    running: Arc<AtomicBool>,
-    done: Arc<(Mutex<bool>, Condvar)>,
-    thread: Option<JoinHandle<()>>,
+    task: CancellableTask,
 }
 
 impl VbCableInstaller {
@@ -501,67 +498,44 @@ impl VbCableInstaller {
         on_progress: Arc<dyn Fn(u32, String) + Send + Sync>,
         on_done: Arc<dyn Fn(VbCableSetupOutcome) + Send + Sync>,
     ) -> Self {
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let running = Arc::new(AtomicBool::new(true));
-        let done = Arc::new((Mutex::new(false), Condvar::new()));
-        let c_bg = cancel_flag.clone();
-        let r_bg = running.clone();
-        let done_bg = done.clone();
-        let on_done_bg = on_done.clone();
-
-        let th = match thread::Builder::new()
-            .name("n3k0-vbcable".into())
-            .spawn(move || {
+        let on_done_err = on_done.clone();
+        let task = CancellableTask::spawn(
+            "n3k0-vbcable",
+            move |cancel| {
                 #[cfg(target_os = "windows")]
-                let outcome = win_installer::run_vbcable_setup_flow(&c_bg, &on_progress);
+                {
+                    win_installer::run_vbcable_setup_flow(&cancel, &on_progress)
+                }
                 #[cfg(not(target_os = "windows"))]
-                let outcome = {
-                    let _ = (&c_bg, &on_progress);
+                {
+                    let _ = (&cancel, &on_progress);
                     VbCableSetupOutcome {
                         kind: VbCableOutcomeKind::Failed,
                         message: "VB-Cable setup is only needed on Windows.".into(),
                         speakers_restored: false,
                         mic_restored: false,
                     }
-                };
-                r_bg.store(false, Ordering::SeqCst);
-                on_done_bg(outcome);
-                let (lk, cv) = &*done_bg;
-                if let Ok(mut g) = lk.lock() {
-                    *g = true;
-                    cv.notify_all();
                 }
-            }) {
-            Ok(h) => Some(h),
-            Err(e) => {
-                running.store(false, Ordering::SeqCst);
-                if let Ok(mut g) = done.0.lock() {
-                    *g = true;
-                }
-                on_done(VbCableSetupOutcome {
+            },
+            move |outcome| on_done(outcome),
+            move |e| {
+                on_done_err(VbCableSetupOutcome {
                     kind: VbCableOutcomeKind::Failed,
                     message: format!("Could not start VB-Cable setup worker thread: {e}"),
                     speakers_restored: false,
                     mic_restored: false,
                 });
-                None
-            }
-        };
-
-        Self {
-            cancel_flag,
-            running,
-            done,
-            thread: th,
-        }
+            },
+        );
+        Self { task }
     }
 
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::Acquire)
+        self.task.is_running()
     }
 
     pub fn cancel(&self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
+        self.task.cancel();
     }
 
     pub fn join(&mut self) {
@@ -571,38 +545,6 @@ impl VbCableInstaller {
     /// Cancels and waits up to `timeout` for the background installer thread to finish,
     /// detaching cleanly if an elevated UAC dialog or download socket is still open.
     pub fn join_timeout(&mut self, timeout: Duration) {
-        self.cancel();
-        let Some(th) = self.thread.take() else {
-            return;
-        };
-        let (lk, cv) = &*self.done;
-        let deadline = Instant::now() + timeout;
-        let finished = if let Ok(mut g) = lk.lock() {
-            while !*g {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                if rem.is_zero() {
-                    break;
-                }
-                match cv.wait_timeout(g, rem) {
-                    Ok((ng, _)) => g = ng,
-                    Err(e) => {
-                        g = e.into_inner().0;
-                        break;
-                    }
-                }
-            }
-            *g
-        } else {
-            false
-        };
-        if finished {
-            let _ = th.join();
-        }
-    }
-}
-
-impl Drop for VbCableInstaller {
-    fn drop(&mut self) {
-        self.cancel();
+        self.task.join_timeout(timeout);
     }
 }

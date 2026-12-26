@@ -150,11 +150,14 @@ pub fn parse_osc_packets(data: &[u8]) -> Vec<(String, Vec<OscArg>)> {
 
 pub type OscCallback = Arc<dyn Fn(String, Vec<OscArg>) + Send + Sync>;
 
+#[cfg(unix)]
+use super::task_util::{unix_wake_pipe, UnixWakeWrite};
+
 struct ActiveOscServer {
     port: Arc<AtomicU16>,
     stop: Arc<AtomicBool>,
     #[cfg(unix)]
-    wake_wr: std::os::unix::io::RawFd,
+    wake_wr: UnixWakeWrite,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -162,12 +165,7 @@ impl ActiveOscServer {
     fn shutdown(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         #[cfg(unix)]
-        if self.wake_wr >= 0 {
-            let b: u8 = 1;
-            unsafe {
-                let _ = libc::write(self.wake_wr, &b as *const u8 as *const libc::c_void, 1);
-            }
-        }
+        self.wake_wr.wake();
         #[cfg(windows)]
         {
             let p = self.port.load(Ordering::Acquire);
@@ -179,13 +177,6 @@ impl ActiveOscServer {
         }
         if let Some(th) = self.thread.take() {
             let _ = th.join();
-        }
-        #[cfg(unix)]
-        if self.wake_wr >= 0 {
-            unsafe {
-                libc::close(self.wake_wr);
-            }
-            self.wake_wr = -1;
         }
         self.port.store(0, Ordering::Release);
     }
@@ -231,24 +222,9 @@ impl VrchatOscListener {
         let bound_port = sock.local_addr().map(|a| a.port()).unwrap_or(port);
 
         #[cfg(unix)]
-        let (wake_rd, wake_wr) = {
-            let mut fds = [-1i32; 2];
-            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-                return false;
-            }
-            unsafe {
-                for fd in fds {
-                    let fl = libc::fcntl(fd, libc::F_GETFL);
-                    if fl >= 0 {
-                        let _ = libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
-                    }
-                    let cl = libc::fcntl(fd, libc::F_GETFD);
-                    if cl >= 0 {
-                        let _ = libc::fcntl(fd, libc::F_SETFD, cl | libc::FD_CLOEXEC);
-                    }
-                }
-            }
-            (fds[0], fds[1])
+        let (wake_rd, wake_wr) = match unix_wake_pipe() {
+            Ok(p) => p,
+            Err(_) => return false,
         };
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -259,6 +235,8 @@ impl VrchatOscListener {
         let th = match thread::Builder::new()
             .name("n3k0-osc".into())
             .spawn(move || {
+                #[cfg(unix)]
+                let _wake_rd = wake_rd;
                 let mut buf = [0u8; 4096];
                 while !stop_bg.load(Ordering::Relaxed) {
                     #[cfg(unix)]
@@ -271,7 +249,7 @@ impl VrchatOscListener {
                                 revents: 0,
                             },
                             libc::pollfd {
-                                fd: wake_rd,
+                                fd: _wake_rd.as_raw_fd(),
                                 events: libc::POLLIN,
                                 revents: 0,
                             },
@@ -318,23 +296,10 @@ impl VrchatOscListener {
                         Err(_) => break,
                     }
                 }
-                #[cfg(unix)]
-                if wake_rd >= 0 {
-                    unsafe {
-                        libc::close(wake_rd);
-                    }
-                }
                 port_bg.store(0, Ordering::Release);
             }) {
             Ok(t) => t,
-            Err(_) => {
-                #[cfg(unix)]
-                unsafe {
-                    libc::close(wake_rd);
-                    libc::close(wake_wr);
-                }
-                return false;
-            }
+            Err(_) => return false,
         };
 
         let next = ActiveOscServer {

@@ -1,0 +1,65 @@
+import { Theme } from "../theme.slint";
+import { FocusBus, ModalState, StageState, SystemState } from "../state.slint";
+import { BadgePill, ChipButton, GlassSurface, LinkButton, ModalDialog, ParamRow, RadialGauge, ScrollBarThumb, ScrollPane, StudioButton, StudioCombo, SubCard, ThinBar } from "../components.slint";
+
+export component SavePresetModal inherits Rectangle {
+    callback save(string);
+    callback cancel();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    init => {
+        name-ti.focus();
+    }
+
+    ModalDialog {
+        max-w: 400px;
+        max-h: 168px;
+        margin: 32px;
+        pad: 18px;
+        body-spacing: 12px;
+        radius: 14px;
+        dismiss => { root.cancel(); }
+
+        Text { text: "Save Custom Voice Preset"; font-size: 14px; font-weight: 700; color: Theme.text-primary; }
+
+        Rectangle {
+            height: 34px;
+            border-radius: 8px;
+            background: Theme.input-bg;
+            border-width: name-ti.has-focus ? 1.5px : 1px;
+            border-color: name-ti.has-focus ? Theme.focus-ring : Theme.border-strong;
+            name-ti := TextInput {
+                accessible-label: "Custom preset name";
+                changed has-focus => { if self.has-focus { FocusBus.focus-owner = ""; } }
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                text <=> ModalState.save-preset-input;
+                font-size: 12.5px;
+                color: Theme.text-primary;
+                selection-background-color: Theme.cta-start;
+                selection-foreground-color: Theme.text-on-accent;
+                vertical-alignment: center;
+                accepted => { root.save(ModalState.save-preset-input); }
+                key-pressed(ev) => {
+                    if ev.text == Key.Escape {
+                        root.cancel();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            StudioButton { in-modal: true; text: "Cancel"; clicked => { root.cancel(); } }
+            StudioButton { in-modal: true; text: "Save Preset"; primary: true; clicked => { root.save(ModalState.save-preset-input); } }
+        }
+    }
+}
+

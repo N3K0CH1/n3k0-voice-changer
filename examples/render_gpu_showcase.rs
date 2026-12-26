@@ -25,10 +25,10 @@ use slint::{ComponentHandle, LogicalSize, SharedString};
 
 use n3k0_studio::app::core::EngineState;
 use n3k0_studio::app::state::{CliArgs, DirtyFlags, StudioController};
-use n3k0_studio::app::{MainWindow, OpticalState, ShellState, Theme};
+use n3k0_studio::app::{MainWindow, OpticalState, ShellState, Theme, TooltipState};
 use n3k0_studio::audio_sys::{EchoCancel, VirtualMic};
 use n3k0_studio::config::{AppConfig, AppPaths, MODE_FEM, MODE_MASC};
-use n3k0_studio::gpu_renderer::{attach_gpu_renderer, borrowed_gl_image};
+use n3k0_studio::gpu_renderer::attach_gpu_renderer;
 use n3k0_studio::motion::{tokens, OverlayFxState};
 
 fn save_rgba_png(w: u32, h: u32, rgba: &[u8], path: &Path) {
@@ -81,60 +81,7 @@ fn spawn_ffmpeg_writer(w: u32, h: u32, out_mp4: &Path) -> Child {
 }
 
 fn sync_gpu_bindings(ctrl: &mut StudioController, win: &MainWindow) {
-    let scale = win.window().scale_factor().max(1.0);
-    let sky_vis = win.get_sky_visible();
-    let sky_w = win.get_sky_logical_w().max(320.0);
-    let sky_h = win.get_sky_logical_h().max(120.0);
-    let desired_sky = (
-        (sky_w * scale).round().clamp(320.0, 3840.0) as u32,
-        (sky_h * scale).round().clamp(120.0, 1024.0) as u32,
-    );
-    let (epoch, core_t, rib_t, sky_t) = {
-        let mut g = ctrl.gpu_shared.lock().unwrap();
-        g.scene = ctrl.motion.scene.clone();
-        g.render_sky = sky_vis;
-        g.sky_desired_size = desired_sky;
-        (g.gl_epoch, g.core_tex, g.ribbon_tex, g.sky_tex)
-    };
-    let op = win.global::<OpticalState>();
-    if epoch != ctrl.bound_gl_epoch {
-        ctrl.bound_gl_epoch = epoch;
-        ctrl.bound_core_tex = 0;
-        ctrl.bound_ribbon_tex = 0;
-        ctrl.bound_sky_tex = 0;
-    }
-    if let Some(ct) = core_t {
-        if ct.0 != ctrl.bound_core_tex {
-            if let Some(img) = borrowed_gl_image(ct) {
-                op.set_core_image(img);
-                ctrl.bound_core_tex = ct.0;
-            }
-        }
-    }
-    if let Some(rt) = rib_t {
-        if rt.0 != ctrl.bound_ribbon_tex {
-            if let Some(img) = borrowed_gl_image(rt) {
-                op.set_pitch_ribbon_image(img);
-                ctrl.bound_ribbon_tex = rt.0;
-            }
-        }
-    }
-    if let Some(st) = sky_t {
-        if st.0 != ctrl.bound_sky_tex {
-            if let Some(img) = borrowed_gl_image(st) {
-                op.set_vocal_sky_image(img);
-                ctrl.bound_sky_tex = st.0;
-                if let Ok(mut g) = ctrl.gpu_shared.lock() {
-                    g.bound_sky_tex_id = st.0;
-                }
-            }
-        }
-    }
-    let atmo_on = !ctrl.motion.scene.high_contrast
-        && !ctrl.motion.scene.is_oled
-        && ctrl.motion.scene.effects_tier >= 1;
-    win.global::<Theme>().set_gpu_atmosphere_active(atmo_on);
-    op.set_gpu_live_fbo(true);
+    let _ = ctrl.sync_gpu_bindings(win, false);
 }
 
 fn reset_base_demo_state(ctrl: &mut StudioController, win: &MainWindow) {
@@ -166,8 +113,8 @@ fn reset_base_demo_state(ctrl: &mut StudioController, win: &MainWindow) {
     ctrl.engine_state = EngineState::Live;
     ctrl.bypass = false;
     ctrl.muted = false;
-    ctrl.focus_mode = false;
-    ctrl.live_in_zone_streak_s = 0.0;
+    ctrl.optical.focus_mode = false;
+    ctrl.optical.live_in_zone_streak_s = 0.0;
     ctrl.connected_apps = vec!["Discord".into()];
 
     ctrl.motion.scene.overlay = OverlayFxState::default();
@@ -191,8 +138,8 @@ fn reset_base_demo_state(ctrl: &mut StudioController, win: &MainWindow) {
     win.global::<OpticalState>().set_live_streak_gold(false);
     win.global::<OpticalState>().set_live_streak_text("".into());
     win.global::<OpticalState>().set_coach_record_active(false);
-    win.global::<Theme>().set_focus_mode(false);
     win.global::<Theme>().set_error_blend(0.0);
+    win.global::<TooltipState>().set_visible(false);
 
     ctrl.apply_theme(win);
     ctrl.seed_demo_data(win);
@@ -335,7 +282,7 @@ fn main() {
                     }
                     4 => {
                         // 05: Dead-Center Molten Champagne Gold 10s Streak / PB Shockwave!
-                        s.live_in_zone_streak_s = 12.4;
+                        s.optical.live_in_zone_streak_s = 12.4;
                         s.motion.set_gold_streak(true);
                         w.global::<OpticalState>().set_live_streak_gold(true);
                         w.global::<OpticalState>()
@@ -371,9 +318,8 @@ fn main() {
                     }
                     7 => {
                         // 08: Edge-to-Edge Acoustic Aquarium Focus Mode (F) Obsidian Dark
-                        s.focus_mode = true;
+                        s.optical.focus_mode = true;
                         w.global::<OpticalState>().set_focus_mode(true);
-                        w.global::<Theme>().set_focus_mode(true);
                         s.motion.set_focus_mode(true);
                         for _ in 0..45 {
                             s.motion.step(1.0 / 60.0);
@@ -383,9 +329,8 @@ fn main() {
                         // 09: Acoustic Aquarium Focus Mode (F) Porcelain Paper Light
                         s.set_surface_theme(&w, "porcelain");
                         s.motion.snap_dark_mode(false);
-                        s.focus_mode = true;
+                        s.optical.focus_mode = true;
                         w.global::<OpticalState>().set_focus_mode(true);
-                        w.global::<Theme>().set_focus_mode(true);
                         s.motion.set_focus_mode(true);
                         for _ in 0..45 {
                             s.motion.step(1.0 / 60.0);
@@ -456,6 +401,7 @@ fn main() {
 
             // Settle Slint layout + spring transitions + 1:1 chart re-renders (~28 frames)
             if cur_f < 28 {
+                w.global::<TooltipState>().set_visible(false);
                 {
                     let mut s = ctrl_rc.borrow_mut();
                     let ox = w.get_orb_center_x();
@@ -602,7 +548,7 @@ fn main() {
                     s.sync_dirty(&w);
                 } else if cur_f == 340 {
                     // 5.67s: Dead-center Molten Champagne Gold 10s Streak / PB Shockwave!
-                    s.live_in_zone_streak_s = 12.0;
+                    s.optical.live_in_zone_streak_s = 12.0;
                     s.motion.set_gold_streak(true);
                     w.global::<OpticalState>().set_live_streak_gold(true);
                     w.global::<OpticalState>().set_live_streak_text("⚡ 12s gold streak".into());
@@ -616,7 +562,7 @@ fn main() {
                     );
                 } else if cur_f == 460 {
                     // 7.67s: Crimson Audio Error Alert + Hectically Darting Red Orb!
-                    s.live_in_zone_streak_s = 0.0;
+                    s.optical.live_in_zone_streak_s = 0.0;
                     s.motion.set_gold_streak(false);
                     w.global::<OpticalState>().set_live_streak_gold(false);
                     w.global::<OpticalState>().set_live_streak_text("".into());
@@ -639,18 +585,16 @@ fn main() {
                     s.sync_dirty(&w);
                 } else if cur_f == 585 {
                     // 9.75s: Enter Edge-to-Edge Acoustic Aquarium Focus Mode (F) Dark!
-                    s.focus_mode = true;
+                    s.optical.focus_mode = true;
                     w.global::<OpticalState>().set_focus_mode(true);
-                    w.global::<Theme>().set_focus_mode(true);
                     s.motion.set_focus_mode(true);
                 } else if cur_f == 660 {
                     // 11.0s: Smooth crossfade Obsidian Dark -> Porcelain Paper Light inside Focus Mode!
                     s.set_surface_theme(&w, "porcelain");
                 } else if cur_f == 730 {
                     // 12.17s: Exit Focus -> Switch to Voice Coach 1:1 Native-Pixel Vocal Sky Observatory (Dark)!
-                    s.focus_mode = false;
+                    s.optical.focus_mode = false;
                     w.global::<OpticalState>().set_focus_mode(false);
-                    w.global::<Theme>().set_focus_mode(false);
                     s.motion.set_focus_mode(false);
                     s.set_surface_theme(&w, "obsidian");
                     s.cfg.last_workspace = 3;
@@ -721,9 +665,7 @@ fn main() {
                     0.5 + (t * 0.72).sin() * 0.24,
                     0.5 + (t * 0.52).cos() * 0.18,
                 );
-                if s.cfg.last_workspace != 3 {
-                    s.motion.set_orb_center([w.get_orb_center_x(), w.get_orb_center_y()]);
-                }
+                s.motion.set_orb_center([w.get_orb_center_x(), w.get_orb_center_y()]);
                 if w.get_sky_visible() {
                     s.motion.set_sky_view(true, w.get_sky_logical_w() / w.get_sky_logical_h().max(1.0));
                 }

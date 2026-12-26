@@ -137,6 +137,8 @@ static void wav_write_header(FILE *fp, uint32_t data_bytes) {
 }
 
 static int wav_drain_locked(WavRec *w) {
+    /* Largest even byte count fitting 32-bit RIFF size field (36 + data_bytes <= UINT32_MAX) */
+    const uint64_t max_bytes = (uint64_t)(UINT32_MAX - 37u);
     int16_t chunk[2048];
     for (;;) {
         uint32_t r = __atomic_load_n(&w->rpos, __ATOMIC_RELAXED);
@@ -146,22 +148,34 @@ static int wav_drain_locked(WavRec *w) {
         if (avail > 2048) avail = 2048;
         for (uint32_t i = 0; i < avail; i++) chunk[i] = w->ring[(r + i) & WAV_RING_MASK];
         __atomic_store_n(&w->rpos, r + avail, __ATOMIC_RELEASE);
-        if ((uint64_t)w->data_bytes + (uint64_t)avail * sizeof(int16_t) > (uint64_t)(UINT32_MAX - 36)) continue;
-        size_t wr = fwrite(chunk, sizeof(int16_t), avail, w->fp);
+
+        uint64_t rem_bytes = ((uint64_t)w->data_bytes < max_bytes) ? (max_bytes - (uint64_t)w->data_bytes) : 0u;
+        uint32_t max_samp = (uint32_t)(rem_bytes / sizeof(int16_t));
+        uint32_t to_write = avail < max_samp ? avail : max_samp;
+        int hit_cap = (to_write < avail) || ((uint64_t)w->data_bytes + (uint64_t)to_write * sizeof(int16_t) >= max_bytes);
+
+        size_t wr = to_write > 0u ? fwrite(chunk, sizeof(int16_t), to_write, w->fp) : 0u;
         w->data_bytes += (uint32_t)(wr * sizeof(int16_t));
-        if (wr < avail || ferror(w->fp)) {
+        int io_err = (wr < to_write) || ferror(w->fp);
+        if (io_err || hit_cap) {
             FILE *ffp = w->fp;
             uint32_t fbytes = w->data_bytes;
             w->fp = NULL;
             w->data_bytes = 0;
             __atomic_fetch_and(w->active_mask_ptr, ~w->bit, __ATOMIC_RELEASE);
+            clearerr(ffp);
             fseek(ffp, 0, SEEK_SET);
             wav_write_header(ffp, fbytes);
             fclose(ffp);
-            return 1;
+            return io_err ? 1 : 2;
         }
     }
     return 0;
+}
+
+static void wav_log_drain_rc(int rc) {
+    if ((rc & 1) != 0) n3k0_logf(N3K0_LOG_WARN, "recording write failed (disk full?)");
+    if ((rc & 2) != 0) n3k0_logf(N3K0_LOG_WARN, "recording reached 4 GiB WAV limit and finalized cleanly");
 }
 
 static void *wav_writer_thread(void *arg) {
@@ -172,9 +186,10 @@ static void *wav_writer_thread(void *arg) {
             pthread_cond_wait(&w->cv, &w->lock);
             continue;
         }
-        if (wav_drain_locked(w)) {
+        int dr = wav_drain_locked(w);
+        if (dr != 0) {
             pthread_mutex_unlock(&w->lock);
-            n3k0_logf(N3K0_LOG_WARN, "recording write failed (disk full?)");
+            wav_log_drain_rc(dr);
             pthread_mutex_lock(&w->lock);
             continue;
         }
@@ -191,7 +206,7 @@ static void *wav_writer_thread(void *arg) {
     }
     int final_err = wav_drain_locked(w);
     pthread_mutex_unlock(&w->lock);
-    if (final_err) n3k0_logf(N3K0_LOG_WARN, "recording write failed (disk full?)");
+    wav_log_drain_rc(final_err);
     return NULL;
 }
 
@@ -247,7 +262,7 @@ static void wav_stop_one(N3k0Session *s, WavRec *w) {
     __atomic_store_n(&w->wpos, 0u, __ATOMIC_RELEASE);
     pthread_cond_signal(&w->cv);
     pthread_mutex_unlock(&w->lock);
-    if (werr) n3k0_logf(N3K0_LOG_WARN, "recording write failed (disk full?)");
+    wav_log_drain_rc(werr);
     if (fp) {
         fseek(fp, 0, SEEK_SET);
         wav_write_header(fp, bytes);
@@ -306,7 +321,7 @@ static void wav_stop_all(N3k0Session *s) {
     pthread_cond_signal(&s->wav_wet.cv);
     pthread_mutex_unlock(&s->wav_dry.lock);
     pthread_mutex_unlock(&s->wav_wet.lock);
-    if (werr) n3k0_logf(N3K0_LOG_WARN, "recording write failed (disk full?)");
+    wav_log_drain_rc(werr);
     if (fp_w) {
         fseek(fp_w, 0, SEEK_SET);
         wav_write_header(fp_w, bytes_w);
@@ -465,10 +480,6 @@ int n3k0_session_set_params_id_batch(N3k0Session *s, const N3k0ParamKv *items, i
     return (s && s->eng) ? n3k0_engine_set_params_id_batch(s->eng, items, count) : 0;
 }
 
-int n3k0_session_set_params_key_batch(N3k0Session *s, const char *const *keys, const double *vals, int count) {
-    return (s && s->eng) ? n3k0_engine_set_params_key_batch(s->eng, keys, vals, count) : 0;
-}
-
 void n3k0_session_relearn(N3k0Session *s) {
     if (s && s->eng) n3k0_engine_relearn(s->eng);
 }
@@ -571,8 +582,9 @@ int n3k0_session_run(N3k0Session *s) {
 #ifdef _WIN32
     int open_rc = 0;
     char err_msg[640] = {0};
-    WinAudioSession *wa = n3k0_win_audio_open(in_dev, out_dev, mon_dev, s->echo_cancel,
-                                              sess_win_warn, s, &open_rc, err_msg, sizeof(err_msg));
+    WinAudioSession *wa = n3k0_win_audio_open(in_dev, out_dev, mon_dev, s->low_latency,
+                                              s->echo_cancel, sess_win_warn, s, &open_rc,
+                                              err_msg, sizeof(err_msg));
     if (!wa) {
         sess_emit(s, N3K0_SESS_ERROR, err_msg[0] ? err_msg : "failed to initialize WASAPI audio");
         return open_rc != 0 ? open_rc : 1;
@@ -583,7 +595,8 @@ int n3k0_session_run(N3k0Session *s) {
 
     int has_aec = n3k0_win_audio_has_aec(wa);
     n3k0_engine_set_extra_lat_ms(s->eng, has_aec ? 10.0 : 0.0);
-    double lat_ms = n3k0_engine_estimate_ready_lat_ms(s->eng, (double)(3 * BLOCK_SIZE));
+    double lat_ms = n3k0_engine_estimate_ready_lat_ms(
+        s->eng, (double)((s->low_latency ? 2 : 3) * BLOCK_SIZE));
     {
         char ready_msg[128];
         snprintf(ready_msg, sizeof(ready_msg), "latency_ms=%.0f mode=%s aec=%d backend=wasapi",

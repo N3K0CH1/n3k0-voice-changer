@@ -189,7 +189,7 @@ impl StudioController {
         if self.demo_mode {
             return;
         }
-        self.takes.clear();
+        self.lab.takes.clear();
         if let Ok(rd) = fs::read_dir(&self.paths.record_dir) {
             let mut dated: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
             for ent in rd.flatten() {
@@ -208,11 +208,11 @@ impl StudioController {
             dated.sort_by_key(|a| std::cmp::Reverse(a.0));
             for (_, p) in dated.into_iter().take(20) {
                 let dry = find_paired_dry(&p);
-                self.takes.push((p, dry));
+                self.lab.takes.push((p, dry));
             }
         }
         let labels: Vec<SharedString> = self
-            .takes
+            .lab.takes
             .iter()
             .map(|(w, d)| {
                 let nm = w.file_name().and_then(|n| n.to_str()).unwrap_or("take.wav");
@@ -226,8 +226,8 @@ impl StudioController {
         let lab = win.global::<LabState>();
         lab.set_take_labels(ModelRc::new(VecModel::from(labels)));
         lab.set_take_labels_rev(lab.get_take_labels_rev().wrapping_add(1));
-        let sel = self.selected_take_idx;
-        if sel < 0 || (sel as usize) >= self.takes.len() {
+        let sel = self.lab.selected_take_idx;
+        if sel < 0 || (sel as usize) >= self.lab.takes.len() {
             self.set_selected_take_idx(win, -1);
         } else {
             self.set_selected_take_idx(win, sel);
@@ -240,10 +240,10 @@ impl StudioController {
         wet: Option<PathBuf>,
         dry: Option<PathBuf>,
     ) {
-        self.last_wet = wet.clone();
-        self.last_dry = dry.clone();
-        self.wav_peaks_gen = self.wav_peaks_gen.wrapping_add(1);
-        let gen = self.wav_peaks_gen;
+        self.lab.last_wet = wet.clone();
+        self.lab.last_dry = dry.clone();
+        self.lab.wav_peaks_gen = self.lab.wav_peaks_gen.wrapping_add(1);
+        let gen = self.lab.wav_peaks_gen;
         self.waveform.wet_peaks.clear();
         self.waveform.dry_peaks.clear();
         self.waveform.duration_s = 0.0;
@@ -252,9 +252,9 @@ impl StudioController {
         self.waveform.dragging = false;
         self.player.invalidate_cache();
         let lab = win.global::<LabState>();
-        lab.set_can_play_wet(self.last_wet.as_ref().is_some_and(|p| p.exists()));
-        lab.set_can_play_dry(self.last_dry.as_ref().is_some_and(|p| p.exists()));
-        lab.set_can_audition(self.last_dry.as_ref().is_some_and(|p| p.exists()));
+        lab.set_can_play_wet(self.lab.last_wet.as_ref().is_some_and(|p| p.exists()));
+        lab.set_can_play_dry(self.lab.last_dry.as_ref().is_some_and(|p| p.exists()));
+        lab.set_can_audition(self.lab.last_dry.as_ref().is_some_and(|p| p.exists()));
         if let Some(ref w) = self.worker {
             if w.send(WorkerJob::ExtractWavPeaks { gen, wet, dry }) {
                 self.dirty.set(DirtyFlags::CHART_WAVE);
@@ -263,12 +263,12 @@ impl StudioController {
             }
         }
         let (wp, wd) = self
-            .last_wet
+            .lab.last_wet
             .as_deref()
             .map(|p| extract_wav_peaks(p, 120))
             .unwrap_or_default();
         let (dp, dd) = self
-            .last_dry
+            .lab.last_dry
             .as_deref()
             .map(|p| extract_wav_peaks(p, 120))
             .unwrap_or_default();
@@ -299,7 +299,7 @@ impl StudioController {
     }
 
     pub fn toggle_recording(&mut self, win: &MainWindow) {
-        if self.recording_active {
+        if self.lab.recording_active {
             self.finish_recording(win);
             return;
         }
@@ -322,10 +322,10 @@ impl StudioController {
         if let Some(ref host) = self.engine {
             host.record_start(&wet.to_string_lossy(), &dry.to_string_lossy());
         }
-        self.recording_active = true;
-        self.recording_wet = Some(wet);
-        self.recording_dry = Some(dry);
-        self.recording_end =
+        self.lab.recording_active = true;
+        self.lab.recording_wet = Some(wet);
+        self.lab.recording_dry = Some(dry);
+        self.lab.recording_end =
             Some(Instant::now() + Duration::from_secs(self.cfg.record_seconds as u64));
         let lab = win.global::<LabState>();
         lab.set_is_recording(true);
@@ -337,14 +337,14 @@ impl StudioController {
     }
 
     pub fn finish_recording(&mut self, win: &MainWindow) {
-        if !self.recording_active {
+        if !self.lab.recording_active {
             return;
         }
         if let Some(ref host) = self.engine {
             host.record_stop();
         }
-        self.recording_active = false;
-        self.recording_end = None;
+        self.lab.recording_active = false;
+        self.lab.recording_end = None;
         self.waveform.dragging = false;
         let lab = win.global::<LabState>();
         lab.set_is_recording(false);
@@ -352,14 +352,14 @@ impl StudioController {
             "Record {} s",
             self.cfg.record_seconds
         )));
-        let wet = self.recording_wet.take();
-        let dry = self.recording_dry.take();
+        let wet = self.lab.recording_wet.take();
+        let dry = self.lab.recording_dry.take();
         self.load_take_into_waveform(win, wet.clone(), dry);
         self.refresh_takes(win);
         if self
-            .takes
+            .lab.takes
             .first()
-            .is_some_and(|(w, _)| Some(w) == self.last_wet.as_ref())
+            .is_some_and(|(w, _)| Some(w) == self.lab.last_wet.as_ref())
         {
             self.set_selected_take_idx(win, 0);
         }
@@ -372,14 +372,14 @@ impl StudioController {
     }
 
     pub fn cancel_recording(&mut self, win: &MainWindow) {
-        if !self.recording_active {
+        if !self.lab.recording_active {
             return;
         }
         if let Some(ref host) = self.engine {
             host.record_stop();
         }
-        self.recording_active = false;
-        self.recording_end = None;
+        self.lab.recording_active = false;
+        self.lab.recording_end = None;
         self.waveform.dragging = false;
         let lab = win.global::<LabState>();
         lab.set_is_recording(false);
@@ -387,8 +387,8 @@ impl StudioController {
             "Record {} s",
             self.cfg.record_seconds
         )));
-        let wet = self.recording_wet.take();
-        let dry = self.recording_dry.take();
+        let wet = self.lab.recording_wet.take();
+        let dry = self.lab.recording_dry.take();
         for p in [wet, dry].into_iter().flatten() {
             let _ = fs::remove_file(&p);
         }
@@ -430,10 +430,10 @@ impl StudioController {
     }
 
     pub fn start_audition_job(&mut self, win: &MainWindow) {
-        if self.lab_busy || self.recording_active {
+        if self.lab.busy || self.lab.recording_active {
             return;
         }
-        let Some(dry_path) = self.last_dry.clone().filter(|p| p.exists()) else {
+        let Some(dry_path) = self.lab.last_dry.clone().filter(|p| p.exists()) else {
             self.push_toast(
                 win,
                 "Record a test take first so there is an original clip to audition",
@@ -445,15 +445,15 @@ impl StudioController {
         self.player.stop();
         self.waveform.hover_x = None;
         self.dirty.set(DirtyFlags::CHART_WAVE);
-        self.lab_busy = true;
-        self.offline_cancel.store(0, Ordering::Release);
+        self.lab.busy = true;
+        self.lab.offline_cancel.store(0, Ordering::Release);
         let lab = win.global::<LabState>();
         lab.set_busy_processing(true);
         lab.set_status_text("Re-processing dry take with your current settings…".into());
 
         let rec_dir = self.paths.record_dir.clone();
         let req_template = self.build_offline_request(Vec::new());
-        let cancel = self.offline_cancel.clone();
+        let cancel = self.lab.offline_cancel.clone();
         let tx = self.ui_tx.clone();
         let wake = self.ui_wake.clone();
         self.wake_ui();
@@ -487,14 +487,14 @@ impl StudioController {
     }
 
     pub fn start_offline_file_job(&mut self, win: &MainWindow, src_path: PathBuf) {
-        if self.lab_busy || self.recording_active {
+        if self.lab.busy || self.lab.recording_active {
             return;
         }
         self.player.stop();
         self.waveform.hover_x = None;
         self.dirty.set(DirtyFlags::CHART_WAVE);
-        self.lab_busy = true;
-        self.offline_cancel.store(0, Ordering::Release);
+        self.lab.busy = true;
+        self.lab.offline_cancel.store(0, Ordering::Release);
         let lab = win.global::<LabState>();
         lab.set_busy_processing(true);
         lab.set_status_text(SharedString::from(format!(
@@ -504,7 +504,7 @@ impl StudioController {
 
         let rec_dir = self.paths.record_dir.clone();
         let req_template = self.build_offline_request(Vec::new());
-        let cancel = self.offline_cancel.clone();
+        let cancel = self.lab.offline_cancel.clone();
         let tx = self.ui_tx.clone();
         let wake = self.ui_wake.clone();
         self.wake_ui();

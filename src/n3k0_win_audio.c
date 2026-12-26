@@ -94,6 +94,9 @@ struct WinAudioSession {
     int mon_enabled;       /* atomic */
     uint32_t mon_gain_bits;/* atomic IEEE-754 float bits */
     int prev_mon_on;
+    unsigned in_target_samples;
+    unsigned in_high_samples;
+    unsigned out_target_samples;
     double io_ema;
 };
 
@@ -194,7 +197,7 @@ static void win_out_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     WinAudioSession *wa = (WinAudioSession *)dev->pUserData;
     if (!wa || !out || frames == 0) return;
     rt_ring_pop_play_stereo(&wa->out_ring, (float *)out, (unsigned)frames, 1.0f,
-                            (double)(BLOCK_SIZE * 3), 512u, 1024u);
+                            (double)wa->out_target_samples, 512u, 1024u);
 }
 
 static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
@@ -205,13 +208,13 @@ static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     /* 3-state atomic monitor gate: 0 = off (discard), 1 = prefilling (output silence, keep prefill), 2 = live */
     int mst = __atomic_load_n(&wa->mon_enabled, __ATOMIC_ACQUIRE);
     if (mst != 2) {
-        if (mst == 0) rt_ring_consumer_discard(&wa->mon_ring, (double)(BLOCK_SIZE * 3));
+        if (mst == 0) rt_ring_consumer_discard(&wa->mon_ring, (double)wa->out_target_samples);
         memset(o, 0, (size_t)frames * 2 * sizeof(float));
         return;
     }
     float gain = n3k0_load_f32_bits(&wa->mon_gain_bits);
     rt_ring_pop_play_stereo(&wa->mon_ring, o, (unsigned)frames, gain,
-                            (double)(BLOCK_SIZE * 3), 512u, 1024u);
+                            (double)wa->out_target_samples, 512u, 1024u);
 }
 
 static void win_set_err(char *err_buf, size_t err_cap, const char *msg) {
@@ -219,8 +222,8 @@ static void win_set_err(char *err_buf, size_t err_cap, const char *msg) {
 }
 
 WinAudioSession *n3k0_win_audio_open(const char *in_dev, const char *out_dev, const char *mon_dev,
-                                     int echo_cancel, N3k0WinWarnFn warn_cb, void *warn_user,
-                                     int *out_rc, char *err_buf, size_t err_cap) {
+                                     int low_latency, int echo_cancel, N3k0WinWarnFn warn_cb,
+                                     void *warn_user, int *out_rc, char *err_buf, size_t err_cap) {
     if (out_rc) *out_rc = 0;
     win_set_err(err_buf, err_cap, "");
     WinAudioSession *wa = (WinAudioSession *)calloc(1, sizeof(WinAudioSession));
@@ -307,16 +310,19 @@ WinAudioSession *n3k0_win_audio_open(const char *in_dev, const char *out_dev, co
         }
     }
 
-    rt_ring_init(&wa->in_ring, 512.0);
-    rt_ring_init(&wa->out_ring, (double)(BLOCK_SIZE * 3));
-    rt_ring_init(&wa->mon_ring, (double)(BLOCK_SIZE * 3));
+    wa->in_target_samples = (low_latency && !echo_cancel) ? 384u : 512u;
+    wa->in_high_samples = wa->in_target_samples + 768u;
+    wa->out_target_samples = low_latency ? (unsigned)(BLOCK_SIZE * 2) : (unsigned)(BLOCK_SIZE * 3);
+    rt_ring_init(&wa->in_ring, (double)wa->in_target_samples);
+    rt_ring_init(&wa->out_ring, (double)wa->out_target_samples);
+    rt_ring_init(&wa->mon_ring, (double)wa->out_target_samples);
     __atomic_store_n(&wa->mon_enabled, 0, __ATOMIC_RELEASE);
 #ifdef N3K0_HAVE_AEC
     rt_ring_init(&wa->aec_ref, 512.0);
 #endif
-    rt_ring_push_zeros(&wa->out_ring, BLOCK_SIZE * 3, 6144u);
-    rt_ring_push_zeros(&wa->mon_ring, BLOCK_SIZE * 3, 6144u);
-    wa->io_ema = (double)(BLOCK_SIZE * 3);
+    rt_ring_push_zeros(&wa->out_ring, wa->out_target_samples, 6144u);
+    rt_ring_push_zeros(&wa->mon_ring, wa->out_target_samples, 6144u);
+    wa->io_ema = (double)wa->out_target_samples;
 
     ma_device_config c_in = ma_device_config_init(ma_device_type_capture);
     c_in.capture.pDeviceID = in_id;
@@ -467,7 +473,8 @@ int n3k0_win_audio_wait_block(WinAudioSession *wa, float *in_256, int allow_sile
             else Sleep(2);
             continue;
         }
-        if (rt_ring_pop_cap(&wa->in_ring, in_256, BLOCK_SIZE, 512u, 1280u, allow_silence_drop) < BLOCK_SIZE) {
+        if (rt_ring_pop_cap(&wa->in_ring, in_256, BLOCK_SIZE, wa->in_target_samples, wa->in_high_samples,
+                            allow_silence_drop) < BLOCK_SIZE) {
             continue;
         }
 #ifdef N3K0_HAVE_AEC
@@ -505,8 +512,8 @@ void n3k0_win_audio_push_out(WinAudioSession *wa, const float *out_256, int mon_
             /* Enter state 1 so win_mon_cb stops discarding while we prefill the jitter cushion */
             __atomic_store_n(&wa->mon_enabled, 1, __ATOMIC_SEQ_CST);
             unsigned cur_mon = rt_ring_count(&wa->mon_ring);
-            if (cur_mon < (unsigned)(BLOCK_SIZE * 3))
-                rt_ring_push_zeros(&wa->mon_ring, (unsigned)(BLOCK_SIZE * 3) - cur_mon, 6144u);
+            if (cur_mon < wa->out_target_samples)
+                rt_ring_push_zeros(&wa->mon_ring, wa->out_target_samples - cur_mon, 6144u);
         }
         rt_ring_push(&wa->mon_ring, out_256, BLOCK_SIZE, 6144u);
         __atomic_store_n(&wa->mon_enabled, 2, __ATOMIC_RELEASE);

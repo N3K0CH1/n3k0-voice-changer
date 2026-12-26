@@ -49,8 +49,8 @@ component RailItem inherits Rectangle {
             : (ta.pressed ? Theme.pill-hover : (ta.has-hover ? Theme.pill-bg : transparent));
         border-width: fs.has-focus ? 1.5px : (root.active || ta.has-hover ? 1px : 0px);
         border-color: fs.has-focus
-            ? Theme.pink-hi
-            : (root.active ? rgba(255, 255, 255, 0.26) : Theme.border-card);
+            ? Theme.focus-ring
+            : (root.active ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, 0.26)) : Theme.border-card);
         inner-shadow-blur: root.active && !Theme.high-contrast ? 1px : 0px;
         inner-shadow-offset-y: root.active && !Theme.high-contrast ? 1px : 0px;
         inner-shadow-color: root.active && !Theme.high-contrast ? rgba(255, 255, 255, 0.32) : transparent;
@@ -79,7 +79,7 @@ component RailItem inherits Rectangle {
             width: 19px;
             height: 19px;
             icon-stroke: root.active ? 2.1px : 1.85px;
-            icon-color: root.active ? Theme.on-accent : (ta.has-hover ? Theme.text-primary : Theme.text-secondary);
+            icon-color: root.active ? Theme.text-on-accent : (ta.has-hover ? Theme.text-primary : Theme.text-secondary);
             commands: root.icon-commands;
         }
 
@@ -120,6 +120,7 @@ component RailItem inherits Rectangle {
 component RailUtility inherits Rectangle {
     in property <string> icon-commands;
     in property <string> tooltip;
+    in property <string> tip-id: "";
     in property <bool> lit: false;
     in property <color> lit-color: Theme.accent-emerald;
     callback clicked();
@@ -133,14 +134,17 @@ component RailUtility inherits Rectangle {
     border-radius: 12px;
     transform-scale: ta.pressed ? 0.92 : (ta.has-hover ? 1.05 : 1.0);
     background: root.lit
-        ? @linear-gradient(180deg,
-            root.lit-color.with-alpha(Theme.dark-mode ? (ta.has-hover ? 0.26 : 0.18) : (ta.has-hover ? 0.19 : 0.13)) 0%,
-            root.lit-color.with-alpha(Theme.dark-mode ? (ta.has-hover ? 0.16 : 0.10) : (ta.has-hover ? 0.11 : 0.07)) 100%)
+        ? (Theme.high-contrast ? Theme.card-selected
+            : @linear-gradient(180deg,
+                root.lit-color.with-alpha(Theme.dark-mode ? (ta.has-hover ? 0.26 : 0.18) : (ta.has-hover ? 0.19 : 0.13)) 0%,
+                root.lit-color.with-alpha(Theme.dark-mode ? (ta.has-hover ? 0.16 : 0.10) : (ta.has-hover ? 0.11 : 0.07)) 100%))
         : (ta.pressed
             ? Theme.btn-glass-pressed-grad
             : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
     border-width: util-fs.has-focus ? 1.5px : 1px;
-    border-color: util-fs.has-focus ? Theme.pink-hi : (root.lit ? root.lit-color.with-alpha(0.48) : (ta.has-hover ? Theme.border-strong : Theme.border-card));
+    border-color: util-fs.has-focus ? Theme.focus-ring
+        : (root.lit ? (Theme.high-contrast ? root.lit-color : root.lit-color.with-alpha(0.48))
+            : (ta.has-hover ? Theme.border-strong : Theme.border-card));
     inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
     inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
     inner-shadow-color: Theme.high-contrast ? transparent : Theme.specular-top;
@@ -187,9 +191,17 @@ component RailUtility inherits Rectangle {
         mouse-cursor: pointer;
         changed has-hover => {
             if (self.has-hover) {
-                TooltipState.show-right(root.tooltip, self.absolute-position.x + self.width + 14px, self.absolute-position.y, self.height);
+                if (root.tip-id != "") {
+                    TooltipState.show-right-owned(root.tip-id, root.tooltip, self.absolute-position.x + self.width + 14px, self.absolute-position.y, self.height);
+                } else {
+                    TooltipState.show-right(root.tooltip, self.absolute-position.x + self.width + 14px, self.absolute-position.y, self.height);
+                }
             } else {
-                TooltipState.hide-if(root.tooltip);
+                if (root.tip-id != "") {
+                    TooltipState.hide-owner(root.tip-id);
+                } else {
+                    TooltipState.hide-if(root.tooltip);
+                }
             }
         }
         clicked => {
@@ -351,6 +363,7 @@ export component Sidebar inherits GlassSurface {
             padding-bottom: 6px;
             RailUtility {
                 icon-commands: "M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z";
+                tip-id: "rail-simple-mode";
                 tooltip: ShellState.simple-mode ? "Simple Mode Active · Click for Full Studio" : "Switch to Simple Mode";
                 lit: ShellState.simple-mode;
                 lit-color: Theme.accent-a;
@@ -374,7 +387,7 @@ export component Sidebar inherits GlassSurface {
                     ? Theme.accent-a.with-alpha(Theme.dark-mode ? 0.24 : 0.14)
                     : (focus-ta.has-hover ? Theme.pill-hover : Theme.pill-bg);
                 border-width: mini-fs.has-focus ? 1.5px : 1px;
-                border-color: mini-fs.has-focus ? Theme.pink-hi : (OpticalState.focus-mode ? Theme.accent-a : Theme.border-card);
+                border-color: mini-fs.has-focus ? Theme.focus-ring : (OpticalState.focus-mode ? Theme.accent-a : Theme.border-card);
                 drop-shadow-blur: OpticalState.focus-mode && !Theme.high-contrast ? (12px * Theme.halo-strength) : 0px;
                 drop-shadow-color: Theme.accent-a;
 

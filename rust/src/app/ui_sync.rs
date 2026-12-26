@@ -15,13 +15,13 @@ use crate::charts::{
     render_resonance_bar_hidpi, render_vocal_weight_hidpi,
 };
 use crate::config::{
-    format_param, param_meta, pitch_word, preset_by_name, presets_for, timbre_word,
+    format_param, pitch_word, preset_by_name, presets_for, slider_meta, timbre_word,
     virtual_mic_desc, APP_NAME, DENOISE_GTCRN, IS_WIN, MODE_MASC, PITCH_AUTO, PITCH_FIXED,
     PITCH_OFF, VERSION,
 };
 use crate::engine_ffi::FullTelemetry;
 use crate::integrations::TrayState;
-use crate::theme::{parse_hex, resolve_optical_palette, Rgba, ThemePalette, THEME_CHOICES};
+use crate::theme::{parse_hex, resolve_optical_palette, ThemePalette, THEME_CHOICES};
 
 use super::core::{ActiveModal, EngineState};
 use super::state::{DirtyFlags, StudioController};
@@ -38,13 +38,13 @@ fn len_px(l: f32, fallback: u32, min_v: u32) -> u32 {
     }
 }
 
-/// Constructs a Slint `SliderParam` pulling min/max/step/origin/formatting from `config::PARAMS` SSOT.
+/// Constructs a Slint `SliderParam` pulling min/max/step/origin/formatting from `config::ALL_SLIDER_PARAMS` SSOT.
 pub(crate) fn slider_param_for(key: &str, value: f64, default_val: Option<f64>) -> SliderParam {
-    let meta = param_meta(key).expect("param_meta must exist for slider key");
+    let meta = slider_meta(key).expect("slider_meta must exist for slider key");
     SliderParam {
         value: value as f32,
         text: SharedString::from(format_param(key, value)),
-        default_val: default_val.unwrap_or(value) as f32,
+        default_val: default_val.unwrap_or(meta.default) as f32,
         minimum: meta.min as f32,
         maximum: meta.max as f32,
         step: meta.step as f32,
@@ -54,110 +54,25 @@ pub(crate) fn slider_param_for(key: &str, value: f64, default_val: Option<f64>) 
     }
 }
 
-/// Constructs a Slint `SliderParam` for non-`PARAMS` sliders (Persona RVC & HUD opacity).
-pub(crate) fn slider_param_custom(
-    value: f64,
-    text: String,
-    minimum: f64,
-    maximum: f64,
-    step: f64,
-    origin: Option<f64>,
-) -> SliderParam {
+/// Constructs the Slint `SliderParam` for Mini-HUD opacity (45%..100%).
+pub(crate) fn hud_opacity_slider(value: f64) -> SliderParam {
     SliderParam {
         value: value as f32,
-        text: SharedString::from(text),
-        default_val: value as f32,
-        minimum: minimum as f32,
-        maximum: maximum as f32,
-        step: step as f32,
-        has_origin: origin.is_some(),
-        origin: origin.unwrap_or(0.0) as f32,
+        text: SharedString::from(format!("{:.0}%", value * 100.0)),
+        default_val: 0.92,
+        minimum: 0.45,
+        maximum: 1.0,
+        step: 0.05,
+        has_origin: false,
+        origin: 0.0,
         has_default_mark: false,
     }
 }
 
 pub(crate) fn apply_theme_to_global(th: Theme<'_>, p: &ThemePalette, reduced_motion: bool) {
-    th.set_bg(p.bg_top.to_slint());
-    th.set_bg_alt(p.bg_bottom.to_slint());
-    th.set_rail_bg(p.rail_bg.to_slint());
-    th.set_card(p.card_bg.to_slint());
-    th.set_card_2(p.surface.to_slint());
-    th.set_modal_bg(p.popup.to_slint());
-    th.set_input(p.well.to_slint());
-    let border_hi = if p.high_contrast {
-        p.card_border
-    } else if p.is_light {
-        Rgba::rgba(15, 23, 42, 96)
-    } else {
-        p.surface_hi
-    };
-    th.set_border(p.card_border.to_slint());
-    th.set_border_hi(border_hi.to_slint());
-    th.set_text(p.text.to_slint());
-    th.set_muted(p.muted.to_slint());
-    th.set_faint(p.faint.to_slint());
-    th.set_accent(p.accent.to_slint());
-    th.set_accent_hi(p.accent_hi.to_slint());
-    th.set_accent_lo(
-        p.accent
-            .with_alpha_f(if p.high_contrast || p.is_light { 0.14 } else { 0.24 })
-            .to_slint(),
-    );
-    th.set_pink(p.accent2.to_slint());
-    th.set_pink_hi(p.accent2_hi.to_slint());
-    th.set_on_accent(p.on_accent.to_slint());
-    th.set_green(p.green.to_slint());
-    th.set_amber(p.amber.to_slint());
-    th.set_red(p.red.to_slint());
-    th.set_cyan(p.input_col.to_slint());
-    let hc_bg = if p.is_light {
-        Rgba::rgb(255, 255, 255).to_slint()
-    } else {
-        Rgba::rgb(0, 0, 0).to_slint()
-    };
-    th.set_notice_bg(if p.high_contrast {
-        hc_bg
-    } else if p.is_light {
-        Rgba::rgb(254, 243, 199).to_slint()
-    } else {
-        Rgba::rgb(38, 27, 18).to_slint()
-    });
-    th.set_notice_border(p.amber.with_alpha_f(if p.high_contrast { 1.0 } else { 0.55 }).to_slint());
-    th.set_badge_bg(p.surface.to_slint());
-    th.set_live_badge_bg(
-        if p.high_contrast {
-            hc_bg
-        } else {
-            p.green.with_alpha_f(if p.is_light { 0.16 } else { 0.18 }).to_slint()
-        },
-    );
-    let (danger_bg, danger_fg, amber_bg, amber_fg) = if p.high_contrast {
-        (
-            hc_bg,
-            p.red.to_slint(),
-            hc_bg,
-            p.amber.to_slint(),
-        )
-    } else if p.is_light {
-        (
-            Rgba::rgb(254, 226, 226).to_slint(),
-            Rgba::rgb(153, 27, 27).to_slint(),
-            Rgba::rgb(254, 243, 199).to_slint(),
-            Rgba::rgb(146, 64, 14).to_slint(),
-        )
-    } else {
-        (
-            Rgba::rgb(58, 21, 30).to_slint(),
-            Rgba::rgb(254, 202, 202).to_slint(),
-            Rgba::rgb(53, 36, 16).to_slint(),
-            Rgba::rgb(253, 230, 138).to_slint(),
-        )
-    };
-    th.set_danger_bg(danger_bg);
-    th.set_danger_fg(danger_fg);
-    th.set_amber_bg(amber_bg);
-    th.set_amber_fg(amber_fg);
-    th.set_is_light(p.is_light);
+    th.set_cta_primary(p.accent.to_slint());
+    th.set_cta_secondary(p.accent2.to_slint());
+    th.set_text_on_accent(p.on_accent.to_slint());
     th.set_reduced_motion(reduced_motion);
 }
 
@@ -217,6 +132,7 @@ impl StudioController {
     }
 
     /// Granular dirty-driven UI sync: only updates domain property groups that actually changed!
+    /// Never calls `step_motion_and_gpu()` directly (preserving fixed-`dt` headless/showcase rendering).
     pub fn sync_dirty(&mut self, win: &MainWindow) {
         let mut param_bits = self.dirty.take_mask(DirtyFlags::PARAMS);
         if self.dirty.take(DirtyFlags::PRESETS) {
@@ -248,12 +164,41 @@ impl StudioController {
         self.render_dirty_charts(win, false);
     }
 
+    /// Centralized post-mutation commit boundary called automatically by `run_ctrl()` and
+    /// `process_ui_event()`. Flushes dirty UI/charts, optional stopped-engine optical/GPU
+    /// scene updates, `/status` snapshot, undo buttons, and debounced config save in one pass.
+    pub fn commit(&mut self, win: &MainWindow) {
+        let save = self.dirty.take(DirtyFlags::CONFIG_SAVE);
+        let undo = self.dirty.take(DirtyFlags::UNDO_BUTTONS);
+        let status_snap = self.dirty.take(DirtyFlags::STATUS_SNAP);
+        let opt_force = self.dirty.take(DirtyFlags::OPTICAL_FORCE_REDRAW);
+        let opt_scene = self.dirty.take(DirtyFlags::OPTICAL_SCENE);
+        if undo {
+            self.sync_undo_buttons(win);
+        }
+        self.sync_dirty(win);
+        if opt_force {
+            self.step_motion_and_gpu(win, false);
+            if self.gpu_shared.lock().map(|g| g.active_gpu).unwrap_or(false) {
+                win.window().request_redraw();
+            }
+        } else if opt_scene && !self.engine_state.is_live() {
+            self.step_motion_and_gpu(win, false);
+        }
+        if status_snap {
+            self.refresh_status_snapshot();
+        }
+        if save {
+            self.mark_dirty();
+        }
+    }
+
     pub fn sync_ui(&mut self, win: &MainWindow) {
         self.dirty.set(DirtyFlags::ALL_UI);
         self.sync_dirty(win);
     }
 
-    fn sync_params_ui(&mut self, win: &MainWindow, bits: u32) {
+    fn sync_params_ui(&mut self, win: &MainWindow, bits: u64) {
         let masc = self.cfg.voice_mode == MODE_MASC;
         let def = preset_by_name(self.cfg.voice_mode, &self.cfg.preset);
         let def_of = |k: &str| -> Option<f64> {
@@ -365,59 +310,17 @@ impl StudioController {
             self.sync_pitch_hint(win);
         }
 
-        // Persona params
+        // Persona params (all 6 continuous sliders pulled from `config::ALL_SLIDER_PARAMS` SSOT!)
         if (bits & DirtyFlags::PARAMS_RVC) != 0 {
             let per = win.global::<PersonaState>();
             per.set_rvc_enable(self.cfg.rvc_enable);
             per.set_auto_pitch(self.cfg.rvc_auto_pitch);
-            per.set_pitch_st(slider_param_custom(
-                self.cfg.rvc_pitch_st,
-                format!("{:+.0} st", self.cfg.rvc_pitch_st),
-                -24.0,
-                24.0,
-                1.0,
-                Some(0.0),
-            ));
-            per.set_target_hz(slider_param_custom(
-                self.cfg.rvc_target_hz,
-                format!("{:.0} Hz", self.cfg.rvc_target_hz),
-                80.0,
-                320.0,
-                1.0,
-                None,
-            ));
-            per.set_protect(slider_param_custom(
-                self.cfg.rvc_protect,
-                format!("{:.2}", self.cfg.rvc_protect),
-                0.0,
-                0.5,
-                0.01,
-                None,
-            ));
-            per.set_index_rate(slider_param_custom(
-                self.cfg.rvc_index_rate,
-                format!("{:.0}%", self.cfg.rvc_index_rate * 100.0),
-                0.0,
-                1.0,
-                0.05,
-                None,
-            ));
-            per.set_rms_mix(slider_param_custom(
-                self.cfg.rvc_rms_mix,
-                format!("{:.0}%", self.cfg.rvc_rms_mix * 100.0),
-                0.0,
-                1.0,
-                0.05,
-                None,
-            ));
-            per.set_morph(slider_param_custom(
-                self.cfg.rvc_morph,
-                format!("{:.0}%", self.cfg.rvc_morph * 100.0),
-                0.0,
-                1.0,
-                0.05,
-                None,
-            ));
+            per.set_pitch_st(slider_param_for("rvc_pitch_st", self.cfg.rvc_pitch_st, None));
+            per.set_target_hz(slider_param_for("rvc_target_hz", self.cfg.rvc_target_hz, None));
+            per.set_protect(slider_param_for("rvc_protect", self.cfg.rvc_protect, None));
+            per.set_index_rate(slider_param_for("rvc_index_rate", self.cfg.rvc_index_rate, None));
+            per.set_rms_mix(slider_param_for("rvc_rms_mix", self.cfg.rvc_rms_mix, None));
+            per.set_morph(slider_param_for("rvc_morph", self.cfg.rvc_morph, None));
             per.set_compute_ep(self.cfg.rvc_ep);
             let cidx = match self.cfg.rvc_chunk_ms {
                 80 => 0,
@@ -442,7 +345,7 @@ impl StudioController {
             ));
             let lab = win.global::<LabState>();
             lab.set_record_seconds(self.cfg.record_seconds);
-            if !self.recording_active {
+            if !self.lab.recording_active {
                 lab.set_rec_btn_text(SharedString::from(format!(
                     "Record {} s",
                     self.cfg.record_seconds
@@ -457,15 +360,7 @@ impl StudioController {
             sys.set_low_latency(self.cfg.low_latency);
             sys.set_echo_cancel(self.cfg.echo_cancel);
             sys.set_set_default_mic(self.cfg.set_default_mic);
-            sys.set_reduced_motion(self.cfg.reduced_motion);
-            sys.set_hud_opacity(slider_param_custom(
-                self.cfg.hud_opacity,
-                format!("{:.0}%", self.cfg.hud_opacity * 100.0),
-                0.45,
-                1.0,
-                0.05,
-                None,
-            ));
+            sys.set_hud_opacity(hud_opacity_slider(self.cfg.hud_opacity));
             sys.set_hud_clickthrough(self.cfg.hud_clickthrough);
             sys.set_autostart(self.cfg.autostart);
             sys.set_tray_enable(self.cfg.tray);
@@ -610,10 +505,10 @@ impl StudioController {
 
     pub fn sync_status_hero(&self, win: &MainWindow) {
         let p = &self.pal;
-        let vm_name = if self.demo_mode || self.vmic_display.is_empty() {
+        let vm_name = if self.demo_mode || self.devices.vmic_display.is_empty() {
             virtual_mic_desc()
         } else {
-            self.vmic_display.clone()
+            self.devices.vmic_display.clone()
         };
         let st = win.global::<StageState>();
         st.set_vmic_name(SharedString::from(vm_name));
@@ -1110,7 +1005,7 @@ impl StudioController {
         }
 
         if self.active_modal == ActiveModal::Accent && self.dirty.take(DirtyFlags::CHART_ACCENT) {
-            let (h, s, v) = self.accent_hsv;
+            let (h, s, v) = self.accent_picker.hsv;
             let ms = win.global::<ModalState>();
             ms.set_accent_sv_img(render_hsv_sv_box_hidpi(404, 136, dpr, h, s, v));
             ms.set_accent_hue_img(render_hsv_hue_bar_hidpi(404, 20, dpr, h));
@@ -1175,17 +1070,17 @@ impl StudioController {
     }
 
     pub fn refresh_status_snapshot(&self) {
-        if self.ipc_server.is_none() && self.api_server.as_ref().is_none_or(|a| a.port() == 0) {
+        if self.hub.ipc_server.is_none() && self.hub.api_server.as_ref().is_none_or(|a| a.port() == 0) {
             return;
         }
-        if let Ok(mut g) = self.status_snap.lock() {
+        if let Ok(mut g) = self.hub.status_snap.lock() {
             *g = self.build_status_value();
         }
     }
 
     pub fn sync_tray(&mut self) {
         let hud_open = self.hud_is_open();
-        if let Some(ref mut tr) = self.tray {
+        if let Some(ref mut tr) = self.hub.tray {
             tr.update(TrayState {
                 live: self.engine_state.is_live(),
                 bypass: self.bypass,

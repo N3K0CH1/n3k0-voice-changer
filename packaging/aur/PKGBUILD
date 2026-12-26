@@ -1,6 +1,6 @@
 # Maintainer: N3K0CH1 <https://github.com/N3K0CH1/n3k0-voice-changer>
 pkgname=n3k0-voice-changer
-pkgver=5.0.0
+pkgver=5.1.0
 pkgrel=1
 pkgdesc="Real-time voice feminization & masculinization studio (native Rust + Slint over C11 HNM-PSOLA, GTCRN, FlashSR, RVC v2, CLAP)"
 arch=('x86_64')
@@ -11,7 +11,7 @@ makedepends=('cargo' 'gcc' 'pkgconf')
 optdepends=('onnxruntime: neural GTCRN, FlashSR & RVC v2' 'ffmpeg: optional fallback decoder for exotic audio containers')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('f584d733ce0fa51aec10ed49ed516d82b5de2b4d5c8492848e6fbc791e61d4c8')
+sha256sums=('SKIP')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"

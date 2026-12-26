@@ -20,7 +20,14 @@ export component CommandPaletteOverlay inherits Rectangle {
     callback dismiss();
 
     public function focus-search() {
+        cmd-flick.content-y = 0px;
         cmd-input.focus();
+    }
+
+    changed open => {
+        if (root.open) {
+            cmd-flick.content-y = 0px;
+        }
     }
 
     function ensure-selected-visible() {
@@ -111,7 +118,8 @@ export component CommandPaletteOverlay inherits Rectangle {
                         text <=> root.query;
                         font-size: 13.5px;
                         color: Theme.text-primary;
-                        selection-background-color: Theme.accent-a.with-alpha(0.35);
+                        selection-background-color: Theme.cta-start;
+                        selection-foreground-color: Theme.text-on-accent;
                         vertical-alignment: center;
                         single-line: true;
 
@@ -169,7 +177,7 @@ export component CommandPaletteOverlay inherits Rectangle {
                         border-radius: 6px;
                         background: esc-ta.has-hover ? Theme.pill-hover : Theme.pill-bg;
                         border-width: esc-fs.has-focus ? 1.5px : 1px;
-                        border-color: esc-fs.has-focus ? Theme.pink-hi : Theme.border-card;
+                        border-color: esc-fs.has-focus ? Theme.focus-ring : Theme.border-card;
                         accessible-role: button;
                         accessible-label: "Close command palette";
                         accessible-action-default => { root.dismiss(); }
@@ -226,6 +234,10 @@ export component CommandPaletteOverlay inherits Rectangle {
                         width: parent.width - 10px;
                         padding: 8px;
                         spacing: 3px;
+                        accessible-role: list;
+                        accessible-label: "Studio commands";
+                        accessible-item-count: root.items.length;
+                        accessible-delegate-focus: root.selected-index;
 
                         if root.items.length == 0: Text {
                             height: 64px;
@@ -254,13 +266,16 @@ export component CommandPaletteOverlay inherits Rectangle {
                                 border-radius: 9px;
                                 accessible-role: list-item;
                                 accessible-label: item.title;
+                                accessible-item-index: idx;
+                                accessible-item-selectable: true;
                                 accessible-item-selected: idx == root.selected-index;
+                                accessible-action-default => { root.run-command(item.id); }
                                 background: idx == root.selected-index
-                                    ? Theme.accent-a.with-alpha(Theme.dark-mode ? 0.18 : 0.12)
+                                    ? (Theme.high-contrast ? Theme.card-selected : Theme.accent-a.with-alpha(Theme.dark-mode ? 0.18 : 0.12))
                                     : (row-ta.has-hover ? Theme.pill-bg : transparent);
-                                border-width: 1px;
+                                border-width: (idx == root.selected-index && Theme.high-contrast) ? 1.5px : 1px;
                                 border-color: idx == root.selected-index
-                                    ? Theme.accent-a.with-alpha(0.48)
+                                    ? (Theme.high-contrast ? Theme.focus-ring : Theme.accent-a.with-alpha(0.48))
                                     : transparent;
 
                                 HorizontalLayout {
@@ -294,9 +309,9 @@ export component CommandPaletteOverlay inherits Rectangle {
                                             width: 18px;
                                             height: 18px;
                                             border-radius: 9px;
-                                            background: Theme.accent-emerald.with-alpha(0.18);
+                                            background: Theme.high-contrast ? Theme.bg-base : Theme.accent-emerald.with-alpha(0.18);
                                             border-width: 1px;
-                                            border-color: Theme.accent-emerald.with-alpha(0.55);
+                                            border-color: Theme.high-contrast ? Theme.accent-emerald : Theme.accent-emerald.with-alpha(0.55);
                                             VectorIcon {
                                                 x: 3.5px;
                                                 y: 3.5px;
@@ -382,9 +397,9 @@ export component DragDropPortalOverlay inherits Rectangle {
         y: (parent.height - self.height) / 2;
         corner-radius: 20px;
         surface-bg: Theme.dropdown-bg;
-        surface-border: Theme.accent-a.with-alpha(0.68);
+        surface-border: Theme.high-contrast ? Theme.border-strong : Theme.accent-a.with-alpha(0.68);
         blur-amount: Theme.blur-overlay;
-        drop-shadow-blur: 32px;
+        drop-shadow-blur: Theme.high-contrast ? 0px : 32px;
         drop-shadow-color: Theme.glow-indigo;
 
         VerticalLayout {
@@ -398,9 +413,9 @@ export component DragDropPortalOverlay inherits Rectangle {
                     width: 54px;
                     height: 54px;
                     border-radius: 27px;
-                    background: Theme.accent-a.with-alpha(0.18);
+                    background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-a.with-alpha(0.18);
                     border-width: 1.5px;
-                    border-color: Theme.accent-b.with-alpha(0.65);
+                    border-color: Theme.high-contrast ? Theme.accent-b : Theme.accent-b.with-alpha(0.65);
 
                     VectorIcon {
                         x: 15px;

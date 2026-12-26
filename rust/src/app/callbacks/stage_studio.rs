@@ -9,7 +9,8 @@ use std::time::Instant;
 use slint::{ComponentHandle, SharedString};
 
 use crate::audio_sys::{
-    active_virtual_mic_target, default_device_fresh, is_own_virtual_mic, set_default_source,
+    active_virtual_mic_target, default_device_fresh_for, is_own_virtual_mic, set_default_source,
+    DeviceFlow,
 };
 use crate::charts::EQ_BANDS;
 use crate::config::{DENOISE_BARK, DENOISE_GTCRN, IS_WIN, PITCH_AUTO};
@@ -17,226 +18,237 @@ use crate::config::{DENOISE_BARK, DENOISE_GTCRN, IS_WIN, PITCH_AUTO};
 use super::super::core::{
     apply_custom_preset_by_name, apply_rvc_param_change, ConfigUndoSnap, EngineState,
 };
-use super::super::state::{DirtyFlags, StudioController, ToastTone, UndoEntry};
-use super::super::{FocusBus, MainWindow, ModalState, StageState, StudioState, SystemState};
-use super::run_ctrl;
+use super::super::state::{DirtyFlags, FocusOp, StudioController, ToastTone, UndoEntry};
+use super::super::{MainWindow, ModalState, StageState, StudioState, SystemState};
+use super::{run_ctrl, EditPolicy};
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
+    let st = win.global::<StageState>();
+    let stu = win.global::<StudioState>();
+
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_preset_clicked(move |name| {
+        st.on_preset_clicked(move |name| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_cancel_edits_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| s.apply_preset(&win, name.as_str()));
+                run_ctrl(&win, &c, EditPolicy::Cancel, |s| {
+                    s.apply_preset(&win, name.as_str());
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_custom_preset_selected(move |idx| {
+        st.on_custom_preset_selected(move |idx| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_cancel_edits_and_refocus();
-                }
-                let mut guard = c.borrow_mut();
-                let s = &mut *guard;
-                if idx >= 0 && (idx as usize) < s.custom_names_cache.len() {
-                    let pname = s.custom_names_cache[idx as usize].clone();
-                    if apply_custom_preset_by_name(&mut s.cfg, &mut s.undo, &pname).is_some() {
-                        s.sync_undo_buttons(&win);
-                        s.push_all_params_to_engine();
-                        s.set_custom_preset_sel(&win, idx);
-                        s.dirty.set(
-                            DirtyFlags::PARAMS
-                                | DirtyFlags::PROFILE
-                                | DirtyFlags::ALL_CHARTS
-                                | DirtyFlags::HUD,
-                        );
-                        s.sync_dirty(&win);
-                        if !s.engine_state.is_live() {
-                            s.step_motion_and_gpu(&win, false);
+                run_ctrl(&win, &c, EditPolicy::Cancel, |s| {
+                    if idx >= 0 && (idx as usize) < s.custom_names_cache.len() {
+                        let pname = s.custom_names_cache[idx as usize].clone();
+                        if apply_custom_preset_by_name(&mut s.cfg, &mut s.undo, &pname).is_some() {
+                            s.push_all_params_to_engine();
+                            s.set_custom_preset_sel(&win, idx);
+                            s.dirty.set(
+                                DirtyFlags::PARAMS
+                                    | DirtyFlags::PROFILE
+                                    | DirtyFlags::ALL_CHARTS
+                                    | DirtyFlags::HUD
+                                    | DirtyFlags::UNDO_BUTTONS
+                                    | DirtyFlags::OPTICAL_SCENE
+                                    | DirtyFlags::CONFIG_SAVE,
+                            );
+                            s.push_toast(
+                                &win,
+                                &format!("Loaded custom preset '{pname}'"),
+                                ToastTone::Green,
+                                2200,
+                            );
                         }
+                    }
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        st.on_delete_custom_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    let idx = s.custom_preset_idx;
+                    if idx >= 0 && (idx as usize) < s.custom_names_cache.len() {
+                        let pname = s.custom_names_cache[idx as usize].clone();
+                        let mkey = s.cfg.voice_mode.to_string();
+                        if let Some(map) = s.cfg.custom_presets.get_mut(&mkey) {
+                            map.remove(&pname);
+                        }
+                        s.set_custom_preset_sel(&win, -1);
+                        s.sync_custom_presets_ui(&win);
                         s.push_toast(
                             &win,
-                            &format!("Loaded custom preset '{pname}'"),
-                            ToastTone::Green,
+                            &format!("Deleted custom preset '{pname}'"),
+                            ToastTone::Muted,
                             2200,
                         );
-                        s.mark_dirty();
+                        s.dirty.set(DirtyFlags::CONFIG_SAVE);
                     }
-                }
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_delete_custom_clicked(move || {
+        st.on_pitch_mode_changed(move |mode| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                let mut s = c.borrow_mut();
-                let idx = s.custom_preset_idx;
-                if idx >= 0 && (idx as usize) < s.custom_names_cache.len() {
-                    let pname = s.custom_names_cache[idx as usize].clone();
-                    let mkey = s.cfg.voice_mode.to_string();
-                    if let Some(map) = s.cfg.custom_presets.get_mut(&mkey) {
-                        map.remove(&pname);
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    let before = ConfigUndoSnap::capture(&s.cfg);
+                    s.cfg.pitch_mode = mode.clamp(0, 2);
+                    let after = ConfigUndoSnap::capture(&s.cfg);
+                    s.push_undo_snapshot(before, after, &win);
+                    s.send_param("pitch_mode", s.cfg.pitch_mode as f64);
+                    if s.calib.active {
+                        win.global::<ModalState>()
+                            .set_cal_warn_text(SharedString::from(s.calib_warning_text()));
                     }
-                    s.set_custom_preset_sel(&win, -1);
-                    s.sync_custom_presets_ui(&win);
-                    s.push_toast(&win, &format!("Deleted custom preset '{pname}'"), ToastTone::Muted, 2200);
-                    s.mark_dirty();
-                }
+                    s.dirty.set(
+                        DirtyFlags::PARAMS
+                            | DirtyFlags::PROFILE
+                            | DirtyFlags::CHART_PITCH
+                            | DirtyFlags::CHART_CHAIN
+                            | DirtyFlags::OPTICAL_SCENE
+                            | DirtyFlags::CONFIG_SAVE,
+                    );
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_pitch_mode_changed(move |mode| {
+        st.on_param_changed(move |k, v| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                let mut s = c.borrow_mut();
-                let before = ConfigUndoSnap::capture(&s.cfg);
-                s.cfg.pitch_mode = mode.clamp(0, 2);
-                let after = ConfigUndoSnap::capture(&s.cfg);
-                s.push_undo_snapshot(before, after, &win);
-                s.send_param("pitch_mode", s.cfg.pitch_mode as f64);
-                if s.calib.active {
-                    win.global::<ModalState>().set_cal_warn_text(SharedString::from(s.calib_warning_text()));
-                }
-                s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::PROFILE | DirtyFlags::CHART_PITCH | DirtyFlags::CHART_CHAIN);
-                s.sync_dirty(&win);
-                if !s.engine_state.is_live() {
-                    s.step_motion_and_gpu(&win, false);
-                }
-                s.mark_dirty();
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    s.on_param_changed(&win, k.as_str(), v as f64, true);
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_param_changed(move |k, v| {
+        st.on_param_reset(move |k| {
             if let Some(win) = w.upgrade() {
-                c.borrow_mut().on_param_changed(&win, k.as_str(), v as f64, true);
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    s.on_param_reset(&win, k.as_str());
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_param_reset(move |k| {
+        st.on_param_text_submitted(move |k, t| {
             if let Some(win) = w.upgrade() {
-                c.borrow_mut().on_param_reset(&win, k.as_str());
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    s.on_param_text_submitted(&win, k.as_str(), t.as_str());
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_param_text_submitted(move |k, t| {
+        st.on_stage_denoise_clicked(move |choice| {
             if let Some(win) = w.upgrade() {
-                c.borrow_mut().on_param_text_submitted(&win, k.as_str(), t.as_str());
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_stage_denoise_clicked(move |choice| {
-            if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                let mut s = c.borrow_mut();
-                let before = ConfigUndoSnap::capture(&s.cfg);
-                match choice {
-                    0 => {
-                        s.cfg.denoise = 0.0;
-                        s.send_param("denoise", 0.0);
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    let before = ConfigUndoSnap::capture(&s.cfg);
+                    match choice {
+                        0 => {
+                            s.cfg.denoise = 0.0;
+                            s.send_param("denoise", 0.0);
+                        }
+                        1 => {
+                            s.cfg.denoise_mode = DENOISE_BARK;
+                            if s.cfg.denoise < 0.05 {
+                                s.cfg.denoise = 0.55;
+                            }
+                            s.send_param("denoise_mode", DENOISE_BARK as f64);
+                            s.send_param("denoise", s.cfg.denoise);
+                        }
+                        2 => {
+                            s.cfg.denoise_mode = DENOISE_GTCRN;
+                            if s.cfg.denoise < 0.05 {
+                                s.cfg.denoise = 0.85;
+                            }
+                            s.send_param("denoise_mode", DENOISE_GTCRN as f64);
+                            s.send_param("denoise", s.cfg.denoise);
+                        }
+                        _ => {}
                     }
-                    1 => {
-                        s.cfg.denoise_mode = DENOISE_BARK;
-                        if s.cfg.denoise < 0.05 { s.cfg.denoise = 0.55; }
-                        s.send_param("denoise_mode", DENOISE_BARK as f64);
-                        s.send_param("denoise", s.cfg.denoise);
-                    }
-                    2 => {
-                        s.cfg.denoise_mode = DENOISE_GTCRN;
-                        if s.cfg.denoise < 0.05 { s.cfg.denoise = 0.85; }
-                        s.send_param("denoise_mode", DENOISE_GTCRN as f64);
-                        s.send_param("denoise", s.cfg.denoise);
-                    }
-                    _ => {}
-                }
-                let after = ConfigUndoSnap::capture(&s.cfg);
-                s.push_undo_snapshot(before, after, &win);
-                s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN);
-                s.sync_dirty(&win);
-                if !s.engine_state.is_live() {
-                    s.step_motion_and_gpu(&win, false);
-                }
-                s.mark_dirty();
+                    let after = ConfigUndoSnap::capture(&s.cfg);
+                    s.push_undo_snapshot(before, after, &win);
+                    s.dirty.set(
+                        DirtyFlags::PARAMS
+                            | DirtyFlags::CHART_CHAIN
+                            | DirtyFlags::OPTICAL_SCENE
+                            | DirtyFlags::CONFIG_SAVE,
+                    );
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_denoise_mode_changed(move |mode| {
+        stu.on_denoise_mode_changed(move |mode| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    let overwrites_denoise = mode == DENOISE_GTCRN && c.borrow().cfg.denoise < 0.05;
-                    if overwrites_denoise {
-                        win.invoke_cancel_edits_and_refocus();
-                    } else {
-                        win.invoke_commit_and_refocus();
-                    }
-                }
-                let mut s = c.borrow_mut();
-                let before = ConfigUndoSnap::capture(&s.cfg);
-                s.cfg.denoise_mode = if mode == DENOISE_GTCRN { DENOISE_GTCRN } else { DENOISE_BARK };
-                s.send_param("denoise_mode", s.cfg.denoise_mode as f64);
-                if s.cfg.denoise_mode == DENOISE_GTCRN && s.cfg.denoise < 0.05 {
-                    s.cfg.denoise = 0.85;
-                    s.send_param("denoise", 0.85);
-                }
-                let after = ConfigUndoSnap::capture(&s.cfg);
-                s.push_undo_snapshot(before, after, &win);
-                s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN);
-                s.sync_dirty(&win);
-                let col = if s.cfg.denoise_mode == DENOISE_GTCRN { ToastTone::Pink } else { ToastTone::Text };
-                let msg = if s.cfg.denoise_mode == DENOISE_GTCRN {
-                    "GTCRN Neural Studio Denoiser (27 ms)"
+                let policy = if mode == DENOISE_GTCRN && c.borrow().cfg.denoise < 0.05 {
+                    EditPolicy::Cancel
                 } else {
-                    "Bark Pure-DSP Denoiser (5 ms)"
+                    EditPolicy::Commit
                 };
-                s.push_toast(&win, msg, col, 2200);
-                if !s.engine_state.is_live() {
-                    s.step_motion_and_gpu(&win, false);
-                }
-                s.mark_dirty();
+                run_ctrl(&win, &c, policy, |s| {
+                    let before = ConfigUndoSnap::capture(&s.cfg);
+                    s.cfg.denoise_mode = if mode == DENOISE_GTCRN {
+                        DENOISE_GTCRN
+                    } else {
+                        DENOISE_BARK
+                    };
+                    s.send_param("denoise_mode", s.cfg.denoise_mode as f64);
+                    if s.cfg.denoise_mode == DENOISE_GTCRN && s.cfg.denoise < 0.05 {
+                        s.cfg.denoise = 0.85;
+                        s.send_param("denoise", 0.85);
+                    }
+                    let after = ConfigUndoSnap::capture(&s.cfg);
+                    s.push_undo_snapshot(before, after, &win);
+                    let col = if s.cfg.denoise_mode == DENOISE_GTCRN {
+                        ToastTone::Pink
+                    } else {
+                        ToastTone::Text
+                    };
+                    let msg = if s.cfg.denoise_mode == DENOISE_GTCRN {
+                        "GTCRN Neural Studio Denoiser (27 ms)"
+                    } else {
+                        "Bark Pure-DSP Denoiser (5 ms)"
+                    };
+                    s.push_toast(&win, msg, col, 2200);
+                    s.dirty.set(
+                        DirtyFlags::PARAMS
+                            | DirtyFlags::CHART_CHAIN
+                            | DirtyFlags::OPTICAL_SCENE
+                            | DirtyFlags::CONFIG_SAVE,
+                    );
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_flag_toggled(move |key, on| {
+        st.on_flag_toggled(move |key, on| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
                     let before_dsp = matches!(
                         key.as_str(),
                         "auto_formant" | "auto_cep" | "neural_polish" | "auto_gate" | "auto_level"
@@ -247,7 +259,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             s.cfg.auto_formant = on;
                             s.send_param("auto_formant", if on { 1.0 } else { 0.0 });
                             if s.calib.active {
-                                win.global::<ModalState>().set_cal_warn_text(SharedString::from(s.calib_warning_text()));
+                                win.global::<ModalState>()
+                                    .set_cal_warn_text(SharedString::from(s.calib_warning_text()));
                             }
                             s.dirty.set(DirtyFlags::PROFILE | DirtyFlags::COACH);
                         }
@@ -256,13 +269,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             s.send_param("auto_cep", if on { 1.0 } else { 0.0 });
                         }
                         "neural_polish" => {
-                            s.cfg.neural_polish = on;
-                            if on {
-                                s.np_warned = false;
-                                win.global::<StudioState>().set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
-                            }
-                            s.send_param("neural_polish", if on { 1.0 } else { 0.0 });
-                            s.dirty.set(DirtyFlags::HUD | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO_EQ);
+                            s.set_neural_polish(&win, on, false);
                         }
                         "auto_gate" => {
                             s.cfg.auto_gate = on;
@@ -296,7 +303,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                             3400,
                                         );
                                     } else {
-                                        let cur = default_device_fresh("sources");
+                                        let cur = default_device_fresh_for(DeviceFlow::Capture);
                                         if !cur.is_empty() && !is_own_virtual_mic(&cur) {
                                             s.default_mic_guard.record_original(&cur);
                                             s.cfg.prev_default_source = cur;
@@ -339,7 +346,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             s.cfg.tray = on;
                             if on {
                                 s.start_tray();
-                            } else if let Some(mut tr) = s.tray.take() {
+                            } else if let Some(mut tr) = s.hub.tray.take() {
                                 tr.stop();
                             }
                         }
@@ -347,7 +354,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         "global_hotkeys" => {
                             if on {
                                 s.start_hotkeys();
-                                if s.hotkeys.is_some() {
+                                if s.hub.hotkeys.is_some() {
                                     s.cfg.global_hotkeys = true;
                                 } else {
                                     s.cfg.global_hotkeys = false;
@@ -370,7 +377,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                 }
                             } else {
                                 s.cfg.global_hotkeys = false;
-                                if let Some(mut hk) = s.hotkeys.take() {
+                                if let Some(mut hk) = s.hub.hotkeys.take() {
                                     hk.stop();
                                 }
                             }
@@ -381,13 +388,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         let after = ConfigUndoSnap::capture(&s.cfg);
                         s.push_undo_snapshot(before, after, &win);
                     }
-                    s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN);
-                    s.sync_dirty(&win);
-                    if !s.engine_state.is_live() {
-                        s.step_motion_and_gpu(&win, false);
-                    }
-                    s.refresh_status_snapshot();
-                    s.mark_dirty();
+                    s.dirty.set(
+                        DirtyFlags::PARAMS
+                            | DirtyFlags::CHART_CHAIN
+                            | DirtyFlags::OPTICAL_SCENE
+                            | DirtyFlags::STATUS_SNAP
+                            | DirtyFlags::CONFIG_SAVE,
+                    );
                 });
             }
         });
@@ -397,114 +404,106 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_pitch_window_changed(move |sec| {
+        st.on_pitch_window_changed(move |sec| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                let mut s = c.borrow_mut();
-                s.pitch_graph.span_s = (sec as f64).clamp(5.0, 30.0);
-                win.global::<StageState>().set_pitch_window_sec(sec);
-                s.dirty.set(DirtyFlags::CHART_PITCH);
-                s.sync_dirty(&win);
-                if !s.engine_state.is_live() {
-                    s.step_motion_and_gpu(&win, false);
-                }
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    s.pitch_graph.span_s = (sec as f64).clamp(5.0, 30.0);
+                    win.global::<StageState>().set_pitch_window_sec(sec);
+                    s.dirty.set(DirtyFlags::CHART_PITCH | DirtyFlags::OPTICAL_SCENE);
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_pitch_graph_down(move |x, y, ww, hh| {
+        st.on_pitch_graph_down(move |x, y, ww, hh| {
             if let Some(win) = w.upgrade() {
                 let hit = c.borrow().pitch_graph.hit_target(x, y, ww, hh);
-                if hit {
-                    win.invoke_cancel_edits_and_refocus();
+                let policy = if hit {
+                    EditPolicy::CancelAlways
                 } else {
-                    win.invoke_commit_and_refocus();
-                }
-                let mut s = c.borrow_mut();
-                s.pitch_graph.dragging_target = hit;
-                win.global::<StageState>().set_pitch_target_hover(hit);
-                if hit {
-                    s.dirty.set(DirtyFlags::CHART_PITCH);
-                    s.sync_dirty(&win);
-                }
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_pitch_graph_move(move |x, y, ww, hh, pressed| {
-            if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                if pressed && s.pitch_graph.dragging_target {
-                    s.pitch_graph.hover = Some((x, y));
-                    if s.cfg.rvc_enable && s.cfg.rvc_auto_pitch {
-                        let hz = s.pitch_graph.y_to_hz(y, hh).clamp(80.0, 320.0).round();
-                        let s_ref = &mut *s;
-                        if let Some((ek, ev, bits)) = apply_rvc_param_change(
-                            &mut s_ref.cfg,
-                            &mut s_ref.undo,
-                            "rvc_target_hz",
-                            hz,
-                            Instant::now(),
-                        ) {
-                            s.sync_undo_buttons(&win);
-                            s.send_param(ek, ev);
-                            s.save_current_persona_profile();
-                            s.dirty.set(bits);
-                            s.sync_dirty(&win);
-                            if !s.engine_state.is_live() {
-                                s.step_motion_and_gpu(&win, false);
-                            }
-                            s.mark_dirty();
-                        }
-                    } else if !s.cfg.rvc_enable && s.cfg.pitch_mode == PITCH_AUTO {
-                        let hz = s.pitch_graph.y_to_hz(y, hh).clamp(85.0, 260.0).round();
-                        s.on_param_changed(&win, "target_hz", hz, true);
-                    }
-                } else {
-                    let hit = s.pitch_graph.hit_target(x, y, ww, hh);
+                    EditPolicy::CommitAlways
+                };
+                run_ctrl(&win, &c, policy, |s| {
+                    s.pitch_graph.dragging_target = hit;
                     win.global::<StageState>().set_pitch_target_hover(hit);
-                    s.pitch_graph.hover = Some((x, y));
-                    s.dirty.set(DirtyFlags::CHART_PITCH);
-                    s.sync_dirty(&win);
-                }
+                    if hit {
+                        s.dirty.set(DirtyFlags::CHART_PITCH);
+                    }
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_pitch_graph_up(move || {
+        st.on_pitch_graph_move(move |x, y, ww, hh, pressed| {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                let was_dragging = s.pitch_graph.dragging_target;
-                s.pitch_graph.dragging_target = false;
-                win.global::<StageState>().set_pitch_target_hover(false);
-                if was_dragging {
-                    s.dirty.set(DirtyFlags::CHART_PITCH);
-                    s.sync_dirty(&win);
-                }
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    if pressed && s.pitch_graph.dragging_target {
+                        s.pitch_graph.hover = Some((x, y));
+                        if s.cfg.rvc_enable && s.cfg.rvc_auto_pitch {
+                            let hz = s.pitch_graph.y_to_hz(y, hh).clamp(80.0, 320.0).round();
+                            if let Some((ek, ev, bits)) = apply_rvc_param_change(
+                                &mut s.cfg,
+                                &mut s.undo,
+                                "rvc_target_hz",
+                                hz,
+                                Instant::now(),
+                            ) {
+                                s.send_param(ek, ev);
+                                s.save_current_persona_profile();
+                                s.dirty.set(
+                                    bits
+                                        | DirtyFlags::UNDO_BUTTONS
+                                        | DirtyFlags::OPTICAL_SCENE
+                                        | DirtyFlags::CONFIG_SAVE,
+                                );
+                            }
+                        } else if !s.cfg.rvc_enable && s.cfg.pitch_mode == PITCH_AUTO {
+                            let hz = s.pitch_graph.y_to_hz(y, hh).clamp(85.0, 260.0).round();
+                            s.on_param_changed(&win, "target_hz", hz, true);
+                        }
+                    } else {
+                        let hit = s.pitch_graph.hit_target(x, y, ww, hh);
+                        win.global::<StageState>().set_pitch_target_hover(hit);
+                        s.pitch_graph.hover = Some((x, y));
+                        s.dirty.set(DirtyFlags::CHART_PITCH);
+                    }
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_pitch_graph_exit(move || {
+        st.on_pitch_graph_up(move || {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                if !s.pitch_graph.dragging_target {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    let was_dragging = s.pitch_graph.dragging_target;
+                    s.pitch_graph.dragging_target = false;
                     win.global::<StageState>().set_pitch_target_hover(false);
-                }
-                if s.pitch_graph.hover.take().is_some() {
-                    s.dirty.set(DirtyFlags::CHART_PITCH);
-                    s.sync_dirty(&win);
-                }
+                    if was_dragging {
+                        s.dirty.set(DirtyFlags::CHART_PITCH);
+                    }
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        st.on_pitch_graph_exit(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    if !s.pitch_graph.dragging_target {
+                        win.global::<StageState>().set_pitch_target_hover(false);
+                    }
+                    if s.pitch_graph.hover.take().is_some() {
+                        s.dirty.set(DirtyFlags::CHART_PITCH);
+                    }
+                });
             }
         });
     }
@@ -513,35 +512,33 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_calibrate_clicked(move || {
+        st.on_calibrate_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| s.open_calibration(&win));
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| s.open_calibration(&win));
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_relearn_clicked(move || {
+        st.on_relearn_clicked(move || {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                let mut s = c.borrow_mut();
-                s.cfg.f0_est = 0.0;
-                s.cfg.timbre_est = 0.0;
-                s.cfg.h12_est = None;
-                s.cfg.profile_conf = 0.0;
-                if let Some(ref host) = s.engine {
-                    host.relearn();
-                }
-                s.dirty.set(DirtyFlags::PROFILE);
-                s.sync_dirty(&win);
-                s.push_toast(&win, "Reset voice profile — talk normally to relearn", ToastTone::Accent, 2500);
-                s.mark_dirty();
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    s.cfg.f0_est = 0.0;
+                    s.cfg.timbre_est = 0.0;
+                    s.cfg.h12_est = None;
+                    s.cfg.profile_conf = 0.0;
+                    if let Some(ref host) = s.engine {
+                        host.relearn();
+                    }
+                    s.dirty.set(DirtyFlags::PROFILE | DirtyFlags::CONFIG_SAVE);
+                    s.push_toast(
+                        &win,
+                        "Reset voice profile — talk normally to relearn",
+                        ToastTone::Accent,
+                        2500,
+                    );
+                });
             }
         });
     }
@@ -550,41 +547,38 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_signal_chain_hover(move |x, y, ww, hh| {
+        st.on_signal_chain_hover(move |x, y, ww, hh| {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                let idx = s.signal_chain.hover_index(x, y, ww, hh);
-                if s.signal_chain.hover != idx {
-                    s.signal_chain.hover = idx;
-                    s.dirty.set(DirtyFlags::CHART_CHAIN);
-                    s.sync_dirty(&win);
-                }
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    let idx = s.signal_chain.hover_index(x, y, ww, hh);
+                    if s.signal_chain.hover != idx {
+                        s.signal_chain.hover = idx;
+                        s.dirty.set(DirtyFlags::CHART_CHAIN);
+                    }
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_signal_chain_exit(move || {
+        st.on_signal_chain_exit(move || {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                if s.signal_chain.hover != -1 {
-                    s.signal_chain.hover = -1;
-                    s.dirty.set(DirtyFlags::CHART_CHAIN);
-                    s.sync_dirty(&win);
-                }
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    if s.signal_chain.hover != -1 {
+                        s.signal_chain.hover = -1;
+                        s.dirty.set(DirtyFlags::CHART_CHAIN);
+                    }
+                });
             }
         });
     }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_signal_chain_click(move |x, y, ww, hh| {
+        st.on_signal_chain_click(move |x, y, ww, hh| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
                     if let Some(stage_id) = s.signal_chain.hit_stage(x, y, ww, hh) {
                         match stage_id {
                             "mic" | "aec" | "out" => {
@@ -602,26 +596,15 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                     );
                                     return;
                                 }
-                                let before = ConfigUndoSnap::capture(&s.cfg);
                                 let want = !s.cfg.neural_polish;
-                                s.cfg.neural_polish = want;
-                                let after = ConfigUndoSnap::capture(&s.cfg);
-                                s.push_undo_snapshot(before, after, &win);
-                                if want {
-                                    s.np_warned = false;
-                                    win.global::<StudioState>().set_neural_polish_sub("Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into());
-                                }
-                                s.send_param("neural_polish", if want { 1.0 } else { 0.0 });
-                                s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CHART_CHAIN | DirtyFlags::CHART_STUDIO_EQ | DirtyFlags::HUD);
-                                s.sync_dirty(&win);
-                                if !s.engine_state.is_live() {
-                                    s.step_motion_and_gpu(&win, false);
-                                }
-                                s.refresh_status_snapshot();
-                                s.mark_dirty();
+                                s.set_neural_polish(&win, want, true);
                                 s.push_toast(
                                     &win,
-                                    if want { "Neural Polish (FlashSR) enabled" } else { "Neural Polish (FlashSR) disabled" },
+                                    if want {
+                                        "Neural Polish (FlashSR) enabled"
+                                    } else {
+                                        "Neural Polish (FlashSR) disabled"
+                                    },
                                     if want { ToastTone::Pink } else { ToastTone::Muted },
                                     2000,
                                 );
@@ -648,149 +631,23 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_eq_pointer_down(move |x, y, ww, hh| {
+        stu.on_eq_pointer_down(move |x, y, ww, hh| {
             if let Some(win) = w.upgrade() {
                 let hit = c.borrow().eq_canvas.hit_node(x, y, ww, hh);
-                if hit >= 0 {
-                    win.invoke_cancel_edits_and_refocus();
+                let policy = if hit >= 0 {
+                    EditPolicy::CancelAlways
                 } else {
-                    win.invoke_commit_and_refocus();
-                }
-                let mut s = c.borrow_mut();
-                s.eq_canvas.drag_idx = hit;
-                win.global::<StudioState>().set_eq_dragging(hit >= 0);
-                if hit >= 0 && (hit as usize) < EQ_BANDS.len() {
-                    let key = EQ_BANDS[hit as usize].key;
-                    let start_v = s.cfg.get_param(key);
-                    s.eq_drag_start_val = Some((key.to_string(), start_v));
-                }
-                s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
-                s.sync_dirty(&win);
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_eq_pointer_move(move |_x, y, _ww, hh| {
-            if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                let idx = s.eq_canvas.drag_idx;
-                if idx >= 0 && (idx as usize) < EQ_BANDS.len() {
-                    let spec = &EQ_BANDS[idx as usize];
-                    let db = (s.eq_canvas.y_to_db(y, hh).clamp(spec.lo, spec.hi) * 2.0).round() / 2.0;
-                    s.on_param_changed(&win, spec.key, db, false);
-                }
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_eq_pointer_hover(move |x, y, ww, hh| {
-            if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                let hit = s.eq_canvas.hit_node(x, y, ww, hh);
-                if s.eq_canvas.hover_idx != hit {
-                    s.eq_canvas.hover_idx = hit;
-                    win.global::<StudioState>().set_eq_hover_idx(hit);
-                    s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
-                    s.sync_dirty(&win);
-                }
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_eq_pointer_exit(move || {
-            if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                if s.eq_canvas.hover_idx != -1 {
-                    s.eq_canvas.hover_idx = -1;
-                    win.global::<StudioState>().set_eq_hover_idx(-1);
-                    s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
-                    s.sync_dirty(&win);
-                }
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_eq_pointer_up(move || {
-            if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                s.eq_canvas.drag_idx = -1;
-                win.global::<StudioState>().set_eq_dragging(false);
-                if let Some((key, before)) = s.eq_drag_start_val.take() {
-                    let after = s.cfg.get_param(&key);
-                    if (after - before).abs() > 1e-6 {
-                        s.push_undo(
-                            UndoEntry::Param {
-                                key,
-                                before,
-                                after,
-                                at: Instant::now(),
-                            },
-                            &win,
-                        );
+                    EditPolicy::CommitAlways
+                };
+                run_ctrl(&win, &c, policy, |s| {
+                    s.eq_canvas.drag_idx = hit;
+                    win.global::<StudioState>().set_eq_dragging(hit >= 0);
+                    if hit >= 0 && (hit as usize) < EQ_BANDS.len() {
+                        let key = EQ_BANDS[hit as usize].key;
+                        let start_v = s.cfg.get_param(key);
+                        s.eq_drag_start_val = Some((key.to_string(), start_v));
                     }
-                }
-                s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
-                s.sync_dirty(&win);
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_eq_double_click(move |x, y, ww, hh| {
-            if let Some(win) = w.upgrade() {
-                let hit = c.borrow().eq_canvas.hit_node(x, y, ww, hh);
-                if hit >= 0 && win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_cancel_edits_and_refocus();
-                }
-                let mut s = c.borrow_mut();
-                if hit >= 0 && (hit as usize) < EQ_BANDS.len() {
-                    let key = EQ_BANDS[hit as usize].key;
-                    let orig_before = s
-                        .eq_drag_start_val
-                        .take()
-                        .filter(|(k, _)| k == key)
-                        .map(|(_, v)| v)
-                        .unwrap_or_else(|| s.cfg.get_param(key));
-                    s.eq_canvas.drag_idx = -1;
-                    win.global::<StudioState>().set_eq_dragging(false);
-                    s.on_param_changed(&win, key, 0.0, false);
-                    let after = s.cfg.get_param(key);
-                    if (after - orig_before).abs() > 1e-6 {
-                        s.push_undo(
-                            UndoEntry::Param {
-                                key: key.to_string(),
-                                before: orig_before,
-                                after,
-                                at: Instant::now(),
-                            },
-                            &win,
-                        );
-                    }
-                }
-            }
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let w = win.as_weak();
-        win.on_reset_to_preset(move || {
-            if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_cancel_edits_and_refocus();
-                }
-                run_ctrl(&win, &c, |s| {
-                    let pname = s.cfg.preset.clone();
-                    s.apply_preset(&win, &pname);
-                    s.push_toast(&win, &format!("Reset parameters to {pname} preset"), ToastTone::Text, 2000);
+                    s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
                 });
             }
         });
@@ -798,36 +655,153 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     {
         let c = ctrl.clone();
         let w = win.as_weak();
-        win.on_switch_pure_dsp_clicked(move || {
+        stu.on_eq_pointer_move(move |_x, y, _ww, hh| {
             if let Some(win) = w.upgrade() {
-                if win.global::<FocusBus>().get_text_input_count() > 0 {
-                    win.invoke_commit_and_refocus();
-                }
-                {
-                    let mut s = c.borrow_mut();
-                    let before = ConfigUndoSnap::capture(&s.cfg);
-                    let _ = s.set_rvc_enabled(&win, false);
-                    if s.cfg.neural_polish {
-                        s.cfg.neural_polish = false;
-                        s.send_param("neural_polish", 0.0);
-                        s.dirty.set(
-                            DirtyFlags::PARAMS
-                                | DirtyFlags::CHART_CHAIN
-                                | DirtyFlags::CHART_STUDIO
-                                | DirtyFlags::HUD,
-                        );
-                        s.sync_dirty(&win);
-                        if !s.engine_state.is_live() {
-                            s.step_motion_and_gpu(&win, false);
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    let idx = s.eq_canvas.drag_idx;
+                    if idx >= 0 && (idx as usize) < EQ_BANDS.len() {
+                        let spec = &EQ_BANDS[idx as usize];
+                        let db = (s.eq_canvas.y_to_db(y, hh).clamp(spec.lo, spec.hi) * 2.0).round() / 2.0;
+                        s.on_param_changed(&win, spec.key, db, false);
+                    }
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        stu.on_eq_pointer_hover(move |x, y, ww, hh| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    let hit = s.eq_canvas.hit_node(x, y, ww, hh);
+                    if s.eq_canvas.hover_idx != hit {
+                        s.eq_canvas.hover_idx = hit;
+                        win.global::<StudioState>().set_eq_hover_idx(hit);
+                        s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
+                    }
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        stu.on_eq_pointer_exit(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    if s.eq_canvas.hover_idx != -1 {
+                        s.eq_canvas.hover_idx = -1;
+                        win.global::<StudioState>().set_eq_hover_idx(-1);
+                        s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
+                    }
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        stu.on_eq_pointer_up(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    s.eq_canvas.drag_idx = -1;
+                    win.global::<StudioState>().set_eq_dragging(false);
+                    if let Some((key, before)) = s.eq_drag_start_val.take() {
+                        let after = s.cfg.get_param(&key);
+                        if (after - before).abs() > 1e-6 {
+                            s.push_undo(
+                                UndoEntry::Param {
+                                    key,
+                                    before,
+                                    after,
+                                    at: Instant::now(),
+                                },
+                                &win,
+                            );
                         }
-                        s.refresh_status_snapshot();
-                        s.mark_dirty();
+                    }
+                    s.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        stu.on_eq_double_click(move |x, y, ww, hh| {
+            if let Some(win) = w.upgrade() {
+                let hit = c.borrow().eq_canvas.hit_node(x, y, ww, hh);
+                let policy = if hit >= 0 {
+                    EditPolicy::Cancel
+                } else {
+                    EditPolicy::Keep
+                };
+                run_ctrl(&win, &c, policy, |s| {
+                    if hit >= 0 && (hit as usize) < EQ_BANDS.len() {
+                        let key = EQ_BANDS[hit as usize].key;
+                        let orig_before = s
+                            .eq_drag_start_val
+                            .take()
+                            .filter(|(k, _)| k == key)
+                            .map(|(_, v)| v)
+                            .unwrap_or_else(|| s.cfg.get_param(key));
+                        s.eq_canvas.drag_idx = -1;
+                        win.global::<StudioState>().set_eq_dragging(false);
+                        s.on_param_changed(&win, key, 0.0, false);
+                        let after = s.cfg.get_param(key);
+                        if (after - orig_before).abs() > 1e-6 {
+                            s.push_undo(
+                                UndoEntry::Param {
+                                    key: key.to_string(),
+                                    before: orig_before,
+                                    after,
+                                    at: Instant::now(),
+                                },
+                                &win,
+                            );
+                        }
+                    }
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        stu.on_reset_to_preset(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Cancel, |s| {
+                    let pname = s.cfg.preset.clone();
+                    s.apply_preset(&win, &pname);
+                    s.push_toast(
+                        &win,
+                        &format!("Reset parameters to {pname} preset"),
+                        ToastTone::Text,
+                        2000,
+                    );
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        stu.on_switch_pure_dsp_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    let before = ConfigUndoSnap::capture(&s.cfg);
+                    if s.cfg.rvc_enable {
+                        let _ = s.set_rvc_enabled(&win, false, false);
+                    }
+                    if s.cfg.neural_polish {
+                        s.set_neural_polish(&win, false, false);
                     }
                     let after = ConfigUndoSnap::capture(&s.cfg);
                     s.push_undo_snapshot(before, after, &win);
                     s.push_toast(&win, "Switched to Pure DSP mode", ToastTone::Green, 2200);
-                }
-                win.invoke_focus_shortcuts();
+                    s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                });
             }
         });
     }

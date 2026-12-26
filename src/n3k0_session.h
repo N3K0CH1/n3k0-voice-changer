@@ -59,7 +59,6 @@ void n3k0_session_destroy(N3k0Session *s);
 int n3k0_session_set_param_id(N3k0Session *s, int param_id, double val);
 int n3k0_session_set_param_key(N3k0Session *s, const char *key, double val);
 int n3k0_session_set_params_id_batch(N3k0Session *s, const N3k0ParamKv *items, int count);
-int n3k0_session_set_params_key_batch(N3k0Session *s, const char *const *keys, const double *vals, int count);
 void n3k0_session_relearn(N3k0Session *s);
 void n3k0_session_record_start_pair(N3k0Session *s, const char *wet_path, const char *dry_path);
 void n3k0_session_record_start_wet(N3k0Session *s, const char *wet_path);

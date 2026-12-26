@@ -151,39 +151,8 @@ int n3k0_apply_param_key(Params *p, int *relearn_flag, const char *key, double v
 }
 
 /* ------------------------------------------------------------------ */
-/* Biquads & FIFOs (shared with included DSP stage headers)           */
+/* FIFOs (Biquad & TPT-SVF live in self-contained src/dsp_math.h)     */
 /* ------------------------------------------------------------------ */
-typedef struct {
-    double b0, b1, b2, a1, a2, z1, z2;
-} Biquad;
-
-static void bq_set(Biquad *b, double b0, double b1, double b2, double a0, double a1, double a2) {
-    b->b0 = b0 / a0;
-    b->b1 = b1 / a0;
-    b->b2 = b2 / a0;
-    b->a1 = a1 / a0;
-    b->a2 = a2 / a0;
-}
-
-static void bq_lowpass_sr(Biquad *b, double fc, double q, double sr) {
-    double w = 2.0 * M_PI * fc / sr, c = cos(w), al = sin(w) / (2.0 * q);
-    bq_set(b, (1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
-}
-
-static inline double bq_run(Biquad *b, double x) {
-    double y = b->b0 * x + b->z1;
-    double z1 = b->b1 * x - b->a1 * y + b->z2;
-    double z2 = b->b2 * x - b->a2 * y;
-    if (!isfinite(y) || !isfinite(z1) || !isfinite(z2)) {
-        b->z1 = 0.0;
-        b->z2 = 0.0;
-        return 0.0;
-    }
-    b->z1 = fabs(z1) < 1e-20 ? 0.0 : z1;
-    b->z2 = fabs(z2) < 1e-20 ? 0.0 : z2;
-    return fabs(y) < 1e-20 ? 0.0 : y;
-}
-
 typedef struct {
     float d[FIFO_CAP];
     unsigned head, count;
@@ -790,21 +759,6 @@ int n3k0_engine_set_params_id_batch(N3k0Engine *e, const N3k0ParamKv *items, int
     return applied;
 }
 
-int n3k0_engine_set_params_key_batch(N3k0Engine *e, const char *const *keys, const double *vals, int count) {
-    if (!e || !keys || !vals || count <= 0) return 0;
-    int applied = 0;
-    int rl = 0;
-    pthread_mutex_lock(&e->param_lock);
-    for (int i = 0; i < count; i++) {
-        if (keys[i] && n3k0_apply_param_key(&e->ctrl_p, &rl, keys[i], vals[i])) applied++;
-    }
-    Params snap = e->ctrl_p;
-    if (applied > 0) engine_publish_params_locked(e, rl);
-    pthread_mutex_unlock(&e->param_lock);
-    if (applied > 0) engine_maybe_trigger_neural_loads(e, &snap);
-    return applied;
-}
-
 void n3k0_engine_relearn(N3k0Engine *e) {
     if (!e) return;
     pthread_mutex_lock(&e->param_lock);
@@ -828,12 +782,6 @@ int n3k0_engine_set_param_key_rt(N3k0Engine *e, const char *key, double value) {
     int id = n3k0_param_id_from_key(key);
     if (id < 0) return 0;
     return n3k0_engine_set_param_id_rt(e, id, value);
-}
-
-void n3k0_engine_relearn_rt(N3k0Engine *e) {
-    if (!e) return;
-    e->audio_relearn_pending = 1;
-    e->audio_dirty = 1;
 }
 
 int n3k0_engine_rt_mon_enable(const N3k0Engine *e) {
@@ -1945,7 +1893,7 @@ int n3k0_engine_snapshot_telemetry(N3k0Engine *e, uint64_t seq, int force, N3k0F
                             ? e->io_lat_samples
                             : (
 #ifdef _WIN32
-                                  3.0
+                                  (e->low_latency ? 2.0 : 3.0)
 #else
                                   (e->low_latency ? 1.5 : 2.0)
 #endif

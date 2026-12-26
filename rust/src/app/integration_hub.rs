@@ -24,7 +24,7 @@ use crate::integrations::{
 use crate::vbcable::VbCableOutcomeKind;
 
 use super::core::{
-    apply_custom_preset_by_name, lookup_preset_name, ActiveModal, ConfigUndoSnap, EngineState,
+    apply_custom_preset_by_name, lookup_preset_name, ActiveModal, EngineState,
     PresetLookup,
 };
 use super::state::{DirtyFlags, FocusOp, StudioController, ToastTone, UiEvent};
@@ -50,14 +50,15 @@ impl StudioController {
             self.sync_demo_dock_badge(win);
         }
         self.sync_signal_chain_idle();
-        self.dirty
-            .set(DirtyFlags::STATUS | DirtyFlags::COACH | DirtyFlags::HUD | DirtyFlags::TRAY);
-        self.sync_dirty(win);
-        self.step_motion_and_gpu(win, false);
-        if self.gpu_shared.lock().map(|g| g.active_gpu).unwrap_or(false) {
-            win.window().request_redraw();
-        }
-        self.refresh_status_snapshot();
+        self.dirty.set(
+            DirtyFlags::STATUS
+                | DirtyFlags::COACH
+                | DirtyFlags::HUD
+                | DirtyFlags::TRAY
+                | DirtyFlags::OPTICAL_FORCE_REDRAW
+                | DirtyFlags::STATUS_SNAP,
+        );
+        self.commit(win);
     }
 
     pub fn set_mute(&mut self, win: &MainWindow, on: bool) {
@@ -71,24 +72,24 @@ impl StudioController {
             self.sync_demo_dock_badge(win);
         }
         self.sync_signal_chain_idle();
-        self.dirty
-            .set(DirtyFlags::STATUS | DirtyFlags::CHART_DOCK | DirtyFlags::HUD | DirtyFlags::TRAY);
-        self.sync_dirty(win);
-        self.step_motion_and_gpu(win, false);
-        if self.gpu_shared.lock().map(|g| g.active_gpu).unwrap_or(false) {
-            win.window().request_redraw();
-        }
-        self.refresh_status_snapshot();
+        self.dirty.set(
+            DirtyFlags::STATUS
+                | DirtyFlags::CHART_DOCK
+                | DirtyFlags::HUD
+                | DirtyFlags::TRAY
+                | DirtyFlags::OPTICAL_FORCE_REDRAW
+                | DirtyFlags::STATUS_SNAP,
+        );
+        self.commit(win);
     }
 
     pub fn set_monitor(&mut self, win: &MainWindow, on: bool) {
         self.cfg.mon_enable = on;
         self.send_param("mon_enable", if on { 1.0 } else { 0.0 });
         win.global::<ShellState>().set_monitor_on(on);
-        self.dirty.set(DirtyFlags::HUD | DirtyFlags::TRAY);
-        self.sync_dirty(win);
-        self.refresh_status_snapshot();
-        self.mark_dirty();
+        self.dirty
+            .set(DirtyFlags::HUD | DirtyFlags::TRAY | DirtyFlags::STATUS_SNAP | DirtyFlags::CONFIG_SAVE);
+        self.commit(win);
     }
 
     pub fn clear_chart_hovers(&mut self, win: &MainWindow) {
@@ -103,10 +104,9 @@ impl StudioController {
 
     pub fn switch_workspace(&mut self, win: &MainWindow, idx: i32) {
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
-        if self.focus_mode {
-            self.focus_mode = false;
+        if self.optical.focus_mode {
+            self.optical.focus_mode = false;
             win.global::<super::OpticalState>().set_focus_mode(false);
-            win.global::<super::Theme>().set_focus_mode(false);
             self.motion.set_focus_mode(false);
         }
         let w = idx.clamp(0, 5);
@@ -143,10 +143,9 @@ impl StudioController {
 
     pub fn toggle_compact(&mut self, win: &MainWindow) {
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
-        if self.focus_mode {
-            self.focus_mode = false;
+        if self.optical.focus_mode {
+            self.optical.focus_mode = false;
             win.global::<super::OpticalState>().set_focus_mode(false);
-            win.global::<super::Theme>().set_focus_mode(false);
             self.motion.set_focus_mode(false);
         }
         self.clear_chart_hovers(win);
@@ -312,15 +311,12 @@ impl StudioController {
                 self.window_visible = true;
                 self.window_minimized = false;
                 self.window_occluded = false;
-                self.dirty.set(DirtyFlags::ALL_CHARTS);
+                self.dirty
+                    .set(DirtyFlags::ALL_CHARTS | DirtyFlags::OPTICAL_FORCE_REDRAW);
                 (true, String::new())
             }
             ControlCommand::Toggle => {
-                if self.engine.is_some()
-                    || self.engine_state == EngineState::Starting
-                    || self.reconnect.active
-                    || (self.demo_mode && self.engine_state.is_live())
-                {
+                if self.is_engine_active_or_reconnecting() {
                     self.stop_engine(win, false);
                 } else {
                     self.start_engine(win);
@@ -352,28 +348,8 @@ impl StudioController {
             }
             ControlCommand::FlashSr(arg) => {
                 let want = arg.apply(self.cfg.neural_polish);
-                let before = ConfigUndoSnap::capture(&self.cfg);
-                self.cfg.neural_polish = want;
-                let after = ConfigUndoSnap::capture(&self.cfg);
-                self.push_undo_snapshot(before, after, win);
-                if want {
-                    self.np_warned = false;
-                    win.global::<StudioState>().set_neural_polish_sub(
-                        "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into(),
-                    );
-                }
-                self.send_param("neural_polish", if want { 1.0 } else { 0.0 });
-                self.dirty.set(
-                    DirtyFlags::PARAMS
-                        | DirtyFlags::CHART_CHAIN
-                        | DirtyFlags::CHART_STUDIO
-                        | DirtyFlags::HUD,
-                );
-                self.sync_dirty(win);
-                if !self.engine_state.is_live() {
-                    self.step_motion_and_gpu(win, false);
-                }
-                self.mark_dirty();
+                self.set_neural_polish(win, want, true);
+                self.commit(win);
                 (true, String::new())
             }
             ControlCommand::Mode(arg) => {
@@ -399,7 +375,6 @@ impl StudioController {
                 Some(PresetLookup::Custom(k)) => {
                     self.pending_win.queue_focus(FocusOp::CancelEditsAndRefocus);
                     let _ = apply_custom_preset_by_name(&mut self.cfg, &mut self.undo, &k);
-                    self.sync_undo_buttons(win);
                     self.push_all_params_to_engine();
                     self.sync_custom_presets_ui(win);
                     let pos = self
@@ -413,20 +388,19 @@ impl StudioController {
                         DirtyFlags::PARAMS
                             | DirtyFlags::PROFILE
                             | DirtyFlags::ALL_CHARTS
-                            | DirtyFlags::HUD,
+                            | DirtyFlags::HUD
+                            | DirtyFlags::UNDO_BUTTONS
+                            | DirtyFlags::OPTICAL_SCENE
+                            | DirtyFlags::CONFIG_SAVE,
                     );
-                    self.sync_dirty(win);
-                    if !self.engine_state.is_live() {
-                        self.step_motion_and_gpu(win, false);
-                    }
-                    self.mark_dirty();
+                    self.commit(win);
                     (true, String::new())
                 }
                 None => (false, format!("unknown preset: {pname}")),
             },
             ControlCommand::Persona(arg) => {
                 let want = arg.apply(self.cfg.rvc_enable);
-                let ok = self.set_rvc_enabled(win, want);
+                let ok = self.set_rvc_enabled(win, want, true);
                 if ok || !want {
                     (true, String::new())
                 } else {
@@ -490,7 +464,7 @@ impl StudioController {
                     .first()
                     .map(|a| a.as_bool(!self.cfg.rvc_enable))
                     .unwrap_or(!self.cfg.rvc_enable);
-                let _ = self.set_rvc_enabled(win, val);
+                let _ = self.set_rvc_enabled(win, val, true);
             }
             "/n3k0/toggle" => {
                 if args.first().is_none_or(|a| a.as_bool(true)) {
@@ -528,7 +502,7 @@ impl StudioController {
                 let _ = reply.send(res);
             }
             UiEvent::Osc { addr, args } => {
-                self.osc_inflight.fetch_sub(1, Ordering::AcqRel);
+                self.hub.osc_inflight.fetch_sub(1, Ordering::AcqRel);
                 self.handle_osc_event(win, &addr, &args);
             }
             UiEvent::Tray(action) => match action {
@@ -547,7 +521,8 @@ impl StudioController {
                         self.window_visible = true;
                         self.window_minimized = false;
                         self.window_occluded = false;
-                        self.dirty.set(DirtyFlags::ALL_CHARTS);
+                        self.dirty
+                            .set(DirtyFlags::ALL_CHARTS | DirtyFlags::OPTICAL_FORCE_REDRAW);
                     }
                 }
                 TrayAction::ToggleLive => {
@@ -609,19 +584,19 @@ impl StudioController {
                 }
                 HotkeyAction::TogglePersona => {
                     let n = !self.cfg.rvc_enable;
-                    let _ = self.set_rvc_enabled(win, n);
+                    let _ = self.set_rvc_enabled(win, n, true);
                 }
             },
             UiEvent::RvcDlProgress { dl_gen, pct, msg } => {
-                if self.rvc_dl_gen == dl_gen {
+                if self.persona_lib.dl_gen == dl_gen {
                     let per = win.global::<PersonaState>();
                     per.set_dl_progress(pct as f32 / 100.0);
                     per.set_base_text(SharedString::from(msg));
                 }
             }
             UiEvent::RvcDlDone { dl_gen, ok, msg } => {
-                if self.rvc_dl_gen == dl_gen {
-                    self.rvc_downloader = None;
+                if self.persona_lib.dl_gen == dl_gen {
+                    self.persona_lib.downloader = None;
                     self.refresh_rvc_models(win);
                     self.push_toast(
                         win,
@@ -636,16 +611,16 @@ impl StudioController {
                 pct,
                 msg,
             } => {
-                if self.vbcable_setup_gen == setup_gen {
+                if self.devices.vbcable_setup_gen == setup_gen {
                     let sys = win.global::<SystemState>();
                     sys.set_vbcable_progress(pct as f32 / 100.0);
                     sys.set_vbcable_status(SharedString::from(msg));
                 }
             }
             UiEvent::VbCableSetupDone { setup_gen, outcome } => {
-                if self.vbcable_setup_gen == setup_gen {
-                    self.vbcable_installer = None;
-                    self.vbcable_last_outcome = Some(outcome.kind);
+                if self.devices.vbcable_setup_gen == setup_gen {
+                    self.devices.vbcable_installer = None;
+                    self.devices.vbcable_last_outcome = Some(outcome.kind);
                     let sys = win.global::<SystemState>();
                     sys.set_vbcable_busy(false);
                     sys.set_vbcable_progress(match outcome.kind {
@@ -656,25 +631,26 @@ impl StudioController {
                     sys.set_vbcable_status(SharedString::from(outcome.message.as_str()));
                     match outcome.kind {
                         VbCableOutcomeKind::InstalledReady => {
-                            self.vbcable_needs_reboot = false;
-                            self.vbcable_missing = false;
+                            self.devices.vbcable_needs_reboot = false;
+                            self.devices.vbcable_missing = false;
                             sys.set_vbcable_missing(false);
                             if self.engine.is_none() && self.engine_state == EngineState::Error {
                                 self.engine_state = EngineState::Stopped;
                                 self.dirty.set(
                                     DirtyFlags::STATUS
+                                        | DirtyFlags::COACH
                                         | DirtyFlags::HUD
-                                        | DirtyFlags::TRAY,
+                                        | DirtyFlags::TRAY
+                                        | DirtyFlags::STATUS_SNAP,
                                 );
-                                self.sync_dirty(win);
-                                self.refresh_status_snapshot();
                             }
+                            self.dirty.set(DirtyFlags::OPTICAL_SCENE);
                             self.refresh_wizard_vmic(win);
                             self.refresh_devices_async(win, true);
                             self.push_toast(win, &outcome.message, ToastTone::Green, 6000);
                         }
                         VbCableOutcomeKind::InstalledNeedsReboot => {
-                            self.vbcable_needs_reboot = true;
+                            self.devices.vbcable_needs_reboot = true;
                             self.refresh_wizard_vmic(win);
                             self.refresh_devices_async(win, true);
                             self.push_toast(win, &outcome.message, ToastTone::Amber, 7500);
@@ -692,7 +668,7 @@ impl StudioController {
                 }
             }
             UiEvent::UpdateCheckDone(res) => {
-                self.update_check_in_flight.store(false, Ordering::Release);
+                self.hub.update_check_in_flight.store(false, Ordering::Release);
                 let sys = win.global::<SystemState>();
                 match res {
                     Ok(upd) if upd.is_newer => {
@@ -736,18 +712,18 @@ impl StudioController {
                 }
             }
             UiEvent::OfflineAuditionDone { wet_out, dry_path } => {
-                self.lab_busy = false;
+                self.lab.busy = false;
                 let lab = win.global::<LabState>();
                 lab.set_busy_processing(false);
-                if self.recording_active {
+                if self.lab.recording_active {
                     return;
                 }
                 self.load_take_into_waveform(win, Some(wet_out.clone()), Some(dry_path));
                 self.refresh_takes(win);
                 if self
-                    .takes
+                    .lab.takes
                     .first()
-                    .is_some_and(|(tw, _)| Some(tw) == self.last_wet.as_ref())
+                    .is_some_and(|(tw, _)| Some(tw) == self.lab.last_wet.as_ref())
                 {
                     self.set_selected_take_idx(win, 0);
                 }
@@ -758,18 +734,18 @@ impl StudioController {
                 self.play_take_clip(win, &wet_out, 0.0, false);
             }
             UiEvent::OfflineFileDone { wet, dry } => {
-                self.lab_busy = false;
+                self.lab.busy = false;
                 let lab = win.global::<LabState>();
                 lab.set_busy_processing(false);
-                if self.recording_active {
+                if self.lab.recording_active {
                     return;
                 }
                 self.load_take_into_waveform(win, Some(wet.clone()), Some(dry));
                 self.refresh_takes(win);
                 if self
-                    .takes
+                    .lab.takes
                     .first()
-                    .is_some_and(|(tw, _)| Some(tw) == self.last_wet.as_ref())
+                    .is_some_and(|(tw, _)| Some(tw) == self.lab.last_wet.as_ref())
                 {
                     self.set_selected_take_idx(win, 0);
                 }
@@ -786,7 +762,7 @@ impl StudioController {
                 self.play_take_clip(win, &wet, 0.0, false);
             }
             UiEvent::OfflineFailed(err) => {
-                self.lab_busy = false;
+                self.lab.busy = false;
                 let lab = win.global::<LabState>();
                 lab.set_busy_processing(false);
                 if err == "cancelled" || err == "Offline DSP cancelled" {
@@ -906,9 +882,7 @@ impl StudioController {
                 if info.connected_apps != self.connected_apps {
                     self.connected_apps = info.connected_apps;
                     self.sync_signal_chain_idle();
-                    self.dirty.set(DirtyFlags::STATUS | DirtyFlags::COACH);
-                    self.sync_dirty(win);
-                    self.refresh_status_snapshot();
+                    self.dirty.set(DirtyFlags::STATUS | DirtyFlags::COACH | DirtyFlags::STATUS_SNAP);
                 }
                 if info.duplicate_n3k0 {
                     self.log_warn(
@@ -924,6 +898,9 @@ impl StudioController {
                 }
             }
         }
+        if !self.quitting {
+            self.commit(win);
+        }
     }
 
     // ========================================================================
@@ -934,7 +911,7 @@ impl StudioController {
         if self.demo_mode {
             return;
         }
-        let status_snap = self.status_snap.clone();
+        let status_snap = self.hub.status_snap.clone();
         let status_provider: crate::integrations::StatusProvider = Arc::new(move || {
             status_snap
                 .lock()
@@ -980,10 +957,10 @@ impl StudioController {
         });
 
         if let Ok(ipc) = LocalIpcServer::start(status_provider.clone(), cmd_dispatcher.clone()) {
-            self.ipc_server = Some(ipc);
+            self.hub.ipc_server = Some(ipc);
         }
 
-        self.api_server = Some(LocalApiServer::new(status_provider, cmd_dispatcher));
+        self.hub.api_server = Some(LocalApiServer::new(status_provider, cmd_dispatcher));
         if self.cfg.ws_enable {
             let port = self.cfg.ws_port;
             self.toggle_api(win, true, port);
@@ -991,7 +968,7 @@ impl StudioController {
 
         let tx_osc = self.ui_tx.clone();
         let wake_osc = self.ui_wake.clone();
-        let osc_inflight = self.osc_inflight.clone();
+        let osc_inflight = self.hub.osc_inflight.clone();
         let osc_cb: crate::integrations::OscCallback = Arc::new(move |addr, args| {
             let prev = osc_inflight.fetch_add(1, Ordering::AcqRel);
             if prev >= 64 {
@@ -1004,7 +981,7 @@ impl StudioController {
             }
             wake_osc();
         });
-        self.osc_listener = Some(VrchatOscListener::new(osc_cb));
+        self.hub.osc_listener = Some(VrchatOscListener::new(osc_cb));
         if self.cfg.osc_enable {
             let port = self.cfg.osc_port;
             self.toggle_osc(win, true, port);
@@ -1015,7 +992,7 @@ impl StudioController {
         }
         if self.cfg.global_hotkeys {
             self.start_hotkeys();
-            if self.hotkeys.is_none() {
+            if self.hub.hotkeys.is_none() {
                 self.cfg.global_hotkeys = false;
                 win.global::<SystemState>().set_global_hotkeys(false);
             }
@@ -1027,7 +1004,7 @@ impl StudioController {
         self.cfg.ws_enable = on;
         self.cfg.ws_port = port;
         let sys = win.global::<SystemState>();
-        if let Some(ref mut api) = self.api_server {
+        if let Some(ref mut api) = self.hub.api_server {
             if on {
                 if api.start(port) {
                     let bound = api.port();
@@ -1072,7 +1049,7 @@ impl StudioController {
         self.cfg.osc_enable = on;
         self.cfg.osc_port = port;
         let sys = win.global::<SystemState>();
-        if let Some(ref mut osc) = self.osc_listener {
+        if let Some(ref mut osc) = self.hub.osc_listener {
             if on {
                 if osc.start(port) {
                     let bound = osc.port();
@@ -1113,7 +1090,7 @@ impl StudioController {
     }
 
     pub fn start_tray(&mut self) {
-        if self.tray.is_some() || self.demo_mode {
+        if self.hub.tray.is_some() || self.demo_mode {
             return;
         }
         let tx = self.ui_tx.clone();
@@ -1133,12 +1110,12 @@ impl StudioController {
             error: self.engine_state == EngineState::Error,
         };
         if let Ok(tr) = SystemTrayController::start(init, cb) {
-            self.tray = Some(tr);
+            self.hub.tray = Some(tr);
         }
     }
 
     pub fn start_hotkeys(&mut self) {
-        if self.hotkeys.is_some() || self.demo_mode {
+        if self.hub.hotkeys.is_some() || self.demo_mode {
             return;
         }
         let tx = self.ui_tx.clone();
@@ -1147,7 +1124,7 @@ impl StudioController {
             let _ = tx.send(UiEvent::Hotkey(act));
             wake();
         });
-        self.hotkeys = GlobalHotkeyManager::start_with_bindings(&self.cfg.hotkeys, cb);
+        self.hub.hotkeys = GlobalHotkeyManager::start_with_bindings(&self.cfg.hotkeys, cb);
     }
 
     pub fn shutdown(&mut self, win: &MainWindow) {
@@ -1157,16 +1134,16 @@ impl StudioController {
         self.capture_window_geometry(win);
         self.quitting = true;
         self.shutting_down.store(true, Ordering::Release);
-        self.offline_cancel.store(1, Ordering::Release);
-        if let Some(ref dl) = self.rvc_downloader {
+        self.lab.offline_cancel.store(1, Ordering::Release);
+        if let Some(ref dl) = self.persona_lib.downloader {
             dl.cancel();
         }
-        if let Some(ref vb) = self.vbcable_installer {
+        if let Some(ref vb) = self.devices.vbcable_installer {
             vb.cancel();
         }
         self.player.stop();
         self.cancel_reconnect(win, false);
-        if self.recording_active {
+        if self.lab.recording_active {
             self.cancel_recording(win);
         }
         if self.coach.active {
@@ -1188,7 +1165,7 @@ impl StudioController {
                 {
                     self.cfg.prev_default_source.clone()
                 } else {
-                    self.sources
+                    self.devices.sources
                         .first()
                         .map(|d| d.name.clone())
                         .unwrap_or_default()
@@ -1200,19 +1177,19 @@ impl StudioController {
             self.vmic.close();
         }
 
-        if let Some(mut h) = self.hotkeys.take() {
+        if let Some(mut h) = self.hub.hotkeys.take() {
             h.stop();
         }
-        if let Some(mut tr) = self.tray.take() {
+        if let Some(mut tr) = self.hub.tray.take() {
             tr.stop();
         }
-        if let Some(mut osc) = self.osc_listener.take() {
+        if let Some(mut osc) = self.hub.osc_listener.take() {
             osc.stop();
         }
-        if let Some(mut api) = self.api_server.take() {
+        if let Some(mut api) = self.hub.api_server.take() {
             api.stop();
         }
-        if let Some(mut ipc) = self.ipc_server.take() {
+        if let Some(mut ipc) = self.hub.ipc_server.take() {
             ipc.stop();
         }
         self.pending_win.create_hud = false;
@@ -1221,10 +1198,10 @@ impl StudioController {
         }
         self.hud_clickthrough_dirty = false;
         self.flush_save(true);
-        if let Some(mut dl) = self.rvc_downloader.take() {
+        if let Some(mut dl) = self.persona_lib.downloader.take() {
             dl.join();
         }
-        if let Some(mut vb) = self.vbcable_installer.take() {
+        if let Some(mut vb) = self.devices.vbcable_installer.take() {
             vb.join();
         }
     }

@@ -48,14 +48,12 @@ export global OpticalState {
     in-out property <image> core-image;
     in-out property <image> pitch-ribbon-image;
     in-out property <image> vocal-sky-image;
-    in-out property <bool> gpu-live-fbo: false;
 
     // Chrome & View Modes
     in-out property <bool> focus-mode: false;
     in-out property <bool> horizon-compact: false;
     in-out property <bool> frameless-chrome: true;
     in-out property <bool> coach-sky-visible: true;
-    in-out property <bool> alt-hints-visible: false;
     in-out property <bool> drag-portal-active: false;
 
     // Live Acoustic Telemetry Pills (Titlebar, Vocal Core Horizon & Focus Aquarium)
@@ -76,8 +74,6 @@ export global OpticalState {
     in-out property <string> coach-total-time-text: "0 min";
     in-out property <int> coach-sessions-count: 0;
     in-out property <bool> coach-record-active: false;
-    in-out property <string> coach-record-badge: "";
-    in-out property <int> coach-hovered-session: -1;
 
     // Ctrl+K Spotlight Command Palette
     in-out property <bool> command-palette-open: false;
@@ -92,7 +88,21 @@ export global OpticalState {
     in-out property <string> glow-intensity: "vivid";   // none|subtle|vivid|ultra
     in-out property <bool> compact-density: false;
     in-out property <string> sys-category: "all";       // all|appearance|audio|hotkeys|integrations
-    in-out property <string> sys-search-query: "";
+
+    // Optical Kinetic & Appearance Studio Callbacks
+    callback toggle-theme-surface();
+    callback toggle-focus-mode();
+    callback toggle-horizon-compact();
+    callback open-command-palette();
+    callback command-query-changed(string);
+    callback run-command(string);
+    callback set-surface-theme(string);
+    callback set-energy-spectrum(string);
+    callback set-high-contrast(bool);
+    callback set-glow-intensity(string);
+    callback set-compact-density(bool);
+    callback set-frameless-chrome(bool);
+    callback toggle-coach-sky();
 }
 
 // Top Bar, Sidebar Rail, Bottom Dock, Toast Stack & Active Modal State
@@ -128,6 +138,34 @@ export global ShellState {
     in-out property <int> toasts-rev: 0;
     in-out property <bool> drop-hover: false;
     in-out property <string> active-modal: "";
+
+    // Window Chrome, Transport, Dock & Global Shell Callbacks
+    callback start-window-drag();
+    callback start-window-resize(string); // n|s|e|w|nw|ne|sw|se
+    callback minimize-window();
+    callback toggle-maximize();
+    callback close-window();
+    callback toggle-power();
+    callback engine-mode-selected(int);
+    callback voice-mode-selected(int);
+    callback toggle-monitor();
+    callback set-monitor-explicit(bool);
+    callback toggle-bypass();
+    callback toggle-mute();
+    callback toggle-hud();
+    callback toggle-compact();
+    callback toggle-simple();
+    callback version-clicked();
+    callback switch-workspace(int);
+    callback undo-clicked();
+    callback redo-clicked();
+    callback shortcut-key(string, bool, bool); // (key, ctrl_pressed, shift_pressed)
+    callback dock-mic-gate-drag(float, float, bool); // (x, w, is_press)
+    callback dock-mic-clear-clip();
+    callback dock-out-clear-clip();
+    callback toast-dismiss(int);
+    callback toast-action(int);
+    callback active-modal-changed(string);
 }
 
 // Focus & modal coordination bus (reactive `modal-open` eliminates 1-frame lag)
@@ -143,7 +181,7 @@ export global FocusBus {
 // Workspace 1 — Live Stage State
 export global StageState {
     in-out property <string> status-title: "Ready";
-    in-out property <color> status-color: Theme.text;
+    in-out property <color> status-color: Theme.text-primary;
     in-out property <string> status-desc: "Press the power button to start transforming your voice.";
     in-out property <string> vmic-name: "N3K0 Voice Changer Mic";
     in-out property <string> connected-apps-short: "";
@@ -179,8 +217,8 @@ export global StageState {
 
     in-out property <image> pitch-graph-img;
     in-out property <int> pitch-window-sec: 10;
-    in-out property <color> pitch-in-color: Theme.cyan;
-    in-out property <color> pitch-out-color: Theme.pink-hi;
+    in-out property <color> pitch-in-color: Theme.accent-cyan;
+    in-out property <color> pitch-out-color: Theme.accent-b;
     in-out property <bool> pitch-target-hover: false;
     in-out property <bool> pitch-target-visible: true;
 
@@ -196,6 +234,27 @@ export global StageState {
     in-out property <string> prof-applied-sub: "pitch shift · timbre 1.00×";
     in-out property <image> resonance-bar-img;
     in-out property <image> signal-chain-img;
+
+    // Stage & Shared DSP Parameter Callbacks
+    callback preset-clicked(string);
+    callback custom-preset-selected(int);
+    callback delete-custom-clicked();
+    callback pitch-mode-changed(int);
+    callback param-changed(string, float);
+    callback param-reset(string);
+    callback param-text-submitted(string, string);
+    callback stage-denoise-clicked(int);
+    callback flag-toggled(string, bool);
+    callback pitch-window-changed(int);
+    callback pitch-graph-down(float, float, float, float);
+    callback pitch-graph-move(float, float, float, float, bool);
+    callback pitch-graph-up();
+    callback pitch-graph-exit();
+    callback calibrate-clicked();
+    callback relearn-clicked();
+    callback signal-chain-click(float, float, float, float);
+    callback signal-chain-hover(float, float, float, float);
+    callback signal-chain-exit();
 }
 
 // Workspace 2 — Voice Studio State
@@ -232,16 +291,27 @@ export global StudioState {
     in-out property <SliderParam> input-gain: { value: 0.0, text: "+0.0 dB", default-val: 0.0, minimum: -12.0, maximum: 18.0, step: 0.5, has-origin: true, origin: 0.0, has-default-mark: false };
     in-out property <SliderParam> makeup: { value: 0.0, text: "+0.0 dB", default-val: 0.0, minimum: -12.0, maximum: 12.0, step: 0.5, has-origin: true, origin: 0.0, has-default-mark: false };
     in-out property <SliderParam> wet: { value: 1.0, text: "100%", default-val: 1.0, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
+
+    // Studio EQ & Processing Callbacks
+    callback eq-pointer-down(float, float, float, float);
+    callback eq-pointer-move(float, float, float, float);
+    callback eq-pointer-hover(float, float, float, float);
+    callback eq-pointer-exit();
+    callback eq-pointer-up();
+    callback eq-double-click(float, float, float, float);
+    callback reset-to-preset();
+    callback denoise-mode-changed(int);
+    callback switch-pure-dsp-clicked();
 }
 
 // Workspace 3 — Persona / RVC v2 State
 export global PersonaState {
     in-out property <bool> rvc-enable: false;
     in-out property <string> status-text: "Status: inactive (using Pure DSP)";
-    in-out property <color> status-color: Theme.faint;
+    in-out property <color> status-color: Theme.text-muted;
     in-out property <bool> show-unload: false;
     in-out property <string> base-text: "ContentVec v2 (~378 MB) required once · SwiftF0 neural pitch is already bundled!";
-    in-out property <color> base-color: Theme.amber;
+    in-out property <color> base-color: Theme.accent-amber;
     in-out property <string> dl-btn-text: "Download ContentVec";
     in-out property <bool> dl-running: false;
     in-out property <float> dl-progress: 0.0;
@@ -264,6 +334,26 @@ export global PersonaState {
     in-out property <int> compute-ep: 0;
     in-out property <int> chunk-idx: 2;
     in-out property <int> speaker-id: 0;
+
+    // Persona / RVC v2 Callbacks
+    callback rvc-enable-toggled(bool);
+    callback rvc-unload-clicked();
+    callback rvc-import-clicked();
+    callback rvc-open-folder-clicked();
+    callback rvc-refresh-clicked();
+    callback rvc-download-clicked();
+    callback rvc-voice-selected(int);
+    callback rvc-browse-index-clicked();
+    callback rvc-clear-index-clicked();
+    callback rvc-voice2-selected(int);
+    callback rvc-clear-voice2-clicked();
+    callback rvc-auto-pitch-toggled(bool);
+    callback rvc-param-changed(string, float);
+    callback rvc-param-reset(string);
+    callback rvc-param-text-submitted(string, string);
+    callback rvc-compute-ep-changed(int);
+    callback rvc-chunk-changed(int);
+    callback rvc-speaker-id-changed(int);
 }
 
 // Workspace 4 — Voice Coach State
@@ -283,6 +373,13 @@ export global CoachState {
     in-out property <int> passage-idx: 0;
     in-out property <string> passage-text: "";
     in-out property <string> history-text: "Complete a practice session to track your pitch & resonance progress.";
+
+    // Voice Coach Callbacks
+    callback coach-goal-changed(int);
+    callback coach-auto-bypass-toggled(bool);
+    callback coach-toggle-practice();
+    callback coach-passage-changed(int);
+    callback coach-clear-history();
 }
 
 // Workspace 5 — Test & Audition Lab State
@@ -302,6 +399,23 @@ export global LabState {
     in-out property <int> take-labels-rev: 0;
     in-out property <int> selected-take-idx: -1;
     in-out property <bool> has-selected-take: false;
+
+    // Test & Audition Lab Callbacks
+    callback lab-open-folder-clicked();
+    callback lab-record-clicked();
+    callback lab-record-seconds-changed(int);
+    callback lab-play-changed-clicked();
+    callback lab-play-original-clicked();
+    callback lab-audition-clicked();
+    callback lab-refresh-takes-clicked();
+    callback lab-delete-take-clicked();
+    callback lab-take-selected(int);
+    callback lab-choose-file-clicked();
+    callback lab-waveform-drag(float);
+    callback lab-waveform-commit(float);
+    callback lab-waveform-cancel();
+    callback lab-waveform-hover(float, float);
+    callback lab-waveform-exit();
 }
 
 // Workspace 6 — System & Integrations State
@@ -325,7 +439,6 @@ export global SystemState {
     in-out property <int> theme-idx: 0;
     in-out property <color> fem-accent-swatch: #8b5cf6;
     in-out property <color> masc-accent-swatch: #2563eb;
-    in-out property <bool> reduced-motion: false;
     in-out property <SliderParam> hud-opacity: { value: 0.92, text: "92%", default-val: 0.92, minimum: 0.45, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
     in-out property <bool> hud-clickthrough: false;
 
@@ -339,6 +452,25 @@ export global SystemState {
     in-out property <int> api-port: 18730;
     in-out property <string> update-text: "Running N3K0 Voice Changer";
     in-out property <string> update-url: "";
+
+    // System Devices, Theme, Integrations & Backup Callbacks
+    callback refresh-devices-clicked();
+    callback mic-selected(int);
+    callback mon-selected(int);
+    callback theme-selected(int);
+    callback pick-accent-clicked(int);
+    callback hud-opacity-changed(float);
+    callback hud-opacity-reset();
+    callback hud-opacity-text-submitted(string);
+    callback osc-changed(bool, int);
+    callback api-changed(bool, int);
+    callback copy-obs-url-clicked();
+    callback open-wizard-clicked();
+    callback open-diagnostics-clicked();
+    callback backup-export-clicked();
+    callback backup-import-clicked();
+    callback check-updates-clicked();
+    callback open-update-url-clicked();
 }
 
 // In-Window Modal State
@@ -347,7 +479,7 @@ export global ModalState {
     in-out property <int> wiz-mic-idx: 0;
     in-out property <int> wiz-room-choice: 0;
     in-out property <string> wiz-vmic-title: "";
-    in-out property <color> wiz-vmic-color: Theme.green;
+    in-out property <color> wiz-vmic-color: Theme.accent-emerald;
     in-out property <string> wiz-vmic-desc: "";
 
     in-out property <string> cal-phase-title: "";
@@ -374,4 +506,29 @@ export global ModalState {
     in-out property <color> accent-preview-color: #8b5cf6;
     in-out property <image> accent-sv-img;
     in-out property <image> accent-hue-img;
+
+    // Modal Flow Callbacks (Wizard, Calibration, Diagnostics, Preset Save/Share, Accent Picker)
+    callback wiz-mic-selected(int);
+    callback wiz-room-choice-changed(int);
+    callback wiz-recheck-vmic();
+    callback wiz-install-vbcable();
+    callback wiz-download-vbcable();
+    callback open-vmic-setup-clicked();
+    callback wiz-finish(bool); // launch_calib
+    callback wiz-skip();
+    callback cal-restart();
+    callback cal-cancel();
+    callback cal-apply();
+    callback diag-copy();
+    callback diag-save();
+    callback save-custom-confirm(string);
+    callback share-copy-code();
+    callback share-paste-clipboard();
+    callback share-apply-code(string);
+    callback share-export-json();
+    callback share-import-json();
+    callback accent-sv-drag(float, float);
+    callback accent-hue-drag(float);
+    callback accent-hex-edited(string);
+    callback accent-apply();
 }

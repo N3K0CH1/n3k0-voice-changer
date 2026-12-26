@@ -228,6 +228,53 @@ pub enum ParamId {
 impl ParamId {
     pub const COUNT: usize = 44;
 
+    pub const ALL: &'static [(&'static str, Self)] = &[
+        ("voice_mode", Self::VoiceMode),
+        ("formant", Self::Formant),
+        ("pitch_mode", Self::PitchMode),
+        ("pitch_st", Self::PitchSt),
+        ("target_hz", Self::TargetHz),
+        ("max_st", Self::MaxSt),
+        ("body", Self::Body),
+        ("eq_pres", Self::EqPres),
+        ("eq_sib", Self::EqSib),
+        ("eq_air", Self::EqAir),
+        ("input_gain", Self::InputGain),
+        ("makeup", Self::Makeup),
+        ("gate", Self::Gate),
+        ("comp", Self::Comp),
+        ("wet", Self::Wet),
+        ("mon_gain", Self::MonGain),
+        ("bypass", Self::Bypass),
+        ("mute", Self::Mute),
+        ("mon_enable", Self::MonEnable),
+        ("auto_formant", Self::AutoFormant),
+        ("auto_gate", Self::AutoGate),
+        ("auto_level", Self::AutoLevel),
+        ("intonation", Self::Intonation),
+        ("warp", Self::Warp),
+        ("light", Self::Light),
+        ("breath", Self::Breath),
+        ("fric", Self::Fric),
+        ("neural_polish", Self::NeuralPolish),
+        ("denoise", Self::Denoise),
+        ("denoise_mode", Self::DenoiseMode),
+        ("hnm", Self::Hnm),
+        ("spectrum", Self::Spectrum),
+        ("auto_cep", Self::AutoCep),
+        ("rvc_enable", Self::RvcEnable),
+        ("rvc_pitch_st", Self::RvcPitchSt),
+        ("rvc_protect", Self::RvcProtect),
+        ("rvc_index_rate", Self::RvcIndexRate),
+        ("rvc_rms_mix", Self::RvcRmsMix),
+        ("rvc_chunk_ms", Self::RvcChunkMs),
+        ("rvc_ep", Self::RvcEp),
+        ("rvc_sid", Self::RvcSid),
+        ("rvc_auto_pitch", Self::RvcAutoPitch),
+        ("rvc_morph", Self::RvcMorph),
+        ("relearn", Self::Relearn),
+    ];
+
     pub fn from_key(key: &str) -> Option<Self> {
         Some(match key {
             "voice_mode" => Self::VoiceMode,
@@ -309,6 +356,7 @@ extern "C" {
         items: *const ParamKvRaw,
         count: c_int,
     ) -> c_int;
+    fn n3k0_host_param_id_from_key(key: *const c_char) -> c_int;
     fn n3k0_host_get_abi_layout(out: *mut AbiLayout);
     fn n3k0_host_relearn(h: *mut N3k0HostOpaque);
     fn n3k0_host_record_start(
@@ -444,6 +492,7 @@ fn to_cstring(s: &str) -> CString {
 
 impl EngineHost {
     pub fn start(cfg: &HostStartConfig) -> Result<Self, String> {
+        n3k0_engine_sys::link_anchor();
         let c_in = to_cstring(&cfg.in_dev);
         let c_out = to_cstring(&cfg.out_dev);
         let c_mon = to_cstring(&cfg.mon_dev);
@@ -806,6 +855,7 @@ pub fn process_offline_f32_ex(
     trim_latency: bool,
     cancel_flag: Option<&AtomicI32>,
 ) -> Result<(Vec<f32>, OfflineStats), String> {
+    n3k0_engine_sys::link_anchor();
     if req.input_f32.is_empty() {
         return Err("Empty input audio".to_string());
     }
@@ -921,11 +971,19 @@ pub fn process_offline_f32_cancellable(
 }
 
 pub fn c11_abi_layout() -> AbiLayout {
+    n3k0_engine_sys::link_anchor();
     let mut layout = AbiLayout::default();
     unsafe {
         n3k0_host_get_abi_layout(&mut layout);
     }
     layout
+}
+
+pub fn c11_param_id_from_key(key: &str) -> Option<i32> {
+    n3k0_engine_sys::link_anchor();
+    let ck = to_cstring(key);
+    let id = unsafe { n3k0_host_param_id_from_key(ck.as_ptr()) };
+    (id >= 0).then_some(id)
 }
 
 pub fn rust_abi_layout() -> AbiLayout {

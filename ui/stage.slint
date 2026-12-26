@@ -33,7 +33,7 @@ component HorizonIconBtn inherits Rectangle {
     background: ta.pressed ? Theme.btn-glass-pressed-grad
         : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad);
     border-width: fs.has-focus ? 1.5px : 1px;
-    border-color: fs.has-focus ? Theme.pink-hi : (ta.has-hover ? Theme.border-strong : Theme.border-card);
+    border-color: fs.has-focus ? Theme.focus-ring : (ta.has-hover ? Theme.border-strong : Theme.border-card);
     animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
 
     fs := FocusScope {
@@ -130,7 +130,8 @@ export component StageWorkspace inherits Rectangle {
     property <bool> is-live-ui: StageState.status-title == "Live"
         || StageState.status-title == "Muted"
         || StageState.status-title == "Bypassed";
-    property <bool> error-alert: Theme.error-blend > 0.08;
+    property <bool> error-alert: (!Theme.high-contrast && Theme.error-blend > 0.08)
+        || StageState.status-title == "Audio Error";
 
     public function commit-inputs() {
         p-formant.commit();
@@ -158,7 +159,7 @@ export component StageWorkspace inherits Rectangle {
         y: 0px;
         width: 100%;
         height: 100%;
-        spacing: ShellState.compact-mode ? 0px : 10px;
+        spacing: ShellState.compact-mode ? 0px : (Theme.compact-density ? 7px : 10px);
 
         // ============================================================ CINEMA-WIDE VOCAL CORE HORIZON (Full Studio Mode)
         horizon-shell := GlassSurface {
@@ -171,9 +172,9 @@ export component StageWorkspace inherits Rectangle {
             clip-content: ShellState.compact-mode;
             surface-bg: Theme.chrome-bg;
             surface-border: OpticalState.live-streak-gold
-                ? Theme.accent-gold.with-alpha(0.75)
+                ? (Theme.high-contrast ? Theme.accent-gold : Theme.accent-gold.with-alpha(0.75))
                 : (root.error-alert
-                    ? Theme.accent-rose.with-alpha(Theme.dark-mode ? 0.65 : 0.45)
+                    ? (Theme.high-contrast ? Theme.accent-rose : Theme.accent-rose.with-alpha(Theme.dark-mode ? 0.65 : 0.45))
                     : (root.is-live-ui ? Theme.border-strong : Theme.border-chrome));
             drop-shadow-blur: Theme.high-contrast ? 0px
                 : (OpticalState.live-streak-gold ? (26px * Theme.glow-strength + 8px)
@@ -228,7 +229,7 @@ export component StageWorkspace inherits Rectangle {
                             height: 44px;
                             border-radius: 22px;
                             border-width: mini-pwr-fs.has-focus ? 2px : 0px;
-                            border-color: Theme.pink-hi;
+                            border-color: Theme.focus-ring;
                             background: transparent;
                             accessible-role: button;
                             accessible-label: "Start or stop voice changer (" + StageState.status-title + ")";
@@ -346,7 +347,7 @@ export component StageWorkspace inherits Rectangle {
                             height: self.width;
                             border-radius: self.width / 2;
                             border-width: pwr-fs.has-focus ? 2px : 0px;
-                            border-color: Theme.pink-hi;
+                            border-color: Theme.focus-ring;
                             background: transparent;
 
                             pwr-fs := FocusScope {
@@ -395,7 +396,7 @@ export component StageWorkspace inherits Rectangle {
                         horizontal-stretch: 0;
                         width: 344px;
                         alignment: center;
-                        spacing: 3px;
+                        spacing: horizon-shell.height < 130px ? 2px : 3px;
 
                         HorizontalLayout {
                             spacing: 7px;
@@ -440,7 +441,7 @@ export component StageWorkspace inherits Rectangle {
                             Text {
                                 text: root.is-live-ui ? OpticalState.live-pitch-text : StageState.status-title;
                                 font-family: Theme.font-display;
-                                font-size: 36px;
+                                font-size: horizon-shell.height < 130px ? 30px : 36px;
                                 font-weight: 700;
                                 letter-spacing: -1.2px;
                                 color: OpticalState.live-streak-gold
@@ -522,7 +523,7 @@ export component StageWorkspace inherits Rectangle {
         // ============================================================ MAIN DECK: LEFT VOICE CONTROLS + RIGHT TELEMETRY
         HorizontalLayout {
             vertical-stretch: 1;
-            spacing: ShellState.compact-mode ? 0px : 10px;
+            spacing: ShellState.compact-mode ? 0px : (Theme.compact-density ? 7px : 10px);
 
             // ---- LEFT COLUMN (Compact Orb Hero in Compact Mode + Voice Presets & Quick Controls)
             VerticalLayout {
@@ -535,7 +536,7 @@ export component StageWorkspace inherits Rectangle {
                 // Compact Mode Mini Vocal Core Hero Card
                 if ShellState.compact-mode: Card {
                     clip-content: false;
-                    pad: 10px;
+                    pad: Theme.compact-density ? 8px : 10px;
                     body-spacing: 0px;
 
                     HorizontalLayout {
@@ -547,7 +548,7 @@ export component StageWorkspace inherits Rectangle {
                             height: 82px;
                             border-radius: 41px;
                             border-width: cmp-pwr-fs.has-focus ? 2px : 0px;
-                            border-color: Theme.pink-hi;
+                            border-color: Theme.focus-ring;
                             background: transparent;
                             cmp-pwr-fs := FocusScope {
                                 focus-on-tab-navigation: !FocusBus.modal-open;
@@ -580,7 +581,7 @@ export component StageWorkspace inherits Rectangle {
                             alignment: center;
                             spacing: 3px;
                             Text {
-                                text: root.is-live-ui ? (StageState.status-title + " · " + OpticalState.live-pitch-text) : StageState.status-title;
+                                text: (root.is-live-ui && !ShellState.muted) ? (StageState.status-title + " · " + OpticalState.live-pitch-text) : StageState.status-title;
                                 font-family: Theme.font-display;
                                 font-size: 18px;
                                 font-weight: 700;
@@ -620,8 +621,8 @@ export component StageWorkspace inherits Rectangle {
                     icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2";
                     icon-color: Theme.accent-b;
                     vertical-stretch: 1;
-                    pad: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 10px : 12px;
-                    body-spacing: (SystemState.vbcable-missing && PersonaState.rvc-enable) ? 4px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 5px : 7px);
+                    pad: Theme.compact-density ? 8px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 10px : 12px);
+                    body-spacing: Theme.compact-density ? 4px : ((SystemState.vbcable-missing && PersonaState.rvc-enable) ? 4px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 5px : 7px));
 
                     if PersonaState.rvc-enable: NoticeBanner {
                         text: "Persona Mode (RVC v2) active — Pure DSP pitch & timbre sliders paused.";
@@ -847,13 +848,13 @@ export component StageWorkspace inherits Rectangle {
                 VerticalLayout {
                     width: 100%;
                     height: 100%;
-                    spacing: 9px;
+                    spacing: Theme.compact-density ? 6px : 9px;
 
                     // Precision Live Pitch Monitor Card
                     Card {
                         vertical-stretch: 5;
-                        pad: 11px;
-                        body-spacing: 5px;
+                        pad: Theme.compact-density ? 8px : 11px;
+                        body-spacing: Theme.compact-density ? 4px : 5px;
 
                         HorizontalLayout {
                             alignment: space-between;
@@ -950,8 +951,8 @@ export component StageWorkspace inherits Rectangle {
 
                     // Your Voice Profile Card with Circular Optical Radial Gauges!
                     Card {
-                        pad: 11px;
-                        body-spacing: 6px;
+                        pad: Theme.compact-density ? 8px : 11px;
+                        body-spacing: Theme.compact-density ? 4px : 6px;
 
                         HorizontalLayout {
                             alignment: space-between;
@@ -1056,8 +1057,8 @@ export component StageWorkspace inherits Rectangle {
                         title: "Signal chain";
                         subtitle: "click any module to jump to its controls (click FlashSR to toggle)";
                         title-size: 12.6px;
-                        pad: 10px;
-                        body-spacing: 5px;
+                        pad: Theme.compact-density ? 7px : 10px;
+                        body-spacing: Theme.compact-density ? 3px : 5px;
 
                         chain-box := Rectangle {
                             height: 50px;

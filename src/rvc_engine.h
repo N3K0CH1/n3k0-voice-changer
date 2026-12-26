@@ -33,15 +33,16 @@
 #ifdef _WIN32
 #include <windows.h>
 #elif defined(__linux__)
-#include <poll.h>
-#include <sys/eventfd.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
 #include <pthread.h>
 
+#include "n3k0_params.h"
+#include "dsp_math.h"
 #include "ort_shared.h"
 #include "n3k0_log.h"
+#include "n3k0_wake.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -62,22 +63,13 @@
 #define RVC_SOLA_HALF 576                                                      /* +/- 12 ms search (covers 80 Hz!) */
 #define RVC_SOLA_SEARCH (2 * RVC_SOLA_HALF)                                    /* 1152 */
 #define RVC_SLICE48_CAP (RVC_MAX_CHUNK48 + RVC_SOLA_LEN + RVC_SOLA_SEARCH + 64)
-#define RVC_FIR_LEN 31
+#define RVC_FIR_LEN N3K0_AA_FIR_LEN
 #define RVC_OUT_CAP 32768
 #define RVC_OUT_MASK (RVC_OUT_CAP - 1)
 #define RVC_F0_RING 256                                                        /* 2.56 s @ 100 Hz */
 #define RVC_INDEX_MAX_ROWS 65536
 #define RVC_FCPE_BINS 360
 #define RVC_CVEC_OFFSET48 600 /* ~12.5 ms unpadded ContentVec CNN center offset @ 48 kHz */
-
-static const float RVC_AA_TAPS[RVC_FIR_LEN] = {
-    0.00077958f,  0.00097360f, -0.00091058f, -0.00452343f, -0.00583200f,  0.00000000f,
-    0.01188009f,  0.01917431f,  0.00842730f, -0.02153792f, -0.04939346f, -0.03983250f,
-    0.02998303f,  0.14555339f,  0.25515245f,  0.30021226f,  0.25515245f,  0.14555339f,
-    0.02998303f, -0.03983250f, -0.04939346f, -0.02153792f,  0.00842730f,  0.01917431f,
-    0.01188009f,  0.00000000f, -0.00583200f, -0.00452343f, -0.00091058f,  0.00097360f,
-    0.00077958f,
-};
 
 /* Precomputed polyphase 16-tap Blackman-sinc tables (6 phases for 40k->48k, 3 phases for 32k->48k) */
 static float g_rvc_sinc40[6][16];
@@ -200,11 +192,17 @@ typedef struct {
     int rvc_sr;          /* 32000, 40000, or 48000 */
     int rvc_ep_active;   /* N3K0_EP_ACTIVE_* */
 
-    /* Optional feature index (.npy) */
-    float *idx_raw;      /* [idx_rows * idx_dim] */
-    float *idx_norm;     /* L2-normalized rows for fast cosine dot */
+    /* Optional feature index (.npy or FAISS Flat / IVFFlat) */
+    float *idx_raw;         /* [idx_rows * idx_dim] */
+    float *idx_norm;        /* L2-normalized rows for fast cosine dot */
     int idx_rows;
     int idx_dim;
+    float *idx_centroids;   /* [idx_ivf_nlist * idx_dim] IVF coarse quantizer centroids (or NULL) */
+    int *idx_ivf_offsets;   /* [idx_ivf_nlist] start row offset in idx_raw/idx_norm */
+    int *idx_ivf_counts;    /* [idx_ivf_nlist] row count in each Voronoi list */
+    int idx_ivf_nlist;
+    int idx_ivf_nprobe;
+    int idx_ivf_metric;     /* 0 = inner product, 1 = L2 */
 
     /* FCPE cents lookup */
     double fcpe_cents[RVC_FCPE_BINS];
@@ -240,11 +238,7 @@ typedef struct {
     pthread_t work_th;
     int work_started; /* atomic */
     int work_stop;    /* atomic */
-#ifdef __linux__
-    int work_ev_fd;
-#elif defined(_WIN32)
-    HANDLE work_ev;
-#endif
+    N3k0Wake work_wake;
     uint32_t job_seq;          /* atomic: RT increments after filling job_* */
     uint32_t job_consumed_seq; /* atomic: worker updates after copying job_* into local scratch */
     uint32_t reset_gen;        /* atomic */
@@ -300,6 +294,7 @@ typedef struct {
     int splice_pos;
     int splice_len;
     int latency_samples; /* reported total latency in 48 kHz samples */
+    float sync_out[RVC_MAX_CHUNK48]; /* heap-resident offline sync chunk buffer (keeps 46 KB off RT stack) */
 } RvcEngine;
 
 static double rvc_now_ms(void) {
@@ -457,7 +452,17 @@ static int rvc_faiss_skip_flat(FILE *fp, int64_t file_size, int32_t *out_d, int6
     return 1;
 }
 
-static int rvc_load_faiss_index(FILE *fp, int expect_dim, float **out_raw, int *out_rows) {
+typedef struct {
+    float *centroids;
+    int *offsets;
+    int *counts;
+    int nlist;
+    int nprobe;
+    int metric;
+} RvcFaissIvf;
+
+static int rvc_load_faiss_index(FILE *fp, int expect_dim, float **out_raw, int *out_rows, RvcFaissIvf *out_ivf) {
+    if (out_ivf) memset(out_ivf, 0, sizeof(*out_ivf));
     if (rvc_seek64(fp, 0, SEEK_END) != 0) return 0;
     int64_t file_size = rvc_tell64(fp);
     if (file_size < 16 || rvc_seek64(fp, 0, SEEK_SET) != 0) return 0;
@@ -489,18 +494,30 @@ static int rvc_load_faiss_index(FILE *fp, int expect_dim, float **out_raw, int *
         return 0;
     if (d != expect_dim || ntotal <= 0 || ntotal > 50000000LL || nlist <= 0 || nlist > 1000000) return 0;
 
-    /* Skip coarse quantizer (IndexFlat) */
-    if (!rvc_faiss_skip_flat(fp, file_size, NULL, NULL, NULL)) return 0;
+    /* Load coarse quantizer (IndexFlat) centroids for fast Voronoi cluster probing */
+    int32_t q_d = 0;
+    int64_t q_n = 0;
+    float *q_centroids = NULL;
+    int want_ivf = (out_ivf != NULL && nlist >= 2 && nlist <= 65536);
+    if (!rvc_faiss_skip_flat(fp, file_size, &q_d, &q_n, want_ivf ? &q_centroids : NULL)) {
+        free(q_centroids);
+        return 0;
+    }
+    if (want_ivf && (q_d != d || q_n != nlist || !q_centroids)) {
+        free(q_centroids);
+        q_centroids = NULL;
+        want_ivf = 0;
+    }
 
     /* Skip DirectMap (type byte + array + optional hashtable) */
     uint8_t dm_type = 0;
     uint64_t dm_sz = 0;
-    if (!rvc_read_exact(fp, &dm_type, 1) || !rvc_read_exact(fp, &dm_sz, 8)) return 0;
-    if (!rvc_skip_bytes(fp, dm_sz, sizeof(int64_t), file_size)) return 0;
+    if (!rvc_read_exact(fp, &dm_type, 1) || !rvc_read_exact(fp, &dm_sz, 8)) { free(q_centroids); return 0; }
+    if (!rvc_skip_bytes(fp, dm_sz, sizeof(int64_t), file_size)) { free(q_centroids); return 0; }
     if (dm_type == 2) {
         uint64_t ht_sz = 0;
-        if (!rvc_read_exact(fp, &ht_sz, 8)) return 0;
-        if (!rvc_skip_bytes(fp, ht_sz, 2u * sizeof(int64_t), file_size)) return 0;
+        if (!rvc_read_exact(fp, &ht_sz, 8)) { free(q_centroids); return 0; }
+        if (!rvc_skip_bytes(fp, ht_sz, 2u * sizeof(int64_t), file_size)) { free(q_centroids); return 0; }
     }
 
     /* ArrayInvertedLists ("ilar") */
@@ -508,62 +525,73 @@ static int rvc_load_faiss_index(FILE *fp, int expect_dim, float **out_raw, int *
     int64_t il_nlist = 0, code_size = 0;
     if (!rvc_read_exact(fp, il_cc, 4) || memcmp(il_cc, "ilar", 4) != 0 ||
         !rvc_read_exact(fp, &il_nlist, 8) || !rvc_read_exact(fp, &code_size, 8) ||
-        !rvc_read_exact(fp, lt_cc, 4))
+        !rvc_read_exact(fp, lt_cc, 4)) {
+        free(q_centroids);
         return 0;
-    if (il_nlist != nlist || code_size != (int64_t)d * (int64_t)sizeof(float)) return 0;
+    }
+    if (il_nlist != nlist || code_size != (int64_t)d * (int64_t)sizeof(float)) {
+        free(q_centroids);
+        return 0;
+    }
 
     uint64_t *sizes = (uint64_t *)calloc((size_t)nlist, sizeof(uint64_t));
-    if (!sizes) return 0;
+    if (!sizes) { free(q_centroids); return 0; }
     if (memcmp(lt_cc, "full", 4) == 0) {
         uint64_t nsz = 0;
         if (!rvc_read_exact(fp, &nsz, 8) || nsz != (uint64_t)nlist ||
             !rvc_read_exact(fp, sizes, (size_t)nlist * sizeof(uint64_t))) {
-            free(sizes);
+            free(sizes); free(q_centroids);
             return 0;
         }
     } else if (memcmp(lt_cc, "sprs", 4) == 0) {
         uint64_t np = 0;
         if (!rvc_read_exact(fp, &np, 8) || (np & 1u) != 0 || np > 2u * (uint64_t)nlist) {
-            free(sizes);
+            free(sizes); free(q_centroids);
             return 0;
         }
         for (uint64_t i = 0; i < np / 2; i++) {
             uint64_t lid = 0, lsz = 0;
-            if (!rvc_read_exact(fp, &lid, 8) || !rvc_read_exact(fp, &lsz, 8)) { free(sizes); return 0; }
+            if (!rvc_read_exact(fp, &lid, 8) || !rvc_read_exact(fp, &lsz, 8)) {
+                free(sizes); free(q_centroids);
+                return 0;
+            }
             if (lid < (uint64_t)nlist) sizes[lid] = lsz;
         }
     } else {
-        free(sizes);
+        free(sizes); free(q_centroids);
         return 0;
     }
 
     uint64_t total_vecs = 0;
     for (int64_t i = 0; i < nlist; i++) {
         if (sizes[i] > 50000000ULL || total_vecs > 50000000ULL - sizes[i]) {
-            free(sizes);
+            free(sizes); free(q_centroids);
             return 0;
         }
         total_vecs += sizes[i];
     }
-    if (total_vecs == 0) { free(sizes); return 0; }
+    if (total_vecs == 0) { free(sizes); free(q_centroids); return 0; }
 
     size_t stride = (total_vecs > RVC_INDEX_MAX_ROWS) ? (size_t)(total_vecs / RVC_INDEX_MAX_ROWS + 1) : 1;
     size_t cap = (size_t)(total_vecs / stride + 16);
     if (cap > RVC_INDEX_MAX_ROWS) cap = RVC_INDEX_MAX_ROWS;
     float *buf = (float *)malloc(cap * (size_t)d * sizeof(float));
     float *row = (float *)malloc((size_t)d * sizeof(float));
-    if (!buf || !row) {
-        free(sizes); free(buf); free(row);
+    int *ivf_off = want_ivf ? (int *)calloc((size_t)nlist, sizeof(int)) : NULL;
+    int *ivf_cnt = want_ivf ? (int *)calloc((size_t)nlist, sizeof(int)) : NULL;
+    if (!buf || !row || (want_ivf && (!ivf_off || !ivf_cnt))) {
+        free(sizes); free(buf); free(row); free(q_centroids); free(ivf_off); free(ivf_cnt);
         return 0;
     }
     size_t wr = 0;
     uint64_t seen = 0;
     for (int64_t l = 0; l < nlist; l++) {
         uint64_t sz = sizes[l];
+        size_t list_start = wr;
         if (sz == 0) continue;
         for (uint64_t j = 0; j < sz; j++) {
             if (!rvc_read_exact(fp, row, (size_t)d * sizeof(float))) {
-                free(sizes); free(buf); free(row);
+                free(sizes); free(buf); free(row); free(q_centroids); free(ivf_off); free(ivf_cnt);
                 return 0;
             }
             if ((seen % stride) == 0 && wr < cap) {
@@ -572,26 +600,57 @@ static int rvc_load_faiss_index(FILE *fp, int expect_dim, float **out_raw, int *
             }
             seen++;
         }
+        if (want_ivf) {
+            ivf_off[l] = (int)list_start;
+            ivf_cnt[l] = (int)(wr - list_start);
+        }
         /* Skip int64 vector IDs for this list */
         if (!rvc_skip_bytes(fp, sz, sizeof(int64_t), file_size)) {
-            free(sizes); free(buf); free(row);
+            free(sizes); free(buf); free(row); free(q_centroids); free(ivf_off); free(ivf_cnt);
             return 0;
         }
     }
     free(sizes);
     free(row);
-    if (wr == 0) { free(buf); return 0; }
+    if (wr == 0) { free(buf); free(q_centroids); free(ivf_off); free(ivf_cnt); return 0; }
     *out_raw = buf;
     *out_rows = (int)wr;
+    if (want_ivf && out_ivf) {
+        for (int64_t i = 0; i < nlist * (int64_t)d; i++) {
+            if (!isfinite(q_centroids[i])) q_centroids[i] = 0.0f;
+        }
+        out_ivf->centroids = q_centroids;
+        out_ivf->offsets = ivf_off;
+        out_ivf->counts = ivf_cnt;
+        out_ivf->nlist = (int)nlist;
+        int np_eff = (int)(nprobe > 0 ? nprobe : 8);
+        if (np_eff < 8) np_eff = 8;
+        if (np_eff > 32) np_eff = 32;
+        if (np_eff > (int)nlist) np_eff = (int)nlist;
+        out_ivf->nprobe = np_eff;
+        out_ivf->metric = (metric == 0) ? 0 : 1;
+    } else {
+        free(q_centroids); free(ivf_off); free(ivf_cnt);
+    }
     return 1;
+}
+
+static void rvc_free_index(RvcEngine *r) {
+    free(r->idx_raw);       r->idx_raw = NULL;
+    free(r->idx_norm);      r->idx_norm = NULL;
+    free(r->idx_centroids); r->idx_centroids = NULL;
+    free(r->idx_ivf_offsets); r->idx_ivf_offsets = NULL;
+    free(r->idx_ivf_counts);  r->idx_ivf_counts = NULL;
+    r->idx_rows = 0;
+    r->idx_dim = 0;
+    r->idx_ivf_nlist = 0;
+    r->idx_ivf_nprobe = 0;
+    r->idx_ivf_metric = 1;
 }
 
 /* Pure-C feature index loader: supports NumPy .npy (float32/float16) AND native FAISS .index (Flat / IVFFlat)! */
 static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
-    free(r->idx_raw);  r->idx_raw = NULL;
-    free(r->idx_norm); r->idx_norm = NULL;
-    r->idx_rows = 0;
-    r->idx_dim = 0;
+    rvc_free_index(r);
     if (!path || !path[0]) return 0;
 
     FILE *fp = NULL;
@@ -614,14 +673,19 @@ static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
     if (memcmp(hdr, "\x93NUMPY", 6) != 0) {
         float *raw = NULL;
         int frows = 0;
-        int fok = rvc_load_faiss_index(fp, expect_dim, &raw, &frows);
+        RvcFaissIvf ivf;
+        int fok = rvc_load_faiss_index(fp, expect_dim, &raw, &frows, &ivf);
         fclose(fp);
         if (!fok || !raw || frows <= 0) {
+            free(ivf.centroids); free(ivf.offsets); free(ivf.counts);
             n3k0_logf(N3K0_LOG_WARN, "RVC index unsupported format: %s", path);
             return 0;
         }
         float *norm = (float *)malloc((size_t)frows * (size_t)expect_dim * sizeof(float));
-        if (!norm) { free(raw); return 0; }
+        if (!norm) {
+            free(raw); free(ivf.centroids); free(ivf.offsets); free(ivf.counts);
+            return 0;
+        }
         for (int i = 0; i < frows; i++) {
             float *src = raw + (size_t)i * (size_t)expect_dim;
             float *dst = norm + (size_t)i * (size_t)expect_dim;
@@ -637,7 +701,14 @@ static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
         r->idx_norm = norm;
         r->idx_rows = frows;
         r->idx_dim = expect_dim;
-        n3k0_logf(N3K0_LOG_INFO, "RVC FAISS index loaded natively: %d x %d (%s)", frows, expect_dim, path);
+        r->idx_centroids = ivf.centroids;
+        r->idx_ivf_offsets = ivf.offsets;
+        r->idx_ivf_counts = ivf.counts;
+        r->idx_ivf_nlist = ivf.nlist;
+        r->idx_ivf_nprobe = ivf.nprobe;
+        r->idx_ivf_metric = ivf.metric;
+        n3k0_logf(N3K0_LOG_INFO, "RVC FAISS index loaded natively: %d x %d (ivf=%d, nprobe=%d) (%s)",
+                  frows, expect_dim, ivf.nlist, ivf.nprobe, path);
         return 1;
     }
     uint8_t maj = hdr[6];
@@ -761,10 +832,7 @@ static void rvc_release_sessions(RvcEngine *r) {
         if (r->vec_sess)   { r->api->ReleaseSession(r->vec_sess); r->vec_sess = NULL; }
         if (r->vec_opts)   { r->api->ReleaseSessionOptions(r->vec_opts); r->vec_opts = NULL; }
     }
-    free(r->idx_raw);  r->idx_raw = NULL;
-    free(r->idx_norm); r->idx_norm = NULL;
-    r->idx_rows = 0;
-    r->idx_dim = 0;
+    rvc_free_index(r);
     r->has_fcpe = 0;
     r->has_swiftf0 = 0;
     r->has_rvc2 = 0;
@@ -925,11 +993,12 @@ static int rvc_inspect_models(RvcEngine *r) {
                                       : NULL;
                 if (!s_et && !s_nd &&
                     (et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) &&
-                    nd >= 2 && nd <= 4) {
-                    int64_t dims[4] = {0};
+                    nd == 3) {
+                    int64_t dims[3] = {0};
                     OrtStatus *s_dm = api->GetDimensions(tsi, dims, nd);
-                    if (!s_dm && dims[nd - 1] > 0 && dims[nd - 1] <= RVC_MAX_DIM) {
-                        r->vec_dim = (int)dims[nd - 1];
+                    if (!s_dm && dims[0] == 1 && dims[1] > 0 && dims[1] <= 65536 &&
+                        dims[2] > 0 && dims[2] <= RVC_MAX_DIM) {
+                        r->vec_dim = (int)dims[2];
                         r->vec_out_is_f16 = (et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16);
                         vec_ok = 1;
                     }
@@ -1135,15 +1204,15 @@ static int rvc_inspect_models(RvcEngine *r) {
     if (!st && out_t) {
         int out_f16 = 0;
         size_t out_n = rvc_validate_audio_tensor(api, out_t, &out_f16);
-        if (out_n > 0) {
+        double spf = (double)out_n / (double)T;
+        if (out_n >= 1024u && spf >= 240.0 && spf <= 640.0) {
             r->rvc_out_is_f16 = out_f16;
-            double spf = (double)out_n / (double)T;
             if (spf >= 440.0) r->rvc_sr = 48000;
             else if (spf >= 360.0) r->rvc_sr = 40000;
             else r->rvc_sr = 32000;
             ok = 1;
         } else {
-            n3k0_logf(N3K0_LOG_WARN, "RVC model output is not mono float32/float16");
+            n3k0_logf(N3K0_LOG_WARN, "RVC model output shape invalid (samples=%lu, spf=%.1f)", (unsigned long)out_n, spf);
         }
     } else if (st) {
         n3k0_logf(N3K0_LOG_WARN, "RVC warmup failed: %s", api->GetErrorMessage(st));
@@ -1388,10 +1457,13 @@ static int rvc_inspect_voice2(RvcEngine *r) {
     if (!ws && wout) {
         int wf16 = 0;
         size_t wn = rvc_validate_audio_tensor(api, wout, &wf16);
-        if (wn >= 1024) {
-            double spf = (double)wn / (double)Tw;
+        double spf = (double)wn / (double)Tw;
+        if (wn >= 1024u && spf >= 240.0 && spf <= 640.0) {
             r->rvc2_sr = (spf >= 440.0) ? 48000 : ((spf >= 360.0) ? 40000 : 32000);
             warm_ok = 1;
+        } else {
+            n3k0_logf(N3K0_LOG_WARN, "RVC morph voice2 warmup output invalid (n=%lu, spf=%.1f)",
+                      (unsigned long)wn, spf);
         }
     }
     rvc_consume_st(api, ws);
@@ -1694,26 +1766,96 @@ static void rvc_apply_index(const RvcEngine *r, float *feats, const float *f0, i
             int best_i[8];
             for (int k = 0; k < K; k++) { best_s[k] = -1e9f; best_i[k] = -1; }
             const int d4 = D & ~3;
-            for (int i = 0; i < rows; i += stride) {
-                const float *rn = r->idx_norm + (size_t)i * (size_t)D;
-                float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
-                for (int d = 0; d < d4; d += 4) {
-                    s0 += qnorm[d]     * rn[d];
-                    s1 += qnorm[d + 1] * rn[d + 1];
-                    s2 += qnorm[d + 2] * rn[d + 2];
-                    s3 += qnorm[d + 3] * rn[d + 3];
-                }
-                float dot = (s0 + s1) + (s2 + s3);
-                for (int d = d4; d < D; d++) dot += qnorm[d] * rn[d];
-                if (dot > best_s[K - 1]) {
-                    int p = K - 1;
-                    while (p > 0 && dot > best_s[p - 1]) {
-                        best_s[p] = best_s[p - 1];
-                        best_i[p] = best_i[p - 1];
-                        p--;
+            if (r->idx_ivf_nlist > 0 && r->idx_centroids && r->idx_ivf_offsets && r->idx_ivf_counts) {
+                /* Fast IVF coarse Voronoi probing: score centroids then scan only top nprobe clusters */
+                int nprobe = r->idx_ivf_nprobe;
+                if (nprobe > 32) nprobe = 32;
+                float probe_s[32];
+                int probe_l[32];
+                for (int p = 0; p < nprobe; p++) { probe_s[p] = -1e30f; probe_l[p] = -1; }
+                for (int l = 0; l < r->idx_ivf_nlist; l++) {
+                    if (r->idx_ivf_counts[l] <= 0) continue;
+                    const float *ct = r->idx_centroids + (size_t)l * (size_t)D;
+                    float score;
+                    if (r->idx_ivf_metric == 0) {
+                        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+                        for (int d = 0; d < d4; d += 4) {
+                            a0 += ft[d] * ct[d]; a1 += ft[d + 1] * ct[d + 1];
+                            a2 += ft[d + 2] * ct[d + 2]; a3 += ft[d + 3] * ct[d + 3];
+                        }
+                        score = (a0 + a1) + (a2 + a3);
+                        for (int d = d4; d < D; d++) score += ft[d] * ct[d];
+                    } else {
+                        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+                        for (int d = 0; d < d4; d += 4) {
+                            float x0 = ft[d] - ct[d], x1 = ft[d + 1] - ct[d + 1];
+                            float x2 = ft[d + 2] - ct[d + 2], x3 = ft[d + 3] - ct[d + 3];
+                            a0 += x0 * x0; a1 += x1 * x1; a2 += x2 * x2; a3 += x3 * x3;
+                        }
+                        float dist2 = (a0 + a1) + (a2 + a3);
+                        for (int d = d4; d < D; d++) { float x = ft[d] - ct[d]; dist2 += x * x; }
+                        score = -dist2;
                     }
-                    best_s[p] = dot;
-                    best_i[p] = i;
+                    if (score > probe_s[nprobe - 1]) {
+                        int pos = nprobe - 1;
+                        while (pos > 0 && score > probe_s[pos - 1]) {
+                            probe_s[pos] = probe_s[pos - 1];
+                            probe_l[pos] = probe_l[pos - 1];
+                            pos--;
+                        }
+                        probe_s[pos] = score;
+                        probe_l[pos] = l;
+                    }
+                }
+                for (int p = 0; p < nprobe; p++) {
+                    int l = probe_l[p];
+                    if (l < 0) continue;
+                    int lo = r->idx_ivf_offsets[l];
+                    int hi = lo + r->idx_ivf_counts[l];
+                    if (hi > rows) hi = rows;
+                    for (int i = lo; i < hi; i++) {
+                        const float *rn = r->idx_norm + (size_t)i * (size_t)D;
+                        float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+                        for (int d = 0; d < d4; d += 4) {
+                            s0 += qnorm[d] * rn[d]; s1 += qnorm[d + 1] * rn[d + 1];
+                            s2 += qnorm[d + 2] * rn[d + 2]; s3 += qnorm[d + 3] * rn[d + 3];
+                        }
+                        float dot = (s0 + s1) + (s2 + s3);
+                        for (int d = d4; d < D; d++) dot += qnorm[d] * rn[d];
+                        if (dot > best_s[K - 1]) {
+                            int pos = K - 1;
+                            while (pos > 0 && dot > best_s[pos - 1]) {
+                                best_s[pos] = best_s[pos - 1];
+                                best_i[pos] = best_i[pos - 1];
+                                pos--;
+                            }
+                            best_s[pos] = dot;
+                            best_i[pos] = i;
+                        }
+                    }
+                }
+            } else {
+                for (int i = 0; i < rows; i += stride) {
+                    const float *rn = r->idx_norm + (size_t)i * (size_t)D;
+                    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+                    for (int d = 0; d < d4; d += 4) {
+                        s0 += qnorm[d]     * rn[d];
+                        s1 += qnorm[d + 1] * rn[d + 1];
+                        s2 += qnorm[d + 2] * rn[d + 2];
+                        s3 += qnorm[d + 3] * rn[d + 3];
+                    }
+                    float dot = (s0 + s1) + (s2 + s3);
+                    for (int d = d4; d < D; d++) dot += qnorm[d] * rn[d];
+                    if (dot > best_s[K - 1]) {
+                        int p = K - 1;
+                        while (p > 0 && dot > best_s[p - 1]) {
+                            best_s[p] = best_s[p - 1];
+                            best_i[p] = best_i[p - 1];
+                            p--;
+                        }
+                        best_s[p] = dot;
+                        best_i[p] = i;
+                    }
                 }
             }
             double wsum = 0.0;
@@ -2189,10 +2331,11 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
         if (!s2 && out2) {
             int o2_f16 = 0;
             size_t o2_n = rvc_validate_audio_tensor(api, out2, &o2_f16);
+            double spf2 = (double)o2_n / (double)T;
+            int o2_ok = (o2_n >= 1024u && spf2 >= 240.0 && spf2 <= 640.0);
             float *y2 = NULL, *y2_conv = NULL;
-            OrtStatus *s_d2 = (o2_n >= 1024) ? api->GetTensorMutableData(out2, (void **)&y2) : NULL;
-            if (o2_n >= 1024 && !s_d2 && y2) {
-                double spf2 = (double)o2_n / (double)T;
+            OrtStatus *s_d2 = o2_ok ? api->GetTensorMutableData(out2, (void **)&y2) : NULL;
+            if (o2_ok && !s_d2 && y2) {
                 r->rvc2_sr = (spf2 >= 440.0) ? 48000 : ((spf2 >= 360.0) ? 40000 : 32000);
                 if (o2_f16) {
                     y2_conv = (float *)malloc(o2_n * sizeof(float));
@@ -2360,17 +2503,7 @@ cleanup_ok:
 }
 
 static inline void rvc_wake_worker(RvcEngine *r) {
-#ifdef __linux__
-    if (r->work_ev_fd >= 0) {
-        uint64_t one = 1;
-        ssize_t wr = write(r->work_ev_fd, &one, sizeof(one));
-        (void)wr;
-    }
-#elif defined(_WIN32)
-    if (r->work_ev) SetEvent(r->work_ev);
-#else
-    (void)r;
-#endif
+    n3k0_wake_signal(&r->work_wake);
 }
 
 static void *rvc_worker_loop(void *arg) {
@@ -2427,18 +2560,7 @@ static void *rvc_worker_loop(void *arg) {
             }
             continue;
         }
-#ifdef __linux__
-        if (r->work_ev_fd >= 0) {
-            struct pollfd pfd = {.fd = r->work_ev_fd, .events = POLLIN};
-            if (poll(&pfd, 1, 200) > 0) {
-                uint64_t v = 0;
-                ssize_t rd = read(r->work_ev_fd, &v, sizeof(v));
-                (void)rd;
-            }
-        }
-#elif defined(_WIN32)
-        if (r->work_ev) WaitForSingleObject(r->work_ev, 200);
-#endif
+        n3k0_wake_wait_ms(&r->work_wake, 200);
     }
     free(local_in);
     free(local_out);
@@ -2502,15 +2624,7 @@ static void rvc_ensure_workers(RvcEngine *r) {
     rvc_ensure_buffers(r);
     if (r->use_async) {
         if (!__atomic_load_n(&r->work_started, __ATOMIC_ACQUIRE)) {
-            int ev_ok = 1;
-#ifdef __linux__
-            if (r->work_ev_fd < 0) r->work_ev_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-            if (r->work_ev_fd < 0) ev_ok = 0;
-#elif defined(_WIN32)
-            if (!r->work_ev) r->work_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
-            if (!r->work_ev) ev_ok = 0;
-#endif
-            if (ev_ok) {
+            if (n3k0_wake_init(&r->work_wake) == 0) {
                 __atomic_store_n(&r->work_stop, 0, __ATOMIC_RELEASE);
                 if (pthread_create(&r->work_th, NULL, rvc_worker_loop, r) == 0) {
                     __atomic_store_n(&r->work_started, 1, __ATOMIC_RELEASE);
@@ -2531,9 +2645,7 @@ static void rvc_ensure_workers(RvcEngine *r) {
 
 static void rvc_init(RvcEngine *r, int use_async) {
     memset(r, 0, sizeof(*r));
-#ifdef __linux__
-    r->work_ev_fd = -1;
-#endif
+    n3k0_wake_reset(&r->work_wake);
     rvc_init_resampler_tables();
     pthread_mutex_init(&r->state_lock, NULL);
     pthread_mutex_init(&r->ctrl_lock, NULL);
@@ -2620,17 +2732,7 @@ static void rvc_free(RvcEngine *r) {
         pthread_join(r->work_th, NULL);
         __atomic_store_n(&r->work_started, 0, __ATOMIC_RELEASE);
     }
-#ifdef __linux__
-    if (r->work_ev_fd >= 0) {
-        close(r->work_ev_fd);
-        r->work_ev_fd = -1;
-    }
-#elif defined(_WIN32)
-    if (r->work_ev) {
-        CloseHandle(r->work_ev);
-        r->work_ev = NULL;
-    }
-#endif
+    n3k0_wake_close(&r->work_wake);
 
     pthread_mutex_lock(&r->state_lock);
     rvc_release_sessions(r);
@@ -2768,7 +2870,7 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
             float acc = 0.0f;
             int idx = r->aa_pos;
             for (int k = 0; k < RVC_FIR_LEN; k++) {
-                acc += RVC_AA_TAPS[k] * r->aa_hist[idx];
+                acc += N3K0_AA_TAPS_31[k] * r->aa_hist[idx];
                 if (--idx < 0) idx = RVC_FIR_LEN - 1;
             }
             r->hist16[win16 - chunk16 + r->hop_fill16] = acc;
@@ -2832,11 +2934,10 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                         }
                     }
                 } else {
-                    float sync_out[RVC_MAX_CHUNK48];
-                    rvc_infer_chunk(r, r->hist16, wf0, win16, use_ms, ctl, sync_out);
+                    rvc_infer_chunk(r, r->hist16, wf0, win16, use_ms, ctl, r->sync_out);
                     for (int s = 0; s < chunk48; s++) {
                         if (r->out_count < RVC_OUT_CAP) {
-                            r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = sync_out[s];
+                            r->out_ring[(r->out_rpos + r->out_count) & RVC_OUT_MASK] = r->sync_out[s];
                             r->out_count++;
                         }
                     }

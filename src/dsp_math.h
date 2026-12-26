@@ -200,9 +200,42 @@ static void n3k0_rfft_inv(const N3k0RFFT *p, const double *in_re, const double *
  * Given half-spectrum H[0..N/2] (real & even), computes real sequence c[0..N-1] = IDFT(H). */
 static inline void n3k0_rfft_even_inv(const N3k0RFFT *p, const double *half_spec, double *out_real,
                                double *tmp_re, double *tmp_im) {
-    double z_im[N3K0_FFT_MAX / 2 + 1];
-    memset(z_im, 0, sizeof(double) * (size_t)p->nb);
-    n3k0_rfft_inv(p, half_spec, z_im, out_real, tmp_re, tmp_im);
+    static const double k_zero_im[N3K0_FFT_MAX / 2 + 1] = {0.0};
+    n3k0_rfft_inv(p, half_spec, k_zero_im, out_real, tmp_re, tmp_im);
+}
+
+/* ------------------------------------------------------------------ */
+/* Self-healing Direct-Form II Transposed Biquad (shared DSP helper)  */
+/* ------------------------------------------------------------------ */
+typedef struct {
+    double b0, b1, b2, a1, a2, z1, z2;
+} Biquad;
+
+static inline void bq_set(Biquad *b, double b0, double b1, double b2, double a0, double a1, double a2) {
+    b->b0 = b0 / a0;
+    b->b1 = b1 / a0;
+    b->b2 = b2 / a0;
+    b->a1 = a1 / a0;
+    b->a2 = a2 / a0;
+}
+
+static inline void bq_lowpass_sr(Biquad *b, double fc, double q, double sr) {
+    double w = 2.0 * M_PI * fc / sr, c = cos(w), al = sin(w) / (2.0 * q);
+    bq_set(b, (1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0, 1.0 + al, -2.0 * c, 1.0 - al);
+}
+
+static inline double bq_run(Biquad *b, double x) {
+    double y = b->b0 * x + b->z1;
+    double z1 = b->b1 * x - b->a1 * y + b->z2;
+    double z2 = b->b2 * x - b->a2 * y;
+    if (!isfinite(y) || !isfinite(z1) || !isfinite(z2)) {
+        b->z1 = 0.0;
+        b->z2 = 0.0;
+        return 0.0;
+    }
+    b->z1 = fabs(z1) < 1e-20 ? 0.0 : z1;
+    b->z2 = fabs(z2) < 1e-20 ? 0.0 : z2;
+    return fabs(y) < 1e-20 ? 0.0 : y;
 }
 
 /* ------------------------------------------------------------------ */
@@ -495,5 +528,22 @@ static inline void n3k0_spec_update_band(float *dst_db, const double *pow_spec, 
         fl = fh;
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* Shared 31-tap Kaiser(beta=5.0) 48 -> 16 kHz anti-aliasing FIR      */
+/* 0-4 kHz: 0.0 dB | 6 kHz: -1.4 dB | 8 kHz: -12.3 dB | 12 kHz: -77.8 */
+/* Linear phase (15-sample delay @ 48 kHz); shared by FlashSR & RVC.  */
+/* ------------------------------------------------------------------ */
+#define N3K0_AA_FIR_LEN 31
+#define N3K0_AA_FIR_HALF 15
+
+static const float N3K0_AA_TAPS_31[N3K0_AA_FIR_LEN] = {
+    0.00077958f,  0.00097360f, -0.00091058f, -0.00452343f, -0.00583200f,  0.00000000f,
+    0.01188009f,  0.01917431f,  0.00842730f, -0.02153792f, -0.04939346f, -0.03983250f,
+    0.02998303f,  0.14555339f,  0.25515245f,  0.30021226f,  0.25515245f,  0.14555339f,
+    0.02998303f, -0.03983250f, -0.04939346f, -0.02153792f,  0.00842730f,  0.01917431f,
+    0.01188009f,  0.00000000f, -0.00583200f, -0.00452343f, -0.00091058f,  0.00097360f,
+    0.00077958f,
+};
 
 #endif /* N3K0_DSP_MATH_H */

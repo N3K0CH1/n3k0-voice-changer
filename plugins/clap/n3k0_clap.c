@@ -209,8 +209,18 @@ enum {
     P_DENOISE,
     P_WET,
     P_BYPASS,
+    P_AUTO_FORMANT,
+    P_INTONATION,
+    P_WARP,
+    P_LIGHT,
+    P_BREATH,
+    P_FRIC,
+    P_HNM,
+    P_RELEARN,
     P_COUNT
 };
+
+#define N3K0_CLAP_V1_P_COUNT 8u
 
 typedef struct {
     clap_id id;
@@ -221,14 +231,22 @@ typedef struct {
 } ParamSpec;
 
 static const ParamSpec kParams[P_COUNT] = {
-    {P_VOICE_MODE, N3K0_PARAM_VOICE_MODE, "Voice Mode (0=Fem, 1=Masc)",        0.0,   1.0,   0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
-    {P_PITCH_MODE, N3K0_PARAM_PITCH_MODE, "Pitch Mode (0=Sing, 1=Fix, 2=Auto)",0.0,   2.0,   2.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
-    {P_FORMANT,    N3K0_PARAM_FORMANT,    "Timbre / Formant Ratio",            0.75,  1.40,  1.19, CLAP_PARAM_IS_AUTOMATABLE},
-    {P_TARGET_HZ,  N3K0_PARAM_TARGET_HZ,  "Target Pitch (Hz)",                 85.0,  260.0, 185.0, CLAP_PARAM_IS_AUTOMATABLE},
-    {P_PITCH_ST,   N3K0_PARAM_PITCH_ST,   "Fixed Pitch Shift (st)",           -12.0,  12.0,  6.0, CLAP_PARAM_IS_AUTOMATABLE},
-    {P_DENOISE,    N3K0_PARAM_DENOISE,    "Pre-Denoiser",                      0.0,   1.0,   0.0, CLAP_PARAM_IS_AUTOMATABLE},
-    {P_WET,        N3K0_PARAM_WET,        "Effect Mix",                        0.0,   1.0,   1.0, CLAP_PARAM_IS_AUTOMATABLE},
-    {P_BYPASS,     N3K0_PARAM_BYPASS,     "A/B Bypass",                        0.0,   1.0,   0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_BYPASS | CLAP_PARAM_IS_AUTOMATABLE},
+    {P_VOICE_MODE,   N3K0_PARAM_VOICE_MODE,   "Voice Mode",                0.0,   1.0,   0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
+    {P_PITCH_MODE,   N3K0_PARAM_PITCH_MODE,   "Pitch Mode",                0.0,   2.0,   2.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
+    {P_FORMANT,      N3K0_PARAM_FORMANT,      "Timbre / Formant Ratio",    0.75,  1.40,  1.19, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_TARGET_HZ,    N3K0_PARAM_TARGET_HZ,    "Target Pitch",              85.0,  260.0, 185.0, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_PITCH_ST,     N3K0_PARAM_PITCH_ST,     "Fixed Pitch Shift",        -12.0,  12.0,  6.0, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_DENOISE,      N3K0_PARAM_DENOISE,      "Pre-Denoiser",              0.0,   1.0,   0.0, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_WET,          N3K0_PARAM_WET,          "Effect Mix",                0.0,   1.0,   1.0, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_BYPASS,       N3K0_PARAM_BYPASS,       "A/B Bypass",                0.0,   1.0,   0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_BYPASS | CLAP_PARAM_IS_AUTOMATABLE},
+    {P_AUTO_FORMANT, N3K0_PARAM_AUTO_FORMANT, "Adapt to My Voice",         0.0,   1.0,   1.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
+    {P_INTONATION,   N3K0_PARAM_INTONATION,   "Intonation",                0.50,  2.00,  1.25, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_WARP,         N3K0_PARAM_WARP,         "Fant Formant Warp",         0.00,  1.50,  0.50, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_LIGHT,        N3K0_PARAM_LIGHT,        "Vocal Weight / Lightness",  0.00,  1.00,  0.30, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_BREATH,       N3K0_PARAM_BREATH,       "Breathiness / Air",         0.00,  1.00,  0.30, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_FRIC,         N3K0_PARAM_FRIC,         "Sibilance Lift",            0.75,  1.25,  1.00, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_HNM,          N3K0_PARAM_HNM,          "HNM Residual Split",        0.0,   1.0,   1.0, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_RELEARN,      N3K0_PARAM_RELEARN,      "Relearn Voice Profile",     0.0,   1.0,   0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
 };
 
 /* ------------------------------------------------------------------ */
@@ -308,6 +326,7 @@ typedef struct {
     N3k0Dsp *dsp;
     uint64_t pvals_bits[P_COUNT];
     uint32_t pvals_dirty_mask;
+    int relearn_pending;
     uint32_t reported_lat;
     uint32_t restart_req_lat;
     int lat_dirty;
@@ -375,7 +394,7 @@ static void clap_reset_io_buffers(N3k0ClapInst *inst, int reinit_lut) {
 static const char *const kFeatures[] = {"audio-effect", "pitch-shifter", "voice", "mono", "stereo", NULL};
 
 #ifndef N3K0_VERSION
-#define N3K0_VERSION "5.0.0"
+#define N3K0_VERSION "5.1.0"
 #endif
 
 static const clap_plugin_descriptor_t kDesc = {
@@ -399,6 +418,14 @@ static void clap_apply_event_flush(N3k0ClapInst *inst, const clap_event_header_t
     if (ev->param_id >= P_COUNT || !isfinite(ev->value)) return;
     const ParamSpec *sp = &kParams[ev->param_id];
     double v = ev->value < sp->lo ? sp->lo : (ev->value > sp->hi ? sp->hi : ev->value);
+    if (ev->param_id == P_RELEARN) {
+        double prev = clap_load_f64(&inst->pvals_bits[P_RELEARN]);
+        clap_store_f64(&inst->pvals_bits[P_RELEARN], v);
+        if (prev < 0.5 && v >= 0.5) {
+            __atomic_store_n(&inst->relearn_pending, 1, __ATOMIC_RELEASE);
+        }
+        return;
+    }
     clap_store_f64(&inst->pvals_bits[ev->param_id], v);
     __atomic_fetch_or(&inst->pvals_dirty_mask, 1u << ev->param_id, __ATOMIC_RELEASE);
 }
@@ -411,6 +438,14 @@ static void clap_apply_event_rt(N3k0ClapInst *inst, const clap_event_header_t *h
     if (ev->param_id >= P_COUNT || !isfinite(ev->value)) return;
     const ParamSpec *sp = &kParams[ev->param_id];
     double v = ev->value < sp->lo ? sp->lo : (ev->value > sp->hi ? sp->hi : ev->value);
+    if (ev->param_id == P_RELEARN) {
+        double prev = clap_load_f64(&inst->pvals_bits[P_RELEARN]);
+        clap_store_f64(&inst->pvals_bits[P_RELEARN], v);
+        if (prev < 0.5 && v >= 0.5 && inst->dsp) {
+            n3k0_dsp_set_param_id_rt(inst->dsp, sp->engine_param_id, 1.0);
+        }
+        return;
+    }
     clap_store_f64(&inst->pvals_bits[ev->param_id], v);
     if (inst->dsp) n3k0_dsp_set_param_id_rt(inst->dsp, sp->engine_param_id, v);
 }
@@ -457,18 +492,77 @@ static bool par_get_val(const clap_plugin_t *p, clap_id id, double *out_v) {
     *out_v = clap_load_f64(&inst->pvals_bits[id]);
     return true;
 }
+static int clap_ci_eq(const char *a, const char *b) {
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
 static bool par_v2t(const clap_plugin_t *p, clap_id id, double v, char *buf, uint32_t cap) {
     (void)p;
-    if (id >= P_COUNT || !buf || cap == 0) return false;
-    snprintf(buf, cap, "%.2f", v);
-    return true;
+    if (id >= P_COUNT || !buf || cap == 0 || !isfinite(v)) return false;
+    if (v < kParams[id].lo) v = kParams[id].lo;
+    if (v > kParams[id].hi) v = kParams[id].hi;
+    switch (id) {
+        case P_VOICE_MODE:
+            snprintf(buf, cap, "%s", v >= 0.5 ? "Masculine" : "Feminine");
+            return true;
+        case P_PITCH_MODE:
+            snprintf(buf, cap, "%s", v < 0.5 ? "Off (Singing)" : (v < 1.5 ? "Fixed Shift" : "Auto (Speech)"));
+            return true;
+        case P_BYPASS:
+        case P_AUTO_FORMANT:
+        case P_RELEARN:
+            snprintf(buf, cap, "%s", v >= 0.5 ? "On" : "Off");
+            return true;
+        case P_FORMANT:
+        case P_FRIC:
+            snprintf(buf, cap, "%.2fx", v);
+            return true;
+        case P_TARGET_HZ:
+            snprintf(buf, cap, "%.0f Hz", v);
+            return true;
+        case P_PITCH_ST:
+            snprintf(buf, cap, "%+.1f st", v);
+            return true;
+        case P_DENOISE:
+        case P_WET:
+        case P_LIGHT:
+        case P_BREATH:
+        case P_HNM:
+            snprintf(buf, cap, "%.0f%%", v * 100.0);
+            return true;
+        default:
+            snprintf(buf, cap, "%.2f", v);
+            return true;
+    }
 }
 static bool par_t2v(const clap_plugin_t *p, clap_id id, const char *txt, double *out_v) {
     (void)p;
     if (id >= P_COUNT || !txt || !out_v) return false;
+    while (*txt == ' ' || *txt == '\t') txt++;
+    if (id == P_VOICE_MODE) {
+        if (clap_ci_eq(txt, "feminine") || clap_ci_eq(txt, "fem")) { *out_v = 0.0; return true; }
+        if (clap_ci_eq(txt, "masculine") || clap_ci_eq(txt, "masc")) { *out_v = 1.0; return true; }
+    } else if (id == P_PITCH_MODE) {
+        if (clap_ci_eq(txt, "off (singing)") || clap_ci_eq(txt, "off") || clap_ci_eq(txt, "singing")) { *out_v = 0.0; return true; }
+        if (clap_ci_eq(txt, "fixed shift") || clap_ci_eq(txt, "fixed")) { *out_v = 1.0; return true; }
+        if (clap_ci_eq(txt, "auto (speech)") || clap_ci_eq(txt, "auto")) { *out_v = 2.0; return true; }
+    } else if (id == P_BYPASS || id == P_AUTO_FORMANT || id == P_RELEARN) {
+        if (clap_ci_eq(txt, "off") || clap_ci_eq(txt, "false")) { *out_v = 0.0; return true; }
+        if (clap_ci_eq(txt, "on") || clap_ci_eq(txt, "true")) { *out_v = 1.0; return true; }
+    }
     char *end = NULL;
     double v = strtod(txt, &end);
     if (end == txt || !isfinite(v)) return false;
+    if (*end == '%' && (id == P_DENOISE || id == P_WET || id == P_LIGHT || id == P_BREATH || id == P_HNM)) {
+        v *= 0.01;
+    }
     if (v < kParams[id].lo) v = kParams[id].lo;
     if (v > kParams[id].hi) v = kParams[id].hi;
     *out_v = v;
@@ -502,8 +596,13 @@ typedef struct {
     uint32_t version;
     uint32_t count;
     uint32_t reserved;
-    double vals[P_COUNT];
-} N3k0ClapStateBlob;
+} N3k0ClapStateHeader;
+
+typedef struct {
+    uint32_t param_id;
+    uint32_t reserved;
+    double val;
+} N3k0ClapStateEntry;
 
 static bool state_write_all(const clap_ostream_t *s, const void *buf, size_t n) {
     const uint8_t *p = (const uint8_t *)buf;
@@ -530,27 +629,63 @@ static bool state_read_all(const clap_istream_t *s, void *buf, size_t n) {
 static bool st_save(const clap_plugin_t *p, const clap_ostream_t *stream) {
     const N3k0ClapInst *inst = (const N3k0ClapInst *)p->plugin_data;
     if (!inst || !stream || !stream->write) return false;
-    N3k0ClapStateBlob blob;
-    memset(&blob, 0, sizeof(blob));
-    memcpy(blob.magic, "N3K0", 4);
-    blob.version = 1u;
-    blob.count = (uint32_t)P_COUNT;
-    for (int i = 0; i < P_COUNT; i++) blob.vals[i] = clap_load_f64(&inst->pvals_bits[i]);
-    return state_write_all(stream, &blob, sizeof(blob));
+    N3k0ClapStateHeader hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    memcpy(hdr.magic, "N3K0", 4);
+    hdr.version = 2u;
+    hdr.count = (uint32_t)P_COUNT;
+    if (!state_write_all(stream, &hdr, sizeof(hdr))) return false;
+    for (int i = 0; i < P_COUNT; i++) {
+        N3k0ClapStateEntry e;
+        e.param_id = (uint32_t)kParams[i].id;
+        e.reserved = 0u;
+        e.val = (i == P_RELEARN) ? 0.0 : clap_load_f64(&inst->pvals_bits[i]);
+        if (!state_write_all(stream, &e, sizeof(e))) return false;
+    }
+    return true;
 }
 
 static bool st_load(const clap_plugin_t *p, const clap_istream_t *stream) {
     N3k0ClapInst *inst = (N3k0ClapInst *)p->plugin_data;
     if (!inst || !stream || !stream->read) return false;
-    N3k0ClapStateBlob blob;
-    if (!state_read_all(stream, &blob, sizeof(blob))) return false;
-    if (memcmp(blob.magic, "N3K0", 4) != 0 || blob.version != 1u || blob.count != (uint32_t)P_COUNT) return false;
+    N3k0ClapStateHeader hdr;
+    if (!state_read_all(stream, &hdr, sizeof(hdr))) return false;
+    if (memcmp(hdr.magic, "N3K0", 4) != 0) return false;
+
+    double next_vals[P_COUNT];
+    for (int i = 0; i < P_COUNT; i++) next_vals[i] = kParams[i].def;
+
+    if (hdr.version == 1u) {
+        /* Backward-compatible v1 loader (fixed 8-param payload from v4.x/v5.0.0) */
+        if (hdr.count != N3K0_CLAP_V1_P_COUNT) return false;
+        double v1_vals[N3K0_CLAP_V1_P_COUNT];
+        if (!state_read_all(stream, v1_vals, sizeof(v1_vals))) return false;
+        for (uint32_t i = 0; i < N3K0_CLAP_V1_P_COUNT; i++) {
+            double v = isfinite(v1_vals[i]) ? v1_vals[i] : kParams[i].def;
+            if (v < kParams[i].lo) v = kParams[i].lo;
+            if (v > kParams[i].hi) v = kParams[i].hi;
+            next_vals[i] = v;
+        }
+    } else if (hdr.version == 2u) {
+        /* Forward-compatible keyed v2 loader: skips unknown future IDs cleanly */
+        if (hdr.count > 256u) return false;
+        for (uint32_t i = 0; i < hdr.count; i++) {
+            N3k0ClapStateEntry e;
+            if (!state_read_all(stream, &e, sizeof(e))) return false;
+            if (e.param_id < (uint32_t)P_COUNT) {
+                double v = isfinite(e.val) ? e.val : kParams[e.param_id].def;
+                if (v < kParams[e.param_id].lo) v = kParams[e.param_id].lo;
+                if (v > kParams[e.param_id].hi) v = kParams[e.param_id].hi;
+                next_vals[e.param_id] = (e.param_id == (uint32_t)P_RELEARN) ? 0.0 : v;
+            }
+        }
+    } else {
+        return false;
+    }
+
     uint32_t mask = 0u;
     for (int i = 0; i < P_COUNT; i++) {
-        double v = isfinite(blob.vals[i]) ? blob.vals[i] : kParams[i].def;
-        if (v < kParams[i].lo) v = kParams[i].lo;
-        if (v > kParams[i].hi) v = kParams[i].hi;
-        clap_store_f64(&inst->pvals_bits[i], v);
+        clap_store_f64(&inst->pvals_bits[i], next_vals[i]);
         mask |= (1u << i);
     }
     __atomic_fetch_or(&inst->pvals_dirty_mask, mask, __ATOMIC_RELEASE);
@@ -586,9 +721,11 @@ static bool plug_activate(const clap_plugin_t *p, double sr, uint32_t min_f, uin
                                 : 256u;
 
     for (int i = 0; i < P_COUNT; i++) {
+        if (i == P_RELEARN) continue;
         n3k0_dsp_set_param_id(inst->dsp, kParams[i].engine_param_id, clap_load_f64(&inst->pvals_bits[i]));
     }
     __atomic_store_n(&inst->pvals_dirty_mask, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&inst->relearn_pending, 0, __ATOMIC_RELEASE);
     n3k0_dsp_reset(inst->dsp);
     clap_reset_io_buffers(inst, 1);
 
@@ -632,7 +769,9 @@ static void plug_reset(const clap_plugin_t *p) {
     if (!inst) return;
     if (inst->dsp) {
         (void)__atomic_exchange_n(&inst->pvals_dirty_mask, 0u, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&inst->relearn_pending, 0, __ATOMIC_RELEASE);
         for (int k = 0; k < P_COUNT; k++) {
+            if (k == P_RELEARN) continue;
             n3k0_dsp_set_param_id_rt(inst->dsp, kParams[k].engine_param_id, clap_load_f64(&inst->pvals_bits[k]));
         }
         n3k0_dsp_reset(inst->dsp);
@@ -680,11 +819,15 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
     uint32_t dmask = __atomic_exchange_n(&inst->pvals_dirty_mask, 0u, __ATOMIC_ACQ_REL);
     if (dmask) {
         for (int k = 0; k < P_COUNT; k++) {
+            if (k == P_RELEARN) continue;
             if (dmask & (1u << k)) {
                 n3k0_dsp_set_param_id_rt(inst->dsp, kParams[k].engine_param_id,
                                          clap_load_f64(&inst->pvals_bits[k]));
             }
         }
+    }
+    if (__atomic_exchange_n(&inst->relearn_pending, 0, __ATOMIC_ACQ_REL)) {
+        n3k0_dsp_set_param_id_rt(inst->dsp, N3K0_PARAM_RELEARN, 1.0);
     }
 
     uint32_t nev = (proc->in_events && proc->in_events->size && proc->in_events->get)

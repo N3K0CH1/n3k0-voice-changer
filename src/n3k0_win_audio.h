@@ -19,8 +19,8 @@ typedef void (*N3k0WinWarnFn)(const char *msg, void *user);
 
 #ifdef _WIN32
 WinAudioSession *n3k0_win_audio_open(const char *in_dev, const char *out_dev, const char *mon_dev,
-                                     int echo_cancel, N3k0WinWarnFn warn_cb, void *warn_user,
-                                     int *out_rc, char *err_buf, size_t err_cap);
+                                     int low_latency, int echo_cancel, N3k0WinWarnFn warn_cb,
+                                     void *warn_user, int *out_rc, char *err_buf, size_t err_cap);
 int n3k0_win_audio_has_aec(const WinAudioSession *wa);
 /* Returns 0 on block ready, 1 on stop requested, -5 on mic disconnect, -6 on out disconnect. */
 int n3k0_win_audio_wait_block(WinAudioSession *wa, float *in_256, int allow_silence_drop,

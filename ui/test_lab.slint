@@ -45,13 +45,10 @@ export component TestLabWorkspace inherits Rectangle {
     }
 
     VerticalLayout {
-        spacing: 10px;
+        spacing: Theme.compact-density ? 6px : 10px;
 
         // ---- Top: Waveform & Transport Card
         Card {
-            pad: 13px;
-            body-spacing: 8px;
-
             HorizontalLayout {
                 alignment: space-between;
                 spacing: 8px;
@@ -63,9 +60,9 @@ export component TestLabWorkspace inherits Rectangle {
                             width: 26px;
                             height: 26px;
                             border-radius: 8px;
-                            background: Theme.accent-a.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
+                            background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-a.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
                             border-width: 1px;
-                            border-color: Theme.accent-a.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
+                            border-color: Theme.high-contrast ? Theme.accent-a : Theme.accent-a.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
                             VectorIcon {
                                 x: 6px; y: 6px; width: 14px; height: 14px;
                                 icon-color: Theme.accent-a;
@@ -215,12 +212,10 @@ export component TestLabWorkspace inherits Rectangle {
         // ---- Bottom Row: Borderless Take History Bank + Living Sanctuary Offline Processor
         HorizontalLayout {
             vertical-stretch: 1;
-            spacing: 10px;
+            spacing: Theme.compact-density ? 6px : 10px;
 
             Card {
                 horizontal-stretch: 12;
-                pad: 13px;
-                body-spacing: 8px;
 
                 HorizontalLayout {
                     alignment: space-between;
@@ -233,9 +228,9 @@ export component TestLabWorkspace inherits Rectangle {
                                 width: 26px;
                                 height: 26px;
                                 border-radius: 8px;
-                                background: Theme.accent-b.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
+                                background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
                                 border-width: 1px;
-                                border-color: Theme.accent-b.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
+                                border-color: Theme.high-contrast ? Theme.accent-b : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
                                 VectorIcon {
                                     x: 6px; y: 6px; width: 14px; height: 14px;
                                     icon-color: Theme.accent-b;
@@ -285,9 +280,9 @@ export component TestLabWorkspace inherits Rectangle {
                             alignment: center;
                             Rectangle {
                                 width: 40px; height: 40px; border-radius: 20px;
-                                background: Theme.accent-a.with-alpha(Theme.dark-mode ? 0.16 : 0.10);
+                                background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-a.with-alpha(Theme.dark-mode ? 0.16 : 0.10);
                                 border-width: 1px;
-                                border-color: Theme.accent-a.with-alpha(0.40);
+                                border-color: Theme.high-contrast ? Theme.accent-a : Theme.accent-a.with-alpha(0.40);
                                 VectorIcon {
                                     x: 10px; y: 10px; width: 20px; height: 20px;
                                     icon-color: Theme.accent-a;
@@ -332,9 +327,9 @@ export component TestLabWorkspace inherits Rectangle {
                             property <bool> is-sel: tidx == LabState.selected-take-idx;
                             height: 32px;
                             border-radius: 8px;
-                            border-width: (is-sel || (t-fs.has-focus && item-enabled)) ? 1px : 0px;
-                            border-color: (t-fs.has-focus && item-enabled) ? Theme.pink-hi
-                                : is-sel ? Theme.accent-b.with-alpha(0.65)
+                            border-width: (t-fs.has-focus && item-enabled) ? 1.5px : (is-sel ? 1px : 0px);
+                            border-color: (t-fs.has-focus && item-enabled) ? Theme.focus-ring
+                                : is-sel ? (Theme.high-contrast ? Theme.accent-b : Theme.accent-b.with-alpha(0.65))
                                 : transparent;
                             background: is-sel
                                 ? Theme.card-selected
@@ -371,7 +366,7 @@ export component TestLabWorkspace inherits Rectangle {
                                     font-family: Theme.font-mono;
                                     font-size: 11.2px;
                                     font-weight: is-sel ? 650 : 480;
-                                    color: is-sel ? Theme.accent-hi : Theme.text-primary;
+                                    color: is-sel ? Theme.accent-a : Theme.text-primary;
                                     vertical-alignment: center;
                                     overflow: elide;
                                 }
@@ -410,8 +405,6 @@ export component TestLabWorkspace inherits Rectangle {
                 subtitle: "native decoder for .wav, .mp3, .flac, .ogg, .m4a (no ffmpeg needed)";
                 icon-commands: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12";
                 icon-color: Theme.accent-cyan;
-                pad: 13px;
-                body-spacing: 8px;
 
                 Rectangle {
                     vertical-stretch: 1;

@@ -28,15 +28,15 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #ifdef __linux__
-#include <poll.h>
-#include <sys/eventfd.h>
 #include <sys/resource.h>
 #endif
 #endif
 #include <pthread.h>
 
+#include "dsp_math.h"
 #include "ort_shared.h"
 #include "n3k0_log.h"
+#include "n3k0_wake.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -48,23 +48,11 @@
 #define NP_HOP48 (NP_HOP16 * 3)           /* 768 samples = 3 * 256 */
 #define NP_PAD48 (NP_PAD16 * 3)           /* 384 samples */
 #define NP_XF 96                          /* 2.0 ms cosine crossfade */
-#define NP_FIR_LEN 31                     /* linear-phase 48->16 kHz AA FIR */
-#define NP_FIR_HALF 15                    /* exact 15-sample group delay @ 48 kHz */
+#define NP_FIR_LEN N3K0_AA_FIR_LEN        /* linear-phase 48->16 kHz AA FIR */
+#define NP_FIR_HALF N3K0_AA_FIR_HALF      /* exact 15-sample group delay @ 48 kHz */
 #define NP_BASE_LAT (3 * (NP_HOP16 + NP_PAD16 - 1)) /* 1149 exact streaming delay w/o AA */
 #define NP_LAT (NP_BASE_LAT + NP_FIR_HALF)/* 1164 samples = 24.25 ms (sync / offline) */
 #define NP_LAT_PIPE (NP_LAT + NP_HOP48)   /* 1932 samples = 40.25 ms (async pipelined live) */
-
-/* 31-tap Kaiser(beta=5.0) lowpass @ 7.2 kHz (48 kHz SR):
- * 0-4 kHz: 0.0 dB | 6 kHz: -1.4 dB | 8 kHz: -12.3 dB | 12 kHz: -77.8 dB
- * Linear phase => 0.0-sample phase mismatch across the crossover band! */
-static const float NP_AA_TAPS[NP_FIR_LEN] = {
-    0.00077958f,  0.00097360f, -0.00091058f, -0.00452343f, -0.00583200f,  0.00000000f,
-    0.01188009f,  0.01917431f,  0.00842730f, -0.02153792f, -0.04939346f, -0.03983250f,
-    0.02998303f,  0.14555339f,  0.25515245f,  0.30021226f,  0.25515245f,  0.14555339f,
-    0.02998303f, -0.03983250f, -0.04939346f, -0.02153792f,  0.00842730f,  0.01917431f,
-    0.01188009f,  0.00000000f, -0.00583200f, -0.00452343f, -0.00091058f,  0.00097360f,
-    0.00077958f,
-};
 
 typedef struct {
     void *lib;
@@ -91,11 +79,7 @@ typedef struct {
     pthread_t worker_th;
     int worker_started; /* atomic */
     int worker_stop;    /* atomic */
-#ifdef __linux__
-    int work_ev_fd;
-#elif defined(_WIN32)
-    HANDLE work_ev;
-#endif
+    N3k0Wake work_wake;
     uint32_t reset_gen;    /* atomic: RT increments on reset */
     uint32_t worker_gen;   /* worker-owned */
     uint32_t job_seq;      /* atomic: RT increments after filling work_in */
@@ -197,24 +181,12 @@ static void np_reset_filters(NeuralPolish *np, double sr) {
 }
 
 static inline void np_wake_worker(NeuralPolish *np) {
-#ifdef __linux__
-    if (np->work_ev_fd >= 0) {
-        uint64_t one = 1;
-        ssize_t r = write(np->work_ev_fd, &one, sizeof(one));
-        (void)r;
-    }
-#elif defined(_WIN32)
-    if (np->work_ev) SetEvent(np->work_ev);
-#else
-    (void)np;
-#endif
+    n3k0_wake_signal(&np->work_wake);
 }
 
 static void np_init_struct(NeuralPolish *np, double sr, int use_pipe) {
     memset(np, 0, sizeof(*np));
-#ifdef __linux__
-    np->work_ev_fd = -1;
-#endif
+    n3k0_wake_reset(&np->work_wake);
     pthread_mutex_init(&np->load_lock, NULL);
     np->use_pipe = use_pipe;
     np->active_lat = use_pipe ? NP_LAT_PIPE : NP_LAT;
@@ -343,18 +315,7 @@ static void *np_worker_loop(void *arg) {
             __atomic_store_n(&np->done_seq, jseq, __ATOMIC_RELEASE);
             continue;
         }
-#ifdef __linux__
-        if (np->work_ev_fd >= 0) {
-            struct pollfd pfd = {.fd = np->work_ev_fd, .events = POLLIN};
-            if (poll(&pfd, 1, 200) > 0) {
-                uint64_t v = 0;
-                ssize_t r = read(np->work_ev_fd, &v, sizeof(v));
-                (void)r;
-            }
-        }
-#elif defined(_WIN32)
-        if (np->work_ev) WaitForSingleObject(np->work_ev, 200);
-#endif
+        n3k0_wake_wait_ms(&np->work_wake, 200);
     }
     return NULL;
 }
@@ -434,19 +395,10 @@ static int np_load(NeuralPolish *np) {
     }
 
     if (np->use_pipe) {
-#ifdef __linux__
-        np->work_ev_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-        if (np->work_ev_fd < 0) {
-            n3k0_logf(N3K0_LOG_WARN, "Neural Polish eventfd init failed (using pure DSP)");
+        if (n3k0_wake_init(&np->work_wake) != 0) {
+            n3k0_logf(N3K0_LOG_WARN, "Neural Polish worker wake init failed (using pure DSP)");
             goto fail;
         }
-#elif defined(_WIN32)
-        np->work_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
-        if (!np->work_ev) {
-            n3k0_logf(N3K0_LOG_WARN, "Neural Polish worker event init failed (using pure DSP)");
-            goto fail;
-        }
-#endif
         __atomic_store_n(&np->worker_stop, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&np->job_seq, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&np->done_seq, 0u, __ATOMIC_RELEASE);
@@ -457,13 +409,7 @@ static int np_load(NeuralPolish *np) {
             __atomic_store_n(&np->worker_started, 1, __ATOMIC_RELEASE);
         } else {
             /* Never fall back to synchronous ONNX inference on the RT audio thread! */
-#ifdef __linux__
-            close(np->work_ev_fd);
-            np->work_ev_fd = -1;
-#elif defined(_WIN32)
-            CloseHandle(np->work_ev);
-            np->work_ev = NULL;
-#endif
+            n3k0_wake_close(&np->work_wake);
             n3k0_logf(N3K0_LOG_WARN, "Neural Polish worker thread creation failed (using pure DSP)");
             goto fail;
         }
@@ -572,17 +518,7 @@ static void np_free(NeuralPolish *np) {
         pthread_join(np->worker_th, NULL);
         __atomic_store_n(&np->worker_started, 0, __ATOMIC_RELEASE);
     }
-#ifdef __linux__
-    if (np->work_ev_fd >= 0) {
-        close(np->work_ev_fd);
-        np->work_ev_fd = -1;
-    }
-#elif defined(_WIN32)
-    if (np->work_ev) {
-        CloseHandle(np->work_ev);
-        np->work_ev = NULL;
-    }
-#endif
+    n3k0_wake_close(&np->work_wake);
 
     pthread_mutex_destroy(&np->load_lock);
     if (np->api) {
@@ -644,7 +580,7 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
             float acc = 0.0f;
             int idx = np->aa_pos;
             for (int k = 0; k < NP_FIR_LEN; k++) {
-                acc += NP_AA_TAPS[k] * np->aa_hist[idx];
+                acc += N3K0_AA_TAPS_31[k] * np->aa_hist[idx];
                 if (--idx < 0) idx = NP_FIR_LEN - 1;
             }
             np->in16[NP_WIN16 - NP_HOP16 + np->in16_fill++] = acc;

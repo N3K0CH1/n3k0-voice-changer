@@ -1,9 +1,9 @@
 [workspace]
-members = [".", "crates/n3k0-ipc", "crates/n3k0vc-ctl"]
+members = [".", "crates/n3k0-engine-sys", "crates/n3k0-ipc", "crates/n3k0vc-ctl"]
 resolver = "2"
 
 [workspace.package]
-version = "5.0.0"
+version = "5.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -25,6 +25,7 @@ name = "n3k0-voice-changer"
 path = "rust/src/main.rs"
 
 [dependencies]
+n3k0-engine-sys = { path = "crates/n3k0-engine-sys" }
 n3k0-ipc = { path = "crates/n3k0-ipc" }
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "unstable-winit-030", "renderer-femtovg", "renderer-software", "accessibility"] }
 glow = "0.18"
@@ -76,11 +77,13 @@ windows-sys = { version = "0.59", features = [
 
 [build-dependencies]
 slint-build = "1.19"
-cc = "1"
+
+[dev-dependencies]
+naga = { version = "24", default-features = false, features = ["glsl-in"] }
 
 [profile.release]
 opt-level = "s"
-lto = "fat"
+lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"

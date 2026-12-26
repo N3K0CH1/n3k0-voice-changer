@@ -1,0 +1,374 @@
+import { Theme } from "../theme.slint";
+import { FocusBus, ModalState, StageState, SystemState } from "../state.slint";
+import { BadgePill, ChipButton, GlassSurface, LinkButton, ModalDialog, ParamRow, RadialGauge, ScrollBarThumb, ScrollPane, StudioButton, StudioCombo, SubCard, ThinBar } from "../components.slint";
+
+export component SetupWizardModal inherits Rectangle {
+    callback refresh-mics();
+    callback mic-selected(int);
+    callback room-choice-changed(int);
+    callback recheck-vmic();
+    callback install-vbcable();
+    callback download-vbcable();
+    callback finish();
+    callback finish-and-calibrate();
+    callback skip();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    wiz-dlg := ModalDialog {
+        max-w: 690px;
+        max-h: 500px;
+        margin: 48px;
+        pad: 20px;
+        body-spacing: 12px;
+        radius: 16px;
+        dismiss => { root.skip(); }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: ModalState.wiz-step == 0 ? "Step 1 of 4 — Microphone & Room Check"
+                    : ModalState.wiz-step == 1 ? "Step 2 of 4 — Virtual Microphone Verification"
+                    : ModalState.wiz-step == 2 ? "Step 3 of 4 — Configure Discord, VRChat & OBS"
+                    : "Step 4 of 4 — Ready to Calibrate";
+                font-size: 15px;
+                font-weight: 750;
+                color: Theme.text-primary;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            BadgePill {
+                text: (ModalState.wiz-step + 1) + " / 4";
+                live: ModalState.wiz-step == 3;
+            }
+        }
+
+        ThinBar {
+            progress: (ModalState.wiz-step + 1) / 4.0;
+            locked: ModalState.wiz-step == 3;
+        }
+
+        // ---- Step 1: Microphone & Room Check
+        if ModalState.wiz-step == 0: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 11px;
+            Text {
+                text: "Choose the real microphone you speak into. N3K0 automatically refuses to capture its own virtual microphone so feedback loops can never happen.";
+                font-size: 11.8px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Microphone"; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                StudioCombo {
+                    in-modal: true;
+                    horizontal-stretch: 1;
+                    a11y-label: "Microphone";
+                    model: SystemState.mic-names;
+                    current-index <=> ModalState.wiz-mic-idx;
+                    placeholder: "System default microphone";
+                    selected(i) => { root.mic-selected(i); }
+                }
+                StudioButton {
+                    in-modal: true;
+                    text: "↻";
+                    a11y-label: "Refresh microphones";
+                    h-pad: 10px;
+                    clicked => { root.refresh-mics(); }
+                }
+            }
+            SubCard {
+                pad: 12px;
+                Text { text: "Room Noise Profile"; font-size: 13px; font-weight: 700; color: Theme.text-primary; }
+                Text {
+                    text: "If you have a mechanical keyboard or PC fan near your mic, enable the bundled GTCRN Neural Studio Denoiser (524 KB ONNX, ~2.4% CPU) — it removes keyboard clacks before pitch tracking.";
+                    font-size: 11.2px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+                if wiz-dlg.card-width >= 500px: HorizontalLayout {
+                    spacing: 8px;
+                    ChipButton {
+                        in-modal: true;
+                        horizontal-stretch: 1;
+                        text: "Quiet room (Denoiser off)";
+                        checked: ModalState.wiz-room-choice == 0;
+                        min-h: 32px;
+                        clicked => {
+                            ModalState.wiz-room-choice = 0;
+                            root.room-choice-changed(0);
+                        }
+                    }
+                    ChipButton {
+                        in-modal: true;
+                        horizontal-stretch: 1;
+                        text: "Noisy / Keyboard (GTCRN Neural Studio)";
+                        checked: ModalState.wiz-room-choice == 1;
+                        min-h: 32px;
+                        clicked => {
+                            ModalState.wiz-room-choice = 1;
+                            root.room-choice-changed(1);
+                        }
+                    }
+                }
+                if wiz-dlg.card-width < 500px: VerticalLayout {
+                    spacing: 6px;
+                    ChipButton {
+                        in-modal: true;
+                        text: "Quiet room (Denoiser off)";
+                        checked: ModalState.wiz-room-choice == 0;
+                        min-h: 30px;
+                        clicked => {
+                            ModalState.wiz-room-choice = 0;
+                            root.room-choice-changed(0);
+                        }
+                    }
+                    ChipButton {
+                        in-modal: true;
+                        text: "Noisy / Keyboard (GTCRN Neural)";
+                        checked: ModalState.wiz-room-choice == 1;
+                        min-h: 30px;
+                        clicked => {
+                            ModalState.wiz-room-choice = 1;
+                            root.room-choice-changed(1);
+                        }
+                    }
+                }
+                if ModalState.wiz-room-choice == -1: Text {
+                    text: "Currently using Bark Pure-DSP denoiser (keep as-is or pick one above to change).";
+                    font-size: 10.6px;
+                    color: Theme.accent-a;
+                    wrap: word-wrap;
+                }
+            }
+            Rectangle { vertical-stretch: 1; background: transparent; }
+        }
+
+        // ---- Step 2: Virtual Mic Verification
+        if ModalState.wiz-step == 1: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+            Text {
+                text: ModalState.wiz-vmic-title;
+                font-size: 14px;
+                font-weight: 700;
+                color: ModalState.wiz-vmic-color;
+                wrap: word-wrap;
+            }
+            Text {
+                text: ModalState.wiz-vmic-desc;
+                font-size: 11.8px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            if SystemState.is-windows && (SystemState.vbcable-busy || SystemState.vbcable-status != ""): SubCard {
+                pad: 10px;
+                ThinBar {
+                    progress: SystemState.vbcable-progress;
+                    locked: !SystemState.vbcable-busy && !SystemState.vbcable-missing;
+                }
+                Text {
+                    text: SystemState.vbcable-status;
+                    font-size: 11.2px;
+                    color: SystemState.vbcable-busy ? Theme.accent-a : Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                if SystemState.is-windows && SystemState.vbcable-missing: StudioButton {
+                    in-modal: true;
+                    text: SystemState.vbcable-busy ? "Installing…" : "Install VB-Cable (1-Click)";
+                    primary: true;
+                    h-pad: 10px;
+                    enabled: !SystemState.vbcable-busy;
+                    focus-tag: "vbcable-banner";
+                    clicked => { root.install-vbcable(); }
+                }
+                StudioButton {
+                    in-modal: true;
+                    text: "Re-check";
+                    h-pad: 10px;
+                    enabled: !SystemState.vbcable-busy;
+                    clicked => { root.recheck-vmic(); }
+                }
+            }
+            if SystemState.is-windows: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "VB-CABLE (www.vb-cable.com) is donationware by VB-Audio Software — all participations are welcome. N3K0 verifies the official download checksum and automatically preserves your default speakers.";
+                    font-size: 10.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                LinkButton {
+                    in-modal: true;
+                    height: 24px;
+                    y: (parent.height - self.height) / 2;
+                    text: "vb-cable.com ↗";
+                    font-size: 10.8px;
+                    clicked => { root.download-vbcable(); }
+                }
+            }
+            Rectangle { vertical-stretch: 1; background: transparent; }
+        }
+
+        // ---- Step 3: Target App Quick-Config Cards
+        if ModalState.wiz-step == 2: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 9px;
+            Text {
+                text: "Select N3K0's virtual mic inside your chat/streaming app, and disable competing built-in voice filters so they don't fight N3K0's pitch & resonance shaping:";
+                font-size: 11.5px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            ScrollPane {
+                vertical-stretch: 1;
+                content-spacing: 8px;
+                content-pad-right: 10px;
+                content-pad-bottom: 4px;
+
+                if wiz-dlg.card-width >= 520px: VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SubCard {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            Text { text: "Discord"; font-size: 12.5px; font-weight: 700; color: Theme.text-primary; }
+                            Text {
+                                text: "1. Input Device → " + StageState.vmic-name + "\n2. Turn OFF Krisp Noise Suppression\n3. Turn OFF Echo Cancellation & AGC";
+                                font-size: 11px; color: Theme.text-secondary; wrap: word-wrap;
+                            }
+                        }
+                        SubCard {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            Text { text: "VRChat / Games"; font-size: 12.5px; font-weight: 700; color: Theme.text-primary; }
+                            Text {
+                                text: "1. Audio → Microphone → " + StageState.vmic-name + "\n2. Enable N3K0 Echo Cancellation if using speakers\n3. Optional: enable VRChat OSC in System";
+                                font-size: 11px; color: Theme.text-secondary; wrap: word-wrap;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SubCard {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            Text { text: "OBS Studio"; font-size: 12.5px; font-weight: 700; color: Theme.text-primary; }
+                            Text {
+                                text: "1. Audio Input Capture → " + StageState.vmic-name + "\n2. Or load the native N3K0 CLAP plugin\n3. Overlay:\n   http://127.0.0.1:" + SystemState.api-port + "/overlay";
+                                font-size: 11px; color: Theme.text-secondary; wrap: word-wrap;
+                            }
+                        }
+                        SubCard {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            Text { text: "Zoom / Teams"; font-size: 12.5px; font-weight: 700; color: Theme.text-primary; }
+                            Text {
+                                text: "1. Microphone → " + StageState.vmic-name + "\n2. Set Background Noise Suppression to Low/Off\n3. Disable Automatic Gain Control if voice pumps";
+                                font-size: 11px; color: Theme.text-secondary; wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                if wiz-dlg.card-width < 520px: VerticalLayout {
+                    spacing: 8px;
+                    SubCard {
+                        Text { text: "Discord"; font-size: 12.2px; font-weight: 700; color: Theme.text-primary; }
+                        Text {
+                            text: "1. Input Device → " + StageState.vmic-name + "\n2. Turn OFF Krisp Noise Suppression\n3. Turn OFF Echo Cancellation & AGC";
+                            font-size: 10.8px; color: Theme.text-secondary; wrap: word-wrap;
+                        }
+                    }
+                    SubCard {
+                        Text { text: "VRChat / Games"; font-size: 12.2px; font-weight: 700; color: Theme.text-primary; }
+                        Text {
+                            text: "1. Audio → Microphone → " + StageState.vmic-name + "\n2. Enable N3K0 Echo Cancellation for speakers\n3. Optional: enable VRChat OSC in System";
+                            font-size: 10.8px; color: Theme.text-secondary; wrap: word-wrap;
+                        }
+                    }
+                    SubCard {
+                        Text { text: "OBS Studio"; font-size: 12.2px; font-weight: 700; color: Theme.text-primary; }
+                        Text {
+                            text: "1. Audio Input Capture → " + StageState.vmic-name + "\n2. Or load the native N3K0 CLAP plugin\n3. Overlay:\nhttp://127.0.0.1:" + SystemState.api-port + "/overlay";
+                            font-size: 10.8px; color: Theme.text-secondary; wrap: word-wrap;
+                        }
+                    }
+                    SubCard {
+                        Text { text: "Zoom / Teams"; font-size: 12.2px; font-weight: 700; color: Theme.text-primary; }
+                        Text {
+                            text: "1. Microphone → " + StageState.vmic-name + "\n2. Set Background Noise Suppression to Low/Off\n3. Disable Automatic Gain Control if voice pumps";
+                            font-size: 10.8px; color: Theme.text-secondary; wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- Step 4: Guided Calibration Ready
+        if ModalState.wiz-step == 3: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+            Text { text: "All Set — Personalize to Your Voice!"; font-size: 14px; font-weight: 700; color: Theme.text-primary; }
+            Text {
+                text: "N3K0 adapts automatically to any speaker's pitch, vocal-tract length (VTL), and vocal weight. Reading one 5-second calibration sentence locks all 4 vowel clusters immediately so your voice sounds natural from the very first word.";
+                font-size: 11.8px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: start;
+                StudioButton {
+                    in-modal: true;
+                    text: "Finish & Launch Guided Voice Calibration";
+                    primary: true;
+                    min-h: 34px;
+                    h-pad: 16px;
+                    clicked => { root.finish-and-calibrate(); }
+                }
+            }
+            Rectangle { vertical-stretch: 1; background: transparent; }
+        }
+
+        // ---- Footer
+        HorizontalLayout {
+            spacing: 8px;
+            StudioButton { in-modal: true; text: "Skip Setup"; clicked => { root.skip(); } }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            StudioButton {
+                in-modal: true;
+                text: "Back";
+                enabled: ModalState.wiz-step > 0;
+                clicked => { ModalState.wiz-step = max(0, ModalState.wiz-step - 1); }
+            }
+            StudioButton {
+                in-modal: true;
+                text: ModalState.wiz-step == 3 ? "Finish" : "Next";
+                primary: ModalState.wiz-step < 3;
+                clicked => {
+                    if ModalState.wiz-step < 3 {
+                        ModalState.wiz-step += 1;
+                    } else {
+                        root.finish();
+                    }
+                }
+            }
+        }
+    }
+}
+

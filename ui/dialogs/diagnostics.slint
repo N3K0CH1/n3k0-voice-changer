@@ -1,0 +1,111 @@
+import { Theme } from "../theme.slint";
+import { FocusBus, ModalState, StageState, SystemState } from "../state.slint";
+import { BadgePill, ChipButton, GlassSurface, LinkButton, ModalDialog, ParamRow, RadialGauge, ScrollBarThumb, ScrollPane, StudioButton, StudioCombo, SubCard, ThinBar } from "../components.slint";
+
+export component DiagnosticsModal inherits Rectangle {
+    callback copy-clicked();
+    callback save-clicked();
+    callback close-clicked();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    diag-dlg := ModalDialog {
+        max-w: 650px;
+        max-h: 470px;
+        margin: 48px;
+        pad: 20px;
+        body-spacing: 10px;
+        radius: 16px;
+        dismiss => { root.close-clicked(); }
+
+        Text {
+            text: "Sanitized Diagnostics Snapshot (no usernames or secrets included)";
+            font-size: 14px;
+            font-weight: 700;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 10px;
+            background: Theme.bg-base;
+            border-width: rep-ti.has-focus ? 1.5px : 1px;
+            border-color: rep-ti.has-focus ? Theme.focus-ring : Theme.border-card;
+            clip: true;
+
+            diag-flick := Flickable {
+                width: 100%;
+                height: 100%;
+                content-height: max(self.height, rep-ti.preferred-height + 20px);
+                rep-ti := TextInput {
+                    accessible-label: "Sanitized diagnostics report";
+                    changed has-focus => { if self.has-focus { FocusBus.focus-owner = ""; } }
+                    x: 12px;
+                    y: 10px;
+                    width: max(1px, parent.width - 28px);
+                    text: ModalState.diag-report;
+                    read-only: true;
+                    single-line: false;
+                    wrap: word-wrap;
+                    font-size: 11.2px;
+                    color: Theme.text-primary;
+                    selection-background-color: Theme.cta-start;
+                    selection-foreground-color: Theme.text-on-accent;
+                    cursor-position-changed(cpos) => {
+                        let max-scroll = max(0px, diag-flick.content-height - diag-flick.height);
+                        if (cpos.y + 10px + diag-flick.content-y < 10px) {
+                            diag-flick.content-y = min(0px, -cpos.y);
+                        } else if (cpos.y + 30px + diag-flick.content-y > diag-flick.height) {
+                            diag-flick.content-y = max(-max-scroll, diag-flick.height - cpos.y - 30px);
+                        }
+                    }
+                    key-pressed(ev) => {
+                        if ev.text == Key.Escape {
+                            root.close-clicked();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+
+            ScrollBarThumb {
+                x: parent.width - 7px;
+                y: 4px;
+                height: max(1px, parent.height - 8px);
+                viewport-h: diag-flick.height;
+                content-h: diag-flick.content-height;
+                viewport-y: diag-flick.content-y;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: diag-dlg.card-width < 460px ? 6px : 8px;
+            StudioButton {
+                in-modal: true;
+                text: ModalState.diag-copied ? "Copied ✓"
+                    : (diag-dlg.card-width < 460px ? "Copy Report" : "Copy Sanitized Report");
+                primary: true;
+                h-pad: diag-dlg.card-width < 460px ? 9px : 12px;
+                clicked => { root.copy-clicked(); }
+            }
+            StudioButton {
+                in-modal: true;
+                text: diag-dlg.card-width < 460px ? "Save…" : "Save Report…";
+                h-pad: diag-dlg.card-width < 460px ? 9px : 12px;
+                clicked => { root.save-clicked(); }
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            StudioButton {
+                in-modal: true;
+                text: "Close";
+                h-pad: diag-dlg.card-width < 460px ? 9px : 12px;
+                clicked => { root.close-clicked(); }
+            }
+        }
+    }
+}
+

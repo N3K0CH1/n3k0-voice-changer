@@ -115,6 +115,102 @@ pub fn build_tray_rgba(state: &TrayState) -> (Vec<u8>, u32, u32) {
     (pix, w, h)
 }
 
+/// Single cross-platform tray menu descriptor shared by Linux `ksni` and Windows Win32
+/// `CreatePopupMenu` so labels, checkmarks, order, and actions never drift across OSes.
+#[derive(Debug, Clone)]
+pub enum TrayMenuSpec {
+    Separator,
+    Item {
+        id: usize,
+        label: &'static str,
+        checked: Option<bool>,
+        action: TrayAction,
+    },
+}
+
+pub fn build_tray_menu(st: &TrayState) -> Vec<TrayMenuSpec> {
+    use TrayMenuSpec::*;
+    vec![
+        Item {
+            id: 1001,
+            label: "Show / Hide Window",
+            checked: None,
+            action: TrayAction::ToggleShow,
+        },
+        Separator,
+        Item {
+            id: 1002,
+            label: if st.live {
+                "Stop Voice Changer"
+            } else {
+                "Start Voice Changer"
+            },
+            checked: None,
+            action: TrayAction::ToggleLive,
+        },
+        Item {
+            id: 1003,
+            label: "A/B Bypass (Original Voice)",
+            checked: Some(st.bypass),
+            action: TrayAction::ToggleBypass,
+        },
+        Item {
+            id: 1004,
+            label: "Mute Virtual Mic",
+            checked: Some(st.muted),
+            action: TrayAction::ToggleMute,
+        },
+        Item {
+            id: 1005,
+            label: "Hear Myself (Monitor)",
+            checked: Some(st.monitor),
+            action: TrayAction::ToggleMonitor,
+        },
+        Separator,
+        Item {
+            id: 1006,
+            label: "Preset: Light",
+            checked: Some(st.preset == "Light"),
+            action: TrayAction::Preset("Light"),
+        },
+        Item {
+            id: 1007,
+            label: "Preset: Medium",
+            checked: Some(st.preset == "Medium"),
+            action: TrayAction::Preset("Medium"),
+        },
+        Item {
+            id: 1008,
+            label: "Preset: Strong",
+            checked: Some(st.preset == "Strong"),
+            action: TrayAction::Preset("Strong"),
+        },
+        Item {
+            id: 1009,
+            label: if st.masc {
+                "Switch to Feminine Mode"
+            } else {
+                "Switch to Masculine Mode"
+            },
+            checked: None,
+            action: TrayAction::ToggleMode,
+        },
+        Item {
+            id: 1010,
+            label: "Floating Mini-HUD",
+            checked: Some(st.hud_visible),
+            action: TrayAction::ToggleHud,
+        },
+        Separator,
+        Item {
+            id: 1011,
+            label: "Quit",
+            checked: None,
+            action: TrayAction::Quit,
+        },
+    ]
+}
+
 #[cfg(target_os = "linux")]
 struct LinuxKsniTray {
     state: Arc<Mutex<TrayState>>,
@@ -165,100 +261,41 @@ impl ksni::Tray for LinuxKsniTray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
         let st = self.state.lock().map(|g| g.clone()).unwrap_or_default();
-        vec![
-            StandardItem {
-                label: "Show / Hide Window".into(),
-                activate: Box::new(|t: &mut Self| (t.on_action)(TrayAction::ToggleShow)),
-                ..Default::default()
-            }
-            .into(),
-            MenuItem::Separator,
-            StandardItem {
-                label: if st.live {
-                    "Stop Voice Changer"
-                } else {
-                    "Start Voice Changer"
+        build_tray_menu(&st)
+            .into_iter()
+            .map(|entry| match entry {
+                TrayMenuSpec::Separator => MenuItem::Separator,
+                TrayMenuSpec::Item {
+                    label,
+                    checked: Some(checked),
+                    action,
+                    ..
+                } => CheckmarkItem {
+                    label: label.into(),
+                    checked,
+                    activate: Box::new(move |t: &mut Self| (t.on_action)(action.clone())),
+                    ..Default::default()
                 }
                 .into(),
-                activate: Box::new(|t: &mut Self| (t.on_action)(TrayAction::ToggleLive)),
-                ..Default::default()
-            }
-            .into(),
-            CheckmarkItem {
-                label: "A/B Bypass (Original Voice)".into(),
-                checked: st.bypass,
-                activate: Box::new(|t: &mut Self| (t.on_action)(TrayAction::ToggleBypass)),
-                ..Default::default()
-            }
-            .into(),
-            CheckmarkItem {
-                label: "Mute Virtual Mic".into(),
-                checked: st.muted,
-                activate: Box::new(|t: &mut Self| (t.on_action)(TrayAction::ToggleMute)),
-                ..Default::default()
-            }
-            .into(),
-            CheckmarkItem {
-                label: "Hear Myself (Monitor)".into(),
-                checked: st.monitor,
-                activate: Box::new(|t: &mut Self| (t.on_action)(TrayAction::ToggleMonitor)),
-                ..Default::default()
-            }
-            .into(),
-            MenuItem::Separator,
-            CheckmarkItem {
-                label: "Preset: Light".into(),
-                checked: st.preset == "Light",
-                activate: Box::new(|t: &mut Self| (t.on_action)(TrayAction::Preset("Light"))),
-                ..Default::default()
-            }
-            .into(),
-            CheckmarkItem {
-                label: "Preset: Medium".into(),
-                checked: st.preset == "Medium",
-                activate: Box::new(|t: &mut Self| (t.on_action)(TrayAction::Preset("Medium"))),
-                ..Default::default()
-            }
-            .into(),
-            CheckmarkItem {
-                label: "Preset: Strong".into(),
-                checked: st.preset == "Strong",
-                activate: Box::new(|t: &mut Self| (t.on_action)(TrayAction::Preset("Strong"))),
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: if st.masc {
-                    "Switch to Feminine Mode"
-                } else {
-                    "Switch to Masculine Mode"
+                TrayMenuSpec::Item {
+                    label,
+                    checked: None,
+                    action,
+                    ..
+                } => StandardItem {
+                    label: label.into(),
+                    activate: Box::new(move |t: &mut Self| (t.on_action)(action.clone())),
+                    ..Default::default()
                 }
                 .into(),
-                activate: Box::new(|t: &mut Self| (t.on_action)(TrayAction::ToggleMode)),
-                ..Default::default()
-            }
-            .into(),
-            CheckmarkItem {
-                label: "Floating Mini-HUD".into(),
-                checked: st.hud_visible,
-                activate: Box::new(|t: &mut Self| (t.on_action)(TrayAction::ToggleHud)),
-                ..Default::default()
-            }
-            .into(),
-            MenuItem::Separator,
-            StandardItem {
-                label: "Quit".into(),
-                activate: Box::new(|t: &mut Self| (t.on_action)(TrayAction::Quit)),
-                ..Default::default()
-            }
-            .into(),
-        ]
+            })
+            .collect()
     }
 }
 
 #[cfg(target_os = "windows")]
 mod win_tray {
-    use super::{build_tray_rgba, TrayAction, TrayState};
+    use super::{build_tray_menu, build_tray_rgba, TrayAction, TrayMenuSpec, TrayState};
     use crate::config::APP_NAME;
     use std::ffi::c_void;
     use std::ptr;
@@ -290,18 +327,6 @@ mod win_tray {
     const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
     const WM_TRAY_UPDATE: u32 = WM_APP + 2;
     const TRAY_ICON_ID: u32 = 1;
-
-    const CMD_SHOW: usize = 1001;
-    const CMD_LIVE: usize = 1002;
-    const CMD_BYPASS: usize = 1003;
-    const CMD_MUTE: usize = 1004;
-    const CMD_MONITOR: usize = 1005;
-    const CMD_LIGHT: usize = 1006;
-    const CMD_MEDIUM: usize = 1007;
-    const CMD_STRONG: usize = 1008;
-    const CMD_MODE: usize = 1009;
-    const CMD_HUD: usize = 1010;
-    const CMD_QUIT: usize = 1011;
 
     fn wide_str(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -454,49 +479,28 @@ mod win_tray {
                 return;
             }
             let st = state_arc.lock().map(|g| g.clone()).unwrap_or_default();
-            let add_item = |id: usize, label: &str, checked: Option<bool>| {
-                let w = wide_str(label);
-                let flags = MF_STRING
-                    | match checked {
-                        Some(true) => MF_CHECKED,
-                        Some(false) | None => MF_UNCHECKED,
-                    };
-                AppendMenuW(hmenu, flags, id, w.as_ptr());
-            };
-            let add_sep = || {
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
-            };
-
-            add_item(CMD_SHOW, "Show / Hide Window", None);
-            add_sep();
-            add_item(
-                CMD_LIVE,
-                if st.live {
-                    "Stop Voice Changer"
-                } else {
-                    "Start Voice Changer"
-                },
-                Some(st.live),
-            );
-            add_item(CMD_BYPASS, "A/B Bypass (Original Voice)", Some(st.bypass));
-            add_item(CMD_MUTE, "Mute Virtual Mic", Some(st.muted));
-            add_item(CMD_MONITOR, "Hear Myself (Monitor)", Some(st.monitor));
-            add_sep();
-            add_item(CMD_LIGHT, "Preset: Light", Some(st.preset == "Light"));
-            add_item(CMD_MEDIUM, "Preset: Medium", Some(st.preset == "Medium"));
-            add_item(CMD_STRONG, "Preset: Strong", Some(st.preset == "Strong"));
-            add_item(
-                CMD_MODE,
-                if st.masc {
-                    "Switch to Feminine Mode"
-                } else {
-                    "Switch to Masculine Mode"
-                },
-                None,
-            );
-            add_item(CMD_HUD, "Floating Mini-HUD", Some(st.hud_visible));
-            add_sep();
-            add_item(CMD_QUIT, "Quit", None);
+            let menu_spec = build_tray_menu(&st);
+            for entry in &menu_spec {
+                match entry {
+                    TrayMenuSpec::Separator => {
+                        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+                    }
+                    TrayMenuSpec::Item {
+                        id,
+                        label,
+                        checked,
+                        ..
+                    } => {
+                        let w = wide_str(label);
+                        let flags = MF_STRING
+                            | match checked {
+                                Some(true) => MF_CHECKED,
+                                Some(false) | None => MF_UNCHECKED,
+                            };
+                        AppendMenuW(hmenu, flags, *id, w.as_ptr());
+                    }
+                }
+            }
 
             let mut pt: POINT = std::mem::zeroed();
             GetCursorPos(&mut pt);
@@ -516,20 +520,10 @@ mod win_tray {
             }
             DestroyMenu(hmenu);
 
-            let act = match chosen {
-                CMD_SHOW => Some(TrayAction::ToggleShow),
-                CMD_LIVE => Some(TrayAction::ToggleLive),
-                CMD_BYPASS => Some(TrayAction::ToggleBypass),
-                CMD_MUTE => Some(TrayAction::ToggleMute),
-                CMD_MONITOR => Some(TrayAction::ToggleMonitor),
-                CMD_LIGHT => Some(TrayAction::Preset("Light")),
-                CMD_MEDIUM => Some(TrayAction::Preset("Medium")),
-                CMD_STRONG => Some(TrayAction::Preset("Strong")),
-                CMD_MODE => Some(TrayAction::ToggleMode),
-                CMD_HUD => Some(TrayAction::ToggleHud),
-                CMD_QUIT => Some(TrayAction::Quit),
+            let act = menu_spec.into_iter().find_map(|entry| match entry {
+                TrayMenuSpec::Item { id, action, .. } if id == chosen => Some(action),
                 _ => None,
-            };
+            });
             if let Some(a) = act {
                 (on_action)(a);
             }

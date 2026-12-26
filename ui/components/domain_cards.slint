@@ -1,0 +1,512 @@
+// Domain cards, banners, progress bars & modal shells.
+import { Theme } from "../theme.slint";
+import { FocusBus } from "../state.slint";
+import { CornerCaliper, GlassSurface, KeyCap, TooltipState, VectorIcon } from "glass.slint";
+import { Card, LinkButton, StudioButton } from "controls.slint";
+
+export component ThinBar inherits Rectangle {
+    in property <float> progress: 0.0;
+    in property <bool> locked: false;
+
+    height: 5px;
+    border-radius: 2.5px;
+    background: Theme.track-bg;
+    clip: true;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        height: parent.height;
+        width: clamp(root.progress, 0.0, 1.0) * parent.width;
+        border-radius: 2.5px;
+        background: root.locked ? Theme.accent-emerald : Theme.progress-grad;
+    }
+
+    accessible-role: progress-indicator;
+    accessible-value-minimum: 0.0;
+    accessible-value-maximum: 1.0;
+    accessible-value: clamp(root.progress, 0.0, 1.0);
+}
+
+// Corner-Caliper Optical Preset Card (with 3D KeyCap shortcut & hover lift!)
+export component PresetCard inherits Rectangle {
+    in property <string> name;
+    in property <string> desc;
+    in property <int> dots: 2;
+    in property <int> shortcut: 2;
+    in property <bool> selected: false;
+    in property <bool> modified: false;
+    in property <bool> compact: false;
+    in property <string> focus-tag: "";
+    in property <length> card-min-h: 88px;
+    callback clicked();
+
+    border-radius: 12px;
+    transform-scale: ta.pressed ? 0.96 : (ta.has-hover ? 1.015 : 1.0);
+    border-width: (root.selected || fs.has-focus) ? 1.5px : 1px;
+    border-color: fs.has-focus ? Theme.focus-ring
+        : root.selected ? Theme.accent-b
+        : (ta.has-hover ? Theme.border-strong : Theme.border-card);
+    background: root.selected
+        ? Theme.card-selected
+        : (ta.has-hover ? Theme.card-hover : Theme.inset-bg);
+    drop-shadow-blur: Theme.high-contrast ? 0px
+        : (root.selected ? (14px * Theme.glow-strength + 4px) : (ta.has-hover ? 12px : 0px));
+    drop-shadow-offset-y: Theme.high-contrast ? 0px : ((root.selected || ta.has-hover) ? 4px : 0px);
+    drop-shadow-color: Theme.high-contrast ? transparent
+        : (root.selected ? Theme.glow-indigo : Theme.shadow-soft);
+    min-height: root.card-min-h;
+
+    animate background, border-color, drop-shadow-blur { duration: Theme.motion-enabled ? 140ms : 0ms; easing: ease-out; }
+    animate transform-scale { duration: Theme.motion-enabled ? 160ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    fs := FocusScope {
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = root.focus-tag; }
+        key-pressed(ev) => {
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // Spring-animated 4-corner neon calipers when active!
+    CornerCaliper {
+        width: 100%;
+        height: 100%;
+        active: root.selected;
+        caliper-color: Theme.accent-b;
+        arm: 8px;
+        thick: 2px;
+    }
+
+    VerticalLayout {
+        padding: root.compact ? 7px : 10px;
+        spacing: root.compact ? 2px : 4px;
+        HorizontalLayout {
+            alignment: space-between;
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                for i in 3: Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    y: 5px;
+                    border-radius: 3px;
+                    background: i < root.dots
+                        ? (root.selected ? Theme.accent-b : Theme.accent-a)
+                        : Theme.border-strong;
+                }
+                if root.modified && root.selected: Text {
+                    text: "edited";
+                    font-size: 9.5px;
+                    font-weight: 700;
+                    color: Theme.accent-amber;
+                    vertical-alignment: center;
+                }
+            }
+            KeyCap {
+                height: 17px;
+                min-width: 18px;
+                text: root.shortcut;
+            }
+        }
+        Text {
+            text: root.name;
+            font-family: Theme.font-display;
+            font-size: root.compact ? 12.5px : 13.8px;
+            font-weight: 700;
+            letter-spacing: -0.2px;
+            color: Theme.text-primary;
+        }
+        Text {
+            text: root.desc;
+            font-size: 10.4px;
+            color: root.selected ? Theme.text-secondary : Theme.text-muted;
+            wrap: root.compact ? no-wrap : word-wrap;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.name + " preset";
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+}
+
+export component BadgePill inherits Rectangle {
+    in property <string> text;
+    in property <bool> live: false;
+    in property <bool> amber: false;
+    in property <bool> danger: false;
+
+    height: 22px;
+    border-radius: 11px;
+    background: root.danger ? Theme.danger-bg
+        : root.amber ? Theme.amber-bg
+        : root.live ? Theme.live-badge-bg
+        : Theme.pill-bg;
+    border-width: 1px;
+    border-color: root.danger ? Theme.accent-rose
+        : root.amber ? Theme.accent-amber
+        : root.live ? Theme.accent-emerald
+        : Theme.border-card;
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        Text {
+            text: root.text;
+            font-family: Theme.font-mono;
+            font-size: 10.5px;
+            font-weight: 650;
+            color: root.danger ? Theme.danger-fg
+                : root.amber ? Theme.amber-fg
+                : root.live ? Theme.accent-emerald
+                : Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component NoticeBanner inherits Rectangle {
+    in property <string> title: "";
+    in property <string> text: "";
+    in property <color> text-color: Theme.accent-amber;
+    in property <length> font-size: 11px;
+    in property <length> h-pad: 12px;
+    in property <length> v-pad: 6px;
+    in property <string> primary-label: "";
+    in property <string> link-label: "";
+    in property <string> focus-tag: "";
+    callback primary-clicked();
+    callback link-clicked();
+
+    border-radius: 10px;
+    background: Theme.notice-bg;
+    border-width: 1px;
+    border-color: Theme.notice-border;
+
+    HorizontalLayout {
+        padding-left: root.h-pad;
+        padding-right: root.h-pad;
+        padding-top: root.v-pad;
+        padding-bottom: root.v-pad;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            if root.title != "": Text {
+                text: root.title;
+                font-size: 12.5px;
+                font-weight: 700;
+                color: Theme.accent-amber;
+                wrap: word-wrap;
+            }
+            if root.text != "": Text {
+                text: root.text;
+                font-size: root.font-size;
+                color: root.title != "" ? Theme.text-secondary : root.text-color;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.primary-label != "": StudioButton {
+            text: root.primary-label;
+            primary: true;
+            min-h: 25px;
+            h-pad: 10px;
+            font-size: 11px;
+            focus-tag: root.focus-tag;
+            clicked => { root.primary-clicked(); }
+        }
+        if root.link-label != "": LinkButton {
+            y: (parent.height - self.height) / 2;
+            text: root.link-label;
+            font-size: 11px;
+            focus-tag: root.focus-tag;
+            clicked => { root.link-clicked(); }
+        }
+    }
+}
+
+export component VbCableBanner inherits Rectangle {
+    in property <bool> compact-style: true;
+    in property <bool> busy: false;
+    in property <float> progress: 0.0;
+    in property <string> status: "";
+    in property <string> default-msg: "Virtual mic missing (VB-Cable · vb-cable.com)";
+    in property <string> link-label: "Setup →";
+    callback install-clicked();
+    callback link-clicked();
+
+    border-radius: root.compact-style ? 10px : 0px;
+    background: root.compact-style ? Theme.notice-bg : transparent;
+    border-width: root.compact-style ? 1px : 0px;
+    border-color: Theme.notice-border;
+
+    VerticalLayout {
+        padding-left: root.compact-style ? 9px : 0px;
+        padding-right: root.compact-style ? 9px : 0px;
+        padding-top: root.compact-style ? 7px : 0px;
+        padding-bottom: root.compact-style ? 7px : 0px;
+        spacing: root.compact-style ? 4px : 5px;
+
+        HorizontalLayout {
+            spacing: root.compact-style ? 6px : 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: (root.busy || root.status != "") ? root.status : root.default-msg;
+                font-size: 10.6px;
+                color: root.busy ? Theme.accent-a : Theme.accent-amber;
+                overflow: root.compact-style ? elide : clip;
+                wrap: root.compact-style ? no-wrap : word-wrap;
+                vertical-alignment: center;
+            }
+            StudioButton {
+                text: root.busy ? "Installing…" : "1-Click Install";
+                primary: true;
+                height: root.compact-style ? 24px : 26px;
+                min-h: root.compact-style ? 24px : 26px;
+                y: (parent.height - self.height) / 2;
+                h-pad: root.compact-style ? 9px : 10px;
+                font-size: root.compact-style ? 11px : 12px;
+                enabled: !root.busy;
+                focus-tag: "vbcable-banner";
+                clicked => { root.install-clicked(); }
+            }
+            LinkButton {
+                text: root.link-label;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                font-size: 10.6px;
+                focus-tag: "vbcable-banner";
+                clicked => { root.link-clicked(); }
+            }
+        }
+        if root.busy: ThinBar {
+            progress: root.progress;
+        }
+    }
+}
+
+// Shared right-hand Resonance (2D F1xF2 vowel space) & Vocal Weight (H1*-H2*) visualizer card
+// Preserves `min-width: 0px; preferred-width: 0px;` for zero HiDPI layout oscillation!
+export component ResonanceWeightCard inherits Card {
+    in property <image> vowel-space-img;
+    in property <image> vocal-weight-img;
+    in property <length> vowel-pref-h: 0px;
+    out property <length> vowel-w: v-box.width;
+    out property <length> vowel-h: v-box.height;
+    out property <length> weight-w: w-box.width;
+    out property <length> weight-h: w-box.height;
+
+    min-width: 0px;
+    preferred-width: 0px;
+    pad: Theme.card-pad;
+    body-spacing: Theme.compact-density ? 4px : 6px;
+
+    v-box := Rectangle {
+        vertical-stretch: 1;
+        min-width: 0px;
+        preferred-width: 0px;
+        min-height: 82px;
+        preferred-height: root.vowel-pref-h;
+        border-radius: 10px;
+        background: Theme.inset-bg;
+        border-width: 1px;
+        border-color: Theme.border-card;
+        clip: true;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.vowel-space-img;
+            image-fit: contain;
+        }
+    }
+
+    w-box := Rectangle {
+        height: 44px;
+        min-width: 0px;
+        preferred-width: 0px;
+        background: transparent;
+        clip: true;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.vocal-weight-img;
+            image-fit: contain;
+        }
+    }
+}
+
+// Accessible Corner-Caliper Voice Card used in Persona Workspace 2-column grid
+export component PersonaVoiceCard inherits Rectangle {
+    in property <string> name;
+    in property <string> meta;
+    in property <bool> selected: false;
+    callback clicked();
+
+    min-width: 0px;
+    preferred-width: 0px;
+    height: 52px;
+    border-radius: 10px;
+    transform-scale: ta.pressed ? 0.97 : 1.0;
+    clip: true;
+    border-width: (root.selected || fs.has-focus) ? 1.5px : 1px;
+    border-color: fs.has-focus ? Theme.focus-ring
+        : root.selected ? Theme.accent-b
+        : (ta.has-hover ? Theme.border-strong : Theme.border-card);
+    background: root.selected ? Theme.card-selected : (ta.has-hover ? Theme.card-hover : Theme.inset-bg);
+
+    animate background, border-color { duration: Theme.motion-enabled ? 130ms : 0ms; easing: ease-out; }
+    animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    CornerCaliper {
+        width: 100%;
+        height: 100%;
+        active: root.selected;
+        caliper-color: Theme.accent-b;
+        arm: 7px;
+        thick: 2px;
+        radius: 10px;
+    }
+
+    fs := FocusScope {
+        focus-on-tab-navigation: !FocusBus.modal-open;
+        focus-gained => { FocusBus.focus-owner = "persona-card"; }
+        key-pressed(ev) => {
+            if ev.text == " " || ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    VerticalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        alignment: center;
+        spacing: 2px;
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.name;
+                font-size: 12.2px;
+                font-weight: root.selected ? 700 : 600;
+                color: root.selected ? Theme.accent-a : Theme.text-primary;
+                overflow: elide;
+            }
+            if root.selected: Rectangle {
+                height: 20px;
+                border-radius: 10px;
+                background: Theme.dropdown-bg;
+                border-width: 1px;
+                border-color: Theme.high-contrast ? Theme.accent-b : Theme.accent-b.with-alpha(0.55);
+                HorizontalLayout {
+                    padding-left: 7px;
+                    padding-right: 7px;
+                    spacing: 4px;
+                    alignment: center;
+                    Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 2.5px;
+                        y: (parent.height - self.height) / 2;
+                        background: Theme.accent-b;
+                    }
+                    Text {
+                        text: "Active";
+                        font-size: 10px;
+                        font-weight: 700;
+                        color: Theme.accent-b;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        Text {
+            text: root.meta;
+            font-family: Theme.font-mono;
+            font-size: 10px;
+            color: root.selected ? Theme.text-secondary : Theme.text-muted;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.name + " persona voice";
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+}
+
+export component ModalBackdrop inherits Rectangle {
+    callback dismiss();
+    background: Theme.scrim-bg;
+    TouchArea {
+        clicked => { root.dismiss(); }
+    }
+}
+
+export component ModalDialog inherits Rectangle {
+    in property <length> max-w: 580px;
+    in property <length> max-h: 500px;
+    in property <length> margin: 48px;
+    in property <length> pad: 20px;
+    in property <length> body-spacing: 11px;
+    in property <length> radius: 16px;
+    out property <length> card-width: card.width;
+    callback dismiss();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    ModalBackdrop {
+        width: 100%;
+        height: 100%;
+        dismiss => { root.dismiss(); }
+    }
+
+    card := GlassSurface {
+        width: min(root.max-w, parent.width - root.margin);
+        height: min(root.max-h, parent.height - root.margin);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        corner-radius: root.radius;
+        surface-bg: Theme.dropdown-bg;
+        surface-border: Theme.border-strong;
+        blur-amount: Theme.blur-overlay;
+        drop-shadow-blur: Theme.high-contrast ? 0px : 36px;
+        drop-shadow-offset-y: Theme.high-contrast ? 0px : 12px;
+        drop-shadow-color: Theme.shadow-deep;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: root.pad;
+            spacing: root.body-spacing;
+            @children
+        }
+    }
+}

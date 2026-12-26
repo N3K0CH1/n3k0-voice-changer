@@ -41,6 +41,100 @@ pub struct GraphSnapshot {
     pub sink_inputs: Vec<Value>,
 }
 
+/// Typed single-pass view over `GraphSnapshot` so all 4 graph inspection/remediation routines
+/// walk clean structs instead of repeating untyped JSON-DOM lookups.
+struct GraphNode<'a> {
+    index: i64,
+    name: &'a str,
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+struct GraphStream<'a> {
+    index: Option<i64>,
+    target_index: i64,
+    app_name: &'a str,
+    node_name: &'a str,
+    pid: Option<u32>,
+    dont_reconnect: bool,
+}
+
+struct ParsedGraph<'a> {
+    sources: Vec<GraphNode<'a>>,
+    sinks: Vec<GraphNode<'a>>,
+    source_outputs: Vec<GraphStream<'a>>,
+    sink_inputs: Vec<GraphStream<'a>>,
+}
+
+impl<'a> ParsedGraph<'a> {
+    fn from_snapshot(snap: &'a GraphSnapshot) -> Self {
+        let parse_nodes = |vals: &'a [Value]| -> Vec<GraphNode<'a>> {
+            vals.iter()
+                .filter_map(|v| {
+                    let index = v.get("index").and_then(|x| x.as_i64())?;
+                    let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                    Some(GraphNode { index, name })
+                })
+                .collect()
+        };
+        let parse_streams = |vals: &'a [Value], target_key: &str| -> Vec<GraphStream<'a>> {
+            vals.iter()
+                .map(|v| {
+                    let props = v.get("properties").and_then(|x| x.as_object());
+                    let app_name = props
+                        .and_then(|p| p.get("application.name"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let node_name = props
+                        .and_then(|p| p.get("node.name"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let pid = props.and_then(|p| p.get("application.process.id")).and_then(|x| {
+                        x.as_str()
+                            .and_then(|s| s.trim().parse::<u32>().ok())
+                            .or_else(|| x.as_u64().map(|n| n as u32))
+                    });
+                    let dont_reconnect = props
+                        .and_then(|p| p.get("node.dont-reconnect"))
+                        .and_then(|x| x.as_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case("true"));
+                    GraphStream {
+                        index: v.get("index").and_then(|x| x.as_i64()),
+                        target_index: v.get(target_key).and_then(|x| x.as_i64()).unwrap_or(-1),
+                        app_name,
+                        node_name,
+                        pid,
+                        dont_reconnect,
+                    }
+                })
+                .collect()
+        };
+        Self {
+            sources: parse_nodes(&snap.sources),
+            sinks: parse_nodes(&snap.sinks),
+            source_outputs: parse_streams(&snap.source_outputs, "source"),
+            sink_inputs: parse_streams(&snap.sink_inputs, "sink"),
+        }
+    }
+
+    fn source_indices_matching(&self, pred: impl Fn(&str) -> bool) -> HashSet<i64> {
+        self.sources
+            .iter()
+            .filter(|n| pred(n.name))
+            .map(|n| n.index)
+            .collect()
+    }
+
+    fn sink_indices_matching(&self, pred: impl Fn(&str) -> bool) -> HashSet<i64> {
+        self.sinks
+            .iter()
+            .filter(|n| pred(n.name))
+            .map(|n| n.index)
+            .collect()
+    }
+}
+
 /// Pure, side-effect-free analyzer for PipeWire/PulseAudio virtual-mic graph health:
 /// detects connected apps, self-capture feedback loops, bad AEC monitor links,
 /// duplicate N3K0 instances, and stray applications writing into the virtual sink.
@@ -54,46 +148,17 @@ where
     F: Fn(Option<u32>) -> bool,
 {
     let mut info = VirtualGraphInfo::default();
+    let g = ParsedGraph::from_snapshot(snap);
     let vm = virtual_mic();
     let vs = virtual_sink();
     let em = echo_mic();
     let vmon = format!("{vs}.monitor");
 
-    let vm_idxs: HashSet<i64> = snap
-        .sources
-        .iter()
-        .filter(|s| s.get("name").and_then(|v| v.as_str()) == Some(vm.as_str()))
-        .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
-        .collect();
-    let vmon_idxs: HashSet<i64> = snap
-        .sources
-        .iter()
-        .filter(|s| s.get("name").and_then(|v| v.as_str()) == Some(vmon.as_str()))
-        .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
-        .collect();
+    let vm_idxs = g.source_indices_matching(|n| n == vm.as_str());
+    let vmon_idxs = g.source_indices_matching(|n| n == vmon.as_str());
     let all_vsrc = all_virtual_sources();
-    let all_vsrc_idxs: HashSet<i64> = snap
-        .sources
-        .iter()
-        .filter(|s| {
-            s.get("name")
-                .and_then(|v| v.as_str())
-                .map(|n| all_vsrc.contains(n))
-                .unwrap_or(false)
-        })
-        .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
-        .collect();
-    let em_idxs: HashSet<i64> = snap
-        .sources
-        .iter()
-        .filter(|s| {
-            s.get("name")
-                .and_then(|v| v.as_str())
-                .map(|n| n == em.as_str() || n == "N3K0_VoiceChanger_AEC")
-                .unwrap_or(false)
-        })
-        .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
-        .collect();
+    let all_vsrc_idxs = g.source_indices_matching(|n| all_vsrc.contains(n));
+    let em_idxs = g.source_indices_matching(|n| n == em.as_str() || n == "N3K0_VoiceChanger_AEC");
 
     let mut bad_cap_idxs = all_vsrc_idxs;
     bad_cap_idxs.extend(&vm_idxs);
@@ -108,19 +173,10 @@ where
     let mon_node_aec = format!("{em}_Mon");
     let mut seen = HashSet::new();
 
-    for so in &snap.source_outputs {
-        let src = so.get("source").and_then(|v| v.as_i64()).unwrap_or(-1);
-        let props = so.get("properties").and_then(|v| v.as_object());
-        let app = props
-            .and_then(|p| p.get("application.name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        let node = props
-            .and_then(|p| p.get("node.name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
+    for so in &g.source_outputs {
+        let src = so.target_index;
+        let app = so.app_name;
+        let node = so.node_name;
         if bad_cap_idxs.contains(&src) {
             let is_aec_ok = em_idxs.contains(&src) && node != aec_cap_node;
             if !is_aec_ok && (app == "N3K0 Voice Changer" || cap_nodes.contains(node)) {
@@ -145,12 +201,7 @@ where
         }
     }
 
-    let vs_idxs: HashSet<i64> = snap
-        .sinks
-        .iter()
-        .filter(|s| s.get("name").and_then(|v| v.as_str()) == Some(vs.as_str()))
-        .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
-        .collect();
+    let vs_idxs = g.sink_indices_matching(|n| n == vs.as_str());
     let n3k0_out_nodes: HashSet<String> = HashSet::from([
         pw_out_node(),
         pw_mon_node(),
@@ -158,38 +209,21 @@ where
         "n3k0_voice_monitor".to_string(),
     ]);
     let mut n3k0_pids = Vec::new();
-    for si in &snap.sink_inputs {
-        let sink = si.get("sink").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if !vs_idxs.contains(&sink) {
+    for si in &g.sink_inputs {
+        if !vs_idxs.contains(&si.target_index) {
             continue;
         }
-        let props = si.get("properties").and_then(|v| v.as_object());
-        let app = props
-            .and_then(|p| p.get("application.name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        let node = props
-            .and_then(|p| p.get("node.name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        let pid = props.and_then(|p| p.get("application.process.id")).and_then(|v| {
-            v.as_str()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .or_else(|| v.as_u64().map(|x| x as u32))
-        });
-        if !pid_is_alive(pid) {
+        if !pid_is_alive(si.pid) {
             continue;
         }
-        let is_n3k0 = app == "N3K0 Voice Changer" || n3k0_out_nodes.contains(node);
+        let is_n3k0 = si.app_name == "N3K0 Voice Changer" || n3k0_out_nodes.contains(si.node_name);
         if is_n3k0 {
-            n3k0_pids.push(pid);
+            n3k0_pids.push(si.pid);
         } else {
-            info.stray_writers.push(if !app.is_empty() {
-                app.to_string()
+            info.stray_writers.push(if !si.app_name.is_empty() {
+                si.app_name.to_string()
             } else {
-                node.to_string()
+                si.node_name.to_string()
             });
         }
     }
@@ -352,7 +386,7 @@ pub fn invalidate_linux_dev_cache() {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn linux_list_devices(kind: &str, force: bool) -> Vec<AudioDevice> {
+pub fn linux_list_devices_checked(kind: &str, force: bool) -> Result<Vec<AudioDevice>, String> {
     let vnames = all_virtual_names();
     if let Some(snap) = linux_native_devices(force) {
         let raw = if kind == "sources" {
@@ -360,12 +394,12 @@ pub fn linux_list_devices(kind: &str, force: bool) -> Vec<AudioDevice> {
         } else {
             snap.sinks
         };
-        return raw
+        return Ok(raw
             .into_iter()
             .filter(|d| {
                 !d.name.is_empty() && !d.name.ends_with(".monitor") && !vnames.contains(&d.name)
             })
-            .collect();
+            .collect());
     }
     let mut items: Vec<AudioDevice> = Vec::new();
     let arr = pactl_list_json(kind);
@@ -386,30 +420,35 @@ pub fn linux_list_devices(kind: &str, force: bool) -> Vec<AudioDevice> {
                 items.push(AudioDevice { name, desc });
             }
         }
-        return items;
+        return Ok(items);
     }
-    if let Ok(txt) = pactl(&["list", kind]) {
-        for raw_ln in txt.lines() {
-            let ln = raw_ln.trim();
-            if let Some(rest) = ln.strip_prefix("Name:") {
-                let cur_name = rest.trim().to_string();
-                items.push(AudioDevice {
-                    name: cur_name.clone(),
-                    desc: cur_name,
-                });
-            } else if let Some(rest) = ln.strip_prefix("Description:") {
-                if let Some(last) = items.last_mut() {
-                    last.desc = rest.trim().to_string();
-                }
+    let txt = pactl(&["list", kind])
+        .map_err(|e| format!("Could not enumerate Linux audio {kind} via libpulse or pactl: {e}"))?;
+    for raw_ln in txt.lines() {
+        let ln = raw_ln.trim();
+        if let Some(rest) = ln.strip_prefix("Name:") {
+            let cur_name = rest.trim().to_string();
+            items.push(AudioDevice {
+                name: cur_name.clone(),
+                desc: cur_name,
+            });
+        } else if let Some(rest) = ln.strip_prefix("Description:") {
+            if let Some(last) = items.last_mut() {
+                last.desc = rest.trim().to_string();
             }
         }
     }
-    items
+    Ok(items
         .into_iter()
         .filter(|d| {
             !d.name.is_empty() && !d.name.ends_with(".monitor") && !vnames.contains(&d.name)
         })
-        .collect()
+        .collect())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn linux_list_devices(kind: &str, force: bool) -> Vec<AudioDevice> {
+    linux_list_devices_checked(kind, force).unwrap_or_default()
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -636,12 +675,8 @@ pub fn linux_evacuate_stray_sink_writers(fallback_sink: &str) -> Vec<String> {
     let mut moved = Vec::new();
     let vs = virtual_sink();
     let snap = linux_graph_snapshot_or_pactl();
-    let vs_idxs: HashSet<i64> = snap
-        .sinks
-        .iter()
-        .filter(|s| s.get("name").and_then(|v| v.as_str()) == Some(vs.as_str()))
-        .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
-        .collect();
+    let g = ParsedGraph::from_snapshot(&snap);
+    let vs_idxs = g.sink_indices_matching(|n| n == vs.as_str());
     if vs_idxs.is_empty() {
         return moved;
     }
@@ -672,31 +707,19 @@ pub fn linux_evacuate_stray_sink_writers(fallback_sink: &str) -> Vec<String> {
         "n3k0_processed_voice".into(),
         "n3k0_voice_monitor".into(),
     ]);
-    for si in snap.sink_inputs {
-        let sink = si.get("sink").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if !vs_idxs.contains(&sink) {
+    for si in &g.sink_inputs {
+        if !vs_idxs.contains(&si.target_index) {
             continue;
         }
-        let props = si.get("properties").and_then(|v| v.as_object());
-        let app = props
-            .and_then(|p| p.get("application.name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        let node = props
-            .and_then(|p| p.get("node.name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if app == "N3K0 Voice Changer" || n3k0_out.contains(node) {
+        if si.app_name == "N3K0 Voice Changer" || n3k0_out.contains(si.node_name) {
             continue;
         }
-        if let Some(idx) = si.get("index").and_then(|v| v.as_i64()) {
+        if let Some(idx) = si.index {
             if move_sink_input_native_or_pactl(idx, &target) {
-                moved.push(if !app.is_empty() {
-                    app.to_string()
+                moved.push(if !si.app_name.is_empty() {
+                    si.app_name.to_string()
                 } else {
-                    node.to_string()
+                    si.node_name.to_string()
                 });
             }
         }
@@ -711,29 +734,10 @@ pub fn linux_ensure_no_feedback(real_mic: &str, echo_active: bool) -> usize {
     }
     let em = echo_mic();
     let snap = linux_graph_snapshot_or_pactl();
+    let g = ParsedGraph::from_snapshot(&snap);
     let all_vsrc = all_virtual_sources();
-    let bad_idxs: HashSet<i64> = snap
-        .sources
-        .iter()
-        .filter(|s| {
-            s.get("name")
-                .and_then(|v| v.as_str())
-                .map(|n| all_vsrc.contains(n))
-                .unwrap_or(false)
-        })
-        .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
-        .collect();
-    let em_idxs: HashSet<i64> = snap
-        .sources
-        .iter()
-        .filter(|s| {
-            s.get("name")
-                .and_then(|v| v.as_str())
-                .map(|n| n == em.as_str() || n == "N3K0_VoiceChanger_AEC")
-                .unwrap_or(false)
-        })
-        .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
-        .collect();
+    let bad_idxs = g.source_indices_matching(|n| all_vsrc.contains(n));
+    let em_idxs = g.source_indices_matching(|n| n == em.as_str() || n == "N3K0_VoiceChanger_AEC");
     let mut bad_pw_all = all_vsrc;
     bad_pw_all.extend(all_virtual_sinks());
     let aec_cap_node = format!("{em}_Cap");
@@ -744,47 +748,32 @@ pub fn linux_ensure_no_feedback(real_mic: &str, echo_active: bool) -> usize {
     ]);
     let use_aec = echo_active && !em_idxs.is_empty();
     let mut moved = 0usize;
-    for so in snap.source_outputs {
-        let src = so.get("source").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if !bad_idxs.contains(&src) {
+    for so in &g.source_outputs {
+        if !bad_idxs.contains(&so.target_index) {
             continue;
         }
-        let props = so.get("properties").and_then(|v| v.as_object());
-        let app = props
-            .and_then(|p| p.get("application.name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let node = props
-            .and_then(|p| p.get("node.name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if use_aec && em_idxs.contains(&src) && node != aec_cap_node {
+        if use_aec && em_idxs.contains(&so.target_index) && so.node_name != aec_cap_node {
             continue;
         }
-        if app == "N3K0 Voice Changer" || cap_nodes.contains(node) {
-            let target_src = if use_aec && node != aec_cap_node {
+        if so.app_name == "N3K0 Voice Changer" || cap_nodes.contains(so.node_name) {
+            let target_src = if use_aec && so.node_name != aec_cap_node {
                 em.as_str()
             } else {
                 real_mic
             };
             let mut bad_pw = bad_pw_all.clone();
-            if use_aec && node != aec_cap_node {
+            if use_aec && so.node_name != aec_cap_node {
                 bad_pw.remove(&em);
                 bad_pw.remove("N3K0_VoiceChanger_AEC");
             }
-            let dont_rec = props
-                .and_then(|p| p.get("node.dont-reconnect"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.eq_ignore_ascii_case("true"))
-                .unwrap_or(false);
             let mut done = false;
-            if !dont_rec {
-                if let Some(idx) = so.get("index").and_then(|v| v.as_i64()) {
+            if !so.dont_reconnect {
+                if let Some(idx) = so.index {
                     done = move_source_output_native_or_pactl(idx, target_src);
                 }
             }
-            if !done && !node.is_empty() {
-                done = pw_relink_capture(node, &bad_pw, target_src);
+            if !done && !so.node_name.is_empty() {
+                done = pw_relink_capture(so.node_name, &bad_pw, target_src);
             }
             if done {
                 moved += 1;
@@ -801,12 +790,8 @@ pub fn linux_detach_virtual_clients(fallback_source: &str) -> usize {
     let vs = virtual_sink();
     let vnames = all_virtual_names();
     let snap = linux_graph_snapshot_or_pactl();
-    let vm_idxs: HashSet<i64> = snap
-        .sources
-        .iter()
-        .filter(|s| s.get("name").and_then(|v| v.as_str()) == Some(vm.as_str()))
-        .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
-        .collect();
+    let g = ParsedGraph::from_snapshot(&snap);
+    let vm_idxs = g.source_indices_matching(|n| n == vm.as_str());
     if !vm_idxs.is_empty() {
         let target = if !fallback_source.is_empty()
             && !vnames.contains(fallback_source)
@@ -829,22 +814,14 @@ pub fn linux_detach_virtual_clients(fallback_source: &str) -> usize {
         if !target.is_empty() {
             let mut vm_set = HashSet::new();
             vm_set.insert(vm.clone());
-            for so in snap.source_outputs {
-                let src = so.get("source").and_then(|v| v.as_i64()).unwrap_or(-1);
-                if vm_idxs.contains(&src) {
+            for so in &g.source_outputs {
+                if vm_idxs.contains(&so.target_index) {
                     let mut done = false;
-                    if let Some(idx) = so.get("index").and_then(|v| v.as_i64()) {
+                    if let Some(idx) = so.index {
                         done = move_source_output_native_or_pactl(idx, &target);
                     }
-                    if !done {
-                        let node = so
-                            .get("properties")
-                            .and_then(|p| p.get("node.name"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if !node.is_empty() {
-                            done = pw_relink_capture(node, &vm_set, &target);
-                        }
+                    if !done && !so.node_name.is_empty() {
+                        done = pw_relink_capture(so.node_name, &vm_set, &target);
                     }
                     if done {
                         moved += 1;
@@ -853,12 +830,7 @@ pub fn linux_detach_virtual_clients(fallback_source: &str) -> usize {
             }
         }
     }
-    let vs_idxs: HashSet<i64> = snap
-        .sinks
-        .iter()
-        .filter(|s| s.get("name").and_then(|v| v.as_str()) == Some(vs.as_str()))
-        .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
-        .collect();
+    let vs_idxs = g.sink_indices_matching(|n| n == vs.as_str());
     if !vs_idxs.is_empty() {
         let bad = all_virtual_sinks();
         let n3k0_out: HashSet<String> = HashSet::from([
@@ -880,24 +852,14 @@ pub fn linux_detach_virtual_clients(fallback_source: &str) -> usize {
             }
         };
         if !def_sink.is_empty() && !bad.contains(&def_sink) {
-            for si in snap.sink_inputs {
-                let sink = si.get("sink").and_then(|v| v.as_i64()).unwrap_or(-1);
-                if !vs_idxs.contains(&sink) {
+            for si in &g.sink_inputs {
+                if !vs_idxs.contains(&si.target_index) {
                     continue;
                 }
-                let props = si.get("properties").and_then(|v| v.as_object());
-                let app = props
-                    .and_then(|p| p.get("application.name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let node = props
-                    .and_then(|p| p.get("node.name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if app == "N3K0 Voice Changer" || n3k0_out.contains(node) {
+                if si.app_name == "N3K0 Voice Changer" || n3k0_out.contains(si.node_name) {
                     continue;
                 }
-                if let Some(idx) = si.get("index").and_then(|v| v.as_i64()) {
+                if let Some(idx) = si.index {
                     if move_sink_input_native_or_pactl(idx, &def_sink) {
                         moved += 1;
                     }
@@ -930,13 +892,13 @@ pub fn kill_daemon_child(child: Option<Child>) {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn linux_ensure_virtual_mic(slot: &Mutex<Option<Child>>) -> bool {
+pub fn linux_ensure_virtual_mic(slot: &Mutex<Option<Child>>) -> Result<(), String> {
     let vs = virtual_sink();
     let vm = virtual_mic();
     let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut ch) = *g {
         if matches!(ch.try_wait(), Ok(None)) && linux_sink_exists(&vs) && linux_source_exists(&vm) {
-            return true;
+            return Ok(());
         }
         kill_daemon_child(g.take());
         let end = Instant::now() + Duration::from_millis(500);
@@ -946,7 +908,7 @@ pub fn linux_ensure_virtual_mic(slot: &Mutex<Option<Child>>) -> bool {
         invalidate_linux_dev_cache();
     }
     if linux_sink_exists(&vs) && linux_source_exists(&vm) {
-        return true;
+        return Ok(());
     }
     let loop_name = vs
         .strip_suffix("_Sink")
@@ -971,27 +933,28 @@ pub fn linux_ensure_virtual_mic(slot: &Mutex<Option<Child>>) -> bool {
             virtual_mic_desc()
         ),
     ];
-    let Ok(mut child) = spawn_daemon("pw-loopback", &args) else {
-        return false;
-    };
+    let mut child = spawn_daemon("pw-loopback", &args)
+        .map_err(|e| format!("Could not launch `pw-loopback` (install PipeWire): {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         if linux_sink_exists(&vs) && linux_source_exists(&vm) {
             *g = Some(child);
-            return true;
+            return Ok(());
         }
-        if !matches!(child.try_wait(), Ok(None)) {
-            return false;
+        if let Ok(Some(st)) = child.try_wait() {
+            return Err(format!(
+                "`pw-loopback` exited early ({st}) — check that PipeWire is running"
+            ));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     if linux_sink_exists(&vs) && linux_source_exists(&vm) {
         *g = Some(child);
-        true
+        Ok(())
     } else {
         kill_daemon_child(Some(child));
         invalidate_linux_dev_cache();
-        false
+        Err("Timed out waiting for PipeWire virtual mic node — check that PipeWire / pipewire-pulse is running".into())
     }
 }
 
@@ -1019,9 +982,9 @@ pub fn linux_ensure_echo_cancel(
     paths: &AppPaths,
     mic_name: &str,
     mon_sink: &str,
-) -> bool {
+) -> Result<(), String> {
     if mic_name.is_empty() || all_virtual_names().contains(mic_name) {
-        return false;
+        return Err("AEC requires a physical capture microphone".into());
     }
     let em = echo_mic();
     let bad = all_virtual_sinks();
@@ -1044,7 +1007,7 @@ pub fn linux_ensure_echo_cancel(
         kill_daemon_child(proc_slot.take());
         mic_slot.clear();
         mon_slot.clear();
-        return false;
+        return Err("No physical playback sink found for PipeWire AEC monitor reference".into());
     }
     if let Some(ref mut ch) = proc_slot {
         if matches!(ch.try_wait(), Ok(None))
@@ -1052,7 +1015,7 @@ pub fn linux_ensure_echo_cancel(
             && mon_slot == &target_mon
             && linux_source_exists(&em)
         {
-            return true;
+            return Ok(());
         }
     }
     let had_old = proc_slot.is_some();
@@ -1122,26 +1085,26 @@ context.modules = [
 "#,
         echo_mic_desc()
     );
-    if fs::write(&paths.echo_conf_path, cfg.as_bytes()).is_err() {
-        return false;
-    }
+    fs::write(&paths.echo_conf_path, cfg.as_bytes())
+        .map_err(|e| format!("Could not write PipeWire AEC config: {e}"))?;
     let args = vec![
         "-c".into(),
         paths.echo_conf_path.to_string_lossy().into_owned(),
     ];
-    let Ok(mut child) = spawn_daemon("pipewire", &args) else {
-        return false;
-    };
+    let mut child = spawn_daemon("pipewire", &args)
+        .map_err(|e| format!("Could not launch `pipewire` for WebRTC AEC3: {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         if linux_source_exists(&em) {
             *proc_slot = Some(child);
             *mic_slot = mic_name.to_string();
             *mon_slot = target_mon;
-            return true;
+            return Ok(());
         }
-        if !matches!(child.try_wait(), Ok(None)) {
-            return false;
+        if let Ok(Some(st)) = child.try_wait() {
+            return Err(format!(
+                "PipeWire WebRTC AEC3 exited early ({st}); running without echo cancel"
+            ));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1149,11 +1112,11 @@ context.modules = [
         *proc_slot = Some(child);
         *mic_slot = mic_name.to_string();
         *mon_slot = target_mon;
-        true
+        Ok(())
     } else {
         kill_daemon_child(Some(child));
         invalidate_linux_dev_cache();
-        false
+        Err("PipeWire WebRTC AEC3 module unavailable (timed out); running without echo cancel".into())
     }
 }
 
