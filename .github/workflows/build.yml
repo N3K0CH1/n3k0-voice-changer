@@ -430,8 +430,8 @@ jobs:
           if [[ -z "$VER" ]]; then VER="dev"; fi
           KS_TMP=""
           cleanup_android_build() {
-            [[ -n "${CHECK_DIR:-}" ]] && rm -rf "$CHECK_DIR"
-            [[ -n "${KS_TMP:-}" ]] && rm -f "$KS_TMP"
+            if [[ -n "${CHECK_DIR:-}" ]]; then rm -rf "$CHECK_DIR"; fi
+            if [[ -n "${KS_TMP:-}" ]]; then rm -f "$KS_TMP"; fi
           }
           trap cleanup_android_build EXIT
           if [[ -n "${N3K0_KEYSTORE_BASE64:-}" ]]; then
