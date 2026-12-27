@@ -1,0 +1,679 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Mobile System & Lab Workspace — Sticky 3-Subtab Bar (Routing | Test Lab | Appearance)
+// so Test Lab and Appearance are always 1 tap away without burying!
+
+import { Theme } from "../theme.slint";
+import {
+    BadgePill,
+    Card,
+    ChipButton,
+    NoticeBanner,
+    SegmentedControl,
+    StudioButton,
+    SubCard,
+    ToggleRow,
+} from "../components.slint";
+import { MobileAppearance, MobileLab, MobileRouting, MobileShell, MobileStage } from "state_mobile.slint";
+import { MobileTouchSlider } from "stage_mobile.slint";
+
+export component MobileSystemWorkspace inherits Rectangle {
+    out property <length> wave-w: wave-box.width;
+    out property <length> wave-h: wave-box.height;
+
+    background: transparent;
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 0px;
+
+    // ── Sticky Top Subtab Switcher (1-Tap Routing / Test Lab / Appearance) ──
+    Rectangle {
+        height: 54px;
+        background: Theme.chrome-bg;
+
+        HorizontalLayout {
+            padding-left: 12px + MobileShell.inset-left;
+            padding-right: 12px + MobileShell.inset-right;
+            padding-top: 7px;
+            padding-bottom: 7px;
+
+            SegmentedControl {
+                horizontal-stretch: 1;
+                seg-height: 40px;
+                font-size: 12px;
+                a11y-label: "System workspace section";
+                options: ["Routing", "Test Lab", "Appearance"];
+                selected: MobileShell.system-subtab;
+                changed(idx) => {
+                    MobileShell.haptic(0);
+                    MobileShell.system-subtab = idx;
+                    sys-flick.content-y = 0px;
+                }
+            }
+        }
+
+        Rectangle {
+            y: parent.height - 1px;
+            width: 100%;
+            height: 1px;
+            background: Theme.divider;
+        }
+    }
+
+    sys-flick := Flickable {
+        vertical-stretch: 1;
+        interactive: !MobileShell.slider-dragging;
+        content-width: self.width;
+        content-height: content.preferred-height;
+
+        content := VerticalLayout {
+            width: sys-flick.width;
+            padding-left: 12px + MobileShell.inset-left;
+            padding-right: 12px + MobileShell.inset-right;
+            padding-top: 10px;
+            padding-bottom: 18px + MobileShell.ime-bottom;
+            spacing: 10px;
+
+            // ════════════════════════════════════════════════════════════════
+            // SUBTAB 0: VIRTUAL MIC ROUTING, CALL MODE & OUT-OF-APP CONTROLS
+            // ════════════════════════════════════════════════════════════════
+            if MobileShell.system-subtab == 0: VerticalLayout {
+                spacing: 10px;
+
+                Card {
+                    title: "Automatic Virtual Mic (Discord & Apps)";
+                    subtitle: "Zero-root AudioPolicy virtual mic — auto-detects Shizuku or uses built-in Wireless Debugging";
+                    icon-commands: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z";
+                    icon-color: Theme.accent-emerald;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        BadgePill {
+                            text: MobileRouting.detected-tier == 2 ? "● Shizuku Connected"
+                                : (MobileRouting.detected-tier == 1 ? "● Built-in Wireless Bridge"
+                                : "○ Standalone Monitor");
+                            live: MobileRouting.bridge-connected;
+                            amber: !MobileRouting.bridge-connected;
+                        }
+                        if MobileRouting.wireless-paired && MobileRouting.write-secure-granted: BadgePill {
+                            text: "Boot Auto-Start Ready";
+                            live: true;
+                        }
+                    }
+
+                    if MobileRouting.shizuku-running && !MobileRouting.bridge-connected: StudioButton {
+                        height: 44px;
+                        primary: true;
+                        text: "Attach to Running Shizuku (1-Tap)";
+                        clicked => {
+                            MobileShell.haptic(1);
+                            MobileRouting.attach-shizuku();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        StudioButton {
+                            horizontal-stretch: 1;
+                            height: 44px;
+                            primary: !MobileRouting.bridge-connected && !MobileRouting.shizuku-running;
+                            text: MobileRouting.bridge-connected ? "Reconnect Bridge"
+                                : (MobileRouting.wireless-paired ? "Start Virtual Mic Bridge" : "Set Up Virtual Mic (30s)");
+                            clicked => {
+                                MobileShell.haptic(1);
+                                if (MobileRouting.wireless-paired) {
+                                    MobileRouting.reconnect-bridge();
+                                } else {
+                                    MobileRouting.start-wireless-wizard();
+                                }
+                            }
+                        }
+                        if MobileRouting.wireless-paired: StudioButton {
+                            width: 84px;
+                            height: 44px;
+                            text: "Re-pair";
+                            clicked => {
+                                MobileShell.haptic(0);
+                                MobileRouting.reset-pairing();
+                            }
+                        }
+                        if MobileRouting.bridge-connected: StudioButton {
+                            width: 86px;
+                            height: 44px;
+                            danger: true;
+                            text: "Detach";
+                            clicked => { MobileRouting.disconnect-bridge(); }
+                        }
+                    }
+
+                    // 1-Tap Interactive Routing Self-Test
+                    SubCard {
+                        pad: 10px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: space-between;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: "Virtual Mic Self-Test";
+                                    font-family: Theme.font-ui;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                }
+                                Text {
+                                    text: MobileRouting.self-test-result;
+                                    font-family: Theme.font-mono;
+                                    font-size: 10.5px;
+                                    color: MobileRouting.self-test-kind == "ok" ? Theme.accent-emerald
+                                        : (MobileRouting.self-test-kind == "err" ? Theme.accent-rose : Theme.text-secondary);
+                                    overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                StudioButton {
+                                    width: 92px;
+                                    height: 38px;
+                                    primary: MobileRouting.bridge-connected && MobileRouting.self-test-kind == "idle";
+                                    enabled: !MobileRouting.self-test-running && MobileRouting.bridge-connected;
+                                    text: MobileRouting.self-test-running ? "Testing…" : "Test Now";
+                                    clicked => {
+                                        MobileShell.haptic(0);
+                                        MobileRouting.run-self-test();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ToggleRow {
+                        title: "Route ALL apps (Global Mode)";
+                        subtitle: MobileRouting.all-apps-mode
+                            ? "Intercepts every app except N3K0 itself"
+                            : "Smart Scope: " + MobileRouting.target-apps-summary;
+                        checked <=> MobileRouting.all-apps-mode;
+                        toggled(v) => { MobileRouting.set-all-apps-mode(v); }
+                    }
+
+                    if !MobileRouting.all-apps-mode: StudioButton {
+                        height: 42px;
+                        text: "Choose Target Apps (Discord, WhatsApp, Games…)";
+                        clicked => { MobileShell.open-modal("app_picker"); }
+                    }
+
+                    ToggleRow {
+                        title: "Auto-start bridge after reboot (on Wi-Fi)";
+                        subtitle: "Reconnects automatically using trusted local ADB key — zero taps";
+                        checked <=> MobileRouting.boot-auto-start;
+                        toggled(v) => { MobileRouting.set-boot-auto-start(v); }
+                    }
+
+                    NoticeBanner {
+                        tone: "indigo";
+                        text: "Discord Tip: In Discord Voice Settings, disable Krisp / Noise Suppression when using N3K0 GTCRN so your shifted voice stays crystal clear.";
+                    }
+                }
+
+                // Experimental Cellular Call Mode (Rootless UID 2000 + HAL Probe)
+                Card {
+                    title: "Experimental Cellular Call Mode";
+                    subtitle: "Rootless MODE_CALL_REDIRECT via UID 2000 · OEM HAL dependent (always bypasses 911/112)";
+                    icon-commands: "M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z";
+                    icon-color: Theme.accent-amber;
+
+                    NoticeBanner {
+                        tone: MobileRouting.call-hal-probed
+                            ? (MobileRouting.call-hal-supported ? "emerald" : "amber")
+                            : "indigo";
+                        text: MobileRouting.call-hal-summary;
+                    }
+
+                    StudioButton {
+                        height: 42px;
+                        enabled: MobileRouting.bridge-connected;
+                        text: "Probe Phone Cellular HAL";
+                        clicked => {
+                            MobileShell.haptic(0);
+                            MobileRouting.probe-call-hal();
+                        }
+                    }
+
+                    ToggleRow {
+                        title: "Enable Cellular Call Redirection";
+                        subtitle: "Emergency numbers (911 / 112 / 999) are hardcoded to bypass automatically";
+                        checked <=> MobileRouting.call-mode-enabled;
+                        enabled: MobileRouting.bridge-connected && MobileRouting.call-hal-supported;
+                        toggled(v) => { MobileRouting.set-call-mode-enabled(v); }
+                    }
+                }
+
+                // Out-of-App Controls & Audio Monitoring
+                Card {
+                    title: "Out-of-App Controls & Battery";
+                    subtitle: "Control N3K0 while inside Discord · keep alive on Samsung One UI";
+                    icon-commands: "M13 2L3 14h9l-1 8 10-12h-9l1-8z";
+                    icon-color: Theme.accent-cyan;
+
+                    ToggleRow {
+                        title: "Floating Vocal Prism Mini-Orb";
+                        subtitle: "Lightweight draggable edge orb over Discord (<2 MB RAM, 0 GPU)";
+                        checked <=> MobileRouting.floating-orb-enabled;
+                        toggled(v) => { MobileRouting.toggle-floating-orb(v); }
+                    }
+
+                    MobileTouchSlider {
+                        label: "Headphone monitor volume";
+                        value-text: round(MobileRouting.monitor-volume) + " dB";
+                        value: MobileRouting.monitor-volume;
+                        minimum: -30.0;
+                        maximum: 6.0;
+                        step: 1.0;
+                        has-origin: true;
+                        origin: 0.0;
+                        has-default-mark: true;
+                        default-val: -8.0;
+                        changed(v) => { MobileRouting.set-monitor-volume(v); }
+                    }
+
+                    if !MobileRouting.battery-unrestricted: StudioButton {
+                        height: 42px;
+                        primary: true;
+                        text: "Set Unrestricted Battery (Prevents One UI Kill)";
+                        clicked => { MobileRouting.open-battery-settings(); }
+                    }
+                }
+            }
+
+            // ════════════════════════════════════════════════════════════════
+            // SUBTAB 1: TEST & AUDITION LAB (Simultaneous Capture + Offline File)
+            // ════════════════════════════════════════════════════════════════
+            Card {
+                visible: MobileShell.system-subtab == 1;
+                min-height: 0px;
+                max-height: MobileShell.system-subtab == 1 ? 99999px : 0px;
+                clip-content: MobileShell.system-subtab != 1;
+                title: "Test & Audition Lab";
+                subtitle: MobileLab.take-info;
+                icon-commands: "M2 12h4l3-7 4 14 3-7h6";
+                icon-color: Theme.accent-a;
+
+                wave-box := Rectangle {
+                    height: 124px;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    border-radius: 10px;
+                    background: Theme.inset-bg;
+                    border-width: 1px;
+                    border-color: Theme.border-card;
+                    inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                    inner-shadow-color: Theme.inset-shadow-color;
+                    clip: true;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: MobileLab.waveform-chart;
+                        image-fit: fill;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    StudioButton {
+                        horizontal-stretch: 1;
+                        height: 44px;
+                        primary: !MobileLab.recording;
+                        danger: MobileLab.recording;
+                        enabled: !MobileLab.offline-busy;
+                        text: MobileLab.recording ? "■ Stop Recording" : "● Record Test Phrase";
+                        clicked => {
+                            MobileShell.haptic(1);
+                            MobileLab.toggle-record();
+                        }
+                    }
+                    StudioButton {
+                        width: 118px;
+                        height: 44px;
+                        enabled: MobileLab.has-take && !MobileLab.recording && !MobileLab.offline-busy;
+                        text: "Share Note";
+                        clicked => { MobileLab.share-voice-note(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    StudioButton {
+                        horizontal-stretch: 1;
+                        height: 42px;
+                        checked: MobileLab.playing-wet;
+                        enabled: MobileLab.has-take && !MobileLab.recording && !MobileLab.offline-busy;
+                        text: MobileLab.playing-wet ? "■ Stop Changed" : "▶ Play Changed";
+                        clicked => {
+                            if (MobileLab.playing-wet) { MobileLab.stop-playback(); }
+                            else { MobileLab.play-wet(); }
+                        }
+                    }
+                    StudioButton {
+                        horizontal-stretch: 1;
+                        height: 42px;
+                        checked: MobileLab.playing-dry;
+                        enabled: MobileLab.has-take && !MobileLab.recording && !MobileLab.offline-busy;
+                        text: MobileLab.playing-dry ? "■ Stop Original" : "▶ Play Original";
+                        clicked => {
+                            if (MobileLab.playing-dry) { MobileLab.stop-playback(); }
+                            else { MobileLab.play-dry(); }
+                        }
+                    }
+                }
+
+                // Quick Preset Audition Strip (compare Light / Medium / Strong right inside Test Lab!)
+                SubCard {
+                    pad: 9px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Preset";
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                        SegmentedControl {
+                            horizontal-stretch: 1;
+                            seg-height: 36px;
+                            font-size: 11.2px;
+                            a11y-label: "Quick test lab preset";
+                            options: ["Light", "Medium", "Strong"];
+                            selected: MobileStage.active-preset == "Light" ? 0
+                                : (MobileStage.active-preset == "Strong" ? 2 : 1);
+                            changed(i) => {
+                                MobileShell.haptic(0);
+                                MobileStage.apply-preset(i == 0 ? "Light" : (i == 2 ? "Strong" : "Medium"));
+                            }
+                        }
+                    }
+                }
+
+                StudioButton {
+                    height: 42px;
+                    enabled: !MobileLab.offline-busy && !MobileLab.recording;
+                    text: MobileLab.offline-busy ? "Processing Audio File…" : "Process Offline Audio File (.wav/.mp3/.flac/.m4a)";
+                    clicked => { MobileLab.process-audio-file(); }
+                }
+
+                if MobileLab.offline-status != "": NoticeBanner {
+                    tone: "indigo";
+                    text: MobileLab.offline-status;
+                }
+            }
+
+            // ════════════════════════════════════════════════════════════════
+            // SUBTAB 2: VISUAL APPEARANCE STUDIO & DESKTOP PROFILE SYNC
+            // ════════════════════════════════════════════════════════════════
+            if MobileShell.system-subtab == 2: VerticalLayout {
+                spacing: 10px;
+
+                Card {
+                    title: "Visual Appearance Studio";
+                    subtitle: "Obsidian / Porcelain / Pure OLED × 7 Spectra × WCAG AAA";
+                    icon-commands: "M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z";
+                    icon-color: Theme.accent-b;
+
+                    SegmentedControl {
+                        seg-height: 40px;
+                        font-size: 11.5px;
+                        a11y-label: "Surface theme";
+                        options: ["Obsidian", "Porcelain", "Pure OLED"];
+                        selected: MobileAppearance.surface-theme == "porcelain" ? 1
+                            : (MobileAppearance.surface-theme == "oled" ? 2 : 0);
+                        changed(i) => {
+                            MobileShell.haptic(0);
+                            MobileAppearance.set-surface(i == 1 ? "porcelain" : (i == 2 ? "oled" : "obsidian"));
+                        }
+                    }
+
+                    ToggleRow {
+                        title: "High Contrast Mode (WCAG AAA)";
+                        subtitle: "7:1+ crisp ink, zero blur, orthogonal dark & light";
+                        checked <=> MobileAppearance.high-contrast;
+                        toggled(v) => { MobileAppearance.set-high-contrast(v); }
+                    }
+
+                    Text {
+                        text: "ENERGY SPECTRUM";
+                        font-family: Theme.font-mono;
+                        font-size: 9.8px;
+                        font-weight: 700;
+                        letter-spacing: 0.8px;
+                        color: Theme.text-muted;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        height: 38px;
+                        for sp in [
+                            { id: "auto", lbl: "Auto" },
+                            { id: "prism", lbl: "Prism" },
+                            { id: "aurora", lbl: "Aurora" },
+                            { id: "ember", lbl: "Ember" },
+                        ]: ChipButton {
+                            horizontal-stretch: 1;
+                            text: sp.lbl;
+                            checked: MobileAppearance.energy-spectrum == sp.id;
+                            clicked => {
+                                MobileShell.haptic(0);
+                                MobileAppearance.set-spectrum(sp.id);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        height: 38px;
+                        for sp2 in [
+                            { id: "mint", lbl: "Mint" },
+                            { id: "mono", lbl: "Mono" },
+                            { id: "custom", lbl: "Custom" },
+                        ]: ChipButton {
+                            horizontal-stretch: 1;
+                            text: sp2.lbl;
+                            checked: MobileAppearance.energy-spectrum == sp2.id;
+                            clicked => {
+                                MobileShell.haptic(0);
+                                MobileAppearance.set-spectrum(sp2.id);
+                            }
+                        }
+                    }
+
+                    // Inline Curated 8-Swatch Custom Accent Picker (when Custom selected)
+                    if MobileAppearance.energy-spectrum == "custom": SubCard {
+                        pad: 10px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Custom Accent Swatch";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                            }
+                            BadgePill {
+                                text: MobileAppearance.custom-accent-hex;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for sw in [
+                                { hex: "#a855f7", col: #a855f7 },
+                                { hex: "#ec4899", col: #ec4899 },
+                                { hex: "#f43f5e", col: #f43f5e },
+                                { hex: "#f59e0b", col: #f59e0b },
+                                { hex: "#10b981", col: #10b981 },
+                                { hex: "#06b6d4", col: #06b6d4 },
+                                { hex: "#3b82f6", col: #3b82f6 },
+                                { hex: "#6366f1", col: #6366f1 },
+                            ]: Rectangle {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                border-radius: 9px;
+                                background: sw.col;
+                                transform-scale: sw-ta.pressed ? 0.90 : 1.0;
+                                border-width: MobileAppearance.custom-accent-hex == sw.hex ? 2.5px : 1px;
+                                border-color: MobileAppearance.custom-accent-hex == sw.hex ? Theme.text-primary : Theme.border-strong;
+                                accessible-role: button;
+                                accessible-label: "Accent color " + sw.hex;
+                                accessible-action-default => {
+                                    MobileShell.haptic(0);
+                                    MobileAppearance.set-custom-accent(sw.hex);
+                                }
+                                sw-ta := TouchArea {
+                                    clicked => {
+                                        MobileShell.haptic(0);
+                                        MobileAppearance.set-custom-accent(sw.hex);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "GLOW & MOTION INTENSITY";
+                        font-family: Theme.font-mono;
+                        font-size: 9.8px;
+                        font-weight: 700;
+                        letter-spacing: 0.8px;
+                        color: Theme.text-muted;
+                    }
+
+                    SegmentedControl {
+                        seg-height: 38px;
+                        font-size: 11px;
+                        a11y-label: "Glow intensity";
+                        options: ["None", "Subtle", "Vivid", "Ultra"];
+                        selected: MobileAppearance.glow-intensity == "none" ? 0
+                            : (MobileAppearance.glow-intensity == "subtle" ? 1
+                            : (MobileAppearance.glow-intensity == "ultra" ? 3 : 2));
+                        changed(i) => {
+                            MobileShell.haptic(0);
+                            MobileAppearance.set-glow(i == 0 ? "none" : (i == 1 ? "subtle" : (i == 3 ? "ultra" : "vivid")));
+                        }
+                    }
+                }
+
+                Card {
+                    title: "Profile Sync, Share Codes & Diagnostics";
+                    subtitle: "100% compatible with N3K0 Desktop .n3k0profile & n3k0:// links";
+                    icon-commands: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71";
+                    icon-color: Theme.accent-cyan;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        StudioButton {
+                            horizontal-stretch: 1;
+                            height: 42px;
+                            text: "Export .n3k0profile";
+                            clicked => { MobileAppearance.export-profile(); }
+                        }
+                        StudioButton {
+                            horizontal-stretch: 1;
+                            height: 42px;
+                            text: "Import .n3k0profile";
+                            clicked => { MobileAppearance.import-profile(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        StudioButton {
+                            horizontal-stretch: 1;
+                            height: 42px;
+                            text: "Copy Share Code";
+                            clicked => { MobileAppearance.copy-share-code(); }
+                        }
+                        StudioButton {
+                            horizontal-stretch: 1;
+                            height: 42px;
+                            text: "Share Diagnostics";
+                            clicked => { MobileAppearance.share-diagnostics(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 42px;
+                            border-radius: 10px;
+                            background: Theme.input-glass-grad;
+                            border-width: sc-ti.has-focus ? 1.5px : 1px;
+                            border-color: sc-ti.has-focus ? Theme.focus-ring : Theme.border-strong;
+                            inner-shadow-blur: Theme.high-contrast ? 0px : 4px;
+                            inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                            inner-shadow-color: Theme.inset-shadow-color;
+
+                            sc-ti := TextInput {
+                                x: 10px;
+                                y: 0px;
+                                width: parent.width - 20px;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                font-family: Theme.font-mono;
+                                font-size: 12px;
+                                color: Theme.text-primary;
+                                selection-background-color: Theme.cta-start;
+                                selection-foreground-color: Theme.text-on-accent;
+                                text <=> MobileAppearance.share-code-input;
+                                accepted => {
+                                    if (MobileAppearance.share-code-input != "") {
+                                        MobileAppearance.import-share-code(MobileAppearance.share-code-input);
+                                    }
+                                }
+                            }
+
+                            if MobileAppearance.share-code-input == "": Text {
+                                x: 10px;
+                                y: 0px;
+                                width: parent.width - 20px;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                text: "Paste N3K0 share code…";
+                                font-family: Theme.font-mono;
+                                font-size: 11.5px;
+                                color: Theme.text-muted;
+                                overflow: elide;
+                            }
+                        }
+                        StudioButton {
+                            width: 82px;
+                            height: 42px;
+                            primary: MobileAppearance.share-code-input != "";
+                            enabled: MobileAppearance.share-code-input != "";
+                            text: "Apply";
+                            clicked => {
+                                MobileShell.haptic(1);
+                                MobileAppearance.import-share-code(MobileAppearance.share-code-input);
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "N3K0 Voice Changer " + MobileShell.version-label + " · Slint 1.19 · C11 DSP · 0 Cloud";
+                        font-family: Theme.font-mono;
+                        font-size: 10px;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+    }
+}

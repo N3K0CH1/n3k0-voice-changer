@@ -4,14 +4,14 @@ use std::cell::RefCell;
 
 use slint::Image;
 use tiny_skia::{
-    GradientStop, LineCap, LineJoin, LinearGradient, Paint, Pixmap, PixmapMut, Point,
+    FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Pixmap, PixmapMut, Point,
     Rect, SpreadMode, Stroke, Transform,
 };
 
 use crate::theme::{Rgba, ThemePalette};
 use super::primitives::{
     catmull_rom_path, circle_path, clamp_safe, fill_solid, hidpi_dims, line_path, pal_fingerprint,
-    render_hidpi_cached, rounded_rect_path, stroke_solid,
+    render_hidpi_cached, rounded_rect_path, solid_paint, stroke_solid,
 };
 use super::text::{draw_text_dpr, measure_text, Align, FontKind};
 
@@ -158,10 +158,11 @@ impl EqCanvasState {
             |pm| self.build_bg(pm, w, h, eff_dpr, xf, pal),
             |pm| {
 
-        // Live 32-band Pre & Post FFT
+        // Live 32-band Pre & Post FFT with vertical optical fade gradients
+        let post_col = if pal.high_contrast { pal.accent2_hi } else { pal.accent2 };
         for (spec, col, alpha) in [
-            (&self.pre_spec, pal.input_col, 0.18f32),
-            (&self.post_spec, pal.accent2, 0.28f32),
+            (&self.pre_spec, pal.input_col, 0.20f32),
+            (&self.post_spec, post_col, 0.32f32),
         ] {
             let max_v = spec
                 .iter()
@@ -179,14 +180,30 @@ impl EqCanvasState {
                 pts.push((Self::x_f(freq, px, pw), pb - norm * ph * 0.92));
             }
             if let Some(fp) = catmull_rom_path(&pts, Some(pb), Some((py, pb))) {
-                fill_solid(pm, &fp, col.with_alpha_f(alpha * 0.55), xf);
+                if !pal.high_contrast {
+                    if let Some(shader) = LinearGradient::new(
+                        Point::from_xy(0.0, py),
+                        Point::from_xy(0.0, pb),
+                        vec![
+                            GradientStop::new(0.0, col.with_alpha_f(alpha * 0.85).to_skia()),
+                            GradientStop::new(1.0, col.with_alpha_f(0.0).to_skia()),
+                        ],
+                        SpreadMode::Pad,
+                        Transform::identity(),
+                    ) {
+                        let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+                        pm.fill_path(&fp, &paint, FillRule::Winding, xf, None);
+                    }
+                } else {
+                    fill_solid(pm, &fp, col.with_alpha_f(alpha * 0.45), xf);
+                }
             }
             if let Some(sp) = catmull_rom_path(&pts, None, Some((py, pb))) {
-                stroke_solid(pm, &sp, col.with_alpha_f(alpha + 0.32), 1.3, None, xf);
+                stroke_solid(pm, &sp, col.with_alpha_f(alpha + 0.34), 1.35, None, xf);
             }
         }
 
-        // Composite EQ curve
+        // Composite EQ curve with horizontal gradient fill + luminous stroke
         let steps = 96usize;
         let mut cpts = Vec::with_capacity(steps + 1);
         for i in 0..=steps {
@@ -195,22 +212,43 @@ impl EqCanvasState {
         }
         let y0 = Self::y_db(0.0, py, ph);
         if let Some(cf) = catmull_rom_path(&cpts, Some(y0), Some((py, pb))) {
-            fill_solid(pm, &cf, pal.accent.with_alpha_f(0.16), xf);
+            if !pal.high_contrast {
+                if let Some(shader) = LinearGradient::new(
+                    Point::from_xy(px, 0.0),
+                    Point::from_xy(pr, 0.0),
+                    vec![
+                        GradientStop::new(0.0, pal.accent.with_alpha_f(if pal.is_light { 0.16 } else { 0.22 }).to_skia()),
+                        GradientStop::new(1.0, pal.accent2.with_alpha_f(if pal.is_light { 0.16 } else { 0.22 }).to_skia()),
+                    ],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                ) {
+                    let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+                    pm.fill_path(&cf, &paint, FillRule::Winding, xf, None);
+                }
+            } else {
+                fill_solid(pm, &cf, pal.accent_hi.with_alpha_f(0.18), xf);
+            }
         }
         if let Some(cp) = catmull_rom_path(&cpts, None, Some((py, pb))) {
-            if let Some(shader) = LinearGradient::new(
-                Point::from_xy(px, 0.0),
-                Point::from_xy(pr, 0.0),
-                vec![
-                    GradientStop::new(0.0, pal.accent.to_skia()),
-                    GradientStop::new(1.0, pal.accent2.to_skia()),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            ) {
-                let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-                let st = Stroke { width: 2.5, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
-                pm.stroke_path(&cp, &paint, &st, xf, None);
+            if pal.high_contrast {
+                stroke_solid(pm, &cp, pal.accent_hi, 2.6, None, xf);
+            } else {
+                stroke_solid(pm, &cp, pal.accent2.with_alpha_f(0.18), 5.8, None, xf);
+                if let Some(shader) = LinearGradient::new(
+                    Point::from_xy(px, 0.0),
+                    Point::from_xy(pr, 0.0),
+                    vec![
+                        GradientStop::new(0.0, pal.accent.to_skia()),
+                        GradientStop::new(1.0, pal.accent2.to_skia()),
+                    ],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                ) {
+                    let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+                    let st = Stroke { width: 2.6, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+                    pm.stroke_path(&cp, &paint, &st, xf, None);
+                }
             }
         }
 
@@ -222,14 +260,20 @@ impl EqCanvasState {
             let ny = Self::y_db(db, py, ph);
             let active = self.drag_idx == i as i32 || self.hover_idx == i as i32;
             let rad = if active { 7.5 } else { 6.0 };
-            if active {
-                if let Some(halo) = circle_path(nx, ny, rad + 5.0) {
-                    fill_solid(pm, &halo, pal.accent2.with_alpha_f(0.30), xf);
+            if active && !pal.high_contrast {
+                if let Some(halo) = circle_path(nx, ny, rad + 5.5) {
+                    fill_solid(pm, &halo, pal.accent2.with_alpha_f(0.32), xf);
+                }
+            }
+            // High-contrast outer rim on Porcelain Light so white ring never melts into cream background
+            if pal.is_light && !pal.high_contrast {
+                if let Some(rim) = circle_path(nx, ny, rad + 1.4) {
+                    stroke_solid(pm, &rim, Rgba::rgb(20, 22, 34).with_alpha_f(0.38), 1.3, None, xf);
                 }
             }
             if let Some(dot) = circle_path(nx, ny, rad) {
                 fill_solid(pm, &dot, if active { pal.accent2_hi } else { pal.accent_hi }, xf);
-                stroke_solid(pm, &dot, Rgba::rgb(255, 255, 255), 1.6, None, xf);
+                stroke_solid(pm, &dot, Rgba::rgb(255, 255, 255), 1.7, None, xf);
             }
             let safe_db = if db.is_finite() { db } else { 0.0 };
             let txt = format!("{} {:+.1}", b.label, safe_db);
@@ -284,15 +328,16 @@ impl EqCanvasState {
         let pb = py + ph;
         let pr = px + pw;
 
-        if let Some(bg) = rounded_rect_path(0.5, 0.5, w - 1.0, h - 1.0, 12.0) {
-            fill_solid(pm, &bg, pal.well, xf);
-            stroke_solid(pm, &bg, pal.card_border, 1.0, None, xf);
+        if let Some(bg) = Rect::from_xywh(0.0, 0.0, w, h) {
+            pm.fill_rect(bg, &solid_paint(pal.well), xf, None);
         }
 
         if self.flashsr_on {
             let x8 = Self::x_f(8000.0, px, pw);
             if let Some(rect) = Rect::from_xywh(x8, py, (pr - x8).max(1.0), ph) {
-                if let Some(shader) = LinearGradient::new(
+                if pal.high_contrast {
+                    pm.fill_rect(rect, &solid_paint(pal.accent2_hi.with_alpha_f(0.14)), xf, None);
+                } else if let Some(shader) = LinearGradient::new(
                     Point::from_xy(x8, 0.0),
                     Point::from_xy(pr, 0.0),
                     vec![
@@ -300,13 +345,7 @@ impl EqCanvasState {
                         GradientStop::new(
                             1.0,
                             pal.accent2
-                                .with_alpha_f(if pal.high_contrast {
-                                    0.08
-                                } else if pal.is_light {
-                                    0.10
-                                } else {
-                                    0.16
-                                })
+                                .with_alpha_f(if pal.is_light { 0.10 } else { 0.16 })
                                 .to_skia(),
                         ),
                     ],

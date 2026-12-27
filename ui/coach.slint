@@ -101,8 +101,9 @@ export component CoachWorkspace inherits Rectangle {
 
                 ChipButton {
                     text: OpticalState.coach-sky-visible ? "Hide Sky" : "Show Sky";
+                    tooltip: OpticalState.coach-sky-visible ? "Collapse Vocal Sky Observatory for larger charts" : "Expand Vocal Sky Observatory & trophy cards";
                     checkable: false;
-                    checked: OpticalState.coach-sky-visible;
+                    checked: false;
                     min-h: 28px;
                     h-pad: 9px;
                     font-size: 11px;
@@ -130,11 +131,52 @@ export component CoachWorkspace inherits Rectangle {
             }
         }
 
-        // ── Collapsible 1:1 Native-Pixel Vocal Sky Observatory + 3 Trophy Cards ──
+        // ── Compact Live Telemetry Strip when Vocal Sky is hidden ─────────
+        if !OpticalState.coach-sky-visible: GlassSurface {
+            corner-radius: Theme.radius-md;
+            surface-bg: Theme.chrome-bg;
+            surface-border: OpticalState.coach-record-active
+                ? (Theme.high-contrast ? Theme.accent-gold : Theme.accent-gold.with-alpha(0.55))
+                : Theme.border-card;
+            blur-amount: 0px;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 8px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    GlassChip { text: CoachState.score-text; tone: "emerald"; monospace: true; }
+                    GlassChip { text: CoachState.avg-f0-text; tone: "cyan"; monospace: true; }
+                    GlassChip { text: CoachState.avg-vtl-text; tone: "indigo"; monospace: true; }
+                    GlassChip { text: CoachState.duration-text; tone: "neutral"; monospace: true; }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    GlassChip {
+                        text: "PB " + OpticalState.coach-best-zone-text;
+                        tone: "gold";
+                        monospace: true;
+                    }
+                    GlassChip {
+                        text: "Streak " + OpticalState.coach-best-streak-text;
+                        tone: "cyan";
+                        monospace: true;
+                    }
+                }
+            }
+        }
+
+        // ── Collapsible 1:1 Native-Pixel Vocal Sky Observatory ──────────────
         GlassSurface {
             visible: OpticalState.coach-sky-visible;
             height: OpticalState.coach-sky-visible
-                ? clamp(root.height * (CoachState.notice-text != "" ? 0.195 : 0.23), CoachState.notice-text != "" ? 108px : 118px, 156px)
+                ? clamp(root.height * (CoachState.notice-text != "" ? 0.14 : 0.165), 86px, 118px)
                 : 0px;
             corner-radius: Theme.radius-lg;
             // CRITICAL: `clip-content: false` so FemtoVG never freezes live GL FBO textures!
@@ -154,10 +196,10 @@ export component CoachWorkspace inherits Rectangle {
                 accessible-role: none;
             }
 
-            // Top-left frosted Observatory pill + live session chips
+            // Top frosted Observatory pill + live session chips
             HorizontalLayout {
                 x: 12px;
-                y: 10px;
+                y: 9px;
                 width: parent.width - 24px;
                 alignment: space-between;
 
@@ -212,134 +254,139 @@ export component CoachWorkspace inherits Rectangle {
                     }
                 }
             }
+        }
 
-            // Bottom Overlapping 3 Frosted Glass Trophy KPI Cards
-            HorizontalLayout {
-                x: 12px;
-                y: parent.height - 58px;
-                width: parent.width - 24px;
-                height: 48px;
-                spacing: 10px;
+        // ── 3 Trophy KPI Cards cleanly below Vocal Sky (zero star occlusion!) ──
+        if OpticalState.coach-sky-visible: HorizontalLayout {
+            height: 46px;
+            spacing: 10px;
 
-                // Trophy 1: Scarce Champagne Gold Best In-Zone Record
-                Rectangle {
-                    horizontal-stretch: 1;
-                    border-radius: 11px;
-                    background: Theme.floating-pill-bg;
-                    border-width: 1px;
-                    border-color: Theme.high-contrast ? Theme.border-strong : Theme.accent-gold.with-alpha(0.58);
-                    backdrop-blur: Theme.high-contrast ? 0px : 14px;
-                    clip: true;
+            // Trophy 1: Scarce Champagne Gold Best In-Zone Record (gold border/glow gated on earned record!)
+            trophy-rec := Rectangle {
+                property <bool> has-record: OpticalState.coach-sessions-count > 0 || OpticalState.coach-record-active;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                border-radius: 11px;
+                background: Theme.card-bg;
+                border-width: 1px;
+                border-color: self.has-record
+                    ? (Theme.high-contrast ? Theme.accent-gold : Theme.accent-gold.with-alpha(0.58))
+                    : Theme.border-card;
+                clip: true;
 
-                    if !Theme.high-contrast: Rectangle {
-                        width: 100%; height: 100%;
-                        background: @linear-gradient(180deg, Theme.accent-gold.with-alpha(Theme.dark-mode ? 0.14 : 0.10) 0%, transparent 65%);
-                    }
-                    if !Theme.high-contrast: Rectangle {
-                        x: 8px; y: 0px; width: max(0px, parent.width - 16px); height: 1px;
-                        background: @linear-gradient(90deg, transparent 0%, Theme.accent-gold-hi.with-alpha(0.75) 50%, transparent 100%);
-                    }
-
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        alignment: space-between;
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 1px;
-                            Text {
-                                text: "⚡ BEST IN-ZONE ACCURACY";
-                                font-size: 8.8px;
-                                font-weight: 800;
-                                letter-spacing: 1.0px;
-                                color: Theme.accent-gold;
-                            }
-                            Text {
-                                text: OpticalState.coach-best-zone-text;
-                                font-family: Theme.font-display;
-                                font-size: 17px;
-                                font-weight: 700;
-                                color: Theme.high-contrast ? Theme.accent-gold : Theme.gold-record-grad;
-                            }
-                        }
-                        if OpticalState.coach-record-active: VerticalLayout {
-                            alignment: center;
-                            GlassChip { text: "NEW PB"; tone: "gold"; monospace: true; }
-                        }
-                    }
+                if trophy-rec.has-record && !Theme.high-contrast: Rectangle {
+                    width: 100%; height: 100%;
+                    background: @linear-gradient(180deg, Theme.accent-gold.with-alpha(Theme.dark-mode ? 0.14 : 0.10) 0%, transparent 65%);
+                }
+                if !Theme.high-contrast: Rectangle {
+                    x: 8px; y: 0px; width: max(0px, parent.width - 16px); height: 1px;
+                    background: @linear-gradient(90deg, transparent 0%, (trophy-rec.has-record ? Theme.accent-gold-hi.with-alpha(0.75) : Theme.specular-top) 50%, transparent 100%);
                 }
 
-                // Trophy 2: Longest Target Streak (Cyan)
-                Rectangle {
-                    horizontal-stretch: 1;
-                    border-radius: 11px;
-                    background: Theme.floating-pill-bg;
-                    border-width: 1px;
-                    border-color: Theme.border-card;
-                    backdrop-blur: Theme.high-contrast ? 0px : 14px;
-                    clip: true;
-
-                    if !Theme.high-contrast: Rectangle {
-                        x: 8px; y: 0px; width: max(0px, parent.width - 16px); height: 1px;
-                        background: @linear-gradient(90deg, transparent 0%, Theme.specular-top 50%, transparent 100%);
-                    }
-
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: space-between;
                     VerticalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
                         alignment: center;
                         spacing: 1px;
                         Text {
-                            text: "LONGEST STEADY STREAK";
+                            text: trophy-rec.has-record ? "⚡ BEST IN-ZONE ACCURACY" : "BEST IN-ZONE ACCURACY";
                             font-size: 8.8px;
                             font-weight: 800;
                             letter-spacing: 1.0px;
-                            color: Theme.accent-cyan;
+                            color: trophy-rec.has-record ? Theme.accent-gold : Theme.text-muted;
                         }
                         Text {
-                            text: OpticalState.coach-best-streak-text;
+                            text: OpticalState.coach-best-zone-text;
                             font-family: Theme.font-display;
-                            font-size: 17px;
+                            font-size: 16.5px;
                             font-weight: 700;
-                            color: Theme.text-primary;
+                            color: trophy-rec.has-record
+                                ? (Theme.high-contrast ? Theme.accent-gold : Theme.gold-record-grad)
+                                : Theme.text-secondary;
                         }
+                    }
+                    if OpticalState.coach-record-active: VerticalLayout {
+                        alignment: center;
+                        GlassChip { text: "NEW PB"; tone: "gold"; monospace: true; }
                     }
                 }
+            }
 
-                // Trophy 3: Total Practice Time (Violet)
-                Rectangle {
-                    horizontal-stretch: 1;
-                    border-radius: 11px;
-                    background: Theme.floating-pill-bg;
-                    border-width: 1px;
-                    border-color: Theme.border-card;
-                    backdrop-blur: Theme.high-contrast ? 0px : 14px;
-                    clip: true;
+            // Trophy 2: Longest Target Streak (Cyan)
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                border-radius: 11px;
+                background: Theme.card-bg;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                clip: true;
 
-                    if !Theme.high-contrast: Rectangle {
-                        x: 8px; y: 0px; width: max(0px, parent.width - 16px); height: 1px;
-                        background: @linear-gradient(90deg, transparent 0%, Theme.specular-top 50%, transparent 100%);
+                if !Theme.high-contrast: Rectangle {
+                    x: 8px; y: 0px; width: max(0px, parent.width - 16px); height: 1px;
+                    background: @linear-gradient(90deg, transparent 0%, Theme.specular-top 50%, transparent 100%);
+                }
+
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: center;
+                    spacing: 1px;
+                    Text {
+                        text: "LONGEST STEADY STREAK";
+                        font-size: 8.8px;
+                        font-weight: 800;
+                        letter-spacing: 1.0px;
+                        color: Theme.accent-cyan;
                     }
+                    Text {
+                        text: OpticalState.coach-best-streak-text;
+                        font-family: Theme.font-display;
+                        font-size: 16.5px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                    }
+                }
+            }
 
-                    VerticalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        alignment: center;
-                        spacing: 1px;
-                        Text {
-                            text: "TOTAL PRACTICE  ·  " + OpticalState.coach-sessions-count + " SESSIONS";
-                            font-size: 8.8px;
-                            font-weight: 800;
-                            letter-spacing: 1.0px;
-                            color: Theme.accent-a;
-                        }
-                        Text {
-                            text: OpticalState.coach-total-time-text;
-                            font-family: Theme.font-display;
-                            font-size: 17px;
-                            font-weight: 700;
-                            color: Theme.text-primary;
-                        }
+            // Trophy 3: Total Practice Time (Violet)
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                border-radius: 11px;
+                background: Theme.card-bg;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                clip: true;
+
+                if !Theme.high-contrast: Rectangle {
+                    x: 8px; y: 0px; width: max(0px, parent.width - 16px); height: 1px;
+                    background: @linear-gradient(90deg, transparent 0%, Theme.specular-top 50%, transparent 100%);
+                }
+
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: center;
+                    spacing: 1px;
+                    Text {
+                        text: "TOTAL PRACTICE  ·  " + OpticalState.coach-sessions-count + " SESSIONS";
+                        font-size: 8.8px;
+                        font-weight: 800;
+                        letter-spacing: 1.0px;
+                        color: Theme.accent-a;
+                    }
+                    Text {
+                        text: OpticalState.coach-total-time-text;
+                        font-family: Theme.font-display;
+                        font-size: 16.5px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
                     }
                 }
             }
@@ -371,6 +418,9 @@ export component CoachWorkspace inherits Rectangle {
                     background: Theme.inset-bg;
                     border-width: 1px;
                     border-color: Theme.border-card;
+                    inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                    inner-shadow-color: Theme.inset-shadow-color;
                     clip: true;
                     Image {
                         width: 100%;
@@ -427,14 +477,15 @@ export component CoachWorkspace inherits Rectangle {
                 }
 
                 ScrollPane {
-                    height: root.height < 610px ? 56px : 68px;
+                    height: root.height < 610px ? 64px : 82px;
                     content-pad-right: 10px;
                     content-pad-bottom: 4px;
                     content-spacing: 0px;
 
                     Text {
                         text: CoachState.passage-text;
-                        font-size: 11.4px;
+                        font-size: 12.6px;
+                        font-weight: 450;
                         color: Theme.text-primary;
                         wrap: word-wrap;
                     }
@@ -461,14 +512,14 @@ export component CoachWorkspace inherits Rectangle {
                 }
 
                 ScrollPane {
-                    height: root.height < 610px ? 56px : 68px;
+                    height: root.height < 610px ? 64px : 82px;
                     content-pad-right: 10px;
                     content-pad-bottom: 4px;
                     content-spacing: 0px;
 
                     Text {
                         text: CoachState.history-text;
-                        font-size: 10.8px;
+                        font-size: 11px;
                         color: Theme.text-muted;
                         wrap: word-wrap;
                     }

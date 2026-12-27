@@ -161,15 +161,6 @@ static void np_set_xover(NeuralPolish *np, double fc_hz) {
     np_bq_hp(np->sr, fc_hz, 0.70710678, &np->hp2_b0, &np->hp2_b1, &np->hp2_b2, &np->hp2_a1, &np->hp2_a2);
 }
 
-#ifdef _WIN32
-static int np_file_exists_w(const wchar_t *path) {
-    FILE *fp = _wfopen(path, L"rb");
-    if (!fp) return 0;
-    fclose(fp);
-    return 1;
-}
-#endif
-
 static void np_reset_filters(NeuralPolish *np, double sr) {
     memset(np->aa_hist, 0, sizeof(np->aa_hist));
     np->aa_pos = 0;
@@ -325,37 +316,7 @@ static int np_load(NeuralPolish *np) {
         return __atomic_load_n(&np->available, __ATOMIC_ACQUIRE);
 
     OrtStatus *st = NULL;
-#ifdef _WIN32
-    wchar_t dir[1024];
-    n3k0_exe_dir_w(dir, 1024);
-
-    wchar_t model_path[1280] = {0};
-    const wchar_t *rel_models[] = {
-        L"assets\\models\\flashsr.onnx",
-        L"_internal\\assets\\models\\flashsr.onnx",
-        L"..\\assets\\models\\flashsr.onnx",
-        L"flashsr.onnx",
-    };
-    for (int i = 0; i < 4 && !model_path[0]; i++) {
-        wchar_t cand[1280];
-        if (dir[0]) {
-            swprintf(cand, 1280, L"%ls\\%ls", dir, rel_models[i]);
-            if (np_file_exists_w(cand)) wcsncpy(model_path, cand, 1279);
-        }
-        if (!model_path[0] && np_file_exists_w(rel_models[i])) {
-            wcsncpy(model_path, rel_models[i], 1279);
-        }
-    }
-    if (!model_path[0]) {
-        if (!np->warned_missing) {
-            n3k0_logf(N3K0_LOG_WARN, "Neural Polish unavailable: assets/models/flashsr.onnx not found (using pure DSP)");
-            np->warned_missing = 1;
-        }
-        __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
-        return 0;
-    }
-#else
-    char model_path[1280] = {0};
+    char model_path[2048] = {0};
     if (n3k0_find_asset("assets/models/flashsr.onnx", model_path, sizeof(model_path)) != 0) {
         if (!np->warned_missing) {
             n3k0_logf(N3K0_LOG_WARN, "Neural Polish unavailable: assets/models/flashsr.onnx not found (using pure DSP)");
@@ -364,7 +325,6 @@ static int np_load(NeuralPolish *np) {
         __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
         return 0;
     }
-#endif
 
     if (!n3k0_ort_acquire(&np->api, &np->env, &np->mem, &np->lib)) {
         __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
@@ -375,7 +335,7 @@ static int np_load(NeuralPolish *np) {
     if (st) goto fail;
     /* FlashSR is tiny (487 KB, 256-sample hops): CPU is lower-overhead than GPU dispatch */
     n3k0_ort_configure_options(np->api, np->lib, np->opts, N3K0_EP_CPU, 4);
-    st = np->api->CreateSession(np->env, model_path, np->opts, &np->sess);
+    st = n3k0_ort_create_session_utf8(np->api, np->env, model_path, np->opts, &np->sess);
     if (st) goto fail;
 
     /* Warm up ORT once BEFORE publishing available=1 and fail cleanly if model/shape mismatches. */
@@ -417,13 +377,7 @@ static int np_load(NeuralPolish *np) {
 
     __atomic_store_n(&np->available, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&np->init_tried, 1, __ATOMIC_RELEASE);
-#ifdef _WIN32
-    char utf8_path[3840];
-    int un = WideCharToMultiByte(CP_UTF8, 0, model_path, -1, utf8_path, (int)sizeof(utf8_path), NULL, NULL);
-    n3k0_logf(N3K0_LOG_INFO, "Neural Polish ready (FlashSR: %s)", un > 0 ? utf8_path : "flashsr.onnx");
-#else
     n3k0_logf(N3K0_LOG_INFO, "Neural Polish ready (FlashSR: %s)", model_path);
-#endif
     return 1;
 
 fail:

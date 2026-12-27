@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub release tag to attach artifacts to (e.g. v5.1.0)"
+        description: "Optional GitHub release tag to attach artifacts to (e.g. v5.2.0)"
         required: false
         type: string
 
@@ -357,9 +357,119 @@ jobs:
             ${{ env.SETUP_PATH }}
             ${{ env.WIN_SUMS }}
 
+  build-android-arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3  # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK & NDK r30
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407  # v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 ndk;30.0.16248370 cmake;3.31.6'
+
+      - name: Set up Rust + Android ARM64 target
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust Android build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          workspaces: android/rust
+          shared-key: android-arm64
+
+      - name: Cache Gradle
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-android-${{ runner.os }}-
+
+      - name: Build Full arm64-v8a Release APK & verify 16 KB ELF alignment
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          N3K0_KEYSTORE_BASE64: ${{ secrets.N3K0_KEYSTORE_BASE64 }}
+          N3K0_KEYSTORE_PASSWORD: ${{ secrets.N3K0_KEYSTORE_PASSWORD }}
+          N3K0_KEY_ALIAS: ${{ secrets.N3K0_KEY_ALIAS }}
+          N3K0_KEY_PASSWORD: ${{ secrets.N3K0_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          RAW_TAG="${INPUT_TAG#"${INPUT_TAG%%[![:space:]]*}"}"
+          RAW_TAG="${RAW_TAG%"${RAW_TAG##*[![:space:]]}"}"
+          TAG="${RAW_TAG:-$([[ "$REF_TYPE" == "tag" ]] && echo "$REF_NAME" || echo "")}"
+          if [[ -n "$TAG" ]]; then
+            if [[ "$TAG" == *".."* ]] || ! [[ "$TAG" =~ ^v?[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
+              echo "ERROR: invalid release tag '$TAG'" >&2
+              exit 1
+            fi
+          fi
+          VER="${TAG#v}"
+          if [[ -n "$TAG" ]]; then
+            CARGO_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+            GRADLE_VER="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -n1)"
+            if [[ "$VER" != "$CARGO_VER" || "$VER" != "$GRADLE_VER" ]]; then
+              echo "ERROR: tag '$TAG' ($VER) != Cargo.toml ($CARGO_VER) / build.gradle.kts ($GRADLE_VER)" >&2
+              exit 1
+            fi
+          fi
+          if [[ -z "$VER" ]]; then VER="dev"; fi
+          KS_TMP=""
+          cleanup_android_build() {
+            [[ -n "${CHECK_DIR:-}" ]] && rm -rf "$CHECK_DIR"
+            [[ -n "${KS_TMP:-}" ]] && rm -f "$KS_TMP"
+          }
+          trap cleanup_android_build EXIT
+          if [[ -n "${N3K0_KEYSTORE_BASE64:-}" ]]; then
+            KS_TMP="$(mktemp /tmp/n3k0-release-ks.XXXXXX.jks)"
+            printf '%s' "$N3K0_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KS_TMP"
+            export N3K0_KEYSTORE_PATH="$KS_TMP"
+            export N3K0_REQUIRE_RELEASE_SIGNING=1
+          else
+            echo "::warning::N3K0_KEYSTORE_BASE64 secret not set — Android APK will be signed with the runner debug keystore"
+          fi
+          (cd android/rust && cargo test --locked --lib)
+          (cd android && chmod +x gradlew && ./gradlew testDebugUnitTest assembleRelease --no-daemon)
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          CHECK_DIR="$(mktemp -d)"
+          unzip -q -o "$APK" -d "$CHECK_DIR"
+          for req in assets/models/flashsr.onnx assets/models/gtcrn_simple.onnx assets/models/swiftf0.onnx lib/arm64-v8a/libn3k0_android.so lib/arm64-v8a/libn3k0_bridge.so lib/arm64-v8a/libonnxruntime.so lib/arm64-v8a/libconscrypt_jni.so; do
+            test -f "$CHECK_DIR/$req"
+          done
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          READELF="$SDK_ROOT/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for so in "$CHECK_DIR"/lib/arm64-v8a/*.so; do
+            "$READELF" -lW "$so" | awk '/LOAD/ {n++; if ($NF != "0x4000" && $NF != "0x10000") {print "BAD ALIGN:", $0; exit 1}} END {if (n == 0) {print "NO LOAD SEGMENTS"; exit 1}}'
+          done
+          mkdir -p dist_android
+          APK_NAME="n3k0-voice-changer-${VER}-android-arm64.apk"
+          cp "$APK" "dist_android/${APK_NAME}"
+          (cd dist_android && sha256sum "${APK_NAME}" > "n3k0-voice-changer-${VER}-android-arm64.sha256")
+          cat "dist_android/n3k0-voice-changer-${VER}-android-arm64.sha256"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: n3k0-voice-changer-android-arm64
+          path: |
+            dist_android/n3k0-voice-changer-*-android-arm64.apk
+            dist_android/n3k0-voice-changer-*-android-arm64.sha256
+
   attach-release:
     runs-on: ubuntu-latest
-    needs: [build-linux-tarball, build-windows]
+    needs: [build-linux-tarball, build-windows, build-android-arm64]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     permissions:
       contents: write
@@ -371,7 +481,7 @@ jobs:
           merge-multiple: true
           path: release_assets
 
-      - name: Attach Linux and Windows builds to GitHub Release
+      - name: Attach Linux, Windows and Android builds to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.release_tag }}
@@ -387,11 +497,12 @@ jobs:
           fi
           cat release_assets/n3k0-voice-changer-linux.tar.gz.sha256 \
               release_assets/n3k0-voice-changer-*-windows-x64.sha256 \
+              release_assets/n3k0-voice-changer-*-android-arm64.sha256 \
               > release_assets/SHA256SUMS.txt
           mapfile -t ASSETS < <(find release_assets -type f | sort)
           printf 'Release assets (%d):\n' "${#ASSETS[@]}"
           printf '  %s\n' "${ASSETS[@]}"
-          test "${#ASSETS[@]}" -eq 6
+          test "${#ASSETS[@]}" -eq 8
           test -f release_assets/n3k0-voice-changer-linux.tar.gz
           test -f release_assets/n3k0-voice-changer-linux.tar.gz.sha256
           test -f release_assets/SHA256SUMS.txt

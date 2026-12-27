@@ -81,9 +81,8 @@ void main() {
     vec3 cB = u_cb;
     vec3 cC = u_cc;
     if (isHc) {
-        cA = mix(vec3(0.06, 0.09, 0.16), vec3(0.98, 0.75, 0.14), dMix);
-        cB = mix(vec3(0.11, 0.31, 0.85), vec3(0.99, 0.82, 0.28), dMix);
-        cC = mix(vec3(0.01, 0.41, 0.63), vec3(0.22, 0.74, 0.97), dMix);
+        cB = u_ca;
+        cC = u_ca;
     }
     vec3 gold = isHc
         ? mix(vec3(0.443, 0.247, 0.071), vec3(0.992, 0.878, 0.278), dMix)
@@ -111,29 +110,31 @@ void main() {
         float ty = padBot + plotH * clamp(u_target, 0.05, 0.96);
         float dash = step(0.42, fract(uv.x * 64.0));
         float tline = invSmooth(0.0015, 0.010, abs(uv.y - ty)) * dash;
-        vec3 tCol = mix(vec3(0.71, 0.33, 0.04), gold, dMix);
-        acc = overW(acc, tCol, tline * (u_record > 0.05 ? 0.75 : 0.42));
+        vec3 tCol = isHc ? gold : mix(vec3(0.71, 0.33, 0.04), gold, dMix);
+        acc = overW(acc, tCol, tline * (u_record > 0.05 ? 0.75 : (isHc ? 0.85 : 0.42)));
     }
 
     float sx = clamp((uv.x - padX) / (1.0 - padX * 2.0), 0.0, 1.0);
 
-    // Subtle input voice trace underneath (cyan/amber contrast against output ribbon)
+    // Subtle input voice trace underneath (distinct AAA accent_b in HC so input & output never collide)
     float inMask = 0.0;
     float inVal = sampleCubicIn(sx, inMask);
     if (inMask > 0.01) {
         float inY = padBot + inVal * plotH;
         float dyIn = abs(uv.y - inY);
         float inLine = invSmooth(0.003, 0.016, dyIn) * inMask;
-        vec3 inCol = mix(vec3(0.03, 0.45, 0.68), vec3(0.22, 0.74, 0.97), dMix);
+        vec3 inCol = isHc ? u_cb : mix(vec3(0.03, 0.45, 0.68), vec3(0.22, 0.74, 0.97), dMix);
         if (u_mode > 0.5 && !isHc) inCol = mix(vec3(0.71, 0.33, 0.04), vec3(0.96, 0.62, 0.04), dMix);
-        acc = overW(acc, inCol, inLine * (isHc ? 0.85 : mix(0.45, 0.52, dMix)));
+        acc = overW(acc, inCol, inLine * (isHc ? 0.90 : mix(0.45, 0.52, dMix)));
     }
 
     // Main glowing transformed voice pitch ribbon (gracefully masks unvoiced silences with zero vertical legs!)
     float voicedMask = 0.0;
     float curveVal = sampleCubicOut(sx, voicedMask);
     float curveY = padBot + curveVal * plotH;
-    vec3 strokeCol = sx < 0.55 ? mix(cA, cB, sx / 0.55) : mix(cB, cC, (sx - 0.55) / 0.45);
+    vec3 strokeCol = isHc
+        ? cA
+        : (sx < 0.55 ? mix(cA, cB, sx / 0.55) : mix(cB, cC, (sx - 0.55) / 0.45));
     if (u_error > 0.01 && u_record <= 0.05 && !isHc) strokeCol = mix(strokeCol, vec3(0.961, 0.263, 0.380), u_error * 0.68);
     if (u_record > 0.05 && !isHc) strokeCol = mix(strokeCol, gold, u_record * 0.88);
 

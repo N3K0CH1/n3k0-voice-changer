@@ -89,9 +89,12 @@ static inline void n3k0_wake_wait_ms(const N3k0Wake *w, int timeout_ms) {
             ssize_t r = read(w->fd, &v, sizeof(v));
             (void)r;
         }
+    } else {
+        usleep(timeout_ms > 0 ? 1000 : 100);
     }
 #elif defined(_WIN32)
     if (w->ev) WaitForSingleObject(w->ev, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms);
+    else Sleep(1);
 #else
     (void)w;
     usleep(timeout_ms > 0 ? 1000 : 100);

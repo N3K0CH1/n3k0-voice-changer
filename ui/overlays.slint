@@ -59,7 +59,7 @@ export component CommandPaletteOverlay inherits Rectangle {
 
     GlassSurface {
         width: min(610px, parent.width - 40px);
-        height: min(490px, parent.height - 96px);
+        height: min(468px, parent.height - 96px);
         x: (parent.width - self.width) / 2;
         y: max(54px, (parent.height - self.height) * 0.22) + (1.0 - root.anim-t) * 12px;
         transform-scale: 0.965 + 0.035 * root.anim-t;
@@ -173,11 +173,14 @@ export component CommandPaletteOverlay inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     Rectangle {
-                        height: 22px;
-                        border-radius: 6px;
-                        background: esc-ta.has-hover ? Theme.pill-hover : Theme.pill-bg;
+                        height: 24px;
+                        border-radius: 7px;
+                        background: esc-ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad;
                         border-width: esc-fs.has-focus ? 1.5px : 1px;
-                        border-color: esc-fs.has-focus ? Theme.focus-ring : Theme.border-card;
+                        border-color: esc-fs.has-focus ? Theme.focus-ring : (esc-ta.has-hover ? Theme.border-strong : Theme.border-card);
+                        inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-color: Theme.specular-top;
                         accessible-role: button;
                         accessible-label: "Close command palette";
                         accessible-action-default => { root.dismiss(); }
@@ -338,6 +341,11 @@ export component CommandPaletteOverlay inherits Rectangle {
                                 row-ta := TouchArea {
                                     enabled: root.open;
                                     mouse-cursor: pointer;
+                                    changed has-hover => {
+                                        if self.has-hover {
+                                            root.selected-index = idx;
+                                        }
+                                    }
                                     clicked => { root.run-command(item.id); }
                                 }
                             }

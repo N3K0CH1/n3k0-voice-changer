@@ -27,7 +27,14 @@ export component AccentPickerModal inherits Rectangle {
         radius: 14px;
         dismiss => { root.cancel(); }
 
-        Text { text: ModalState.accent-modal-title; font-size: 14px; font-weight: 700; color: Theme.text-primary; }
+        Text {
+            text: ModalState.accent-modal-title;
+            font-family: Theme.font-display;
+            font-size: 15px;
+            font-weight: 700;
+            letter-spacing: -0.25px;
+            color: Theme.text-primary;
+        }
 
         // Interactive HSV Saturation / Value square (pointer + keyboard accessible)
         Rectangle {
@@ -209,10 +216,13 @@ export component AccentPickerModal inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 34px;
-                border-radius: 8px;
-                background: Theme.input-bg;
+                border-radius: 9px;
+                background: Theme.input-glass-grad;
                 border-width: hex-ti.has-focus ? 1.5px : 1px;
                 border-color: hex-ti.has-focus ? Theme.focus-ring : Theme.border-strong;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 4px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.inset-shadow-color;
                 hex-ti := TextInput {
                     accessible-label: "Hex accent color";
                     changed has-focus => { if self.has-focus { FocusBus.focus-owner = ""; } }

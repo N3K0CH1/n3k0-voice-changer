@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Mobile Bottom Floating Glass Navigation Bar (5 thumb-reachable 48dp+ tabs, gliding aurora indicator,
+// duotone optical stroke icons & live status dots, safe-area aware).
+
+import { Theme } from "../theme.slint";
+import { VectorIcon } from "../components.slint";
+import { MobileCoach, MobileRouting, MobileShell } from "state_mobile.slint";
+
+component MobileNavItem inherits Rectangle {
+    in property <int> idx;
+    in property <string> label;
+    in property <string> icon-commands;
+    in property <bool> active: MobileShell.active-tab == idx;
+    in property <bool> badge-dot: false;
+    in property <string> badge-tone: "emerald"; // emerald|cyan|gold|amber
+
+    horizontal-stretch: 1;
+    height: 56px;
+    border-radius: 14px;
+    transform-scale: ta.pressed ? 0.93 : 1.0;
+    background: root.active
+        ? (Theme.high-contrast
+            ? Theme.cta-start
+            : @linear-gradient(180deg,
+                Theme.accent-a.with-alpha(Theme.dark-mode ? 0.22 : 0.14) 0%,
+                Theme.accent-b.with-alpha(Theme.dark-mode ? 0.12 : 0.07) 100%))
+        : (ta.pressed ? Theme.pill-hover : transparent);
+    border-width: root.active ? (Theme.high-contrast ? 2px : 1px) : 0px;
+    border-color: root.active
+        ? (Theme.high-contrast ? Theme.border-strong : Theme.accent-a.with-alpha(Theme.dark-mode ? 0.50 : 0.36))
+        : transparent;
+    inner-shadow-blur: (root.active && !Theme.high-contrast) ? 1px : 0px;
+    inner-shadow-offset-y: (root.active && !Theme.high-contrast) ? 1px : 0px;
+    inner-shadow-color: Theme.specular-top;
+
+    animate background { duration: Theme.motion-enabled ? 130ms : 0ms; easing: ease-out; }
+    animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => {
+        MobileShell.haptic(0);
+        MobileShell.select-tab(root.idx);
+    }
+
+    ta := TouchArea {
+        clicked => {
+            MobileShell.haptic(0);
+            MobileShell.select-tab(root.idx);
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 28px;
+                height: 24px;
+                background: transparent;
+
+                if root.active && !Theme.high-contrast: Rectangle {
+                    x: 1px;
+                    y: 0px;
+                    width: 26px;
+                    height: 24px;
+                    border-radius: 8px;
+                    background: Theme.accent-a.with-alpha(Theme.dark-mode ? 0.18 : 0.12);
+                }
+
+                VectorIcon {
+                    x: 4px;
+                    y: 2px;
+                    width: 20px;
+                    height: 20px;
+                    commands: root.icon-commands;
+                    filled: false;
+                    icon-stroke: root.active ? 2.1px : 1.8px;
+                    icon-color: root.active
+                        ? (Theme.high-contrast ? Theme.text-on-accent : Theme.accent-a)
+                        : Theme.text-secondary;
+                }
+
+                if root.badge-dot: Rectangle {
+                    x: parent.width - 7px;
+                    y: 0px;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.badge-tone == "amber" ? Theme.accent-amber
+                        : (root.badge-tone == "cyan" ? Theme.accent-cyan
+                        : (root.badge-tone == "gold" ? Theme.accent-gold : Theme.accent-emerald));
+                    border-width: 1.5px;
+                    border-color: Theme.chrome-bg;
+                    drop-shadow-blur: 5px * Theme.halo-strength;
+                    drop-shadow-color: self.background;
+                }
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-ui;
+            font-size: 10.5px;
+            font-weight: root.active ? 700 : 520;
+            color: root.active
+                ? (Theme.high-contrast ? Theme.text-on-accent : Theme.text-primary)
+                : Theme.text-secondary;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component MobileNavBar inherits Rectangle {
+    height: 68px + MobileShell.inset-bottom;
+    background: Theme.chrome-bg;
+    border-width: 0px;
+
+    property <length> pad-l: 8px + MobileShell.inset-left;
+    property <length> pad-r: 8px + MobileShell.inset-right;
+    property <length> inner-w: max(1px, root.width - root.pad-l - root.pad-r);
+    property <length> tab-w: (root.inner-w - 16px) / 5.0;
+
+    // Top hairline specular edge
+    Rectangle {
+        y: 0px;
+        width: 100%;
+        height: Theme.high-contrast ? 2px : 1px;
+        background: Theme.high-contrast ? Theme.border-strong : Theme.border-chrome;
+    }
+
+    // Gliding 2.5px aurora laser indicator bar nested cleanly below top hairline divider
+    Rectangle {
+        y: 2px;
+        width: max(24px, root.tab-w * 0.46);
+        height: 2.5px;
+        border-radius: 1.25px;
+        x: root.pad-l + clamp(MobileShell.active-tab, 0, 4) * (root.tab-w + 4px) + (root.tab-w - self.width) / 2;
+        background: Theme.high-contrast ? Theme.accent-a : Theme.aurora-grad;
+        drop-shadow-blur: Theme.high-contrast ? 0px : 8px * Theme.halo-strength;
+        drop-shadow-color: Theme.high-contrast ? transparent : Theme.accent-a;
+        animate x {
+            duration: Theme.motion-enabled ? 220ms : 0ms;
+            easing: cubic-bezier(0.34, 1.40, 0.64, 1.0);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: root.pad-l;
+        padding-right: root.pad-r;
+        padding-top: 6px;
+        padding-bottom: 6px + MobileShell.inset-bottom;
+        spacing: 4px;
+
+        // 0: Stage (Mic)
+        MobileNavItem {
+            idx: 0;
+            label: "Stage";
+            badge-dot: MobileShell.engine-state == "live";
+            badge-tone: "emerald";
+            icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2 M12 19v3 M8 22h8";
+        }
+
+        // 1: Studio (Sliders)
+        MobileNavItem {
+            idx: 1;
+            label: "Studio";
+            icon-commands: "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6";
+        }
+
+        // 2: Persona (Sparkle)
+        MobileNavItem {
+            idx: 2;
+            label: "Persona";
+            badge-dot: MobileShell.engine-mode == 2;
+            badge-tone: "cyan";
+            icon-commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z M19 16v4 M17 18h4";
+        }
+
+        // 3: Coach (Observatory Cap)
+        MobileNavItem {
+            idx: 3;
+            label: "Coach";
+            badge-dot: MobileCoach.best-is-pb;
+            badge-tone: "gold";
+            icon-commands: "M22 10L12 5 2 10l10 5 10-5z M6 12v5c0 1.8 2.7 3 6 3s6-1.2 6-3v-5";
+        }
+
+        // 4: System (Routing + Lab + Appearance)
+        MobileNavItem {
+            idx: 4;
+            label: "System";
+            badge-dot: !MobileRouting.bridge-connected;
+            badge-tone: "amber";
+            icon-commands: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
+        }
+    }
+}

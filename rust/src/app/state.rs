@@ -81,6 +81,8 @@ pub const EP_NAMES: [&str; 8] = [
 
 #[derive(Debug, Clone, Default)]
 pub struct CliArgs {
+    pub show_help: bool,
+    pub show_version: bool,
     pub demo: bool,
     pub screenshot: Option<PathBuf>,
     pub workspace: Option<i32>,
@@ -102,6 +104,8 @@ pub fn parse_cli_args() -> CliArgs {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--help" | "-h" => out.show_help = true,
+            "--version" | "-V" => out.show_version = true,
             "--demo" => out.demo = true,
             "--compact" => out.compact = true,
             "--screenshot" => {
@@ -131,7 +135,13 @@ pub fn parse_cli_args() -> CliArgs {
             }
             "--theme" => {
                 if let Some(v) = args.get(i + 1) {
-                    out.theme = Some(v.clone());
+                    let lower = v.to_ascii_lowercase();
+                    let norm = match lower.as_str() {
+                        "light" => "porcelain".to_string(),
+                        "dark" => "obsidian".to_string(),
+                        _ => lower,
+                    };
+                    out.theme = Some(norm);
                     i += 1;
                 }
             }
@@ -397,11 +407,15 @@ pub struct WindowOps {
     pub hide_huds: Vec<MiniHudWindow>,
     pub reposition_hud: Option<(i32, i32)>,
     pub resize_logical: Option<(f32, f32)>,
+    pub set_decorations: Option<bool>,
     pub focus: Option<FocusOp>,
     pub quit_loop: bool,
 }
 
 impl WindowOps {
+    pub fn queue_decorations(&mut self, decorated: bool) {
+        self.set_decorations = Some(decorated);
+    }
     pub fn queue_show_main(&mut self) {
         self.hide_main = false;
         self.show_main = true;
@@ -530,6 +544,7 @@ pub struct TestLabState {
     pub recording_dry: Option<PathBuf>,
     pub busy: bool,
     pub offline_cancel: Arc<AtomicI32>,
+    pub offline_handle: Option<std::thread::JoinHandle<()>>,
     pub wav_peaks_gen: u64,
 }
 
@@ -548,6 +563,7 @@ impl Default for TestLabState {
             recording_dry: None,
             busy: false,
             offline_cancel: Arc::new(AtomicI32::new(0)),
+            offline_handle: None,
             wav_peaks_gen: 0,
         }
     }
@@ -583,7 +599,6 @@ pub struct OpticalBridge {
     pub last_sw_sky_key: Option<(u64, u32, u32)>,
     pub focus_mode: bool,
     pub command_query: String,
-    pub coach_hovered_session: i32,
     pub live_in_zone_streak_s: f32,
     pub best_in_zone_streak_s: f32,
 }
@@ -604,7 +619,6 @@ impl Default for OpticalBridge {
             last_sw_sky_key: None,
             focus_mode: false,
             command_query: String::new(),
-            coach_hovered_session: -1,
             live_in_zone_streak_s: 0.0,
             best_in_zone_streak_s: 0.0,
         }
@@ -1250,6 +1264,7 @@ impl StudioController {
                 && (gl_needs_bind
                     || self.motion.has_unsettled_springs()
                     || self.motion.has_active_error_agitation()
+                    || self.motion.has_active_overlay_fx()
                     || (gpu_active && !self.motion.is_idle_frozen())))
             || (self.dirty.0 & self.actionable_dirty_mask()) != 0
     }

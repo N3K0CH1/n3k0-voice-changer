@@ -162,3 +162,39 @@ fn rvc_synthetic_onnx_runtime_load_infer() {
     let peak = y.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
     assert!(peak > 1e-4, "RVC output is silent (peak={peak})");
 }
+
+#[test]
+fn rvc_pure_dsp_offline_skips_rvc_load() {
+    let td = TempDir::new("rvc-pure-dsp-skip");
+    let vec_p = td.path().join("synth_vec.onnx");
+    let voice_p = td.path().join("synth_voice.onnx");
+    fs::write(&vec_p, build_synth_vec_onnx()).expect("write synth_vec.onnx");
+    fs::write(&voice_p, build_synth_voice_onnx()).expect("write synth_voice.onnx");
+
+    let input: Vec<f32> = (0..SR / 2)
+        .map(|i| (0.25 * (2.0 * PI * 190.0 * i as f64 / SR_F).sin()) as f32)
+        .collect();
+    let req = OfflineProcessRequest {
+        input_f32: input,
+        low_latency: false,
+        f0_init: 0.0,
+        timbre_init: 0.0,
+        h12_init: None,
+        conf_init: 0.0,
+        params: vec![
+            ("rvc_enable".into(), 0.0),
+            ("auto_gate".into(), 0.0),
+            ("gate".into(), -90.0),
+        ],
+        // Even with non-empty paths passed, Pure DSP (rvc_enable=0) must NOT initialize RVC!
+        rvc_voice: voice_p.to_string_lossy().into_owned(),
+        rvc_voice2: String::new(),
+        rvc_vec: vec_p.to_string_lossy().into_owned(),
+        rvc_fcpe: String::new(),
+        rvc_index: String::new(),
+    };
+    let (y, st) = process_offline_f32_ex(&req, &[], false, None).expect("Pure DSP offline failed");
+    assert_eq!(st.rvc_ready, 0, "Pure DSP offline unexpectedly initialized RVC");
+    assert_eq!(y.len(), SR / 2);
+    assert!(y.iter().all(|v| v.is_finite()), "Pure DSP output contains NaN/Inf");
+}

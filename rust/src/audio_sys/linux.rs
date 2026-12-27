@@ -784,6 +784,62 @@ pub fn linux_ensure_no_feedback(real_mic: &str, echo_active: bool) -> usize {
 }
 
 #[cfg(not(target_os = "windows"))]
+pub fn linux_ensure_aec_monitor_target(fallback_sink: &str) -> usize {
+    let em = echo_mic();
+    let aec_mon_node = format!("{em}_Mon");
+    let bad_sinks = all_virtual_sinks();
+    let target_sink = if !fallback_sink.is_empty()
+        && !bad_sinks.contains(fallback_sink)
+        && linux_sink_exists(fallback_sink)
+    {
+        fallback_sink.to_string()
+    } else {
+        let cur = linux_default_device("sinks", false);
+        if !cur.is_empty() && !bad_sinks.contains(&cur) {
+            cur
+        } else {
+            linux_list_devices("sinks", true)
+                .into_iter()
+                .next()
+                .map(|d| d.name)
+                .unwrap_or_default()
+        }
+    };
+    if target_sink.is_empty() || bad_sinks.contains(&target_sink) {
+        return 0;
+    }
+    let target_mon = format!("{target_sink}.monitor");
+    let snap = linux_graph_snapshot_or_pactl();
+    let g = ParsedGraph::from_snapshot(&snap);
+    let mut bad_mon_sources = HashSet::new();
+    for s in &bad_sinks {
+        bad_mon_sources.insert(format!("{s}.monitor"));
+    }
+    let bad_idxs = g.source_indices_matching(|n| bad_mon_sources.contains(n));
+    let mut moved = 0usize;
+    for so in &g.source_outputs {
+        if so.node_name != aec_mon_node || !bad_idxs.contains(&so.target_index) {
+            continue;
+        }
+        let mut done = false;
+        if !so.dont_reconnect {
+            if let Some(idx) = so.index {
+                done = move_source_output_native_or_pactl(idx, &target_mon);
+            }
+        }
+        if !done {
+            let mut bad_pw = bad_mon_sources.clone();
+            bad_pw.extend(bad_sinks.iter().cloned());
+            done = pw_relink_capture(so.node_name, &bad_pw, &target_sink);
+        }
+        if done {
+            moved += 1;
+        }
+    }
+    moved
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn linux_detach_virtual_clients(fallback_source: &str) -> usize {
     let mut moved = 0usize;
     let vm = virtual_mic();

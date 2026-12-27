@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// N3K0 Voice Changer — Mobile Slint 1.19 Domain State Globals & Data Models.
+
+export struct MobileTargetApp {
+    package-name: string,
+    label: string,
+    selected: bool,
+    installed: bool,
+}
+
+export struct MobilePersonaRow {
+    name: string,
+    path: string,
+    has-index: bool,
+    active: bool,
+}
+
+export struct MobileCoachEntry {
+    date: string,
+    summary: string,
+}
+
+export global MobileShell {
+    in-out property <int> active-tab: 0; // 0=Stage, 1=Studio, 2=Persona, 3=Coach, 4=System/Lab
+    in-out property <int> system-subtab: 0; // 0=Routing, 1=Test Lab, 2=Appearance
+    in-out property <bool> slider-dragging: false;
+    in-out property <bool> focus-mode: false;
+    in-out property <bool> coach-focus-teleprompter: false;
+    in-out property <bool> is-light: false;
+    in-out property <string> active-modal: ""; // ""|"routing_wizard"|"calibration"|"app_picker"|"accent_picker"
+    in-out property <string> version-label: "";
+
+    // Edge-to-edge safe-area insets (populated from Window.safe-area-insets + Kotlin WindowInsetsCompat)
+    in-out property <length> inset-top: 28px;
+    in-out property <length> inset-bottom: 20px;
+    in-out property <length> inset-left: 0px;
+    in-out property <length> inset-right: 0px;
+    in-out property <length> ime-bottom: 0px;
+
+    // Live toast notification
+    in-out property <bool> toast-visible: false;
+    in-out property <string> toast-text: "";
+    in-out property <string> toast-kind: "info"; // info|ok|warn|err
+
+    // Engine & routing summary
+    in-out property <string> engine-state: "stopped"; // stopped|starting|live|error
+    in-out property <int> engine-mode: 0; // 0=Pure DSP, 1=Hybrid, 2=Persona
+    in-out property <int> voice-mode: 0;  // 0=Feminine, 1=Masculine
+    in-out property <bool> bypassed: false;
+    in-out property <bool> muted: false;
+    in-out property <bool> monitor-on: false;
+    in-out property <bool> headphones-connected: false;
+    in-out property <string> latency-text: "≈ 60 ms";
+    in-out property <string> status-text: "Ready";
+    in-out property <string> bt-sco-badge: "";
+    in-out property <string> thermal-badge: "";
+
+    // Routing tier badge (0=Standalone, 1=Built-in Wireless Bridge, 2=External Shizuku)
+    in-out property <int> routing-tier: 0;
+    in-out property <string> routing-badge: "Headphone Monitor";
+    in-out property <bool> virtual-mic-active: false;
+    in-out property <bool> capture-silenced: false;
+
+    callback select-tab(int);
+    callback toggle-quick-surface();
+    callback set-engine-mode(int);
+    callback set-voice-mode(int);
+    callback toggle-live();
+    callback toggle-bypass();
+    callback toggle-mute();
+    callback toggle-monitor();
+    callback set-focus-mode(bool);
+    callback open-modal(string);
+    callback close-modal();
+    callback dismiss-toast();
+    callback internal-wake();
+    callback haptic(int); // 0=tick, 1=confirm, 2=reject
+}
+
+export global MobileOptical {
+    in-out property <image> core-image;
+    in-out property <image> ribbon-image;
+    in-out property <image> sky-image;
+    in-out property <bool> gold-streak-active: false;
+    in-out property <string> gold-streak-text: "";
+    in-out property <string> hero-hz: "— Hz";
+    in-out property <string> hero-delta: "+0.0 st · 1.00×";
+    in-out property <string> hero-vowel: "listening…";
+    in-out property <string> hero-subtitle: "Tap orb to Go Live · Tap Focus for Aquarium";
+    in-out property <float> input-level: 0.0;
+    in-out property <float> output-level: 0.0;
+    in-out property <string> input-db-text: "-∞ dB";
+    in-out property <string> output-db-text: "-∞ dB";
+    in-out property <bool> voice-active: false;
+    in-out property <string> dock-metrics: "noise — · GR 0.0 dB";
+}
+
+export global MobileStage {
+    in-out property <string> active-preset: "Medium";
+    in-out property <int> pitch-mode: 2;   // 0=Off/Sing, 1=Fixed, 2=Auto
+    in-out property <int> denoise-mode: 0; // 0=Off, 1=Bark 5ms, 2=GTCRN
+    in-out property <float> formant: 1.19;
+    in-out property <float> target-hz: 185.0;
+    in-out property <float> pitch-st: 6.0;
+    in-out property <bool> auto-formant: true;
+    in-out property <int> pitch-window: 10; // 5|10|30
+
+    // Live charts & voice profile
+    in-out property <image> pitch-chart;
+    in-out property <image> resonance-bar;
+    in-out property <string> profile-f0: "— Hz";
+    in-out property <string> profile-f0-sub: "speak to learn";
+    in-out property <float> profile-f0-prog: 0.0;
+    in-out property <string> profile-timbre: "— Hz";
+    in-out property <string> profile-timbre-sub: "0/4";
+    in-out property <float> profile-timbre-prog: 0.0;
+    in-out property <string> profile-applied: "+0.0 st";
+
+    callback apply-preset(string);
+    callback set-pitch-mode(int);
+    callback set-denoise-mode(int);
+    callback set-formant(float);
+    callback set-target-hz(float);
+    callback set-pitch-st(float);
+    callback set-auto-formant(bool);
+    callback set-pitch-window(int);
+    callback open-calibration();
+    callback relearn-profile();
+    callback drag-target-hz(float);
+}
+
+export global MobileStudio {
+    in-out property <image> eq-chart;
+    in-out property <image> vowel-chart;
+    in-out property <image> weight-bar;
+    in-out property <image> chain-chart;
+    in-out property <string> weight-text: "waiting…";
+    in-out property <string> active-eq-hint: "Drag EQ handles or use sliders below";
+
+    in-out property <float> body: -3.0;
+    in-out property <float> eq-pres: 1.5;
+    in-out property <float> eq-sib: -0.5;
+    in-out property <float> eq-air: 1.5;
+    in-out property <float> breath: 0.30;
+    in-out property <float> light: 0.30;
+    in-out property <float> fric: 1.00;
+    in-out property <float> denoise: 0.45;
+    in-out property <float> gate-db: -55.0;
+    in-out property <float> comp: 0.25;
+    in-out property <bool> auto-gate: true;
+    in-out property <bool> auto-level: true;
+    in-out property <bool> low-latency: true;
+    in-out property <bool> flashsr-on: false;
+
+    callback set-param(string, float);
+    callback set-bool-param(string, bool);
+    callback eq-pointer-down(float, float);
+    callback eq-pointer-move(float, float);
+    callback eq-pointer-up();
+    callback reset-eq();
+}
+
+export global MobilePersona {
+    in-out property <string> status-text: "No Persona model selected";
+    in-out property <string> status-detail: "RVC v2 .onnx · bundled SwiftF0 + FAISS .index";
+    in-out property <bool> contentvec-ready: false;
+    in-out property <bool> downloading-base: false;
+    in-out property <float> download-prog: 0.0;
+    in-out property <string> active-voice: "";
+    in-out property <string> active-index: "";
+    in-out property <int> ep-pref: 0; // 0=Auto CPU/XNNPACK, 1=CPU, 2=GPU/NPU (QNN/NNAPI)
+    in-out property <float> rvc-pitch-st: 0.0;
+    in-out property <float> rvc-target-hz: 185.0;
+    in-out property <float> rvc-index-rate: 0.35;
+    in-out property <float> rvc-protect: 0.33;
+    in-out property <float> rvc-rms-mix: 0.25;
+    in-out property <float> rvc-morph: 0.0;
+    in-out property <bool> rvc-auto-pitch: true;
+    in-out property <string> inference-ms-text: "— ms";
+    in-out property <[MobilePersonaRow]> voices: [];
+
+    callback import-onnx();
+    callback import-index();
+    callback download-contentvec();
+    callback cancel-contentvec-download();
+    callback select-voice(string);
+    callback delete-voice(string);
+    callback unload-voice();
+    callback set-ep-pref(int);
+    callback set-rvc-param(string, float);
+    callback set-rvc-auto-pitch(bool);
+}
+
+export global MobileCoach {
+    in-out property <bool> active: false;
+    in-out property <int> goal-idx: 0; // 0=Feminine, 1=Androgynous, 2=Masculine
+    in-out property <bool> auto-bypass: true;
+    in-out property <int> passage-idx: 0;
+    in-out property <string> passage-text: "";
+    in-out property <string> in-zone-text: "—";
+    in-out property <string> avg-pitch-text: "—";
+    in-out property <string> timer-text: "00:00";
+    in-out property <string> best-pct-text: "0%";
+    in-out property <bool> best-is-pb: false;
+    in-out property <string> longest-streak-text: "0.0 s";
+    in-out property <string> total-practice-text: "0 min · 0 sessions";
+    in-out property <image> corridor-chart;
+    in-out property <[MobileCoachEntry]> history: [];
+
+    callback toggle-practice();
+    callback set-goal(int);
+    callback set-auto-bypass(bool);
+    callback next-passage();
+    callback clear-history();
+}
+
+export global MobileLab {
+    in-out property <bool> recording: false;
+    in-out property <bool> playing-wet: false;
+    in-out property <bool> playing-dry: false;
+    in-out property <bool> has-take: false;
+    in-out property <string> take-info: "Record a short phrase to compare Original vs Changed";
+    in-out property <image> waveform-chart;
+    in-out property <bool> offline-busy: false;
+    in-out property <string> offline-status: "";
+
+    callback toggle-record();
+    callback play-wet();
+    callback play-dry();
+    callback stop-playback();
+    callback share-voice-note();
+    callback process-audio-file();
+}
+
+export global MobileRouting {
+    // 0=Standalone, 1=Built-in Wireless Bridge, 2=External Shizuku
+    in-out property <int> detected-tier: 0;
+    in-out property <bool> shizuku-installed: false;
+    in-out property <bool> shizuku-running: false;
+    in-out property <bool> shizuku-authorized: false;
+    in-out property <bool> wireless-paired: false;
+    in-out property <bool> write-secure-granted: false;
+    in-out property <bool> bridge-connected: false;
+    in-out property <bool> boot-auto-start: true;
+    in-out property <bool> all-apps-mode: false;
+    in-out property <string> target-apps-summary: "Discord, WhatsApp, Telegram";
+    in-out property <string> wizard-status: "Ready to pair over local Wireless Debugging (no PC required)";
+    in-out property <int> wizard-step: 0; // 0=Intro, 1=WaitingCode, 2=Pairing, 3=Connected, 4=Error
+    in-out property <string> oem-hint: "";
+    in-out property <bool> pairing-code-busy: false;
+
+    // 1-Tap Virtual Mic Self-Test
+    in-out property <bool> self-test-running: false;
+    in-out property <string> self-test-result: "Not tested yet";
+    in-out property <string> self-test-kind: "idle"; // idle|ok|warn|err
+
+    // Out-of-App Controls
+    in-out property <bool> floating-orb-enabled: false;
+    in-out property <bool> overlay-permission-granted: false;
+    in-out property <bool> battery-unrestricted: false;
+
+    // Experimental Cellular Call Mode (rootless via UID 2000 HAL probe + emergency bypass)
+    in-out property <bool> call-mode-enabled: false;
+    in-out property <bool> call-hal-probed: false;
+    in-out property <bool> call-hal-supported: false;
+    in-out property <string> call-hal-summary: "Run hardware probe to check if this phone's cellular HAL allows call redirection";
+
+    // Target app list
+    in-out property <[MobileTargetApp]> target-apps: [];
+
+    // Monitor volume
+    in-out property <float> monitor-volume: -6.0;
+
+    callback start-wireless-wizard();
+    callback open-wireless-settings();
+    callback submit-pairing-code(string);
+    callback reset-pairing();
+    callback attach-shizuku();
+    callback reconnect-bridge();
+    callback disconnect-bridge();
+    callback set-boot-auto-start(bool);
+    callback set-all-apps-mode(bool);
+    callback toggle-target-app(string);
+    callback run-self-test();
+    callback toggle-floating-orb(bool);
+    callback open-battery-settings();
+    callback probe-call-hal();
+    callback set-call-mode-enabled(bool);
+    callback set-monitor-volume(float);
+}
+
+export global MobileAppearance {
+    in-out property <string> surface-theme: "obsidian"; // obsidian|porcelain|oled
+    in-out property <string> energy-spectrum: "auto";   // auto|prism|aurora|ember|mint|mono|custom
+    in-out property <bool> high-contrast: false;
+    in-out property <string> glow-intensity: "vivid";   // none|subtle|vivid|ultra
+    in-out property <string> custom-accent-hex: "#EC4899";
+    in-out property <string> share-code-input: "";
+
+    callback set-surface(string);
+    callback set-spectrum(string);
+    callback set-custom-accent(string);
+    callback set-high-contrast(bool);
+    callback set-glow(string);
+    callback export-profile();
+    callback import-profile();
+    callback copy-share-code();
+    callback import-share-code(string);
+    callback share-diagnostics();
+}
+
+export global MobileCalib {
+    in-out property <int> phase: 0; // 0=ready, 1=speech, 2=vowels, 3=done
+    in-out property <float> progress: 0.0;
+    in-out property <float> pitch-prog: 0.0;
+    in-out property <float> timbre-prog: 0.0;
+    in-out property <string> prompt-text: "Read naturally for 8 seconds so N3K0 learns your natural pitch and resonance.";
+    in-out property <string> result-summary: "";
+    in-out property <bool> ready-to-apply: false;
+
+    callback start();
+    callback apply();
+    callback cancel();
+}

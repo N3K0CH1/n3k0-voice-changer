@@ -1,0 +1,512 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Live engine lifecycle (Tier 0 Standalone + Tier 1/2 UID 2000 Bridge), preset & voice-mode
+//! profile management, FlashSR <-> Persona mutual exclusion, and Test Lab preview muting.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use slint::ComponentHandle;
+
+use crate::config::{preset_by_name, CoachSession, ModeProfile, MODE_FEM, MODE_MASC};
+use crate::domain::coach::{COACH_BANDS, COACH_HISTORY_CAP, COACH_PB_MIN_PCT};
+use crate::domain::optical_sync::{build_runtime_engine_params, RuntimeParamOverrides};
+use crate::engine_ffi::{EngineHost, FullTelemetry, HostStartConfig, ParamId};
+use crate::engine_transport::{EngineTransport, LocalEngineTransport};
+use crate::jni_bridge::{self, BridgeEngineTransport};
+use crate::motion::tokens;
+use crate::{
+    MobileCalib, MobileCoach, MobileLab, MobileOptical, MobileShell, MobileStudio, MobileWindow,
+};
+
+use super::state::MobileCtrl;
+
+/// Pure SSOT mapping from Voice Mode to default Voice Coach target band index (0=Fem, 2=Masc).
+pub(crate) fn coach_goal_for_voice_mode(voice_mode: i32) -> usize {
+    if voice_mode == MODE_MASC { 2 } else { 0 }
+}
+
+/// Pure guard: only supply RVC ONNX model paths to C11 when Persona Mode is actually enabled,
+/// preventing 378 MB ContentVec + voice loads in Pure DSP / Hybrid FlashSR sessions.
+pub(crate) fn resolve_rvc_paths_for_run(
+    rvc_enable: bool,
+    voice: &str,
+    voice2: &str,
+    vec_path: &str,
+    index: &str,
+) -> (String, String, String, String) {
+    if rvc_enable {
+        (
+            voice.to_string(),
+            voice2.to_string(),
+            vec_path.to_string(),
+            index.to_string(),
+        )
+    } else {
+        (String::new(), String::new(), String::new(), String::new())
+    }
+}
+
+/// Pure validation helper before arming Persona / Neural Mode.
+pub(crate) fn validate_persona_activation(
+    has_contentvec: bool,
+    voice_path: &str,
+    voice_exists: bool,
+) -> Result<(), &'static str> {
+    if !has_contentvec {
+        return Err("Install ContentVec v2 in the Persona tab first to enable Persona Mode");
+    }
+    if voice_path.is_empty() || !voice_exists {
+        return Err("Import or select an RVC v2 .onnx voice in the Persona tab first");
+    }
+    Ok(())
+}
+
+impl MobileCtrl {
+    pub(crate) fn build_engine_params(&self) -> Vec<(String, f64)> {
+        build_runtime_engine_params(
+            &self.cfg,
+            RuntimeParamOverrides {
+                bypass: self.effective_bypass(),
+                mute: self.effective_mute(),
+                spectrum: self.active_tab == 1 && !self.paused,
+                mon_enable: self.monitor_on && self.headphones_connected,
+                mon_gain_db: self.cfg.mon_gain,
+                bt_sco_active: self.bt_sco_active,
+                thermal_stepped_down: self.thermal_stepped_down,
+                force_target_hz: None,
+            },
+        )
+    }
+
+    pub(crate) fn send_param(&self, id: ParamId, val: f64) {
+        if let Some(ref tr) = self.transport {
+            tr.set_param_id(id, val);
+        }
+    }
+
+    pub(crate) fn push_all_params_to_engine(&self) {
+        if let Some(ref tr) = self.transport {
+            let batch: Vec<(ParamId, f64)> = self
+                .build_engine_params()
+                .into_iter()
+                .filter_map(|(k, v)| ParamId::from_key(&k).map(|id| (id, v)))
+                .collect();
+            tr.set_params_batch(&batch);
+        }
+    }
+
+    pub(crate) fn load_rvc_into_transport(&mut self) {
+        if self.cfg.rvc_voice_path.is_empty() || self.resolve_contentvec_path().is_none() {
+            return;
+        }
+        let vec_path = self.contentvec_path_string();
+        if let Some(ref tr) = self.transport {
+            self.rvc_load_req_at = Some(Instant::now());
+            tr.rvc_load(
+                &self.cfg.rvc_voice_path,
+                &self.cfg.rvc_voice2_path,
+                &vec_path,
+                "",
+                &self.cfg.rvc_index_path,
+            );
+        }
+    }
+
+    pub(crate) fn set_engine_mode(&mut self, win: &MobileWindow, mode: i32) {
+        match mode {
+            0 => {
+                self.cfg.neural_polish = false;
+                self.cfg.rvc_enable = false;
+            }
+            1 => {
+                self.cfg.neural_polish = true;
+                self.cfg.rvc_enable = false;
+            }
+            2 => {
+                let has_vec = self.resolve_contentvec_path().is_some();
+                let voice_ok = !self.cfg.rvc_voice_path.is_empty()
+                    && Path::new(&self.cfg.rvc_voice_path).is_file();
+                if let Err(msg) =
+                    validate_persona_activation(has_vec, &self.cfg.rvc_voice_path, voice_ok)
+                {
+                    self.cfg.rvc_enable = false;
+                    self.sync_shell(win);
+                    self.set_active_tab(win, 2);
+                    self.show_toast(win, "warn", msg);
+                    return;
+                }
+                self.cfg.neural_polish = false;
+                self.cfg.rvc_enable = true;
+            }
+            _ => {}
+        }
+        self.sync_pitch_chart_target();
+        self.push_all_params_to_engine();
+        if self.cfg.rvc_enable {
+            self.load_rvc_into_transport();
+        }
+        self.mark_cfg_dirty();
+        self.sync_shell(win);
+        self.sync_foreground_notification();
+    }
+
+    pub(crate) fn switch_voice_mode(&mut self, win: &MobileWindow, next_mode: i32) {
+        let next = if next_mode == MODE_MASC {
+            MODE_MASC
+        } else {
+            MODE_FEM
+        };
+        if next == self.cfg.voice_mode {
+            return;
+        }
+        let old_key = if self.cfg.voice_mode == MODE_MASC { "1" } else { "0" };
+        let new_key = if next == MODE_MASC { "1" } else { "0" };
+        self.cfg
+            .mode_profiles
+            .insert(old_key.to_string(), ModeProfile::capture(&self.cfg).to_json());
+        self.cfg.voice_mode = next;
+        if let Some(saved) = self
+            .cfg
+            .mode_profiles
+            .get(new_key)
+            .and_then(ModeProfile::from_json)
+        {
+            if let Some(p) = saved.preset {
+                self.cfg.preset = p;
+            }
+            if let Some(pm) = saved.pitch_mode {
+                self.cfg.pitch_mode = pm.as_i32();
+            }
+            if let Some(af) = saved.auto_formant {
+                self.cfg.auto_formant = af;
+            }
+            if let Some(ac) = saved.auto_cep {
+                self.cfg.auto_cep = ac;
+            }
+            for (k, v) in saved.params {
+                self.cfg.set_param(&k, v);
+            }
+        } else {
+            let p = preset_by_name(next, &self.cfg.preset);
+            self.cfg.preset = p.name.to_string();
+            self.cfg.apply_preset_def(p);
+        }
+        self.eq_chart.gains = [
+            self.cfg.body,
+            self.cfg.eq_pres,
+            self.cfg.eq_sib,
+            self.cfg.eq_air,
+        ];
+        self.sync_pitch_chart_target();
+        self.sync_coach_goal_for_voice_mode();
+        self.apply_theme(win);
+        self.push_all_params_to_engine();
+        self.mark_cfg_dirty();
+        self.sync_shell(win);
+        self.sync_foreground_notification();
+    }
+
+    pub(crate) fn apply_preset(&mut self, win: &MobileWindow, name: &str) {
+        let p = preset_by_name(self.cfg.voice_mode, name);
+        self.cfg.preset = p.name.to_string();
+        self.cfg.apply_preset_def(p);
+        self.eq_chart.gains = [
+            self.cfg.body,
+            self.cfg.eq_pres,
+            self.cfg.eq_sib,
+            self.cfg.eq_air,
+        ];
+        self.sync_pitch_chart_target();
+        self.push_all_params_to_engine();
+        self.mark_cfg_dirty();
+        self.sync_shell(win);
+        self.sync_foreground_notification();
+    }
+
+    pub(crate) fn start_live(&mut self, win: &MobileWindow) {
+        if self.live {
+            return;
+        }
+        if !self.routing.bridge_connected && !jni_bridge::has_record_permission() {
+            self.pending_live_after_perm = true;
+            jni_bridge::request_record_permission();
+            return;
+        }
+        let sh = win.global::<MobileShell>();
+        sh.set_engine_state("starting".into());
+
+        let params = self.build_engine_params();
+        let vec_path = self.contentvec_path_string();
+        let started: Result<Box<dyn EngineTransport>, String> = if self.routing.bridge_connected {
+            BridgeEngineTransport::start_remote(
+                self.cfg.low_latency,
+                self.cfg.echo_cancel,
+                self.cfg.f0_est,
+                self.cfg.timbre_est,
+                self.cfg.h12_est.unwrap_or(f64::NAN),
+                self.cfg.profile_conf,
+                &params,
+            )
+            .map(|b| Box::new(b) as Box<dyn EngineTransport>)
+        } else {
+            let (rvc_voice, rvc_voice2, rvc_vec, rvc_index) = resolve_rvc_paths_for_run(
+                self.cfg.rvc_enable && self.resolve_contentvec_path().is_some(),
+                &self.cfg.rvc_voice_path,
+                &self.cfg.rvc_voice2_path,
+                &vec_path,
+                &self.cfg.rvc_index_path,
+            );
+            let hcfg = HostStartConfig {
+                in_dev: "default".into(),
+                out_dev: "standalone".into(),
+                mon_dev: "default".into(),
+                low_latency: self.cfg.low_latency,
+                echo_cancel: false,
+                f0_init: self.cfg.f0_est,
+                timbre_init: self.cfg.timbre_est,
+                h12_init: self.cfg.h12_est,
+                conf_init: self.cfg.profile_conf,
+                rvc_voice,
+                rvc_voice2,
+                rvc_vec,
+                rvc_fcpe: String::new(),
+                rvc_index,
+                params,
+            };
+            EngineHost::start(&hcfg)
+                .map(|h| Box::new(LocalEngineTransport::new(Arc::new(h))) as Box<dyn EngineTransport>)
+        };
+
+        match started {
+            Ok(tr) => {
+                self.transport = Some(tr);
+                if self.routing.bridge_connected
+                    && self.cfg.rvc_enable
+                    && !self.cfg.rvc_voice_path.is_empty()
+                {
+                    self.load_rvc_into_transport();
+                } else if !self.routing.bridge_connected && self.cfg.rvc_enable {
+                    self.rvc_load_req_at = Some(Instant::now());
+                }
+                self.live = true;
+                self.mark_charts_dirty();
+                self.last_tel = FullTelemetry::default();
+                self.motion.snap_error_alert(false);
+                if !self.routing.bridge_connected && self.headphones_connected && !self.monitor_on {
+                    self.monitor_on = true;
+                    self.send_param(ParamId::MonEnable, 1.0);
+                }
+                self.sync_shell(win);
+                self.sync_foreground_notification();
+                let mode_msg = if self.routing.bridge_connected {
+                    "Virtual Mic LIVE for Discord & target apps"
+                } else if self.headphones_connected {
+                    "Standalone Live Monitor active on headphones"
+                } else {
+                    "Live processing active (plug in headphones to monitor)"
+                };
+                self.show_toast(win, "ok", mode_msg);
+            }
+            Err(err) => {
+                self.live = false;
+                self.transport = None;
+                self.motion.set_error_alert(true);
+                sh.set_engine_state("error".into());
+                self.show_toast(win, "err", &err);
+            }
+        }
+    }
+
+    pub(crate) fn finish_coach_session(&mut self, win: &MobileWindow) {
+        if !self.coach_active {
+            return;
+        }
+        self.coach_active = false;
+        self.coach_last_tel_at = None;
+        if self.coach_forced_bypass {
+            self.coach_forced_bypass = false;
+        }
+        let secs = self
+            .coach_start
+            .take()
+            .map(|t| t.elapsed().as_secs() as u32)
+            .unwrap_or(0);
+        // Require >= 5 voiced frames (parity with Desktop Voice Coach!)
+        if self.coach_voiced >= 5 {
+            let pct = 100.0 * (self.coach_in_zone as f64) / (self.coach_voiced as f64);
+            let avg = self.coach_f0_sum / (self.coach_voiced as f64);
+            let goal_name = COACH_BANDS[self.coach_goal].2.to_string();
+            let avg_vtl = self.last_tel.timbre_est.round();
+            let prev_best = self
+                .cfg
+                .coach_history
+                .iter()
+                .map(|h| h.in_zone_pct)
+                .fold(0.0_f64, f64::max);
+            let is_pb = pct > prev_best && pct >= COACH_PB_MIN_PCT;
+            self.cfg.coach_history.push(CoachSession {
+                date: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                goal: goal_name,
+                in_zone_pct: (pct * 10.0).round() / 10.0,
+                avg_f0: (avg * 10.0).round() / 10.0,
+                avg_vtl,
+                seconds: secs.max(1),
+            });
+            if self.cfg.coach_history.len() > COACH_HISTORY_CAP {
+                let drop_n = self.cfg.coach_history.len() - COACH_HISTORY_CAP;
+                self.cfg.coach_history.drain(0..drop_n);
+            }
+            self.motion.trigger_star_comet(
+                [0.50, 0.54],
+                [0.72, 0.16],
+                if is_pb {
+                    tokens::GOLD_DARK
+                } else {
+                    tokens::FEM_B_DARK
+                },
+            );
+            if is_pb {
+                self.motion.trigger_gold_milestone([0.50, 0.35]);
+                self.show_toast(
+                    win,
+                    "ok",
+                    &format!("New Personal Best: {pct:.0}% in target zone!"),
+                );
+            }
+            self.mark_cfg_dirty();
+        }
+        self.coach_streak_s = 0.0;
+        self.motion.set_gold_streak(false);
+        win.global::<MobileOptical>().set_gold_streak_active(false);
+        win.global::<MobileCoach>().set_active(false);
+        self.push_all_params_to_engine();
+        self.sync_shell(win);
+        self.sync_foreground_notification();
+    }
+
+    pub(crate) fn stop_live(&mut self, win: &MobileWindow) {
+        self.stop_live_inner(win, true);
+    }
+
+    fn stop_live_inner(&mut self, win: &MobileWindow, save_coach: bool) {
+        if save_coach && self.coach_active {
+            self.finish_coach_session(win);
+        }
+        if let Some(tr) = self.transport.take() {
+            tr.stop();
+        }
+        self.live = false;
+        self.rvc_load_req_at = None;
+        self.lab_recording = false;
+        self.lab_muted_live_for_preview = false;
+        self.bt_sco_active = false;
+        self.coach_active = false;
+        self.coach_forced_bypass = false;
+        self.coach_start = None;
+        self.coach_last_tel_at = None;
+        self.coach_streak_s = 0.0;
+        win.global::<MobileCoach>().set_active(false);
+        if self.calib_phase == 1 {
+            self.calib_phase = 0;
+            self.calib_start = None;
+            win.global::<MobileCalib>().set_phase(0);
+        }
+        self.motion.set_voice_telemetry(false, -90.0, 0.0, false);
+        self.motion.set_gold_streak(false);
+        self.pitch_chart.live = false;
+        self.coach_chart.live = false;
+        self.last_tel = FullTelemetry::default();
+        self.mark_charts_dirty();
+        win.global::<MobileStudio>().set_weight_text("waiting…".into());
+        win.global::<MobileLab>().set_recording(false);
+        win.global::<MobileShell>().set_capture_silenced(false);
+        let opt = win.global::<MobileOptical>();
+        opt.set_hero_hz("— Hz".into());
+        opt.set_hero_delta("+0.0 st · 1.00×".into());
+        opt.set_hero_vowel("listening…".into());
+        opt.set_input_level(0.0);
+        opt.set_output_level(0.0);
+        opt.set_input_db_text("-∞ dB".into());
+        opt.set_output_db_text("-∞ dB".into());
+        opt.set_voice_active(false);
+        opt.set_gold_streak_active(false);
+        self.sync_shell(win);
+        self.sync_foreground_notification();
+    }
+
+    pub(crate) fn restart_live_preserving_coach(&mut self, win: &MobileWindow) {
+        if !self.live {
+            return;
+        }
+        let prev_coach_active = self.coach_active;
+        let prev_coach_start = self.coach_start;
+        let prev_coach_streak = self.coach_streak_s;
+        let prev_forced_bypass = self.coach_forced_bypass;
+        self.stop_live_inner(win, false);
+        self.start_live(win);
+        if self.live && prev_coach_active {
+            self.coach_active = true;
+            self.coach_start = prev_coach_start;
+            self.coach_streak_s = prev_coach_streak;
+            self.coach_forced_bypass = prev_forced_bypass;
+            self.coach_last_tel_at = Some(Instant::now());
+            self.coach_chart.live = true;
+            self.mark_charts_dirty();
+            self.send_param(ParamId::Bypass, if self.effective_bypass() { 1.0 } else { 0.0 });
+            win.global::<MobileCoach>().set_active(true);
+            self.sync_foreground_notification();
+        }
+    }
+
+    pub(crate) fn pause_live_output_for_preview(&mut self, pause: bool) {
+        if self.lab_muted_live_for_preview == pause {
+            return;
+        }
+        self.lab_muted_live_for_preview = pause;
+        self.send_param(ParamId::Mute, if self.effective_mute() { 1.0 } else { 0.0 });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coach_goal_tracks_voice_mode_ssot() {
+        assert_eq!(coach_goal_for_voice_mode(MODE_FEM), 0);
+        assert_eq!(coach_goal_for_voice_mode(MODE_MASC), 2);
+    }
+
+    #[test]
+    fn resolve_rvc_paths_skips_models_when_persona_disabled() {
+        let off = resolve_rvc_paths_for_run(
+            false,
+            "/data/voices/a.onnx",
+            "/data/voices/b.onnx",
+            "/data/rvc/vec-768-layer-12.onnx",
+            "/data/voices/a.index",
+        );
+        assert_eq!(off, (String::new(), String::new(), String::new(), String::new()));
+
+        let on = resolve_rvc_paths_for_run(
+            true,
+            "/data/voices/a.onnx",
+            "/data/voices/b.onnx",
+            "/data/rvc/vec-768-layer-12.onnx",
+            "/data/voices/a.index",
+        );
+        assert_eq!(on.0, "/data/voices/a.onnx");
+        assert_eq!(on.1, "/data/voices/b.onnx");
+        assert_eq!(on.2, "/data/rvc/vec-768-layer-12.onnx");
+        assert_eq!(on.3, "/data/voices/a.index");
+    }
+
+    #[test]
+    fn validate_persona_activation_requires_contentvec_and_existing_voice() {
+        assert!(validate_persona_activation(false, "/data/v.onnx", true).is_err());
+        assert!(validate_persona_activation(true, "", true).is_err());
+        assert!(validate_persona_activation(true, "/data/missing.onnx", false).is_err());
+        assert!(validate_persona_activation(true, "/data/v.onnx", true).is_ok());
+    }
+}

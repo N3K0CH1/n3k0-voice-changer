@@ -211,9 +211,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         let w = win.as_weak();
         op.on_set_frameless_chrome(move |fl| {
             if let Some(win) = w.upgrade() {
-                win.window().with_winit_window(|ww| ww.set_decorations(!fl));
                 run_ctrl(&win, &c, EditPolicy::Keep, |s| {
                     s.cfg.frameless_chrome = fl;
+                    s.pending_win.queue_decorations(!fl);
                     s.sync_optical_appearance(&win, false);
                     s.dirty.set(DirtyFlags::CONFIG_SAVE);
                 });

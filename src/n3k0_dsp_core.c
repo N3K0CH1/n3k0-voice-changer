@@ -13,6 +13,8 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #else
 #ifndef WIN32_LEAN_AND_MEAN
@@ -107,6 +109,31 @@ FILE *n3k0_fopen_utf8(const char *path, const char *mode) {
     int wp = MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 4096);
     int wm = MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, 16);
     if (wp > 0 && wm > 0) return _wfopen(wpath, wmode);
+#elif defined(__ANDROID__)
+    if (strncmp(path, "fd://", 5) == 0) {
+        const char *p = path + 5;
+        if (*p < '0' || *p > '9') return NULL;
+        char *end = NULL;
+        long fd = strtol(p, &end, 10);
+        if (!end || *end != '\0' || fd < 3 || fd > 65535) return NULL;
+        struct stat st;
+        if (fstat((int)fd, &st) != 0 || !S_ISREG(st.st_mode)) return NULL;
+        int dup_fd = fcntl((int)fd, F_DUPFD_CLOEXEC, 3);
+        if (dup_fd < 3) {
+            if (dup_fd >= 0) close(dup_fd);
+            return NULL;
+        }
+        if (mode[0] == 'w') {
+            (void)ftruncate(dup_fd, 0);
+        }
+        FILE *fp = fdopen(dup_fd, mode);
+        if (!fp) {
+            close(dup_fd);
+            return NULL;
+        }
+        (void)fseeko(fp, 0, SEEK_SET);
+        return fp;
+    }
 #endif
     return fopen(path, mode);
 }
@@ -275,7 +302,7 @@ struct N3k0Engine {
     int cep_auto_cnt;
     unsigned lat_active;
     int sw_phase, sw_hold;
-    double sw_gain, sm_mute;
+    double sw_gain, sm_mute, sm_comp;
     float dry_aligned[BLOCK_SIZE];
 
 #ifndef N3K0_DSP_PURE_ONLY
@@ -377,7 +404,11 @@ static double target_shift_st(const N3k0Engine *e, const Params *p) {
     case PITCH_FIXED:
         return p->pitch_st;
     case PITCH_AUTO:
-        if (!e->pt.ready) return e->cur_st;
+        if (!e->pt.ready) {
+            return (p->voice_mode == MODE_MASC)
+                       ? clampd(e->cur_st, -p->max_st, 0.0)
+                       : clampd(e->cur_st, 0.0, p->max_st);
+        }
         if (p->voice_mode == MODE_MASC)
             return clampd(12.0 * (log2(p->target_hz) - e->pt.est_log2), -p->max_st, 0.0);
         return clampd(12.0 * (log2(p->target_hz) - e->pt.est_log2), 0.0, p->max_st);
@@ -532,6 +563,24 @@ N3k0Engine *n3k0_engine_create(const N3k0EngineInitOpts *opts) {
     e->latency = e->lat_active + (unsigned)e->dl_len;
     e->sw_gain = 1.0;
     e->sm_mute = p.mute ? 0.0 : 1.0;
+    e->sm_comp = p.comp;
+
+    /* Initialize denoiser delay & active state identically to n3k0_engine_reset_dsp so block-0 latency is exact */
+#ifndef N3K0_DSP_PURE_ONLY
+    int gtcrn_init_ok = (e->neural && n3k0_neural_gtcrn_is_available(e->neural)) ? 1 : 0;
+    e->dn.active = (p.denoise > 0.001 && !(p.denoise_mode == 1 && gtcrn_init_ok)) ? 1 : 0;
+    e->last_bark_strength = e->dn.active ? p.denoise : 0.0;
+    e->last_gtcrn_strength = (p.denoise > 0.001 && p.denoise_mode == 1 && gtcrn_init_ok) ? p.denoise : 0.0;
+    e->last_dn_delay = (p.denoise > 0.001)
+                           ? ((p.denoise_mode == 1 && gtcrn_init_ok)
+                                  ? n3k0_neural_gtcrn_latency(e->neural)
+                                  : (unsigned)DN_HOP)
+                           : 0u;
+#else
+    e->dn.active = (p.denoise > 0.001) ? 1 : 0;
+    e->last_bark_strength = e->dn.active ? p.denoise : 0.0;
+    e->last_dn_delay = (p.denoise > 0.001) ? (unsigned)DN_HOP : 0u;
+#endif
 
     engine_update_filters(e, &p);
     e->gate_gain = 0.0;
@@ -711,6 +760,7 @@ void n3k0_engine_reset_dsp(N3k0Engine *e) {
     e->sw_hold = 0;
     e->sw_gain = 1.0;
     e->sm_mute = p->mute ? 0.0 : 1.0;
+    e->sm_comp = p->comp;
     e->sm_in = pow(10.0, p->input_gain_db / 20.0);
     e->sm_makeup = pow(10.0, p->makeup_db / 20.0);
     e->sm_wet = p->wet;
@@ -963,7 +1013,8 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         e->formant_cur += clampd(ftgt - e->formant_cur, -fstep, fstep);
         e->mode_slew--;
     } else if (!p.auto_formant) {
-        e->formant_cur = ftgt;
+        double fstep = 0.04;
+        e->formant_cur += clampd(ftgt - e->formant_cur, -fstep, fstep);
     } else {
         double fdiff = ftgt - e->formant_cur;
         double fdead = (e->tt.conf > 0.75 && e->spk_xfade == 0) ? 0.006 : 0.0;
@@ -1185,11 +1236,13 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         }
         e->dn_dry_pos++;
 
+        if (!isfinite(mono[i])) mono[i] = 0.0f;
         double m = (double)mono[i];
         e->m_in_sq += (double)raw_mono[i] * (double)raw_mono[i];
         blk_sq += m * m;
         tt_feed(&e->tt, m);
 
+        if (!isfinite(e->det_env)) e->det_env = 0.0;
         e->det_env = det_c * e->det_env + (1.0 - det_c) * m * m;
         double r = sqrt(e->det_env);
         if (!gate_on) e->det_open = 1;
@@ -1344,7 +1397,6 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     const double g_floor = pow(10.0, -40.0 / 20.0);
     const int hold_len = (int)(0.150 * SAMPLE_RATE);
     const double ceil_lin = pow(10.0, -0.5 / 20.0);
-    const double ratio = 1.0 + 2.0 * p.comp;
     const double thr_db = -24.0;
     const double knee_db = 8.0;
     const double lvl_target = p.auto_level ? pow(10.0, e->lvl_gain_db / 20.0) : 1.0;
@@ -1410,6 +1462,7 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         int rvc_qms_now = n3k0_quantize_rvc_chunk_ms(p.rvc_chunk_ms);
         int rvc_exiting = (!p.rvc_enable || !rvc_ready_now ||
                            n3k0_neural_rvc_pending_chunk_ms(e->neural) != 0 ||
+                           n3k0_neural_rvc_pending_hotswap(e->neural) != 0 ||
                            (n3k0_neural_rvc_active_chunk_ms(e->neural) != rvc_qms_now &&
                             n3k0_neural_rvc_mix(e->neural) > 1e-6));
         if (e->rvc_dsp_skipped && rvc_exiting && e->rvc_dsp_preroll <= 0) {
@@ -1580,7 +1633,9 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
             }
         } else {
             double v = e->w_vbuf[i];
-            if (p.comp > 0.001) {
+            e->sm_comp += 0.002 * (p.comp - e->sm_comp);
+            if (e->sm_comp > 0.001) {
+                const double ratio = 1.0 + 2.0 * e->sm_comp;
                 double av = fabs(svf_run(&e->comp_sc_hpf, v));
                 double cc = av > e->comp_env ? comp_att : comp_rel;
                 e->comp_env = cc * e->comp_env + (1.0 - cc) * av;
@@ -1592,7 +1647,9 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
                     gr = (1.0 / ratio - 1.0) * t * t / (2.0 * knee_db);
                 }
                 if (gr < blk_gr_min) blk_gr_min = gr;
-                v *= pow(10.0, (gr + 3.0 * p.comp) / 20.0);
+                v *= pow(10.0, (gr + 3.0 * e->sm_comp) / 20.0);
+            } else if (e->comp_env > 1e-9) {
+                e->comp_env *= comp_rel;
             }
 
             v *= e->sm_makeup;

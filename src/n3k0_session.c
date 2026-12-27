@@ -31,6 +31,8 @@
 #include "n3k0_session.h"
 #ifdef _WIN32
 #include "n3k0_win_audio.h"
+#elif defined(__ANDROID__)
+#include "n3k0_android_audio.h"
 #else
 #include "n3k0_linux_audio.h"
 #endif
@@ -230,11 +232,15 @@ static void wav_init(WavRec *w, int bit, int *active_mask_ptr) {
     w->cv_inited = 1;
 }
 
-static void wav_ensure_thread_locked(WavRec *w) {
+static int wav_ensure_thread_locked(WavRec *w) {
     if (!w->th_started) {
         w->stop_th = 0;
-        if (pthread_create(&w->th, NULL, wav_writer_thread, w) == 0) w->th_started = 1;
+        if (pthread_create(&w->th, NULL, wav_writer_thread, w) != 0) {
+            return -1;
+        }
+        w->th_started = 1;
     }
+    return 0;
 }
 
 static void wav_wait_push_idle(N3k0Session *s) {
@@ -288,10 +294,20 @@ static void wav_start_one(N3k0Session *s, WavRec *w, const char *path) {
     w->data_bytes = 0;
     __atomic_store_n(&w->rpos, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&w->wpos, 0u, __ATOMIC_RELEASE);
-    wav_ensure_thread_locked(w);
-    __atomic_fetch_or(&s->wav_active_mask, w->bit, __ATOMIC_RELEASE);
-    pthread_cond_signal(&w->cv);
+    int th_ok = (wav_ensure_thread_locked(w) == 0);
+    FILE *failed_fp = NULL;
+    if (th_ok) {
+        __atomic_fetch_or(&s->wav_active_mask, w->bit, __ATOMIC_RELEASE);
+        pthread_cond_signal(&w->cv);
+    } else {
+        failed_fp = w->fp;
+        w->fp = NULL;
+    }
     pthread_mutex_unlock(&w->lock);
+    if (failed_fp) {
+        fclose(failed_fp);
+        n3k0_logf(N3K0_LOG_WARN, "recording writer thread creation failed for %s", path);
+    }
     if (old) {
         fseek(old, 0, SEEK_SET);
         wav_write_header(old, old_bytes);
@@ -511,27 +527,44 @@ void n3k0_session_record_start_pair(N3k0Session *s, const char *wet_path, const 
     s->wav_wet.data_bytes = 0;
     s->wav_dry.fp = NULL;
     s->wav_dry.data_bytes = 0;
+    FILE *fail_w = NULL, *fail_d = NULL;
     if (fp_w) {
         s->wav_wet.fp = fp_w;
         s->wav_wet.data_bytes = 0;
         __atomic_store_n(&s->wav_wet.rpos, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&s->wav_wet.wpos, 0u, __ATOMIC_RELEASE);
-        wav_ensure_thread_locked(&s->wav_wet);
-        mask |= s->wav_wet.bit;
+        if (wav_ensure_thread_locked(&s->wav_wet) == 0) {
+            mask |= s->wav_wet.bit;
+        } else {
+            fail_w = s->wav_wet.fp;
+            s->wav_wet.fp = NULL;
+        }
     }
     if (fp_d) {
         s->wav_dry.fp = fp_d;
         s->wav_dry.data_bytes = 0;
         __atomic_store_n(&s->wav_dry.rpos, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&s->wav_dry.wpos, 0u, __ATOMIC_RELEASE);
-        wav_ensure_thread_locked(&s->wav_dry);
-        mask |= s->wav_dry.bit;
+        if (wav_ensure_thread_locked(&s->wav_dry) == 0) {
+            mask |= s->wav_dry.bit;
+        } else {
+            fail_d = s->wav_dry.fp;
+            s->wav_dry.fp = NULL;
+        }
     }
     __atomic_store_n(&s->wav_active_mask, mask, __ATOMIC_RELEASE);
-    if (fp_w) pthread_cond_signal(&s->wav_wet.cv);
-    if (fp_d) pthread_cond_signal(&s->wav_dry.cv);
+    if (s->wav_wet.fp) pthread_cond_signal(&s->wav_wet.cv);
+    if (s->wav_dry.fp) pthread_cond_signal(&s->wav_dry.cv);
     pthread_mutex_unlock(&s->wav_dry.lock);
     pthread_mutex_unlock(&s->wav_wet.lock);
+    if (fail_w) {
+        fclose(fail_w);
+        n3k0_logf(N3K0_LOG_WARN, "wet recording writer thread creation failed");
+    }
+    if (fail_d) {
+        fclose(fail_d);
+        n3k0_logf(N3K0_LOG_WARN, "dry recording writer thread creation failed");
+    }
     if (old_w) {
         fseek(old_w, 0, SEEK_SET);
         wav_write_header(old_w, old_wb);
@@ -692,7 +725,12 @@ int n3k0_session_run(N3k0Session *s) {
         char ready_msg[160];
         snprintf(ready_msg, sizeof(ready_msg), "latency_ms=%.0f mode=%s backend=%s",
                  lat_ms, s->low_latency ? "short" : "standard",
-                 n3k0_la_is_pipewire(la) ? "pipewire" : "pulse-async");
+#ifdef __ANDROID__
+                 n3k0_la_is_pipewire(la) ? "android-bridge" : "aaudio"
+#else
+                 n3k0_la_is_pipewire(la) ? "pipewire" : "pulse-async"
+#endif
+        );
         sess_emit(s, N3K0_SESS_READY, ready_msg);
     }
 

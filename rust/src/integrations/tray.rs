@@ -227,6 +227,8 @@ impl ksni::Tray for LinuxKsniTray {
         let st = self.state.lock().map(|g| g.clone()).unwrap_or_default();
         let status = if st.muted {
             "Muted"
+        } else if st.error {
+            "Error"
         } else if st.bypass {
             "Bypassed"
         } else if st.live {
@@ -387,6 +389,8 @@ mod win_tray {
     fn fill_tip(buf: &mut [u16; 128], state: &TrayState) {
         let status = if state.muted {
             "Muted"
+        } else if state.error {
+            "Error"
         } else if state.bypass {
             "Bypassed"
         } else if state.live {

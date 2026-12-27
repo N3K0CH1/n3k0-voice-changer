@@ -4,6 +4,8 @@ import { Theme } from "theme.slint";
 import { FocusBus, PersonaState, ShellState } from "state.slint";
 import {
     Card,
+    CardIconBadge,
+    GlassChip,
     NoticeBanner,
     ParamRow,
     PersonaVoiceCard,
@@ -95,18 +97,9 @@ export component PersonaWorkspace inherits Rectangle {
                         spacing: 8px;
                         VerticalLayout {
                             alignment: center;
-                            Rectangle {
-                                width: 26px;
-                                height: 26px;
-                                border-radius: 8px;
-                                background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
-                                border-width: 1px;
-                                border-color: Theme.high-contrast ? Theme.accent-b : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
-                                VectorIcon {
-                                    x: 6px; y: 6px; width: 14px; height: 14px;
-                                    icon-color: Theme.accent-b;
-                                    commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z";
-                                }
+                            CardIconBadge {
+                                icon-color: Theme.accent-b;
+                                icon-commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z";
                             }
                         }
                         VerticalLayout {
@@ -119,7 +112,14 @@ export component PersonaWorkspace inherits Rectangle {
                         spacing: 6px;
                         StudioButton { text: "Import .onnx…"; primary: PersonaState.voice-card-rows.length == 0; h-pad: 10px; clicked => { root.import-clicked(); } }
                         StudioButton { text: "Folder"; h-pad: 10px; clicked => { root.open-folder-clicked(); } }
-                        StudioButton { text: "↻"; a11y-label: "Refresh Persona voices"; h-pad: 9px; clicked => { root.refresh-clicked(); } }
+                        StudioButton {
+                            text: "";
+                            icon-commands: "M23 4v6h-6 M1 20v-6h6 M3.51 9a9 9 0 0 1 14.85-3.36L23 10 M1 14l4.64 4.36A9 9 0 0 0 20.49 15";
+                            a11y-label: "Refresh Persona voices";
+                            tooltip: "Rescan Persona models folder";
+                            h-pad: 8px;
+                            clicked => { root.refresh-clicked(); }
+                        }
                     }
                 }
 
@@ -179,20 +179,6 @@ export component PersonaWorkspace inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    Text { width: 96px; text: "Primary Persona"; font-size: 11.4px; color: Theme.text-muted; vertical-alignment: center; }
-                    StudioCombo {
-                        horizontal-stretch: 1;
-                        a11y-label: "Primary Persona voice";
-                        model: PersonaState.voice-names;
-                        current-index <=> PersonaState.voice-idx;
-                        placeholder: "No .onnx Persona voice imported yet";
-                        opened => { root.commit-inputs(); root.focus-released(); }
-                        selected(i) => { root.voice-selected(i); }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
                     Text { width: 96px; text: "Feature index"; font-size: 11.4px; color: Theme.text-muted; vertical-alignment: center; }
                     Text {
                         horizontal-stretch: 1;
@@ -204,7 +190,16 @@ export component PersonaWorkspace inherits Rectangle {
                         vertical-alignment: center;
                     }
                     StudioButton { text: "Browse…"; min-h: 26px; h-pad: 10px; clicked => { root.browse-index-clicked(); } }
-                    StudioButton { text: "×"; a11y-label: "Clear feature index"; min-h: 26px; h-pad: 9px; clicked => { root.clear-index-clicked(); } }
+                    StudioButton {
+                        text: "";
+                        icon-commands: "M18 6L6 18 M6 6l12 12";
+                        a11y-label: "Clear feature index";
+                        tooltip: "Clear feature index";
+                        enabled: PersonaState.index-label != "" && PersonaState.index-label != "None (optional)" && PersonaState.index-label != "None";
+                        min-h: 26px;
+                        h-pad: 8px;
+                        clicked => { root.clear-index-clicked(); }
+                    }
                 }
 
                 HorizontalLayout {
@@ -220,7 +215,35 @@ export component PersonaWorkspace inherits Rectangle {
                         opened => { root.commit-inputs(); root.focus-released(); }
                         selected(i) => { root.voice2-selected(i); }
                     }
-                    StudioButton { text: "×"; a11y-label: "Clear Morph Voice B"; min-h: 26px; h-pad: 9px; clicked => { root.clear-voice2-clicked(); } }
+                    StudioButton {
+                        text: "";
+                        icon-commands: "M18 6L6 18 M6 6l12 12";
+                        a11y-label: "Clear Morph Voice B";
+                        tooltip: "Clear Morph Voice B";
+                        enabled: PersonaState.voice2-idx > 0;
+                        min-h: 26px;
+                        h-pad: 8px;
+                        clicked => { root.clear-voice2-clicked(); }
+                    }
+                }
+
+                // Active Persona Library Header Strip when voices exist
+                if PersonaState.voice-card-rows.length > 0: HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 8px;
+                    Text {
+                        text: "INSTALLED VOICES · CLICK ANY CARD TO SELECT";
+                        font-size: 9.6px;
+                        font-weight: 750;
+                        letter-spacing: 0.9px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                    GlassChip {
+                        text: PersonaState.voice-names.length + (PersonaState.voice-names.length == 1 ? " voice" : " voices");
+                        tone: "indigo";
+                        monospace: true;
+                    }
                 }
 
                 // 2-Column Corner-Caliper Voice Card Grid OR Living Sanctuary Drop Portal
@@ -230,6 +253,9 @@ export component PersonaWorkspace inherits Rectangle {
                     background: root.drop-active ? Theme.card-selected : Theme.inset-bg;
                     border-width: 1px;
                     border-color: root.drop-active ? Theme.accent-b : Theme.border-card;
+                    inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                    inner-shadow-color: Theme.inset-shadow-color;
                     clip: true;
 
                     if PersonaState.voice-card-rows.length == 0: VerticalLayout {

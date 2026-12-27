@@ -423,35 +423,37 @@ pub fn extract_wav_peaks(path: &Path, bars: usize) -> (Vec<f32>, f64) {
         return (Vec::new(), 0.0);
     }
     let dur = n_frames as f64 / sr as f64;
-    let mut peaks = Vec::with_capacity(bars);
-    let sample_cap = 2048usize;
-    let mut raw = vec![0u8; sample_cap * ch * 2];
-    for b in 0..bars {
-        let start = (b * n_frames) / bars;
-        let end = ((b + 1) * n_frames) / bars;
-        if start >= n_frames {
+    let mut peaks = vec![0.0f32; bars];
+    if f.seek(SeekFrom::Start(data_off)).is_err() {
+        return (Vec::new(), 0.0);
+    }
+    let chunk_frames = 8192usize;
+    let mut raw = vec![0u8; chunk_frames * ch * 2];
+    let mut frame_pos = 0usize;
+    while frame_pos < n_frames {
+        let want_frames = (n_frames - frame_pos).min(chunk_frames);
+        let want_bytes = want_frames * ch * 2;
+        let nread = f.read(&mut raw[..want_bytes]).unwrap_or(0);
+        let got_frames = nread / (ch * 2);
+        if got_frames == 0 {
             break;
         }
-        let take = end.saturating_sub(start).max(1).min(sample_cap);
-        let want_bytes = take * ch * 2;
-        if f.seek(SeekFrom::Start(data_off + (start as u64) * frame_bytes))
-            .is_err()
-        {
-            peaks.push(0.0);
-            continue;
-        }
-        let nread = f.read(&mut raw[..want_bytes]).unwrap_or(0);
-        let mono_n = nread / (ch * 2);
-        let stride = (mono_n / 64).max(1);
-        let mut mx = 0i32;
-        for j in (0..mono_n).step_by(stride) {
-            let o = j * ch * 2;
-            let v = (i16::from_le_bytes([raw[o], raw[o + 1]]) as i32).abs();
-            if v > mx {
-                mx = v;
+        for i in 0..got_frames {
+            let g_frame = frame_pos + i;
+            let bar = ((g_frame as u64 * bars as u64) / n_frames as u64).min((bars - 1) as u64) as usize;
+            let base = i * ch * 2;
+            let mut sum = 0i32;
+            for c in 0..ch {
+                let o = base + c * 2;
+                sum += i16::from_le_bytes([raw[o], raw[o + 1]]) as i32;
+            }
+            let mono_abs = (sum / ch as i32).abs();
+            let norm = (mono_abs as f32 / 32768.0).min(1.0);
+            if norm > peaks[bar] {
+                peaks[bar] = norm;
             }
         }
-        peaks.push((mx as f32 / 32768.0).min(1.0));
+        frame_pos += got_frames;
     }
     (peaks, dur)
 }

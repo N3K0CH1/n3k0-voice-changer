@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Mobile Voice Coach Workspace — 1:1 GLES 3.0 Vocal Sky Observatory, Champagne Gold PB Strip,
+// Focus Teleprompter Toggle, Target Pitch Corridor, 2D F1xF2 Vowel Space & Guided Reading.
+
+import { Theme } from "../theme.slint";
+import {
+    BadgePill,
+    Card,
+    ChipButton,
+    GlassCard,
+    SegmentedControl,
+    StudioButton,
+    SubCard,
+    ToggleRow,
+    VectorIcon,
+} from "../components.slint";
+import { MobileCoach, MobileOptical, MobileShell, MobileStudio } from "state_mobile.slint";
+
+export component MobileCoachWorkspace inherits Flickable {
+    out property <length> sky-w: sky-box.width;
+    out property <length> sky-h: sky-box.height;
+    out property <length> corridor-w: corridor-box.width;
+    out property <length> corridor-h: corridor-box.height;
+
+    interactive: !MobileShell.slider-dragging;
+    content-width: self.width;
+    content-height: content.preferred-height;
+
+    content := VerticalLayout {
+        width: root.width;
+        padding-left: 12px + MobileShell.inset-left;
+        padding-right: 12px + MobileShell.inset-right;
+        padding-top: 8px;
+        padding-bottom: 18px;
+        spacing: 10px;
+
+        // ── 1. Practice Control Strip ────────────────────────────────────────
+        Card {
+            title: "Voice Coach Studio";
+            subtitle: "practice natural pitch, resonance & vocal weight";
+            icon-commands: "M22 10L12 5 2 10l10 5 10-5z M6 12v5c0 1.8 2.7 3 6 3s6-1.2 6-3v-5";
+            icon-color: Theme.accent-emerald;
+
+            SegmentedControl {
+                seg-height: 38px;
+                font-size: 11.5px;
+                a11y-label: "Voice Coach goal";
+                options: ["Feminine", "Androgynous", "Masculine"];
+                selected: MobileCoach.goal-idx;
+                changed(idx) => {
+                    MobileShell.haptic(0);
+                    MobileCoach.set-goal(idx);
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                StudioButton {
+                    horizontal-stretch: 1;
+                    height: 44px;
+                    primary: !MobileCoach.active;
+                    danger: MobileCoach.active;
+                    text: MobileCoach.active ? "Stop & Save (" + MobileCoach.timer-text + ")" : "Start Practice";
+                    clicked => {
+                        MobileShell.haptic(1);
+                        MobileCoach.toggle-practice();
+                    }
+                }
+                ChipButton {
+                    width: 78px;
+                    min-h: 44px;
+                    text: MobileShell.monitor-on ? "Hear ON" : "Monitor";
+                    checked: MobileShell.monitor-on;
+                    clicked => {
+                        MobileShell.haptic(0);
+                        MobileShell.toggle-monitor();
+                    }
+                }
+                StudioButton {
+                    width: 72px;
+                    height: 44px;
+                    text: "Focus";
+                    clicked => {
+                        MobileShell.haptic(0);
+                        MobileShell.set-focus-mode(true);
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                BadgePill { text: "Zone " + MobileCoach.in-zone-text; live: true; }
+                BadgePill { text: "Avg " + MobileCoach.avg-pitch-text; }
+                BadgePill { text: MobileCoach.timer-text; }
+            }
+
+            ToggleRow {
+                title: "Auto A/B bypass during practice";
+                subtitle: "Hear your natural voice cleanly while coaching";
+                checked <=> MobileCoach.auto-bypass;
+                toggled(v) => { MobileCoach.set-auto-bypass(v); }
+            }
+
+            ToggleRow {
+                title: "Show teleprompter in Focus Mode";
+                subtitle: "Displays the reading passage smoothly inside the Aquarium";
+                checked <=> MobileShell.coach-focus-teleprompter;
+            }
+        }
+
+        // ── 2. 1:1 Vocal Sky Observatory (GLES 3.0 Shader Canvas) ────────────
+        GlassCard {
+            corner-radius: Theme.radius-lg;
+            // CRITICAL: keep clip-content false so GLES BorrowedOpenGLTexture never freezes!
+            clip-content: false;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            VectorIcon {
+                                width: 13px;
+                                height: 13px;
+                                filled: true;
+                                icon-color: Theme.accent-a;
+                                commands: "M 12 2 L 14.6 8.8 L 21.5 11.5 L 14.6 14.2 L 12 21 L 9.4 14.2 L 2.5 11.5 L 9.4 8.8 Z";
+                            }
+                        }
+                        Text {
+                            text: "VOCAL SKY OBSERVATORY";
+                            font-family: Theme.font-mono;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            color: Theme.accent-a;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if MobileCoach.best-is-pb: BadgePill {
+                        text: "⚡ NEW PB";
+                        amber: true;
+                    }
+                }
+
+                sky-box := Rectangle {
+                    height: 118px;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    border-radius: 12px;
+                    background: Theme.inset-bg;
+                    border-width: 1px;
+                    border-color: Theme.border-card;
+
+                    Image {
+                        x: 1px;
+                        y: 1px;
+                        width: max(0px, parent.width - 2px);
+                        height: max(0px, parent.height - 2px);
+                        source: MobileOptical.sky-image;
+                        image-fit: fill;
+                    }
+                }
+
+                // Scarce Champagne Gold Trophy KPI Strip (Gold glow strictly earned on sessions > 0!)
+                HorizontalLayout {
+                    spacing: 6px;
+                    mob-trophy-rec := Rectangle {
+                        property <bool> has-rec: MobileCoach.history.length > 0 || MobileCoach.best-is-pb;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        height: 52px;
+                        border-radius: 11px;
+                        background: Theme.high-contrast
+                            ? Theme.inset-bg
+                            : (self.has-rec
+                                ? @linear-gradient(180deg,
+                                    Theme.accent-gold.with-alpha(Theme.dark-mode ? 0.16 : 0.12) 0%,
+                                    Theme.inset-bg 100%)
+                                : Theme.btn-glass-grad);
+                        border-width: 1px;
+                        border-color: self.has-rec
+                            ? (Theme.high-contrast ? Theme.accent-gold : Theme.accent-gold.with-alpha(0.55))
+                            : Theme.border-card;
+                        inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-color: Theme.high-contrast ? transparent
+                            : (self.has-rec ? Theme.accent-gold-hi.with-alpha(0.55) : Theme.specular-top);
+                        VerticalLayout {
+                            padding: 7px;
+                            alignment: center;
+                            Text {
+                                text: mob-trophy-rec.has-rec ? "⚡ BEST ZONE" : "BEST ZONE";
+                                font-family: Theme.font-mono;
+                                font-size: 8.6px;
+                                font-weight: 700;
+                                color: mob-trophy-rec.has-rec ? Theme.accent-gold : Theme.text-muted;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: MobileCoach.best-pct-text;
+                                font-family: Theme.font-display;
+                                font-size: 16px;
+                                font-weight: 700;
+                                color: mob-trophy-rec.has-rec
+                                    ? (Theme.high-contrast ? Theme.accent-gold : Theme.gold-record-grad)
+                                    : Theme.text-secondary;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        height: 52px;
+                        border-radius: 11px;
+                        background: Theme.btn-glass-grad;
+                        border-width: 1px;
+                        border-color: Theme.border-card;
+                        inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-color: Theme.specular-top;
+                        VerticalLayout {
+                            padding: 7px;
+                            alignment: center;
+                            Text { text: "STEADY STREAK"; font-family: Theme.font-mono; font-size: 8.6px; font-weight: 700; color: Theme.accent-cyan; overflow: elide; }
+                            Text { text: MobileCoach.longest-streak-text; font-family: Theme.font-display; font-size: 16px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        height: 52px;
+                        border-radius: 11px;
+                        background: Theme.btn-glass-grad;
+                        border-width: 1px;
+                        border-color: Theme.border-card;
+                        inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-color: Theme.specular-top;
+                        VerticalLayout {
+                            padding: 7px;
+                            alignment: center;
+                            Text { text: "TOTAL"; font-family: Theme.font-mono; font-size: 8.6px; font-weight: 700; color: Theme.accent-a; overflow: elide; }
+                            Text { text: MobileCoach.total-practice-text; font-family: Theme.font-display; font-size: 15px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 3. Target Pitch Corridor ─────────────────────────────────────────
+        Card {
+            title: "Target Pitch Corridor";
+            subtitle: "hold inside the emerald band for 10s Champagne Gold";
+            icon-commands: "M2 12h4l3-7 4 14 3-7h6";
+            icon-color: Theme.accent-emerald;
+
+            corridor-box := Rectangle {
+                height: 162px;
+                min-width: 0px;
+                preferred-width: 0px;
+                border-radius: 10px;
+                background: Theme.inset-bg;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.inset-shadow-color;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: MobileCoach.corridor-chart;
+                    image-fit: fill;
+                }
+            }
+        }
+
+        // ── 4. Live 2D Vowel Space (Shared from Studio) ──────────────────────
+        Card {
+            title: "Resonance & Weight";
+            subtitle: "live F1×F2 vowel space · " + MobileStudio.weight-text;
+            icon-commands: "M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2z M12 8v8 M8 12h8";
+            icon-color: Theme.accent-b;
+
+            Rectangle {
+                height: 158px;
+                min-width: 0px;
+                preferred-width: 0px;
+                border-radius: 10px;
+                background: Theme.inset-bg;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.inset-shadow-color;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: MobileStudio.vowel-chart;
+                    image-fit: fill;
+                }
+            }
+        }
+
+        // ── 5. Guided Reading Passage & History ──────────────────────────────
+        Card {
+            title: "Guided Reading Passage";
+            subtitle: "read naturally while tracking your corridor";
+            icon-commands: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20 M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z";
+            icon-color: Theme.accent-cyan;
+
+            SubCard {
+                pad: 12px;
+                Text {
+                    text: MobileCoach.passage-text;
+                    font-family: Theme.font-ui;
+                    font-size: 14px;
+                    font-weight: 460;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
+            }
+
+            StudioButton {
+                height: 40px;
+                text: "Next Reading Passage →";
+                clicked => {
+                    MobileShell.haptic(0);
+                    MobileCoach.next-passage();
+                }
+            }
+        }
+
+        Card {
+            title: "Recent Practice Sessions";
+            subtitle: "saved locally on device";
+            icon-commands: "M12 8v4l3 3 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z";
+            icon-color: Theme.accent-a;
+
+            if MobileCoach.history.length == 0: Text {
+                text: "Complete a practice session to light up your first Vocal Sky star.";
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+
+            for item in MobileCoach.history: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: item.date;
+                    font-family: Theme.font-mono;
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                }
+                Text {
+                    text: item.summary;
+                    font-family: Theme.font-ui;
+                    font-size: 11.5px;
+                    color: Theme.text-primary;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+            }
+
+            if MobileCoach.history.length > 0: StudioButton {
+                height: 40px;
+                danger: true;
+                text: "Clear History";
+                clicked => { MobileCoach.clear-history(); }
+            }
+        }
+    }
+}

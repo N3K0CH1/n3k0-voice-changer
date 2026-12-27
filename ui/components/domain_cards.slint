@@ -8,9 +8,12 @@ export component ThinBar inherits Rectangle {
     in property <float> progress: 0.0;
     in property <bool> locked: false;
 
-    height: 5px;
-    border-radius: 2.5px;
+    height: 6px;
+    border-radius: 3px;
     background: Theme.track-bg;
+    inner-shadow-blur: Theme.high-contrast ? 0px : 3px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.inset-shadow-color;
     clip: true;
 
     Rectangle {
@@ -18,8 +21,10 @@ export component ThinBar inherits Rectangle {
         y: 0;
         height: parent.height;
         width: clamp(root.progress, 0.0, 1.0) * parent.width;
-        border-radius: 2.5px;
+        border-radius: 3px;
         background: root.locked ? Theme.accent-emerald : Theme.progress-grad;
+        drop-shadow-blur: Theme.high-contrast ? 0px : (6px * Theme.halo-strength);
+        drop-shadow-color: root.locked ? Theme.accent-emerald.with-alpha(0.5) : Theme.accent-a.with-alpha(0.5);
     }
 
     accessible-role: progress-indicator;
@@ -28,7 +33,7 @@ export component ThinBar inherits Rectangle {
     accessible-value: clamp(root.progress, 0.0, 1.0);
 }
 
-// Corner-Caliper Optical Preset Card (with 3D KeyCap shortcut & hover lift!)
+// Corner-Caliper Optical Preset Card (with 3D KeyCap shortcut, 145deg glass wash & hover lift!)
 export component PresetCard inherits Rectangle {
     in property <string> name;
     in property <string> desc;
@@ -47,18 +52,34 @@ export component PresetCard inherits Rectangle {
     border-color: fs.has-focus ? Theme.focus-ring
         : root.selected ? Theme.accent-b
         : (ta.has-hover ? Theme.border-strong : Theme.border-card);
-    background: root.selected
-        ? Theme.card-selected
-        : (ta.has-hover ? Theme.card-hover : Theme.inset-bg);
+    background: Theme.high-contrast
+        ? (root.selected ? Theme.card-selected : (ta.has-hover ? Theme.card-hover : Theme.inset-bg))
+        : (root.selected
+            ? @linear-gradient(145deg,
+                Theme.accent-a.with-alpha(Theme.dark-mode ? 0.22 : 0.12) 0%,
+                Theme.accent-b.with-alpha(Theme.dark-mode ? 0.13 : 0.06) 100%)
+            : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.high-contrast ? transparent
+        : (root.selected ? Theme.accent-b.with-alpha(Theme.dark-mode ? 0.35 : 0.45) : Theme.specular-top);
     drop-shadow-blur: Theme.high-contrast ? 0px
-        : (root.selected ? (14px * Theme.glow-strength + 4px) : (ta.has-hover ? 12px : 0px));
-    drop-shadow-offset-y: Theme.high-contrast ? 0px : ((root.selected || ta.has-hover) ? 4px : 0px);
+        : (root.selected ? (16px * Theme.glow-strength + 4px) : (ta.has-hover ? 12px : 5px));
+    drop-shadow-offset-y: Theme.high-contrast ? 0px : ((root.selected || ta.has-hover) ? 4px : 2px);
     drop-shadow-color: Theme.high-contrast ? transparent
-        : (root.selected ? Theme.glow-indigo : Theme.shadow-soft);
+        : (root.selected ? Theme.cta-glow : Theme.btn-shadow-color);
     min-height: root.card-min-h;
 
-    animate background, border-color, drop-shadow-blur { duration: Theme.motion-enabled ? 140ms : 0ms; easing: ease-out; }
+    animate border-color, drop-shadow-blur { duration: Theme.motion-enabled ? 140ms : 0ms; easing: ease-out; }
     animate transform-scale { duration: Theme.motion-enabled ? 160ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    if !Theme.high-contrast: Rectangle {
+        x: 8px;
+        y: 0px;
+        width: max(0px, parent.width - 16px);
+        height: 1px;
+        background: @linear-gradient(90deg, transparent 0%, (root.selected ? Theme.accent-b.with-alpha(0.60) : Theme.specular-top) 50%, transparent 100%);
+    }
 
     fs := FocusScope {
         focus-on-tab-navigation: !FocusBus.modal-open;
@@ -148,21 +169,27 @@ export component BadgePill inherits Rectangle {
     in property <bool> amber: false;
     in property <bool> danger: false;
 
+    horizontal-stretch: 0;
     height: 22px;
     border-radius: 11px;
-    background: root.danger ? Theme.danger-bg
-        : root.amber ? Theme.amber-bg
-        : root.live ? Theme.live-badge-bg
-        : Theme.pill-bg;
+    background: root.danger ? Theme.danger-grad
+        : root.amber ? Theme.amber-grad
+        : root.live ? (Theme.high-contrast ? Theme.bg-base
+            : @linear-gradient(180deg, Theme.accent-emerald.with-alpha(Theme.dark-mode ? 0.24 : 0.18) 0%, Theme.accent-emerald.with-alpha(Theme.dark-mode ? 0.12 : 0.10) 100%))
+        : Theme.btn-glass-grad;
     border-width: 1px;
     border-color: root.danger ? Theme.accent-rose
         : root.amber ? Theme.accent-amber
         : root.live ? Theme.accent-emerald
         : Theme.border-card;
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.specular-top;
 
     HorizontalLayout {
         padding-left: 9px;
         padding-right: 9px;
+        alignment: center;
         Text {
             text: root.text;
             font-family: Theme.font-mono;
@@ -173,6 +200,7 @@ export component BadgePill inherits Rectangle {
                 : root.live ? Theme.accent-emerald
                 : Theme.text-secondary;
             vertical-alignment: center;
+            horizontal-alignment: center;
         }
     }
 }
@@ -180,23 +208,51 @@ export component BadgePill inherits Rectangle {
 export component NoticeBanner inherits Rectangle {
     in property <string> title: "";
     in property <string> text: "";
+    in property <string> tone: "amber"; // amber|rose|emerald|indigo
     in property <color> text-color: Theme.accent-amber;
     in property <length> font-size: 11px;
     in property <length> h-pad: 12px;
-    in property <length> v-pad: 6px;
+    in property <length> v-pad: 7px;
     in property <string> primary-label: "";
     in property <string> link-label: "";
     in property <string> focus-tag: "";
     callback primary-clicked();
     callback link-clicked();
 
+    property <color> tone-accent:
+        root.tone == "rose"    ? Theme.accent-rose :
+        root.tone == "emerald" ? Theme.accent-emerald :
+        root.tone == "indigo"  ? Theme.accent-a :
+                                 Theme.accent-amber;
+
     border-radius: 10px;
-    background: Theme.notice-bg;
+    background: Theme.high-contrast
+        ? Theme.bg-base
+        : @linear-gradient(105deg,
+            root.tone-accent.with-alpha(Theme.dark-mode ? 0.17 : 0.13) 0%,
+            root.tone-accent.with-alpha(Theme.dark-mode ? 0.06 : 0.05) 68%,
+            Theme.inset-bg 100%);
     border-width: 1px;
-    border-color: Theme.notice-border;
+    border-color: Theme.high-contrast ? root.tone-accent : root.tone-accent.with-alpha(Theme.dark-mode ? 0.44 : 0.34);
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.specular-top;
+    clip: true;
+
+    // 3px glowing semantic left accent bar
+    Rectangle {
+        x: 0px;
+        y: 5px;
+        width: 3px;
+        height: max(0px, parent.height - 10px);
+        border-radius: 2px;
+        background: root.tone-accent;
+        drop-shadow-blur: 8px * Theme.halo-strength;
+        drop-shadow-color: root.tone-accent.with-alpha(0.75);
+    }
 
     HorizontalLayout {
-        padding-left: root.h-pad;
+        padding-left: root.h-pad + 2px;
         padding-right: root.h-pad;
         padding-top: root.v-pad;
         padding-bottom: root.v-pad;
@@ -208,15 +264,16 @@ export component NoticeBanner inherits Rectangle {
             spacing: 2px;
             if root.title != "": Text {
                 text: root.title;
+                font-family: Theme.font-display;
                 font-size: 12.5px;
                 font-weight: 700;
-                color: Theme.accent-amber;
+                color: root.tone-accent;
                 wrap: word-wrap;
             }
             if root.text != "": Text {
                 text: root.text;
                 font-size: root.font-size;
-                color: root.title != "" ? Theme.text-secondary : root.text-color;
+                color: root.title != "" ? Theme.text-secondary : (root.tone == "amber" ? root.text-color : root.tone-accent);
                 wrap: word-wrap;
             }
         }
@@ -251,12 +308,32 @@ export component VbCableBanner inherits Rectangle {
     callback link-clicked();
 
     border-radius: root.compact-style ? 10px : 0px;
-    background: root.compact-style ? Theme.notice-bg : transparent;
+    background: !root.compact-style ? transparent
+        : (Theme.high-contrast ? Theme.bg-base
+            : @linear-gradient(105deg,
+                Theme.accent-amber.with-alpha(Theme.dark-mode ? 0.16 : 0.12) 0%,
+                Theme.accent-amber.with-alpha(Theme.dark-mode ? 0.06 : 0.05) 75%,
+                Theme.inset-bg 100%));
     border-width: root.compact-style ? 1px : 0px;
     border-color: Theme.notice-border;
+    inner-shadow-blur: (root.compact-style && !Theme.high-contrast) ? 1px : 0px;
+    inner-shadow-offset-y: (root.compact-style && !Theme.high-contrast) ? 1px : 0px;
+    inner-shadow-color: Theme.specular-top;
+    clip: root.compact-style;
+
+    if root.compact-style: Rectangle {
+        x: 0px;
+        y: 5px;
+        width: 3px;
+        height: max(0px, parent.height - 10px);
+        border-radius: 2px;
+        background: root.busy ? Theme.accent-a : Theme.accent-amber;
+        drop-shadow-blur: 8px * Theme.halo-strength;
+        drop-shadow-color: (root.busy ? Theme.accent-a : Theme.accent-amber).with-alpha(0.75);
+    }
 
     VerticalLayout {
-        padding-left: root.compact-style ? 9px : 0px;
+        padding-left: root.compact-style ? 11px : 0px;
         padding-right: root.compact-style ? 9px : 0px;
         padding-top: root.compact-style ? 7px : 0px;
         padding-bottom: root.compact-style ? 7px : 0px;
@@ -368,10 +445,33 @@ export component PersonaVoiceCard inherits Rectangle {
     border-color: fs.has-focus ? Theme.focus-ring
         : root.selected ? Theme.accent-b
         : (ta.has-hover ? Theme.border-strong : Theme.border-card);
-    background: root.selected ? Theme.card-selected : (ta.has-hover ? Theme.card-hover : Theme.inset-bg);
+    background: Theme.high-contrast
+        ? (root.selected ? Theme.card-selected : (ta.has-hover ? Theme.card-hover : Theme.inset-bg))
+        : (root.selected
+            ? @linear-gradient(145deg,
+                Theme.accent-a.with-alpha(Theme.dark-mode ? 0.22 : 0.12) 0%,
+                Theme.accent-b.with-alpha(Theme.dark-mode ? 0.13 : 0.06) 100%)
+            : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.high-contrast ? transparent
+        : (root.selected ? Theme.accent-b.with-alpha(Theme.dark-mode ? 0.34 : 0.44) : Theme.specular-top);
+    drop-shadow-blur: Theme.high-contrast ? 0px
+        : (root.selected ? (14px * Theme.glow-strength + 3px) : (ta.has-hover ? 10px : 4px));
+    drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
+    drop-shadow-color: Theme.high-contrast ? transparent
+        : (root.selected ? Theme.cta-glow : Theme.btn-shadow-color);
 
-    animate background, border-color { duration: Theme.motion-enabled ? 130ms : 0ms; easing: ease-out; }
+    animate border-color, drop-shadow-blur { duration: Theme.motion-enabled ? 130ms : 0ms; easing: ease-out; }
     animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    if !Theme.high-contrast: Rectangle {
+        x: 8px;
+        y: 0px;
+        width: max(0px, parent.width - 16px);
+        height: 1px;
+        background: @linear-gradient(90deg, transparent 0%, (root.selected ? Theme.accent-b.with-alpha(0.55) : Theme.specular-top) 50%, transparent 100%);
+    }
 
     CornerCaliper {
         width: 100%;
@@ -471,6 +571,7 @@ export component ModalBackdrop inherits Rectangle {
 export component ModalDialog inherits Rectangle {
     in property <length> max-w: 580px;
     in property <length> max-h: 500px;
+    in property <bool> auto-height: true;
     in property <length> margin: 48px;
     in property <length> pad: 20px;
     in property <length> body-spacing: 11px;
@@ -490,7 +591,9 @@ export component ModalDialog inherits Rectangle {
 
     card := GlassSurface {
         width: min(root.max-w, parent.width - root.margin);
-        height: min(root.max-h, parent.height - root.margin);
+        height: root.auto-height
+            ? min(min(root.max-h, parent.height - root.margin), max(160px, modal-body.preferred-height))
+            : min(root.max-h, parent.height - root.margin);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         corner-radius: root.radius;
@@ -503,7 +606,7 @@ export component ModalDialog inherits Rectangle {
 
         TouchArea {}
 
-        VerticalLayout {
+        modal-body := VerticalLayout {
             padding: root.pad;
             spacing: root.body-spacing;
             @children

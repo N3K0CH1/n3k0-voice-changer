@@ -249,9 +249,9 @@ export component Sidebar inherits GlassSurface {
         width: 3px;
         height: 24px;
         border-radius: 2px;
-        background: Theme.aurora-grad;
-        drop-shadow-blur: 8px * Theme.halo-strength;
-        drop-shadow-color: Theme.accent-a;
+        background: Theme.high-contrast ? Theme.accent-a : Theme.aurora-grad;
+        drop-shadow-blur: Theme.high-contrast ? 0px : 8px * Theme.halo-strength;
+        drop-shadow-color: Theme.high-contrast ? transparent : Theme.accent-a;
         animate y {
             duration: Theme.motion-enabled ? 240ms : 0ms;
             easing: cubic-bezier(0.34, 1.45, 0.64, 1.0);

@@ -175,6 +175,9 @@ pub(crate) fn flush_window_ops(
         }
         win.window().set_size(LogicalSize::new(w, h));
     }
+    if let Some(decorated) = ops.set_decorations {
+        win.window().with_winit_window(|ww| ww.set_decorations(decorated));
+    }
     if let Some(fop) = ops.focus {
         match fop {
             FocusOp::FocusShortcuts => win.invoke_focus_shortcuts(),
@@ -358,8 +361,34 @@ pub(crate) fn flush_window_ops(
 }
 
 pub fn run_app(cli: CliArgs) -> Result<(), String> {
+    if cli.show_version {
+        println!("n3k0-voice-changer {}", crate::config::VERSION);
+        return Ok(());
+    }
+    if cli.show_help {
+        println!(
+            "N3K0 Voice Changer {}\n\
+             Usage: n3k0-voice-changer [OPTIONS]\n\n\
+             Options:\n  \
+               -h, --help                 Show this help and exit\n  \
+               -V, --version              Show version and exit\n  \
+               --ctl <CMD...>             Send IPC control command to running instance\n  \
+               --demo                     Launch with synthetic demo telemetry (no audio I/O)\n  \
+               --screenshot <PATH>        Render headless PNG screenshot and exit\n  \
+               --tab, --workspace <0..5>  Select initial workspace (0=Stage..5=System)\n  \
+               --mode <fem|masc>          Select initial voice mode\n  \
+               --theme <obsidian|porcelain|light|oled|hc_dark|hc_light>\n  \
+               --compact                  Start in Compact Stage layout\n  \
+               --modal <NAME>             Open modal (calib|wizard|share|accent|diag|cmd)\n  \
+               --size <WxH>               Initial logical window size (e.g. 1280x800)\n  \
+               --delay <MS>               Headless render settle time in milliseconds",
+            crate::config::VERSION
+        );
+        return Ok(());
+    }
     // Direct CLI forwarding (`--ctl status`, etc.)
     if let Some(ref cmd) = cli.ctl_cmd {
+        cmd.parse::<n3k0_ipc::ControlCommand>()?;
         match n3k0_ipc::run_ctl_command(cmd, 1200) {
             Ok(resp) => {
                 println!("{resp}");
@@ -614,8 +643,16 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
                     if sz.width > 0 && sz.height > 0 {
                         let nx = (position.x as f32 / sz.width as f32).clamp(0.0, 1.0);
                         let ny = (position.y as f32 / sz.height as f32).clamp(0.0, 1.0);
+                        let mut should_wake = false;
                         if let Ok(mut s) = c_ev.try_borrow_mut() {
                             s.motion.set_cursor(nx, ny);
+                            should_wake = s.cfg.glow_intensity != "none"
+                                && !s.cfg.reduced_motion
+                                && !s.cfg.high_contrast
+                                && s.motion.has_unsettled_springs();
+                        }
+                        if should_wake {
+                            wake_ev();
                         }
                     }
                 }
@@ -729,6 +766,9 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
             } else if s.cfg.autostart {
                 s.start_engine(&win);
             }
+        }
+        if let Some(ref m) = cli.modal {
+            s.open_cli_modal(&win, m, false);
         }
         s.take_window_ops()
     };

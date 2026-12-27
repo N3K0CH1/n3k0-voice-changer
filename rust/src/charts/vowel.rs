@@ -5,12 +5,12 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use slint::Image;
-use tiny_skia::{PathBuilder, Pixmap, PixmapMut, Transform};
+use tiny_skia::{PathBuilder, Pixmap, PixmapMut, Rect, Transform};
 
 use crate::theme::{Rgba, ThemePalette};
 use super::primitives::{
     circle_path, clamp_safe, fill_solid, hidpi_dims, line_path, pal_fingerprint,
-    render_hidpi_cached, rounded_rect_path, stroke_solid,
+    render_hidpi_cached, rounded_rect_path, solid_paint, stroke_solid,
 };
 use super::text::{draw_text_dpr, measure_text, Align, FontKind};
 
@@ -110,29 +110,40 @@ impl VowelSpaceState {
                 }
             }
             if let Some(&(lx, ly)) = pts.last() {
-                if let Some(halo) = circle_path(lx, ly, 10.0) {
-                    fill_solid(pm, &halo, pal.accent2.with_alpha_f(0.32), xf);
+                if !pal.high_contrast {
+                    if let Some(halo) = circle_path(lx, ly, 10.0) {
+                        fill_solid(pm, &halo, pal.accent2.with_alpha_f(0.32), xf);
+                    }
                 }
                 if let Some(head) = circle_path(lx, ly, 4.5) {
                     fill_solid(pm, &head, Rgba::rgb(255, 255, 255), xf);
-                    if pal.is_light {
+                    if pal.is_light || pal.high_contrast {
                         stroke_solid(pm, &head, pal.accent2_hi, 1.5, None, xf);
                     }
                 }
             }
         } else {
+            let msg = "Speak vowels (/i/, /a/, /u/) to map resonance";
+            let mw = (measure_text(msg, 11.2, FontKind::Sans) + 22.0).min(pw - 12.0);
+            let mh = 26.0;
+            let mx = px + (pw - mw) * 0.5;
+            let my = py + (ph - mh) * 0.5;
+            if let Some(pill) = rounded_rect_path(mx, my, mw, mh, 13.0) {
+                fill_solid(pm, &pill, pal.popup.with_alpha_f(if pal.high_contrast { 1.0 } else { 0.92 }), xf);
+                stroke_solid(pm, &pill, pal.card_border, 1.0, None, xf);
+            }
             draw_text_dpr(
                 pm,
-                "Speak vowels (/i/, /a/, /u/) to map resonance",
-                px,
-                py,
-                pw,
-                ph,
-                11.5,
+                msg,
+                mx,
+                my,
+                mw,
+                mh,
+                11.2,
                 eff_dpr,
                 FontKind::Sans,
                 Align::Center,
-                pal.muted.with_alpha_f(0.82),
+                pal.text.with_alpha_f(0.88),
             );
         }
             },
@@ -152,14 +163,13 @@ impl VowelSpaceState {
         let pb = py + ph;
         let pr = px + pw;
 
-        if let Some(bg) = rounded_rect_path(0.5, 0.5, w - 1.0, h - 1.0, 12.0) {
-            fill_solid(pm, &bg, pal.well, xf);
-            stroke_solid(pm, &bg, pal.card_border, 1.0, None, xf);
+        if let Some(bg) = Rect::from_xywh(0.0, 0.0, w, h) {
+            pm.fill_rect(bg, &solid_paint(pal.well), xf, None);
         }
 
         let male_v = [("/i/", 270.0, 2290.0), ("/æ/", 660.0, 1720.0), ("/a/", 730.0, 1090.0), ("/u/", 300.0, 870.0)];
         let fem_v = [("/i/", 310.0, 2680.0), ("/æ/", 860.0, 2050.0), ("/a/", 850.0, 1220.0), ("/u/", 370.0, 950.0)];
-        for (verts, col, dy) in [(male_v, pal.male_band, -10.0f32), (fem_v, pal.female_band, 8.0f32)] {
+        for (verts, col, dy) in [(male_v, pal.male_band, -12.0f32), (fem_v, pal.female_band, 11.0f32)] {
             let mut pb_poly = PathBuilder::new();
             for (i, &(_, f1, f2)) in verts.iter().enumerate() {
                 let (vx, vy) = Self::pt(f1, f2, px, py, pw, ph);

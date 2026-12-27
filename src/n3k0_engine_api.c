@@ -31,6 +31,8 @@
 #include "n3k0_engine_api.h"
 #ifdef _WIN32
 #include "n3k0_win_audio.h"
+#elif defined(__ANDROID__)
+#include "n3k0_android_audio.h"
 #else
 #include "n3k0_linux_audio.h"
 #endif
@@ -322,6 +324,14 @@ void n3k0_host_set_ort_lib_hint(const char *path) {
     n3k0_ort_set_lib_hint(path);
 }
 
+void n3k0_host_set_asset_dir(const char *dir) {
+    n3k0_ort_set_asset_dir(dir);
+}
+
+void n3k0_host_set_asset_override(const char *rel_path, const char *target_path) {
+    n3k0_ort_set_asset_override(rel_path, target_path);
+}
+
 /* ------------------------------------------------------------------ */
 /* Native Platform Enumeration, Linux Graph Control & Sample Player   */
 /* ------------------------------------------------------------------ */
@@ -458,11 +468,23 @@ int n3k0_host_process_offline_ex(
     opts.timbre_init = timbre_init;
     opts.h12_init = h12_init;
     opts.conf_init = conf_init;
-    opts.rvc_voice = rvc_voice;
-    opts.rvc_voice2 = rvc_voice2;
-    opts.rvc_vec = rvc_vec;
-    opts.rvc_fcpe = rvc_fcpe;
-    opts.rvc_index = rvc_index;
+    int want_rvc = p.rvc_enable ? 1 : 0;
+    if (!want_rvc && sched && sched_count > 0) {
+        int n_sc = sched_count > 64 ? 64 : sched_count;
+        for (int k = 0; k < n_sc; k++) {
+            if (sched[k].key && strcmp(sched[k].key, "rvc_enable") == 0 && sched[k].val > 0.5) {
+                want_rvc = 1;
+                break;
+            }
+        }
+    }
+    if (want_rvc) {
+        opts.rvc_voice = rvc_voice;
+        opts.rvc_voice2 = rvc_voice2;
+        opts.rvc_vec = rvc_vec;
+        opts.rvc_fcpe = rvc_fcpe;
+        opts.rvc_index = rvc_index;
+    }
 
     n3k0_log_set_thread_suppress(1);
     N3k0Engine *e = n3k0_engine_create(&opts);

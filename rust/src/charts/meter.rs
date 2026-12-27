@@ -119,12 +119,14 @@ pub fn render_level_meter_hidpi(
     let norm = |db: f64| ((db + 80.0) / 80.0).clamp(0.0, 1.0) as f32;
 
     if let Some(bg) = rounded_rect_path(rx, ry, rw, rh, rh * 0.5) {
-        fill_solid(pm, &bg, if pal.high_contrast { pal.track } else { pal.well }, xf);
+        fill_solid(pm, &bg, pal.well, xf);
     }
     let fw = rw * norm(rms_db);
     if fw > 1.5 {
         if let Some(fp) = rounded_rect_path(rx, ry, fw, rh, rh * 0.5) {
-            if let Some(shader) = LinearGradient::new(
+            if pal.high_contrast {
+                fill_solid(pm, &fp, if clipped { pal.red } else { col_a }, xf);
+            } else if let Some(shader) = LinearGradient::new(
                 Point::from_xy(rx, 0.0),
                 Point::from_xy(rx + rw, 0.0),
                 vec![

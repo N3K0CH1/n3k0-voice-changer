@@ -153,8 +153,9 @@ impl StudioController {
             let is_pb =
                 session.in_zone_pct > prev_best && session.in_zone_pct >= super::optical::COACH_PB_MIN_PCT;
             self.cfg.coach_history.push(session);
-            if self.cfg.coach_history.len() > 25 {
-                let n = self.cfg.coach_history.len() - 25;
+            let cap = crate::domain::coach::COACH_HISTORY_CAP;
+            if self.cfg.coach_history.len() > cap {
+                let n = self.cfg.coach_history.len() - cap;
                 self.cfg.coach_history.drain(0..n);
             }
             self.sync_coach_history_ui(win);
@@ -172,8 +173,8 @@ impl StudioController {
                     crate::motion::tokens::FEM_B_DARK
                 },
             );
+            win.global::<super::OpticalState>().set_coach_record_active(is_pb);
             if is_pb {
-                win.global::<super::OpticalState>().set_coach_record_active(true);
                 self.motion.trigger_gold_milestone([ox, oy]);
             }
             self.mark_dirty();
@@ -301,6 +302,15 @@ impl StudioController {
     pub fn toggle_recording(&mut self, win: &MainWindow) {
         if self.lab.recording_active {
             self.finish_recording(win);
+            return;
+        }
+        if self.lab.busy {
+            self.push_toast(
+                win,
+                "Wait for offline audio processing to finish before recording",
+                ToastTone::Amber,
+                3000,
+            );
             return;
         }
         if self.engine.is_none() || !self.engine_state.is_live() {
@@ -451,18 +461,27 @@ impl StudioController {
         lab.set_busy_processing(true);
         lab.set_status_text("Re-processing dry take with your current settings…".into());
 
+        if let Some(prev) = self.lab.offline_handle.take() {
+            let _ = prev.join();
+        }
         let rec_dir = self.paths.record_dir.clone();
         let req_template = self.build_offline_request(Vec::new());
         let cancel = self.lab.offline_cancel.clone();
         let tx = self.ui_tx.clone();
         let wake = self.ui_wake.clone();
         self.wake_ui();
-        thread::spawn(move || {
+        self.lab.offline_handle = Some(thread::spawn(move || {
             let job = (|| -> Result<PathBuf, String> {
                 let samples = decode_audio_to_48k_mono(&dry_path)?;
+                if cancel.load(Ordering::Acquire) != 0 {
+                    return Err("Cancelled".into());
+                }
                 let mut req = req_template;
                 req.input_f32 = samples;
                 let (out, _) = process_offline_f32_cancellable(&req, &cancel)?;
+                if cancel.load(Ordering::Acquire) != 0 {
+                    return Err("Cancelled".into());
+                }
                 let stem = dry_path
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -483,11 +502,21 @@ impl StudioController {
                 }
             }
             wake();
-        });
+        }));
     }
 
     pub fn start_offline_file_job(&mut self, win: &MainWindow, src_path: PathBuf) {
         if self.lab.busy || self.lab.recording_active {
+            self.push_toast(
+                win,
+                if self.lab.recording_active {
+                    "Stop recording before processing an offline clip"
+                } else {
+                    "Another offline clip is already being processed"
+                },
+                ToastTone::Amber,
+                3000,
+            );
             return;
         }
         self.player.stop();
@@ -502,19 +531,28 @@ impl StudioController {
             src_path.file_name().and_then(|n| n.to_str()).unwrap_or("clip")
         )));
 
+        if let Some(prev) = self.lab.offline_handle.take() {
+            let _ = prev.join();
+        }
         let rec_dir = self.paths.record_dir.clone();
         let req_template = self.build_offline_request(Vec::new());
         let cancel = self.lab.offline_cancel.clone();
         let tx = self.ui_tx.clone();
         let wake = self.ui_wake.clone();
         self.wake_ui();
-        thread::spawn(move || {
+        self.lab.offline_handle = Some(thread::spawn(move || {
             let job = (|| -> Result<(PathBuf, PathBuf), String> {
                 let _ = fs::create_dir_all(&rec_dir);
                 let samples = decode_audio_to_48k_mono(&src_path)?;
+                if cancel.load(Ordering::Acquire) != 0 {
+                    return Err("Cancelled".into());
+                }
                 let mut req = req_template;
                 req.input_f32 = samples.clone();
                 let (out, _) = process_offline_f32_cancellable(&req, &cancel)?;
+                if cancel.load(Ordering::Acquire) != 0 {
+                    return Err("Cancelled".into());
+                }
                 let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
                 let dry_out = rec_dir.join(format!("clip-{stamp}-original.wav"));
                 let wet_out = rec_dir.join(format!("clip-{stamp}.wav"));
@@ -534,7 +572,7 @@ impl StudioController {
                 }
             }
             wake();
-        });
+        }));
     }
 
     pub fn handle_dropped_file(&mut self, win: &MainWindow, path: PathBuf) {

@@ -11,11 +11,9 @@ use slint::{ComponentHandle, PhysicalSize};
 
 use crate::audio_sys::{EchoCancel, VirtualMic};
 use crate::config::{AppConfig, AppPaths};
-use crate::integrations::build_diagnostics_report;
 
-use super::core::ActiveModal;
 use super::state::{CliArgs, StudioController};
-use super::{MainWindow, ModalState};
+use super::MainWindow;
 
 struct HeadlessPlatform {
     window: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
@@ -88,34 +86,7 @@ pub fn render_headless_screenshot(cli: &CliArgs) -> Result<(), String> {
         s.refresh_devices_sync(&win, false);
         s.seed_demo_data(&win);
         if let Some(ref m) = cli.modal {
-            match m.as_str() {
-                "wizard" => s.open_setup_wizard(&win),
-                "calib" => {
-                    s.open_calibration(&win);
-                    s.calib.phase = 1;
-                    let ms = win.global::<ModalState>();
-                    ms.set_cal_show_quiet(false);
-                    ms.set_cal_phase_title(
-                        "Phase 2 of 2 — Read the sentence aloud at your natural volume".into(),
-                    );
-                    ms.set_cal_pitch_prog(0.76);
-                    ms.set_cal_pitch_pct("76%".into());
-                    ms.set_cal_vbins(3);
-                }
-                "diag" => {
-                    let rep = build_diagnostics_report(
-                        &s.paths,
-                        &s.cfg,
-                        s.engine_state.as_str(),
-                        &s.last_tel,
-                        &s.connected_apps,
-                        &s.warnings_log,
-                    );
-                    s.set_diag_report(&win, rep);
-                    s.set_active_modal(&win, ActiveModal::Diag);
-                }
-                other => s.set_active_modal(&win, ActiveModal::from_str_id(other)),
-            }
+            s.open_cli_modal(&win, m, true);
         }
         s.render_dirty_charts(&win, true);
         s.step_motion_and_gpu(&win, true);

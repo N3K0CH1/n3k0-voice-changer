@@ -170,8 +170,10 @@ int n3k0_linux_set_default_source(const char *source_name);
 int n3k0_linux_move_sink_input(uint32_t idx, const char *sink_name);
 int n3k0_linux_move_source_output(uint32_t idx, const char *source_name);
 
-/* Thread-safe ONNX Runtime library path hint (checked after N3K0_ORT_LIB) */
+/* Thread-safe ONNX Runtime library path & asset resolution hints (Android/Desktop) */
 void n3k0_host_set_ort_lib_hint(const char *path);
+void n3k0_host_set_asset_dir(const char *dir);
+void n3k0_host_set_asset_override(const char *rel_path, const char *target_path);
 
 /* Native in-memory 48 kHz mono f32 sample player (targets selected Monitor Output on Linux & Windows) */
 int n3k0_sample_play_f32(const float *pcm, size_t n_samples, const char *device_name,

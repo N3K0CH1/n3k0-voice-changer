@@ -123,26 +123,64 @@ export global Theme {
     out property <color>  card-shadow-color:    (dark-mode || high-contrast) ? transparent : rgba(20, 22, 34, 0.068);
     out property <length> surface-shadow-blur:  high-contrast ? 0px : (dark-mode ? 24px : 28px);
     out property <color>  surface-shadow-color: high-contrast ? transparent : (dark-mode ? rgba(0, 0, 0, 0.44) : rgba(20, 22, 34, 0.08));
+    out property <color>  btn-shadow-color:     high-contrast ? transparent : (dark-mode ? rgba(0, 0, 0, 0.38) : rgba(20, 22, 34, 0.09));
+    out property <color>  inset-shadow-color:   high-contrast ? transparent : (dark-mode ? rgba(0, 0, 0, 0.46) : rgba(20, 22, 34, 0.08));
 
     // ── Anti-Flat Optical Glass Button & Input Gradients ──────────────────
     out property <brush> btn-glass-grad: high-contrast
         ? (dark-mode ? @linear-gradient(180deg, #141824 0%, #141824 100%)
                      : @linear-gradient(180deg, #f1f5f9 0%, #f1f5f9 100%))
         : (dark-mode
-            ? @linear-gradient(180deg, rgba(255, 255, 255, 0.088) 0%, rgba(255, 255, 255, 0.034) 100%)
-            : @linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(242, 239, 231, 0.92) 100%));
+            ? @linear-gradient(180deg, rgba(255, 255, 255, 0.096) 0%, rgba(255, 255, 255, 0.036) 100%)
+            : @linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(241, 238, 230, 0.94) 100%));
     out property <brush> btn-glass-hover-grad: high-contrast
         ? (dark-mode ? @linear-gradient(180deg, #22293d 0%, #22293d 100%)
                      : @linear-gradient(180deg, #e2e8f0 0%, #e2e8f0 100%))
         : (dark-mode
-            ? @linear-gradient(180deg, rgba(255, 255, 255, 0.145) 0%, rgba(255, 255, 255, 0.068) 100%)
-            : @linear-gradient(180deg, #ffffff 0%, #f5f2ea 100%));
+            ? @linear-gradient(180deg, rgba(255, 255, 255, 0.155) 0%, rgba(255, 255, 255, 0.072) 100%)
+            : @linear-gradient(180deg, #ffffff 0%, #f4f1e8 100%));
     out property <brush> btn-glass-pressed-grad: high-contrast
         ? (dark-mode ? @linear-gradient(180deg, #1b2234 0%, #1b2234 100%)
                      : @linear-gradient(180deg, #cbd5e1 0%, #cbd5e1 100%))
         : (dark-mode
             ? @linear-gradient(180deg, rgba(255, 255, 255, 0.035) 0%, rgba(255, 255, 255, 0.075) 100%)
             : @linear-gradient(180deg, #eae6dc 0%, #f4f1e8 100%));
+    out property <brush> danger-grad: high-contrast
+        ? (dark-mode ? @linear-gradient(180deg, #040507 0%, #040507 100%)
+                     : @linear-gradient(180deg, #ffffff 0%, #ffffff 100%))
+        : (dark-mode
+            ? @linear-gradient(180deg, rgba(225, 29, 72, 0.34) 0%, rgba(136, 19, 55, 0.42) 100%)
+            : @linear-gradient(180deg, #fff1f2 0%, #ffe4e6 100%));
+    out property <brush> danger-hover-grad: high-contrast
+        ? (dark-mode ? @linear-gradient(180deg, #1a1f2e 0%, #1a1f2e 100%)
+                     : @linear-gradient(180deg, #f2f4f8 0%, #f2f4f8 100%))
+        : (dark-mode
+            ? @linear-gradient(180deg, rgba(244, 63, 94, 0.44) 0%, rgba(159, 18, 57, 0.50) 100%)
+            : @linear-gradient(180deg, #ffe4e6 0%, #fecdd3 100%));
+    out property <brush> danger-pressed-grad: high-contrast
+        ? (dark-mode ? @linear-gradient(180deg, #0b0d12 0%, #0b0d12 100%)
+                     : @linear-gradient(180deg, #e2e8f0 0%, #e2e8f0 100%))
+        : (dark-mode
+            ? @linear-gradient(180deg, rgba(136, 19, 55, 0.52) 0%, rgba(190, 18, 60, 0.38) 100%)
+            : @linear-gradient(180deg, #fecdd3 0%, #ffe4e6 100%));
+    out property <brush> amber-grad: high-contrast
+        ? (dark-mode ? @linear-gradient(180deg, #040507 0%, #040507 100%)
+                     : @linear-gradient(180deg, #ffffff 0%, #ffffff 100%))
+        : (dark-mode
+            ? @linear-gradient(180deg, rgba(245, 158, 11, 0.30) 0%, rgba(146, 64, 14, 0.38) 100%)
+            : @linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%));
+    out property <brush> amber-hover-grad: high-contrast
+        ? (dark-mode ? @linear-gradient(180deg, #1a1f2e 0%, #1a1f2e 100%)
+                     : @linear-gradient(180deg, #f2f4f8 0%, #f2f4f8 100%))
+        : (dark-mode
+            ? @linear-gradient(180deg, rgba(251, 191, 36, 0.38) 0%, rgba(180, 83, 9, 0.46) 100%)
+            : @linear-gradient(180deg, #fef3c7 0%, #fde68a 100%));
+    out property <brush> amber-pressed-grad: high-contrast
+        ? (dark-mode ? @linear-gradient(180deg, #0b0d12 0%, #0b0d12 100%)
+                     : @linear-gradient(180deg, #e2e8f0 0%, #e2e8f0 100%))
+        : (dark-mode
+            ? @linear-gradient(180deg, rgba(146, 64, 14, 0.48) 0%, rgba(217, 119, 6, 0.34) 100%)
+            : @linear-gradient(180deg, #fde68a 0%, #fef3c7 100%));
     out property <brush> input-glass-grad: high-contrast
         ? (dark-mode ? @linear-gradient(180deg, #080a10 0%, #080a10 100%)
                      : @linear-gradient(180deg, #ffffff 0%, #ffffff 100%))
@@ -237,9 +275,7 @@ export global Theme {
         err-tint(accent-c, #fb7185, #e11d48, 0.45).with-alpha(dark-mode ? 0.76 : 0.60) 100%);
     out property <brush> gold-record-grad: @linear-gradient(115deg, accent-gold 0%, accent-gold-hi 52%, accent-gold 100%);
     out property <brush> live-pill-grad: high-contrast
-        ? (dark-mode
-            ? @linear-gradient(90deg, #0b0d12 0%, #141824 100%)
-            : @linear-gradient(90deg, #ffffff 0%, #f1f5f9 100%))
+        ? (dark-mode ? Tokens.hc-dark-bg-elevated : Tokens.hc-light-bg-elevated)
         : @linear-gradient(90deg,
             accent-a.with-alpha(dark-mode ? 0.20 : 0.11) 0%,
             accent-b.with-alpha(dark-mode ? 0.20 : 0.11) 100%);
@@ -283,14 +319,10 @@ export global Theme {
         cta-err-tint, cta-err-tint, 0.44);
 
     out property <brush> cta-gradient: high-contrast
-        ? (dark-mode
-            ? @linear-gradient(122deg, #0c4a6e 0%, #1e3a8a 100%)
-            : @linear-gradient(122deg, #000000 0%, #1e293b 100%))
+        ? (dark-mode ? #0c4a6e : #000000)
         : @linear-gradient(122deg, cta-start 0%, cta-mid 54%, cta-end 100%);
     out property <brush> cta-hover-grad: high-contrast
-        ? (dark-mode
-            ? @linear-gradient(122deg, #075985 0%, #1e40af 100%)
-            : @linear-gradient(122deg, #1e293b 0%, #334155 100%))
+        ? (dark-mode ? #075985 : #1e293b)
         : (text-on-accent == #000000
             ? @linear-gradient(122deg,
                 cta-start.brighter(0.10) 0%,
@@ -301,9 +333,7 @@ export global Theme {
                 cta-mid.darker(0.10) 54%,
                 cta-end.darker(0.10) 100%));
     out property <brush> cta-pressed-grad: high-contrast
-        ? (dark-mode
-            ? @linear-gradient(122deg, #082f49 0%, #172554 100%)
-            : @linear-gradient(122deg, #000000 0%, #0f172a 100%))
+        ? (dark-mode ? #082f49 : #0f172a)
         : (text-on-accent == #000000
             ? @linear-gradient(122deg,
                 cta-start.brighter(0.20) 0%,
@@ -314,14 +344,10 @@ export global Theme {
                 cta-mid.darker(0.22) 54%,
                 cta-end.darker(0.22) 100%));
     out property <brush> switch-checked-grad: high-contrast
-        ? (dark-mode
-            ? @linear-gradient(90deg, #0c4a6e 0%, #1e3a8a 100%)
-            : @linear-gradient(90deg, #000000 0%, #1e293b 100%))
+        ? (dark-mode ? #0c4a6e : #000000)
         : @linear-gradient(90deg, cta-start 0%, cta-mid 58%, cta-end 100%);
     out property <brush> progress-grad: high-contrast
-        ? (dark-mode
-            ? @linear-gradient(90deg, #38bdf8 0%, #fbbf24 100%)
-            : @linear-gradient(90deg, #1d4ed8 0%, #0f172a 100%))
+        ? (dark-mode ? Tokens.hc-dark-accent-a : Tokens.hc-light-accent-a)
         : @linear-gradient(90deg, accent-a 0%, accent-b 55%, accent-c 100%);
 
     // ── Optical Blur & Shadows ────────────────────────────────────────────
@@ -331,6 +357,9 @@ export global Theme {
     out property <color> shadow-deep:    high-contrast ? transparent : (dark-mode ? rgba(0, 0, 0, 0.70) : rgba(20, 22, 34, 0.135));
     out property <color> lift-shadow:    high-contrast ? transparent : rgba(20, 22, 34, 0.13);
     out property <color> glow-indigo:    high-contrast ? transparent : (dark-mode ? err-tint(accent-a, accent-rose, accent-rose, 0.55).with-alpha(clamp(0.28 * glow-strength, 0.0, 0.52)) : lift-shadow);
+    out property <color> cta-glow:       high-contrast ? transparent : (dark-mode ? err-tint(accent-a, accent-rose, accent-rose, 0.55).with-alpha(clamp(0.32 * glow-strength, 0.0, 0.56)) : cta-start.with-alpha(0.24));
+    out property <color> glow-rose:      high-contrast ? transparent : (dark-mode ? accent-rose.with-alpha(clamp(0.30 * glow-strength, 0.0, 0.52)) : accent-rose.with-alpha(0.20));
+    out property <color> glow-amber:     high-contrast ? transparent : (dark-mode ? accent-amber.with-alpha(clamp(0.28 * glow-strength, 0.0, 0.50)) : accent-amber.with-alpha(0.20));
     out property <color> glow-gold:      high-contrast ? transparent : (dark-mode ? accent-gold.with-alpha(clamp(0.38 * glow-strength, 0.0, 0.68)) : rgba(180, 123, 9, 0.24));
     out property <float> halo-strength:  dark-mode ? glow-strength : 0.0;
 

@@ -23,38 +23,56 @@ use crate::theme::{ensure_custom_accent_contrast, parse_hex};
 /// Minimum in-zone accuracy (%) required to award a Coach Personal Best trophy & gold star.
 pub const COACH_PB_MIN_PCT: f64 = 60.0;
 
-use super::core::{ConfigUndoSnap, EngineState};
+use super::core::{ActiveModal, ConfigUndoSnap, EngineState};
 use super::state::{DirtyFlags, StudioController, ToastTone};
 use super::{CommandRow, MainWindow, ModalState, OpticalState, ShellState, Theme};
 
 /// Maps legacy `theme_name` (used by `--theme` CLI & legacy System dropdown) onto the
-/// orthogonal Optical Kinetic fields (`surface_theme`, `energy_spectrum`, `high_contrast`).
+/// orthogonal Optical Kinetic fields (`surface_theme`, `energy_spectrum`, `high_contrast`)
+/// while always persisting a canonical `THEME_CHOICES` ID into `cfg.theme_name`.
 pub fn sync_optical_from_legacy_theme(cfg: &mut AppConfig, tid: &str) {
-    cfg.theme_name = tid.to_string();
-    match tid {
-        "daylight" | "porcelain" => {
+    match tid.to_ascii_lowercase().as_str() {
+        "daylight" | "porcelain" | "light" => {
+            cfg.theme_name = "daylight".into();
             cfg.surface_theme = "porcelain".into();
             cfg.energy_spectrum = "auto".into();
             cfg.high_contrast = false;
         }
         "oled" => {
+            cfg.theme_name = "oled".into();
             cfg.surface_theme = "oled".into();
             cfg.energy_spectrum = "auto".into();
             cfg.high_contrast = false;
         }
-        "high_contrast" => {
+        "high_contrast" | "hc_dark" | "high_contrast_dark" => {
+            cfg.theme_name = "high_contrast".into();
+            cfg.surface_theme = "obsidian".into();
+            cfg.high_contrast = true;
+        }
+        "hc_light" | "high_contrast_light" => {
+            cfg.theme_name = "high_contrast".into();
+            cfg.surface_theme = "porcelain".into();
             cfg.high_contrast = true;
         }
         "abyss" => {
+            cfg.theme_name = "abyss".into();
             cfg.surface_theme = "obsidian".into();
             cfg.energy_spectrum = "prism".into();
             cfg.high_contrast = false;
         }
         "custom" => {
+            cfg.theme_name = "custom".into();
             cfg.energy_spectrum = "custom".into();
             cfg.high_contrast = false;
         }
+        "auto" => {
+            cfg.theme_name = "auto".into();
+            cfg.surface_theme = "obsidian".into();
+            cfg.energy_spectrum = "auto".into();
+            cfg.high_contrast = false;
+        }
         _ => {
+            cfg.theme_name = "midnight".into();
             cfg.surface_theme = "obsidian".into();
             cfg.energy_spectrum = "auto".into();
             cfg.high_contrast = false;
@@ -501,7 +519,12 @@ impl StudioController {
         };
         op.set_live_shift_text(SharedString::from(shift_lbl));
 
-        let in_zone = live && !self.muted && f_out >= lo_hz && f_out <= hi_hz;
+        let f_zone = if self.coach.active {
+            self.last_tel.f0_hz
+        } else {
+            f_out
+        };
+        let in_zone = live && !self.muted && f_zone >= lo_hz && f_zone <= hi_hz;
         op.set_live_in_zone(in_zone);
         op.set_live_vowel_text(SharedString::from(if live && self.muted {
             "Muted".into()
@@ -549,7 +572,6 @@ impl StudioController {
                 (sess.in_zone_pct.round() as i32).hash(&mut h);
             }
             self.demo_mode.hash(&mut h);
-            self.optical.coach_hovered_session.hash(&mut h);
             dark.hash(&mut h);
             hc.hash(&mut h);
             ((streak_s * 10.0).round() as i32).hash(&mut h);
@@ -618,16 +640,15 @@ impl StudioController {
                 (0.78, 0.32, 0.85, 0, false),
                 (0.89, 0.29, 0.96, 0, true),
             ];
-            for (i, &(x, y, sz, cl, rec)) in demo_pts.iter().enumerate() {
+            for &(x, y, sz, cl, rec) in demo_pts.iter() {
                 self.motion.scene.sky_stars.push(VocalSkyStar {
                     x,
                     y,
                     size: sz,
                     rgb: star_rgb(rec, cl),
                     cluster: cl,
-                    highlighted: self.optical.coach_hovered_session == i as i32,
-                    dimmed: self.optical.coach_hovered_session >= 0
-                        && self.optical.coach_hovered_session != i as i32,
+                    highlighted: false,
+                    dimmed: false,
                     is_record: rec,
                 });
             }
@@ -661,9 +682,8 @@ impl StudioController {
                     size: sz,
                     rgb: star_rgb(is_rec, cl),
                     cluster: cl,
-                    highlighted: self.optical.coach_hovered_session == i as i32,
-                    dimmed: self.optical.coach_hovered_session >= 0
-                        && self.optical.coach_hovered_session != i as i32,
+                    highlighted: false,
+                    dimmed: false,
                     is_record: is_rec,
                 });
             }
@@ -838,14 +858,17 @@ impl StudioController {
             0.0
         };
 
-        // Track continuous in-zone streak for scarce Champagne Gold celebration (10s+!)
+        // Track continuous natural-voice in-zone streak during active Voice Coach practice
+        // (scoring natural input `f_in` — matching Coach's own scoring — so shifted Stage output
+        // never pollutes Coach PB metrics or awards false Champagne Gold streaks).
         let (lo_hz, hi_hz, _) = self.coach.band();
-        if voiced && f_out >= lo_hz && f_out <= hi_hz {
+        let f_in = self.last_tel.f0_hz;
+        if self.coach.active && live && !self.muted && voiced && f_in >= lo_hz && f_in <= hi_hz {
             self.optical.live_in_zone_streak_s += dt;
             if self.optical.live_in_zone_streak_s > self.optical.best_in_zone_streak_s {
                 self.optical.best_in_zone_streak_s = self.optical.live_in_zone_streak_s;
             }
-        } else if !live || self.muted {
+        } else if !self.coach.active || !live || self.muted {
             self.optical.live_in_zone_streak_s = 0.0;
         } else {
             self.optical.live_in_zone_streak_s = (self.optical.live_in_zone_streak_s - dt * 2.5).max(0.0);
@@ -917,7 +940,7 @@ impl StudioController {
             }
         } else {
             // High-craft tiny-skia software canvases (skip unchanged re-rasterization unless forced)
-            let core_px = ((196.0 * dpr).round() as u32).clamp(160, 420);
+            let core_px = ((256.0 * dpr).round() as u32).clamp(256, 512);
             let core_key = (scene_core_fbo_key(&self.motion.scene), core_px);
             if force_software || self.optical.last_sw_core_key != Some(core_key) {
                 op.set_core_image(render_core_software(&self.motion.scene, core_px));
@@ -1034,6 +1057,14 @@ impl StudioController {
     }
 
     pub fn toggle_focus_mode(&mut self, win: &MainWindow) {
+        if !self.optical.focus_mode {
+            if self.active_modal != ActiveModal::None {
+                return;
+            }
+            if self.cfg.compact_mode {
+                self.toggle_compact(win);
+            }
+        }
         self.optical.focus_mode = !self.optical.focus_mode;
         win.global::<OpticalState>().set_focus_mode(self.optical.focus_mode);
         self.motion.set_focus_mode(self.optical.focus_mode);

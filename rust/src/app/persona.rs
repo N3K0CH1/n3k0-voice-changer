@@ -361,26 +361,16 @@ impl StudioController {
             }
             String::new()
         };
+        let defaults = crate::config::AppConfig::default();
         let name = vp.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if let Some(prof) = self.cfg.persona_profiles.get(name).cloned() {
-            if let Some(v) = prof.rvc_pitch_st {
-                self.cfg.rvc_pitch_st = v;
-            }
-            if let Some(v) = prof.rvc_auto_pitch {
-                self.cfg.rvc_auto_pitch = v;
-            }
-            if let Some(v) = prof.rvc_target_hz {
-                self.cfg.rvc_target_hz = v;
-            }
-            if let Some(v) = prof.rvc_protect {
-                self.cfg.rvc_protect = v;
-            }
-            if let Some(v) = prof.rvc_index_rate {
-                self.cfg.rvc_index_rate = v;
-            }
-            if let Some(v) = prof.rvc_rms_mix {
-                self.cfg.rvc_rms_mix = v;
-            }
+            self.cfg.rvc_pitch_st = prof.rvc_pitch_st.unwrap_or(defaults.rvc_pitch_st);
+            self.cfg.rvc_auto_pitch = prof.rvc_auto_pitch.unwrap_or(defaults.rvc_auto_pitch);
+            self.cfg.rvc_target_hz = prof.rvc_target_hz.unwrap_or(defaults.rvc_target_hz);
+            self.cfg.rvc_protect = prof.rvc_protect.unwrap_or(defaults.rvc_protect);
+            self.cfg.rvc_index_rate = prof.rvc_index_rate.unwrap_or(defaults.rvc_index_rate);
+            self.cfg.rvc_rms_mix = prof.rvc_rms_mix.unwrap_or(defaults.rvc_rms_mix);
+            self.cfg.rvc_sid = prof.rvc_sid.unwrap_or(defaults.rvc_sid);
             if let Some(v) = prof.rvc_index_path {
                 self.cfg.rvc_index_path = if !v.is_empty() && Path::new(&v).is_file() {
                     v
@@ -390,10 +380,14 @@ impl StudioController {
             } else {
                 self.cfg.rvc_index_path = find_sibling_index();
             }
-            if let Some(v) = prof.rvc_sid {
-                self.cfg.rvc_sid = v;
-            }
         } else {
+            self.cfg.rvc_pitch_st = defaults.rvc_pitch_st;
+            self.cfg.rvc_auto_pitch = defaults.rvc_auto_pitch;
+            self.cfg.rvc_target_hz = defaults.rvc_target_hz;
+            self.cfg.rvc_protect = defaults.rvc_protect;
+            self.cfg.rvc_index_rate = defaults.rvc_index_rate;
+            self.cfg.rvc_rms_mix = defaults.rvc_rms_mix;
+            self.cfg.rvc_sid = defaults.rvc_sid;
             self.cfg.rvc_index_path = find_sibling_index();
         }
     }
@@ -522,6 +516,10 @@ impl StudioController {
                 return false;
             }
             self.cfg.rvc_enable = true;
+            if self.cfg.neural_polish {
+                self.cfg.neural_polish = false;
+                self.send_param("neural_polish", 0.0);
+            }
             self.send_param("rvc_enable", 1.0);
             self.send_param("target_hz", self.cfg.effective_engine_target_hz());
             self.request_rvc_load_if_ready(win, false);

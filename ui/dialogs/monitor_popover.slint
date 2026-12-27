@@ -52,7 +52,14 @@ export component MonitorPopoverModal inherits Rectangle {
             padding: 13px;
             spacing: 8px;
 
-            Text { text: "Headphone Monitor"; font-size: 12px; font-weight: 700; color: Theme.text-primary; }
+            Text {
+                text: "Headphone Monitor";
+                font-family: Theme.font-display;
+                font-size: 13px;
+                font-weight: 700;
+                letter-spacing: -0.2px;
+                color: Theme.text-primary;
+            }
 
             mon-param := ParamRow {
                 in-modal: true;

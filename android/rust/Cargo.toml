@@ -1,0 +1,51 @@
+[workspace]
+
+[package]
+name = "n3k0-android"
+version = "5.2.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "N3K0 Voice Changer Android native Slint 1.19 + C11 DSP + OpenGL ES 3.0 cdylib"
+
+[lib]
+name = "n3k0_android"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+n3k0-engine-sys = { path = "../../crates/n3k0-engine-sys" }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "accessibility"] }
+glow = "0.18"
+tiny-skia = "0.12"
+ab_glyph = "0.2"
+fontdb = "0.24"
+png = "0.18"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "aac", "isomp4", "pcm", "wav"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = "1"
+base64 = "0.23"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+jni = "0.21"
+log = "0.4"
+android_logger = "0.14"
+
+[target.'cfg(target_os = "android")'.dependencies]
+i-slint-backend-android-activity = { version = "1.19", default-features = false, features = ["aa-06", "game-activity"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.ab_glyph]
+opt-level = 3

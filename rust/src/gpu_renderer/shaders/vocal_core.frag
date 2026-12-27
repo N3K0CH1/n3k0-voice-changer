@@ -267,9 +267,9 @@ void main() {
         float arcMask = invSmooth(0.003, isHc ? 0.020 : 0.014, ringBand)
                       * smoothstep(0.0, 0.06, rotPhase)
                       * invSmooth(arcSpan - 0.02, arcSpan + 0.02, rotPhase);
+        vec3 hcErrCol = mix(vec3(0.533, 0.075, 0.216), vec3(0.992, 0.643, 0.686), dMix);
         vec3 arcCol = isHc
-            ? (u_error > 0.5 ? mix(vec3(0.72, 0.11, 0.11), vec3(1.0, 0.36, 0.46), dMix)
-                             : mix(vec3(0.01, 0.41, 0.63), vec3(0.22, 0.74, 0.97), dMix))
+            ? (u_error > 0.5 ? hcErrCol : u_ca)
             : mix(cA, cC, rotPhase / max(arcSpan, 0.01));
         if (!isHc) {
             if (u_record > 0.05) arcCol = mix(arcCol, gold, u_record);
@@ -303,8 +303,8 @@ void main() {
         if (isHc) {
             vec3 hcBg = mix(vec3(0.96, 0.98, 1.0), vec3(0.03, 0.04, 0.07), dMix);
             vec3 hcCore = u_error > 0.5
-                ? mix(vec3(0.72, 0.11, 0.11), vec3(1.0, 0.36, 0.46), dMix)
-                : mix(vec3(0.01, 0.41, 0.63), vec3(0.22, 0.74, 0.97), dMix);
+                ? mix(vec3(0.533, 0.075, 0.216), vec3(0.992, 0.643, 0.686), dMix)
+                : u_ca;
             float innerRing = invSmooth(0.004, 0.030, abs(rCore - coreR * 0.62));
             float outerRim = invSmooth(0.008, 0.046, abs(rCore - (coreR - 0.014)));
             vec3 hcRim = mix(vec3(0.0), vec3(1.0), dMix);

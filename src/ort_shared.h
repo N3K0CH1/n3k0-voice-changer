@@ -18,6 +18,9 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #include <pthread.h>
@@ -40,10 +43,15 @@ enum {
     N3K0_EP_ACTIVE_WEBGPU = 5,
     N3K0_EP_ACTIVE_COREML = 6,
     N3K0_EP_ACTIVE_OPENVINO = 7,
+    N3K0_EP_ACTIVE_QNN = 8,
+    N3K0_EP_ACTIVE_NNAPI = 9,
 };
 
 typedef const OrtApiBase *(ORT_API_CALL *n3k0_fn_OrtGetApiBase)(void);
 typedef OrtStatus *(ORT_API_CALL *n3k0_fn_AppendDML)(OrtSessionOptions *options, int device_id);
+#ifdef __ANDROID__
+typedef OrtStatus *(ORT_API_CALL *n3k0_fn_AppendNnapi)(OrtSessionOptions *options, uint32_t nnapi_flags);
+#endif
 
 static pthread_mutex_t g_n3k0_ort_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *g_n3k0_ort_lib = NULL;
@@ -52,11 +60,59 @@ static OrtEnv *g_n3k0_ort_env = NULL;
 static OrtMemoryInfo *g_n3k0_ort_mem = NULL;
 static int g_n3k0_ort_refs = 0;
 static char g_n3k0_ort_lib_hint[2048] = "";
+static char g_n3k0_asset_dir[2048] = "";
+
+#define N3K0_MAX_ASSET_OVERRIDES 8
+typedef struct {
+    char rel[256];
+    char target[2048];
+} N3k0AssetOverride;
+static N3k0AssetOverride g_n3k0_asset_overrides[N3K0_MAX_ASSET_OVERRIDES];
+static int g_n3k0_asset_override_count = 0;
 
 static void n3k0_ort_set_lib_hint_impl(const char *path) {
     pthread_mutex_lock(&g_n3k0_ort_lock);
     if (path && path[0]) snprintf(g_n3k0_ort_lib_hint, sizeof(g_n3k0_ort_lib_hint), "%s", path);
     else g_n3k0_ort_lib_hint[0] = '\0';
+    pthread_mutex_unlock(&g_n3k0_ort_lock);
+}
+
+static void n3k0_ort_set_asset_dir_impl(const char *dir) {
+    pthread_mutex_lock(&g_n3k0_ort_lock);
+    if (dir && dir[0]) snprintf(g_n3k0_asset_dir, sizeof(g_n3k0_asset_dir), "%s", dir);
+    else g_n3k0_asset_dir[0] = '\0';
+    pthread_mutex_unlock(&g_n3k0_ort_lock);
+}
+
+static void n3k0_ort_set_asset_override_impl(const char *rel_path, const char *target_path) {
+    if (!rel_path || !rel_path[0]) return;
+    pthread_mutex_lock(&g_n3k0_ort_lock);
+    int idx = -1;
+    for (int i = 0; i < g_n3k0_asset_override_count; i++) {
+        if (!strcmp(g_n3k0_asset_overrides[i].rel, rel_path)) {
+            idx = i;
+            break;
+        }
+    }
+    if (!target_path || !target_path[0]) {
+        if (idx >= 0) {
+            g_n3k0_asset_override_count--;
+            if (idx < g_n3k0_asset_override_count) {
+                g_n3k0_asset_overrides[idx] = g_n3k0_asset_overrides[g_n3k0_asset_override_count];
+            }
+        }
+        pthread_mutex_unlock(&g_n3k0_ort_lock);
+        return;
+    }
+    if (idx < 0) {
+        if (g_n3k0_asset_override_count >= N3K0_MAX_ASSET_OVERRIDES) {
+            pthread_mutex_unlock(&g_n3k0_ort_lock);
+            return;
+        }
+        idx = g_n3k0_asset_override_count++;
+    }
+    snprintf(g_n3k0_asset_overrides[idx].rel, sizeof(g_n3k0_asset_overrides[idx].rel), "%s", rel_path);
+    snprintf(g_n3k0_asset_overrides[idx].target, sizeof(g_n3k0_asset_overrides[idx].target), "%s", target_path);
     pthread_mutex_unlock(&g_n3k0_ort_lock);
 }
 
@@ -69,6 +125,8 @@ static const char *n3k0_ort_ep_name(int ep_active) {
     case N3K0_EP_ACTIVE_WEBGPU:   return "webgpu";
     case N3K0_EP_ACTIVE_COREML:   return "coreml";
     case N3K0_EP_ACTIVE_OPENVINO: return "openvino";
+    case N3K0_EP_ACTIVE_QNN:      return "qnn";
+    case N3K0_EP_ACTIVE_NNAPI:    return "nnapi";
     default:                      return "cpu";
     }
 }
@@ -144,8 +202,33 @@ static void n3k0_exe_dir(char *out, size_t cap) {
     }
 }
 
+#ifdef __ANDROID__
+static int n3k0_is_fd_uri(const char *path) {
+    return (path && strncmp(path, "fd://", 5) == 0) ? 1 : 0;
+}
+
+static int n3k0_parse_fd_uri(const char *path) {
+    if (!n3k0_is_fd_uri(path)) return -1;
+    const char *p = path + 5;
+    if (*p < '0' || *p > '9') return -1;
+    char *end = NULL;
+    long v = strtol(p, &end, 10);
+    if (!end || *end != '\0' || v < 3 || v > 65535) return -1;
+    return (int)v;
+}
+#endif
+
 static int n3k0_file_exists_utf8(const char *path) {
     if (!path || !path[0]) return 0;
+#ifdef __ANDROID__
+    if (n3k0_is_fd_uri(path)) {
+        int fd = n3k0_parse_fd_uri(path);
+        if (fd < 3) return 0;
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) return 1;
+        return 0;
+    }
+#endif
     FILE *fp = fopen(path, "rb");
     if (!fp) return 0;
     fclose(fp);
@@ -153,9 +236,92 @@ static int n3k0_file_exists_utf8(const char *path) {
 }
 #endif
 
-/* Locate a bundled asset (e.g. "assets/models/swiftf0.onnx") next to executable, _internal/, or CWD. */
+/* Safe read-only FILE* opener supporting UTF-8 Windows paths and Android fd:// descriptors. */
+static FILE *n3k0_ort_fopen_ro(const char *path) {
+    if (!path || !path[0]) return NULL;
+#ifdef _WIN32
+    wchar_t wpath[2048];
+    if (!n3k0_utf8_to_wide(path, wpath, 2048)) return NULL;
+    return _wfopen(wpath, L"rb");
+#else
+#ifdef __ANDROID__
+    if (n3k0_is_fd_uri(path)) {
+        int fd = n3k0_parse_fd_uri(path);
+        if (fd < 3) return NULL;
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) return NULL;
+        int dup_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        if (dup_fd < 3) {
+            if (dup_fd >= 0) close(dup_fd);
+            return NULL;
+        }
+        FILE *fp = fdopen(dup_fd, "rb");
+        if (!fp) {
+            close(dup_fd);
+            return NULL;
+        }
+        (void)fseeko(fp, 0, SEEK_SET);
+        return fp;
+    }
+#endif
+    return fopen(path, "rb");
+#endif
+}
+
+/* Locate a bundled asset (e.g. "assets/models/swiftf0.onnx") via overrides, asset dir, exe dir, or CWD. */
 static int n3k0_find_asset(const char *rel_path, char *out, size_t cap) {
     if (!rel_path || !rel_path[0] || !out || cap == 0) return -1;
+    out[0] = '\0';
+
+    const char *sub_rel = (strncmp(rel_path, "assets/", 7) == 0) ? (rel_path + 7) : NULL;
+    char ov_buf[2048] = {0};
+    char adir_buf[2048] = {0};
+    pthread_mutex_lock(&g_n3k0_ort_lock);
+    for (int i = 0; i < g_n3k0_asset_override_count; i++) {
+        if (!strcmp(g_n3k0_asset_overrides[i].rel, rel_path) ||
+            (sub_rel && !strcmp(g_n3k0_asset_overrides[i].rel, sub_rel))) {
+            snprintf(ov_buf, sizeof(ov_buf), "%s", g_n3k0_asset_overrides[i].target);
+            break;
+        }
+    }
+    if (g_n3k0_asset_dir[0]) {
+        snprintf(adir_buf, sizeof(adir_buf), "%s", g_n3k0_asset_dir);
+    }
+    pthread_mutex_unlock(&g_n3k0_ort_lock);
+
+    if (ov_buf[0] && n3k0_file_exists_utf8(ov_buf)) {
+        snprintf(out, cap, "%s", ov_buf);
+        return 0;
+    }
+    if (adir_buf[0]) {
+        snprintf(out, cap, "%s/%s", adir_buf, rel_path);
+        if (n3k0_file_exists_utf8(out)) return 0;
+        if (sub_rel) {
+            snprintf(out, cap, "%s/%s", adir_buf, sub_rel);
+            if (n3k0_file_exists_utf8(out)) return 0;
+        }
+    }
+    {
+#ifdef _WIN32
+        char env_dir_buf[2048] = {0};
+        const wchar_t *wenv = _wgetenv(L"N3K0_ASSET_DIR");
+        const char *env_dir = NULL;
+        if (wenv && wenv[0] &&
+            WideCharToMultiByte(CP_UTF8, 0, wenv, -1, env_dir_buf, (int)sizeof(env_dir_buf), NULL, NULL) > 0) {
+            env_dir = env_dir_buf;
+        }
+#else
+        const char *env_dir = getenv("N3K0_ASSET_DIR");
+#endif
+        if (env_dir && env_dir[0]) {
+            snprintf(out, cap, "%s/%s", env_dir, rel_path);
+            if (n3k0_file_exists_utf8(out)) return 0;
+            if (sub_rel) {
+                snprintf(out, cap, "%s/%s", env_dir, sub_rel);
+                if (n3k0_file_exists_utf8(out)) return 0;
+            }
+        }
+    }
     out[0] = '\0';
 #ifdef _WIN32
     wchar_t wdir[1024];
@@ -212,6 +378,27 @@ static OrtStatus *n3k0_ort_create_session_utf8(const OrtApi *api, const OrtEnv *
     }
     return api->CreateSession(env, wpath, opts, out);
 #else
+#ifdef __ANDROID__
+    if (n3k0_is_fd_uri(utf8_path)) {
+        int fd = n3k0_parse_fd_uri(utf8_path);
+        if (fd < 3) {
+            return api->CreateStatus(ORT_INVALID_ARGUMENT, "invalid fd:// model URI");
+        }
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+            (uint64_t)st.st_size > (512ULL * 1024ULL * 1024ULL)) {
+            return api->CreateStatus(ORT_INVALID_ARGUMENT, "invalid fd:// model descriptor or size");
+        }
+        size_t sz = (size_t)st.st_size;
+        void *mapped = mmap(NULL, sz, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (mapped == MAP_FAILED) {
+            return api->CreateStatus(ORT_RUNTIME_EXCEPTION, "mmap failed on fd:// model");
+        }
+        OrtStatus *s = api->CreateSessionFromArray(env, mapped, sz, opts, out);
+        munmap(mapped, sz);
+        return s;
+    }
+#endif
     return api->CreateSession(env, utf8_path, opts, out);
 #endif
 }
@@ -233,6 +420,7 @@ static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryI
     const OrtApi *api = NULL;
     OrtEnv *env = NULL;
     OrtMemoryInfo *mem = NULL;
+    char warn_msg[384] = {0};
 
 #ifdef _WIN32
     const wchar_t *env_lib = _wgetenv(L"N3K0_ORT_LIB");
@@ -258,10 +446,10 @@ static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryI
     }
     if (!lib) lib = n3k0_load_dll_w(L"onnxruntime.dll");
     if (!lib) {
-        n3k0_logf(N3K0_LOG_WARN, "ONNX Runtime unavailable: failed to load onnxruntime.dll (err=%lu)",
-                  (unsigned long)GetLastError());
-        pthread_mutex_unlock(&g_n3k0_ort_lock);
-        return 0;
+        snprintf(warn_msg, sizeof(warn_msg),
+                 "ONNX Runtime unavailable: failed to load onnxruntime.dll (err=%lu)",
+                 (unsigned long)GetLastError());
+        goto fail;
     }
     n3k0_fn_OrtGetApiBase get_base =
         (n3k0_fn_OrtGetApiBase)(void *)GetProcAddress((HMODULE)lib, "OrtGetApiBase");
@@ -293,21 +481,21 @@ static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryI
     if (!lib) lib = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
     if (!lib) {
         const char *de = dlerror();
-        n3k0_logf(N3K0_LOG_WARN, "ONNX Runtime unavailable: failed to load libonnxruntime.so (%s)",
-                  de ? de : "not found");
-        pthread_mutex_unlock(&g_n3k0_ort_lock);
-        return 0;
+        snprintf(warn_msg, sizeof(warn_msg),
+                 "ONNX Runtime unavailable: failed to load libonnxruntime.so (%s)",
+                 de ? de : "not found");
+        goto fail;
     }
     n3k0_fn_OrtGetApiBase get_base = (n3k0_fn_OrtGetApiBase)dlsym(lib, "OrtGetApiBase");
 #endif
     if (!get_base) {
-        n3k0_logf(N3K0_LOG_WARN, "ONNX Runtime unavailable: OrtGetApiBase missing");
+        snprintf(warn_msg, sizeof(warn_msg), "ONNX Runtime unavailable: OrtGetApiBase missing");
         goto fail;
     }
     const OrtApiBase *base = get_base();
     api = base ? base->GetApi(20) : NULL;
     if (!api) {
-        n3k0_logf(N3K0_LOG_WARN, "ONNX Runtime unavailable: incompatible API version (need >= 20)");
+        snprintf(warn_msg, sizeof(warn_msg), "ONNX Runtime unavailable: incompatible API version (need >= 20)");
         goto fail;
     }
     st = api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "n3k0_ort", &env);
@@ -329,7 +517,7 @@ static int n3k0_ort_acquire(const OrtApi **api_out, OrtEnv **env_out, OrtMemoryI
 
 fail:
     if (st && api) {
-        n3k0_logf(N3K0_LOG_WARN, "ONNX Runtime init failed: %s", api->GetErrorMessage(st));
+        snprintf(warn_msg, sizeof(warn_msg), "ONNX Runtime init failed: %s", api->GetErrorMessage(st));
         api->ReleaseStatus(st);
     }
     if (api) {
@@ -342,6 +530,7 @@ fail:
     if (lib) dlclose(lib);
 #endif
     pthread_mutex_unlock(&g_n3k0_ort_lock);
+    if (warn_msg[0]) n3k0_logf(N3K0_LOG_WARN, "%s", warn_msg);
     return 0;
 }
 
@@ -427,7 +616,9 @@ static int n3k0_ort_configure_options(const OrtApi *api, void *lib, OrtSessionOp
         }
     }
 #else
+#ifndef __ANDROID__
     (void)lib;
+#endif
     /* 2) WebGPU (cross-vendor Vulkan GPU on Linux/Windows/macOS when plugin EP is present) */
     if (n3k0_ort_has_provider(api, "WebGpuExecutionProvider") &&
         api->SessionOptionsAppendExecutionProvider) {
@@ -460,6 +651,27 @@ static int n3k0_ort_configure_options(const OrtApi *api, void *lib, OrtSessionOp
         st = api->SessionOptionsAppendExecutionProvider(opts, "CoreML", NULL, NULL, 0);
         if (!st) return N3K0_EP_ACTIVE_COREML;
         api->ReleaseStatus(st);
+    }
+#endif
+#ifdef __ANDROID__
+    if (ep_pref == N3K0_EP_GPU) {
+        if (api->SessionOptionsAppendExecutionProvider &&
+            n3k0_ort_has_provider(api, "QNNExecutionProvider")) {
+            const char *qkeys[1] = {"backend_path"};
+            const char *qvals[1] = {"libQnnHtp.so"};
+            st = api->SessionOptionsAppendExecutionProvider(opts, "QNN", qkeys, qvals, 1);
+            if (!st) return N3K0_EP_ACTIVE_QNN;
+            api->ReleaseStatus(st);
+        }
+        if (lib && n3k0_ort_has_provider(api, "NnapiExecutionProvider")) {
+            n3k0_fn_AppendNnapi fn_nnapi =
+                (n3k0_fn_AppendNnapi)dlsym(lib, "OrtSessionOptionsAppendExecutionProvider_Nnapi");
+            if (fn_nnapi) {
+                st = fn_nnapi(opts, 0u);
+                if (!st) return N3K0_EP_ACTIVE_NNAPI;
+                api->ReleaseStatus(st);
+            }
+        }
     }
 #endif
     if (n3k0_ort_has_provider(api, "OpenVINOExecutionProvider") &&

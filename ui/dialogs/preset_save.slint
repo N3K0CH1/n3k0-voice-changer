@@ -23,14 +23,36 @@ export component SavePresetModal inherits Rectangle {
         radius: 14px;
         dismiss => { root.cancel(); }
 
-        Text { text: "Save Custom Voice Preset"; font-size: 14px; font-weight: 700; color: Theme.text-primary; }
+        Text {
+            text: "Save Custom Voice Preset";
+            font-family: Theme.font-display;
+            font-size: 15px;
+            font-weight: 700;
+            letter-spacing: -0.25px;
+            color: Theme.text-primary;
+        }
 
         Rectangle {
             height: 34px;
-            border-radius: 8px;
-            background: Theme.input-bg;
+            border-radius: 9px;
+            background: Theme.input-glass-grad;
             border-width: name-ti.has-focus ? 1.5px : 1px;
             border-color: name-ti.has-focus ? Theme.focus-ring : Theme.border-strong;
+            inner-shadow-blur: Theme.high-contrast ? 0px : 4px;
+            inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+            inner-shadow-color: Theme.inset-shadow-color;
+            clip: true;
+
+            if ModalState.save-preset-input == "": Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                text: "e.g. Warm Alto, Soft Stream…";
+                font-size: 12px;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
             name-ti := TextInput {
                 accessible-label: "Custom preset name";
                 changed has-focus => { if self.has-focus { FocusBus.focus-owner = ""; } }
@@ -43,7 +65,12 @@ export component SavePresetModal inherits Rectangle {
                 selection-background-color: Theme.cta-start;
                 selection-foreground-color: Theme.text-on-accent;
                 vertical-alignment: center;
-                accepted => { root.save(ModalState.save-preset-input); }
+                single-line: true;
+                accepted => {
+                    if ModalState.save-preset-input != "" {
+                        root.save(ModalState.save-preset-input);
+                    }
+                }
                 key-pressed(ev) => {
                     if ev.text == Key.Escape {
                         root.cancel();
@@ -58,7 +85,13 @@ export component SavePresetModal inherits Rectangle {
             spacing: 8px;
             alignment: end;
             StudioButton { in-modal: true; text: "Cancel"; clicked => { root.cancel(); } }
-            StudioButton { in-modal: true; text: "Save Preset"; primary: true; clicked => { root.save(ModalState.save-preset-input); } }
+            StudioButton {
+                in-modal: true;
+                text: "Save Preset";
+                primary: true;
+                enabled: ModalState.save-preset-input != "";
+                clicked => { root.save(ModalState.save-preset-input); }
+            }
         }
     }
 }

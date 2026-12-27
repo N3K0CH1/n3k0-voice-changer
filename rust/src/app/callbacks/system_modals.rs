@@ -598,7 +598,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         ToastTone::Green,
                         2400,
                     );
-                    s.dirty.set(DirtyFlags::CONFIG_SAVE);
+                    s.dirty.set(
+                        DirtyFlags::HUD
+                            | DirtyFlags::TRAY
+                            | DirtyFlags::STATUS_SNAP
+                            | DirtyFlags::CONFIG_SAVE,
+                    );
                 });
             }
         });

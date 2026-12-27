@@ -3,6 +3,37 @@ import { Theme } from "../theme.slint";
 import { FocusBus } from "../state.slint";
 import { GlassCard, TooltipState, VectorIcon } from "glass.slint";
 
+export component CardIconBadge inherits Rectangle {
+    in property <string> icon-commands: "";
+    in property <color> icon-color: Theme.accent-a;
+    in property <length> badge-size: 26px;
+
+    width: root.badge-size;
+    height: root.badge-size;
+    border-radius: 8px;
+    background: Theme.high-contrast
+        ? Theme.pill-bg
+        : @linear-gradient(135deg,
+            root.icon-color.with-alpha(Theme.dark-mode ? 0.24 : 0.16) 0%,
+            root.icon-color.with-alpha(Theme.dark-mode ? 0.10 : 0.06) 100%);
+    border-width: 1px;
+    border-color: Theme.high-contrast ? root.icon-color : root.icon-color.with-alpha(Theme.dark-mode ? 0.38 : 0.28);
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.high-contrast ? transparent : Theme.specular-top;
+    drop-shadow-blur: Theme.high-contrast ? 0px : (6px * Theme.halo-strength);
+    drop-shadow-color: root.icon-color.with-alpha(0.32);
+
+    VectorIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.badge-size * 0.62;
+        height: root.badge-size * 0.62;
+        icon-color: root.icon-color;
+        commands: root.icon-commands;
+    }
+}
+
 export component Card inherits GlassCard {
     in property <string> title: "";
     in property <string> subtitle: "";
@@ -24,21 +55,9 @@ export component Card inherits GlassCard {
             if root.icon-commands != "": VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 0;
-                Rectangle {
-                    width: 26px;
-                    height: 26px;
-                    border-radius: 8px;
-                    background: Theme.high-contrast ? Theme.pill-bg : root.icon-color.with-alpha(Theme.dark-mode ? 0.18 : 0.11);
-                    border-width: 1px;
-                    border-color: Theme.high-contrast ? root.icon-color : root.icon-color.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
-                    VectorIcon {
-                        x: 5px;
-                        y: 5px;
-                        width: 16px;
-                        height: 16px;
-                        icon-color: root.icon-color;
-                        commands: root.icon-commands;
-                    }
+                CardIconBadge {
+                    icon-commands: root.icon-commands;
+                    icon-color: root.icon-color;
                 }
             }
 
@@ -59,7 +78,7 @@ export component Card inherits GlassCard {
                     text: root.subtitle;
                     font-size: 10.5px;
                     color: Theme.text-muted;
-                    overflow: elide;
+                    wrap: word-wrap;
                 }
             }
         }
@@ -73,7 +92,19 @@ export component SubCard inherits Rectangle {
     border-radius: 10px;
     border-width: 1px;
     border-color: Theme.border-card;
+    inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.inset-shadow-color;
     clip: true;
+
+    if !Theme.high-contrast: Rectangle {
+        x: 8px;
+        y: parent.height - 1px;
+        width: max(0px, parent.width - 16px);
+        height: 1px;
+        background: @linear-gradient(90deg, transparent 0%, Theme.specular-top.with-alpha(Theme.dark-mode ? 0.35 : 0.70) 50%, transparent 100%);
+    }
+
     VerticalLayout {
         padding: root.pad;
         spacing: 6px;
@@ -104,37 +135,44 @@ export component StudioButton inherits Rectangle {
     border-radius: 9px;
     transform-scale: !root.enabled ? 1.0 : (ta.pressed ? 0.96 : (ta.has-hover ? 1.015 : 1.0));
     border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
-    opacity: root.enabled ? 1.0 : 0.45;
-    border-color: (fs.has-focus && root.enabled) ? Theme.focus-ring
-        : root.danger ? Theme.accent-rose
-        : root.is-cta ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.28 : 0.45))
+    border-color: !root.enabled ? Theme.border-card
+        : (fs.has-focus && root.enabled) ? Theme.focus-ring
+        : root.danger ? (Theme.high-contrast ? Theme.accent-rose : Theme.accent-rose.with-alpha(ta.has-hover ? 0.85 : 0.62))
+        : root.is-cta ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.30 : 0.48))
         : ta.has-hover ? Theme.border-strong : Theme.border-card;
-    background: root.danger
-        ? (ta.pressed ? Theme.danger-bg.darker(0.12) : ta.has-hover ? (!Theme.dark-mode ? Theme.danger-bg.darker(0.06) : Theme.danger-bg.brighter(0.08)) : Theme.danger-bg)
-        : root.is-cta
-            ? (ta.pressed ? Theme.cta-pressed-grad : (ta.has-hover ? Theme.cta-hover-grad : Theme.cta-gradient))
-            : (ta.pressed ? Theme.btn-glass-pressed-grad : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
-    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
-    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
-    inner-shadow-color: Theme.high-contrast ? transparent
-        : (root.is-cta ? rgba(255, 255, 255, 0.34) : Theme.specular-top);
-    drop-shadow-blur: Theme.high-contrast ? 0px
-        : (root.is-cta
-            ? (Theme.dark-mode ? ((ta.has-hover ? 16px : 10px) * Theme.glow-strength) : (ta.has-hover ? 12px : 8px))
-            : (Theme.dark-mode ? 0px : (ta.has-hover ? 9px : 5px)));
-    drop-shadow-offset-y: Theme.high-contrast ? 0px : (ta.pressed ? 1px : 2px);
-    drop-shadow-color: Theme.high-contrast ? transparent
-        : (root.is-cta ? Theme.glow-indigo : rgba(20, 22, 34, 0.08));
+    background: !root.enabled ? Theme.inset-bg
+        : root.danger
+            ? (ta.pressed ? Theme.danger-pressed-grad : (ta.has-hover ? Theme.danger-hover-grad : Theme.danger-grad))
+            : root.is-cta
+                ? (ta.pressed ? Theme.cta-pressed-grad : (ta.has-hover ? Theme.cta-hover-grad : Theme.cta-gradient))
+                : (ta.pressed ? Theme.btn-glass-pressed-grad : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
+    inner-shadow-blur: (!root.enabled || Theme.high-contrast) ? 0px : 1px;
+    inner-shadow-offset-y: (!root.enabled || Theme.high-contrast) ? 0px : 1px;
+    inner-shadow-color: (!root.enabled || Theme.high-contrast) ? transparent
+        : (root.is-cta ? rgba(255, 255, 255, 0.36)
+            : (root.danger ? Theme.accent-rose.with-alpha(Theme.dark-mode ? 0.32 : 0.55) : Theme.specular-top));
+    drop-shadow-blur: (!root.enabled || Theme.high-contrast) ? 0px
+        : (root.danger
+            ? (ta.has-hover ? (14px * max(0.5, Theme.glow-strength)) : 7px)
+            : (root.is-cta
+                ? (Theme.dark-mode ? ((ta.has-hover ? 18px : 11px) * Theme.glow-strength) : (ta.has-hover ? 14px : 9px))
+                : (ta.has-hover ? 10px : 6px)));
+    drop-shadow-offset-y: (!root.enabled || Theme.high-contrast) ? 0px : (ta.pressed ? 1px : 2px);
+    drop-shadow-color: (!root.enabled || Theme.high-contrast) ? transparent
+        : (root.danger ? Theme.glow-rose
+            : (root.is-cta ? Theme.cta-glow : Theme.btn-shadow-color));
 
     animate border-color, drop-shadow-blur { duration: Theme.motion-enabled ? 120ms : 0ms; easing: ease-out; }
     animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
 
-    if root.is-cta && !Theme.high-contrast: Rectangle {
+    if root.enabled && (root.is-cta || root.danger || ta.has-hover) && !Theme.high-contrast: Rectangle {
         width: 100%;
-        height: 26%;
+        height: 30%;
         y: 0px;
         border-radius: parent.border-radius;
-        background: @linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.0) 100%);
+        background: @linear-gradient(180deg,
+            rgba(255, 255, 255, root.is-cta ? 0.16 : (root.danger ? 0.11 : 0.08)) 0%,
+            rgba(255, 255, 255, 0.0) 100%);
     }
 
     fs := FocusScope {
@@ -162,7 +200,8 @@ export component StudioButton inherits Rectangle {
             VectorIcon {
                 width: 13px;
                 height: 13px;
-                icon-color: root.danger ? Theme.danger-fg
+                icon-color: !root.enabled ? Theme.text-muted
+                    : root.danger ? Theme.danger-fg
                     : root.is-cta ? Theme.text-on-accent
                     : Theme.text-primary;
                 commands: root.icon-commands;
@@ -171,8 +210,9 @@ export component StudioButton inherits Rectangle {
         Text {
             text: root.text;
             font-size: root.font-size;
-            font-weight: (root.is-cta || root.danger) ? 650 : 550;
-            color: root.danger ? Theme.danger-fg
+            font-weight: (!root.enabled) ? 520 : ((root.is-cta || root.danger) ? 650 : 550);
+            color: !root.enabled ? Theme.text-muted
+                : root.danger ? Theme.danger-fg
                 : root.is-cta ? Theme.text-on-accent
                 : Theme.text-primary;
             vertical-alignment: center;
@@ -225,39 +265,47 @@ export component ChipButton inherits Rectangle {
     border-radius: 9px;
     transform-scale: !root.enabled ? 1.0 : (ta.pressed ? 0.95 : 1.0);
     border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
-    opacity: root.enabled ? 1.0 : 0.45;
-    border-color: (fs.has-focus && root.enabled) ? Theme.focus-ring
-        : (root.checked && root.danger-when-checked) ? Theme.accent-rose
-        : (root.checked && root.amber-when-checked) ? Theme.accent-amber
-        : root.checked ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.28 : 0.42))
+    border-color: !root.enabled ? Theme.border-card
+        : (fs.has-focus && root.enabled) ? Theme.focus-ring
+        : (root.checked && root.danger-when-checked) ? (Theme.high-contrast ? Theme.accent-rose : Theme.accent-rose.with-alpha(0.75))
+        : (root.checked && root.amber-when-checked) ? (Theme.high-contrast ? Theme.accent-amber : Theme.accent-amber.with-alpha(0.75))
+        : root.checked ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.30 : 0.46))
         : ta.has-hover ? Theme.border-strong : Theme.border-card;
-    background: (root.checked && root.danger-when-checked) ? Theme.danger-bg
-        : (root.checked && root.amber-when-checked) ? Theme.amber-bg
-        : root.checked ? (ta.pressed ? Theme.cta-pressed-grad : (ta.has-hover ? Theme.cta-hover-grad : Theme.cta-gradient))
-        : (ta.pressed ? Theme.btn-glass-pressed-grad : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
-    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
-    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
-    inner-shadow-color: Theme.high-contrast ? transparent
+    background: !root.enabled ? Theme.inset-bg
+        : (root.checked && root.danger-when-checked)
+            ? (ta.pressed ? Theme.danger-pressed-grad : (ta.has-hover ? Theme.danger-hover-grad : Theme.danger-grad))
+            : (root.checked && root.amber-when-checked)
+                ? (ta.pressed ? Theme.amber-pressed-grad : (ta.has-hover ? Theme.amber-hover-grad : Theme.amber-grad))
+                : root.checked ? (ta.pressed ? Theme.cta-pressed-grad : (ta.has-hover ? Theme.cta-hover-grad : Theme.cta-gradient))
+                : (ta.pressed ? Theme.btn-glass-pressed-grad : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
+    inner-shadow-blur: (!root.enabled || Theme.high-contrast) ? 0px : 1px;
+    inner-shadow-offset-y: (!root.enabled || Theme.high-contrast) ? 0px : 1px;
+    inner-shadow-color: (!root.enabled || Theme.high-contrast) ? transparent
         : (root.checked && !root.danger-when-checked && !root.amber-when-checked
-            ? rgba(255, 255, 255, 0.30) : Theme.specular-top);
-    drop-shadow-blur: Theme.high-contrast ? 0px
-        : (root.checked && !root.danger-when-checked && !root.amber-when-checked
-            ? (Theme.dark-mode ? (10px * Theme.glow-strength) : 8px)
-            : (Theme.dark-mode ? 0px : 6px));
-    drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
-    drop-shadow-color: Theme.high-contrast ? transparent
-        : (root.checked && !root.danger-when-checked && !root.amber-when-checked
-            ? Theme.glow-indigo : rgba(20, 22, 34, 0.07));
+            ? rgba(255, 255, 255, 0.34) : Theme.specular-top);
+    drop-shadow-blur: (!root.enabled || Theme.high-contrast) ? 0px
+        : (root.checked && root.danger-when-checked ? (10px * max(0.5, Theme.glow-strength))
+            : (root.checked && root.amber-when-checked ? (10px * max(0.5, Theme.glow-strength))
+                : (root.checked
+                    ? (Theme.dark-mode ? (11px * Theme.glow-strength) : 9px)
+                    : (ta.has-hover ? 8px : 5px))));
+    drop-shadow-offset-y: (!root.enabled || Theme.high-contrast) ? 0px : (ta.pressed ? 1px : 2px);
+    drop-shadow-color: (!root.enabled || Theme.high-contrast) ? transparent
+        : (root.checked && root.danger-when-checked ? Theme.glow-rose
+            : (root.checked && root.amber-when-checked ? Theme.glow-amber
+                : (root.checked ? Theme.cta-glow : Theme.btn-shadow-color)));
 
     animate border-color, drop-shadow-blur { duration: Theme.motion-enabled ? 120ms : 0ms; easing: ease-out; }
     animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
 
-    if root.checked && !root.danger-when-checked && !root.amber-when-checked && !Theme.high-contrast: Rectangle {
+    if root.enabled && (root.checked || ta.has-hover) && !Theme.high-contrast: Rectangle {
         width: 100%;
-        height: 26%;
+        height: 28%;
         y: 0px;
         border-radius: parent.border-radius;
-        background: @linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.0) 100%);
+        background: @linear-gradient(180deg,
+            rgba(255, 255, 255, root.checked ? 0.14 : 0.07) 0%,
+            rgba(255, 255, 255, 0.0) 100%);
     }
 
     fs := FocusScope {
@@ -281,8 +329,9 @@ export component ChipButton inherits Rectangle {
         Text {
             text: root.text;
             font-size: root.font-size;
-            font-weight: root.checked ? 650 : 520;
-            color: (root.checked && root.danger-when-checked) ? Theme.danger-fg
+            font-weight: (!root.enabled) ? 520 : (root.checked ? 650 : 520);
+            color: !root.enabled ? Theme.text-muted
+                : (root.checked && root.danger-when-checked) ? Theme.danger-fg
                 : (root.checked && root.amber-when-checked) ? Theme.amber-fg
                 : root.checked ? Theme.text-on-accent
                 : Theme.text-primary;
@@ -384,8 +433,12 @@ export component ToggleSwitch inherits Rectangle {
     border-color: (fs.has-focus && root.enabled) ? Theme.focus-ring
         : (root.checked ? (Theme.high-contrast ? Theme.border-strong : Theme.accent-a.with-alpha(0.65)) : Theme.border-strong);
     background: root.checked ? Theme.switch-checked-grad : Theme.track-bg;
-    drop-shadow-blur: (root.checked && !Theme.high-contrast && Theme.dark-mode) ? (10px * Theme.glow-strength) : 0px;
-    drop-shadow-color: Theme.glow-indigo;
+    inner-shadow-blur: Theme.high-contrast ? 0px : (root.checked ? 1px : 4px);
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.high-contrast ? transparent
+        : (root.checked ? rgba(255, 255, 255, 0.28) : Theme.inset-shadow-color);
+    drop-shadow-blur: (root.checked && !Theme.high-contrast) ? (Theme.dark-mode ? (10px * Theme.glow-strength) : 7px) : 0px;
+    drop-shadow-color: Theme.cta-glow;
 
     fs := FocusScope {
         enabled: root.enabled;
@@ -403,26 +456,30 @@ export component ToggleSwitch inherits Rectangle {
     }
 
     thumb := Rectangle {
-        width: 16px;
+        width: (sw-ta.pressed && root.enabled) ? 19px : 16px;
         height: 16px;
         border-radius: 8px;
         y: 3px;
-        x: root.checked ? 21px : 3px;
-        background: root.checked
-            ? Theme.text-on-accent
-            : (Theme.high-contrast && !Theme.dark-mode ? #0f172a : (!Theme.dark-mode ? #ffffff : #e2e8f0));
+        x: root.checked ? (37px - self.width) : 3px;
+        background: Theme.high-contrast
+            ? (root.checked ? Theme.text-on-accent : (!Theme.dark-mode ? #0f172a : #e2e8f0))
+            : (root.checked
+                ? @linear-gradient(180deg, #ffffff 0%, #edf1f8 100%)
+                : (!Theme.dark-mode
+                    ? @linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%)
+                    : @linear-gradient(180deg, #f8fafc 0%, #cbd5e1 100%)));
         border-width: Theme.high-contrast ? 1.5px : 0px;
         border-color: Theme.border-strong;
-        drop-shadow-blur: Theme.high-contrast ? 0px : 4px;
-        drop-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
-        drop-shadow-color: Theme.high-contrast ? transparent : rgba(0, 0, 0, 0.28);
-        animate x {
+        drop-shadow-blur: Theme.high-contrast ? 0px : 5px;
+        drop-shadow-offset-y: Theme.high-contrast ? 0px : 1.5px;
+        drop-shadow-color: Theme.high-contrast ? transparent : rgba(0, 0, 0, 0.34);
+        animate x, width {
             duration: Theme.motion-enabled ? 170ms : 0ms;
             easing: cubic-bezier(0.34, 1.56, 0.64, 1.0);
         }
     }
 
-    TouchArea {
+    sw-ta := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => {
@@ -453,10 +510,12 @@ export component ToggleRow inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled(bool);
 
-    background: transparent;
-    min-height: root.subtitle == "" ? 26px : 36px;
+    border-radius: 8px;
+    background: (row-ta.has-hover && root.enabled) ? Theme.pill-bg : transparent;
+    min-height: root.subtitle == "" ? 28px : 38px;
+    animate background { duration: Theme.motion-enabled ? 110ms : 0ms; easing: ease-out; }
 
-    TouchArea {
+    row-ta := TouchArea {
         enabled: root.enabled || root.tooltip != "";
         mouse-cursor: root.enabled ? pointer : default;
         changed has-hover => {
@@ -476,6 +535,10 @@ export component ToggleRow inherits Rectangle {
     }
 
     HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        padding-top: 2px;
+        padding-bottom: 2px;
         spacing: 10px;
         alignment: space-between;
 

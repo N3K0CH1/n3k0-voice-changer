@@ -312,6 +312,28 @@ mod win_installer {
             .join("N3K0VoiceChanger")
             .join("tmp");
         let _ = fs::create_dir_all(&private_tmp_root);
+        // Opportunistically prune stale `vbcable-*` dirs (>1h old) left behind by aborted installs.
+        if let Ok(entries) = fs::read_dir(&private_tmp_root) {
+            let now = SystemTime::now();
+            for ent in entries.flatten() {
+                let p = ent.path();
+                let is_vb = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("vbcable-"));
+                if is_vb && p.is_dir() {
+                    let stale = ent
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|mt| now.duration_since(mt).ok())
+                        .is_some_and(|age| age >= Duration::from_secs(3600));
+                    if stale {
+                        let _ = fs::remove_dir_all(&p);
+                    }
+                }
+            }
+        }
         let mut extract_dir = None;
         for attempt in 0u32..32 {
             let cand = private_tmp_root.join(format!(

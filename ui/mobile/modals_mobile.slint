@@ -1,0 +1,713 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Mobile Overlays & Modals:
+//   - Acoustic Aquarium Focus Mode (Fullscreen Vocal Core + Translucent Pitch Ribbon + Coach Teleprompter)
+//   - Guided Built-in Wireless Debugging Setup Wizard (30s zero-PC pairing + Shizuku fast-attach)
+//   - Smart Target App Picker Sheet (All Installed Launcher Apps + Vector Checkmarks)
+//   - Dual-RadialGauge Guided Voice Calibration Modal
+
+import { Theme } from "../theme.slint";
+import {
+    BadgePill,
+    ChipButton,
+    GlassCard,
+    GlassSurface,
+    NoticeBanner,
+    RadialGauge,
+    StudioButton,
+    ThinBar,
+    VectorIcon,
+} from "../components.slint";
+import {
+    MobileCalib,
+    MobileCoach,
+    MobileOptical,
+    MobileRouting,
+    MobileShell,
+} from "state_mobile.slint";
+
+export component MobileFocusOverlay inherits Rectangle {
+    background: Theme.gpu-atmosphere-active ? transparent
+        : (Theme.high-contrast || Theme.is-oled ? Theme.bg-base : Theme.base-grad);
+
+    if !Theme.gpu-atmosphere-active && !Theme.high-contrast && !Theme.is-oled: Rectangle {
+        x: (parent.width - self.width) / 2 - parent.width * 0.12;
+        y: parent.height * 0.14;
+        width: min(parent.width, parent.height) * 0.92;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, Theme.accent-a.with-alpha(Theme.dark-mode ? 0.18 : 0.10) 0%, transparent 68%);
+    }
+    if !Theme.gpu-atmosphere-active && !Theme.high-contrast && !Theme.is-oled: Rectangle {
+        x: (parent.width - self.width) / 2 + parent.width * 0.14;
+        y: parent.height * 0.30;
+        width: min(parent.width, parent.height) * 0.78;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, Theme.accent-b.with-alpha(Theme.dark-mode ? 0.15 : 0.08) 0%, transparent 68%);
+    }
+
+    VerticalLayout {
+        padding-top: MobileShell.inset-top + 14px;
+        padding-bottom: MobileShell.inset-bottom + 18px;
+        padding-left: 18px + MobileShell.inset-left;
+        padding-right: 18px + MobileShell.inset-right;
+        spacing: 14px;
+        alignment: space-between;
+
+        // Top bar
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                BadgePill {
+                    text: MobileShell.virtual-mic-active ? "● Virtual Mic Live" : "● Standalone";
+                    live: MobileShell.virtual-mic-active;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ChipButton {
+                    text: Theme.dark-mode ? "Porcelain" : "Obsidian";
+                    min-h: 40px;
+                    clicked => {
+                        MobileShell.haptic(0);
+                        MobileShell.toggle-quick-surface();
+                    }
+                }
+                StudioButton {
+                    text: "Exit";
+                    height: 40px;
+                    clicked => { MobileShell.set-focus-mode(false); }
+                }
+            }
+        }
+
+        // Centered Hero Orb + Readout + Translucent Pitch Ribbon
+        VerticalLayout {
+            alignment: center;
+            spacing: 12px;
+            vertical-stretch: 1;
+
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: MobileShell.coach-focus-teleprompter ? 176px : 220px;
+                    height: self.width;
+                    background: transparent;
+                    transform-scale: focus-orb-ta.pressed ? 0.94 : 1.0;
+                    animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                    accessible-role: button;
+                    accessible-label: MobileShell.engine-state == "live"
+                        ? "Vocal Core — tap to stop voice changer"
+                        : "Vocal Core — tap to go live";
+                    accessible-action-default => {
+                        MobileShell.haptic(1);
+                        MobileShell.toggle-live();
+                    }
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: MobileOptical.core-image;
+                        image-fit: contain;
+                    }
+                    focus-orb-ta := TouchArea {
+                        clicked => {
+                            MobileShell.haptic(1);
+                            MobileShell.toggle-live();
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: MobileOptical.hero-hz;
+                font-family: Theme.font-display;
+                font-size: 40px;
+                font-weight: 700;
+                letter-spacing: -1.0px;
+                color: MobileOptical.gold-streak-active
+                    ? (Theme.high-contrast ? Theme.accent-gold : Theme.gold-record-grad)
+                    : Theme.text-primary;
+                horizontal-alignment: center;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                BadgePill { text: MobileOptical.hero-delta; }
+                BadgePill { text: MobileOptical.hero-vowel; live: MobileShell.engine-state == "live"; }
+            }
+
+            // Floating translucent Pitch Ribbon (zero flat opaque box!)
+            Rectangle {
+                height: 70px;
+                border-radius: 16px;
+                background: Theme.floating-pill-bg;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.specular-top;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: MobileOptical.ribbon-image;
+                    image-fit: fill;
+                }
+            }
+
+            // Optional Coach Focus Teleprompter Card
+            if MobileShell.coach-focus-teleprompter && MobileCoach.passage-text != "": GlassCard {
+                corner-radius: 16px;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "READING TELEPROMPTER";
+                            font-family: Theme.font-mono;
+                            font-size: 9.5px;
+                            font-weight: 700;
+                            letter-spacing: 0.9px;
+                            color: Theme.accent-a;
+                            vertical-alignment: center;
+                        }
+                        ChipButton {
+                            text: "Next →";
+                            checkable: false;
+                            min-h: 26px;
+                            h-pad: 9px;
+                            font-size: 10.5px;
+                            clicked => {
+                                MobileShell.haptic(0);
+                                MobileCoach.next-passage();
+                            }
+                        }
+                    }
+                    Flickable {
+                        height: min(116px, tele-txt.preferred-height + 4px);
+                        content-width: self.width;
+                        content-height: tele-txt.preferred-height + 4px;
+                        interactive: tele-txt.preferred-height > 112px;
+
+                        tele-txt := Text {
+                            width: parent.width;
+                            text: MobileCoach.passage-text;
+                            font-family: Theme.font-ui;
+                            font-size: 13px;
+                            color: Theme.text-primary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Frosted Floating Transport Dock
+        GlassCard {
+            corner-radius: 20px;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 6px;
+                StudioButton {
+                    horizontal-stretch: 1;
+                    height: 46px;
+                    primary: MobileShell.engine-state != "live";
+                    danger: MobileShell.engine-state == "live";
+                    text: MobileShell.engine-state == "live" ? "Stop" : "Go Live";
+                    clicked => {
+                        MobileShell.haptic(1);
+                        MobileShell.toggle-live();
+                    }
+                }
+                ChipButton {
+                    horizontal-stretch: 1;
+                    min-h: 46px;
+                    text: MobileShell.monitor-on ? "Mon ON" : "Monitor";
+                    checked: MobileShell.monitor-on;
+                    clicked => {
+                        MobileShell.haptic(0);
+                        MobileShell.toggle-monitor();
+                    }
+                }
+                ChipButton {
+                    horizontal-stretch: 1;
+                    min-h: 46px;
+                    text: MobileShell.bypassed ? "Bypass" : "A/B";
+                    checked: MobileShell.bypassed;
+                    amber-when-checked: true;
+                    clicked => { MobileShell.toggle-bypass(); }
+                }
+                ChipButton {
+                    horizontal-stretch: 1;
+                    min-h: 46px;
+                    text: MobileShell.muted ? "Muted" : "Mute";
+                    checked: MobileShell.muted;
+                    danger-when-checked: true;
+                    clicked => { MobileShell.toggle-mute(); }
+                }
+            }
+        }
+    }
+}
+
+export component MobileRoutingWizardModal inherits Rectangle {
+    background: Theme.scrim-bg;
+    property <string> code-text: "";
+
+    TouchArea {
+        clicked => { MobileShell.close-modal(); }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        padding-top: MobileShell.inset-top + 12px;
+        padding-left: 16px + MobileShell.inset-left;
+        padding-right: 16px + MobileShell.inset-right;
+        padding-bottom: max(MobileShell.ime-bottom, MobileShell.inset-bottom) + 12px;
+
+        GlassSurface {
+            corner-radius: Theme.radius-lg;
+            surface-bg: Theme.dropdown-bg;
+            surface-border: Theme.border-strong;
+            max-height: max(root.height - MobileShell.inset-top - max(MobileShell.ime-bottom, MobileShell.inset-bottom) - 24px, 260px);
+
+            TouchArea { /* absorb backdrop clicks */ }
+
+            Flickable {
+                content-width: self.width;
+                content-height: wiz-col.preferred-height;
+                preferred-height: min(wiz-col.preferred-height, max(root.height - MobileShell.inset-top - max(MobileShell.ime-bottom, MobileShell.inset-bottom) - 28px, 240px));
+
+                wiz-col := VerticalLayout {
+                    width: parent.width;
+                    padding: 18px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "Virtual Mic Setup (No Root · No PC)";
+                            font-family: Theme.font-display;
+                            font-size: 16px;
+                            font-weight: 700;
+                            letter-spacing: -0.25px;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 11px;
+                            transform-scale: close-ta.pressed ? 0.92 : 1.0;
+                            background: close-ta.pressed ? Theme.btn-glass-pressed-grad : Theme.btn-glass-grad;
+                            border-width: 1px;
+                            border-color: Theme.border-card;
+                            inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                            inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                            inner-shadow-color: Theme.specular-top;
+                            accessible-role: button;
+                            accessible-label: "Close virtual mic setup";
+                            accessible-action-default => { MobileShell.close-modal(); }
+                            VectorIcon {
+                                x: 12px;
+                                y: 12px;
+                                width: 16px;
+                                height: 16px;
+                                icon-color: Theme.text-primary;
+                                icon-stroke: 2.2px;
+                                commands: "M 6 6 L 18 18 M 18 6 L 6 18";
+                            }
+                            close-ta := TouchArea {
+                                clicked => { MobileShell.close-modal(); }
+                            }
+                        }
+                    }
+
+                    if MobileRouting.shizuku-running: NoticeBanner {
+                        tone: "emerald";
+                        text: "Shizuku is already running on your phone! Tap below to connect instantly with 1 tap.";
+                    }
+
+                    if MobileRouting.shizuku-running: StudioButton {
+                        height: 46px;
+                        primary: true;
+                        text: "Connect via Shizuku (Instant)";
+                        clicked => {
+                            MobileShell.haptic(1);
+                            MobileRouting.attach-shizuku();
+                        }
+                    }
+
+                    NoticeBanner {
+                        tone: MobileRouting.wizard-step == 3 ? "emerald"
+                            : (MobileRouting.wizard-step == 4 ? "rose" : "indigo");
+                        text: MobileRouting.wizard-status;
+                    }
+
+                    if MobileRouting.oem-hint != "": Text {
+                        text: MobileRouting.oem-hint;
+                        font-family: Theme.font-ui;
+                        font-size: 11.5px;
+                        color: Theme.accent-amber;
+                        wrap: word-wrap;
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "1. Tap \"Open Wireless Debugging\" and enable Wireless Debugging.\n2. Tap \"Pair device with pairing code\" — enter the 6-digit code in the N3K0 notification (or below).\n3. After pairing once, N3K0 auto-starts itself after reboots whenever on Wi-Fi!";
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    StudioButton {
+                        height: 44px;
+                        primary: !MobileRouting.shizuku-running;
+                        text: "Open Wireless Debugging Settings";
+                        clicked => {
+                            MobileShell.haptic(0);
+                            MobileRouting.open-wireless-settings();
+                        }
+                    }
+
+                    // Direct fallback 6-digit code entry box
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 44px;
+                            border-radius: 10px;
+                            background: Theme.input-glass-grad;
+                            border-width: 1.5px;
+                            border-color: ti.has-focus ? Theme.focus-ring : Theme.border-strong;
+                            inner-shadow-blur: Theme.high-contrast ? 0px : 4px;
+                            inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                            inner-shadow-color: Theme.inset-shadow-color;
+
+                            ti := TextInput {
+                                x: 12px;
+                                y: 0px;
+                                width: parent.width - 24px;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                font-family: Theme.font-mono;
+                                font-size: 15px;
+                                color: Theme.text-primary;
+                                selection-background-color: Theme.cta-start;
+                                selection-foreground-color: Theme.text-on-accent;
+                                text <=> root.code-text;
+                                accepted => {
+                                    if (!MobileRouting.pairing-code-busy && root.code-text != "") {
+                                        MobileRouting.submit-pairing-code(root.code-text);
+                                    }
+                                }
+                            }
+
+                            if root.code-text == "": Text {
+                                x: 12px;
+                                y: 0px;
+                                width: parent.width - 24px;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                text: "6-digit pairing code…";
+                                font-family: Theme.font-mono;
+                                font-size: 13px;
+                                color: Theme.text-muted;
+                            }
+                        }
+                        StudioButton {
+                            width: 96px;
+                            height: 44px;
+                            primary: true;
+                            enabled: !MobileRouting.pairing-code-busy && root.code-text != "";
+                            text: MobileRouting.pairing-code-busy ? "Pairing…" : "Pair";
+                            clicked => {
+                                MobileShell.haptic(1);
+                                MobileRouting.submit-pairing-code(root.code-text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MobileAppPickerModal inherits Rectangle {
+    background: Theme.scrim-bg;
+
+    TouchArea {
+        clicked => { MobileShell.close-modal(); }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        padding-top: MobileShell.inset-top + 12px;
+        padding-bottom: MobileShell.inset-bottom + 12px;
+        padding-left: 16px + MobileShell.inset-left;
+        padding-right: 16px + MobileShell.inset-right;
+
+        GlassSurface {
+            corner-radius: Theme.radius-lg;
+            surface-bg: Theme.dropdown-bg;
+            surface-border: Theme.border-strong;
+            max-height: min(540px, max(root.height - MobileShell.inset-top - MobileShell.inset-bottom - 24px, 240px));
+
+            TouchArea { /* absorb */ }
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Target Apps for Virtual Mic";
+                        font-family: Theme.font-display;
+                        font-size: 16px;
+                        font-weight: 700;
+                        letter-spacing: -0.25px;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+                    StudioButton {
+                        text: "Done";
+                        height: 38px;
+                        primary: true;
+                        clicked => { MobileShell.close-modal(); }
+                    }
+                }
+
+                Text {
+                    text: "Selected apps automatically receive N3K0's transformed voice as their microphone.";
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                Flickable {
+                    height: min(340px, max(root.height - MobileShell.inset-top - MobileShell.inset-bottom - 172px, 120px));
+                    content-width: self.width;
+                    content-height: apps-col.preferred-height;
+
+                    apps-col := VerticalLayout {
+                        width: parent.width;
+                        spacing: 6px;
+                        for app in MobileRouting.target-apps: Rectangle {
+                            height: 50px;
+                            border-radius: 11px;
+                            transform-scale: app-ta.pressed ? 0.98 : 1.0;
+                            background: Theme.high-contrast
+                                ? (app.selected ? Theme.card-selected : Theme.inset-bg)
+                                : (app.selected
+                                    ? @linear-gradient(145deg,
+                                        Theme.accent-a.with-alpha(Theme.dark-mode ? 0.20 : 0.12) 0%,
+                                        Theme.accent-b.with-alpha(Theme.dark-mode ? 0.12 : 0.06) 100%)
+                                    : Theme.btn-glass-grad);
+                            border-width: app.selected ? 1.5px : 1px;
+                            border-color: app.selected ? Theme.accent-b : Theme.border-card;
+                            inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                            inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                            inner-shadow-color: Theme.specular-top;
+                            animate transform-scale { duration: Theme.motion-enabled ? 120ms : 0ms; easing: ease-out; }
+                            accessible-role: button;
+                            accessible-label: app.label + (app.installed ? "" : " (not installed)");
+                            accessible-checkable: true;
+                            accessible-checked: app.selected;
+                            accessible-action-default => {
+                                MobileShell.haptic(0);
+                                MobileRouting.toggle-target-app(app.package-name);
+                            }
+
+                            app-ta := TouchArea {
+                                clicked => {
+                                    MobileShell.haptic(0);
+                                    MobileRouting.toggle-target-app(app.package-name);
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 8px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Text {
+                                        text: app.label + (app.installed ? "" : " (not installed)");
+                                        font-family: Theme.font-ui;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: Theme.text-primary;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: app.package-name;
+                                        font-family: Theme.font-mono;
+                                        font-size: 10px;
+                                        color: Theme.text-muted;
+                                        overflow: elide;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 22px;
+                                        height: 22px;
+                                        border-radius: 11px;
+                                        background: app.selected ? Theme.cta-gradient : Theme.track-bg;
+                                        border-width: 1px;
+                                        border-color: app.selected ? Theme.accent-b : Theme.border-strong;
+                                        if app.selected: VectorIcon {
+                                            x: 4px; y: 4px; width: 14px; height: 14px;
+                                            icon-color: Theme.text-on-accent;
+                                            icon-stroke: 2.5px;
+                                            commands: "M20 6L9 17l-5-5";
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MobileCalibrationModal inherits Rectangle {
+    background: Theme.scrim-bg;
+
+    TouchArea {
+        clicked => { MobileCalib.cancel(); }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        padding-top: MobileShell.inset-top + 12px;
+        padding-bottom: MobileShell.inset-bottom + 12px;
+        padding-left: 16px + MobileShell.inset-left;
+        padding-right: 16px + MobileShell.inset-right;
+
+        GlassSurface {
+            corner-radius: Theme.radius-lg;
+            surface-bg: Theme.dropdown-bg;
+            surface-border: Theme.border-strong;
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                Text {
+                    text: "Guided Voice Calibration";
+                    font-family: Theme.font-display;
+                    font-size: 16.5px;
+                    font-weight: 700;
+                    letter-spacing: -0.25px;
+                    color: Theme.text-primary;
+                }
+
+                Text {
+                    text: MobileCalib.prompt-text;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                // Dual Optical RadialGauges matching Desktop Calibration
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: center;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        RadialGauge {
+                            ring-size: 54px;
+                            progress: MobileCalib.pitch-prog;
+                            tone: MobileCalib.pitch-prog >= 0.99 ? "emerald" : "indigo";
+                            active-glow: MobileCalib.pitch-prog >= 0.99;
+                            center-text: MobileCalib.pitch-prog >= 0.99 ? "✓" : (round(MobileCalib.pitch-prog * 100.0) + "%");
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Pitch lock"; font-family: Theme.font-display; font-size: 12.5px; font-weight: 700; color: Theme.text-primary; }
+                            Text {
+                                text: MobileCalib.pitch-prog >= 0.99 ? "Locked" : "Listening…";
+                                font-size: 10.5px;
+                                color: MobileCalib.pitch-prog >= 0.99 ? Theme.accent-emerald : Theme.text-muted;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        RadialGauge {
+                            ring-size: 54px;
+                            progress: MobileCalib.timbre-prog;
+                            tone: MobileCalib.timbre-prog >= 0.99 ? "gold" : "cyan";
+                            active-glow: MobileCalib.timbre-prog >= 0.99;
+                            center-text: round(MobileCalib.timbre-prog * 4.0) + "/4";
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Timbre"; font-family: Theme.font-display; font-size: 12.5px; font-weight: 700; color: Theme.text-primary; }
+                            Text {
+                                text: MobileCalib.timbre-prog >= 0.99 ? "4/4 Vowels" : "Speak vowels…";
+                                font-size: 10.5px;
+                                color: MobileCalib.timbre-prog >= 0.99 ? Theme.accent-gold : Theme.text-muted;
+                            }
+                        }
+                    }
+                }
+
+                ThinBar {
+                    progress: MobileCalib.progress;
+                    locked: MobileCalib.ready-to-apply;
+                }
+
+                if MobileCalib.result-summary != "": NoticeBanner {
+                    tone: "emerald";
+                    text: MobileCalib.result-summary;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    StudioButton {
+                        horizontal-stretch: 1;
+                        height: 44px;
+                        text: "Cancel";
+                        clicked => { MobileCalib.cancel(); }
+                    }
+                    if !MobileCalib.ready-to-apply: StudioButton {
+                        horizontal-stretch: 1;
+                        height: 44px;
+                        primary: true;
+                        text: MobileCalib.phase == 0 ? "Start Calibration" : "Listening…";
+                        enabled: MobileCalib.phase == 0;
+                        clicked => { MobileCalib.start(); }
+                    }
+                    if MobileCalib.ready-to-apply: StudioButton {
+                        horizontal-stretch: 1;
+                        height: 44px;
+                        primary: true;
+                        text: "Apply Profile";
+                        clicked => { MobileCalib.apply(); }
+                    }
+                }
+            }
+        }
+    }
+}

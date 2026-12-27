@@ -1,7 +1,7 @@
 // Workspace 5 — Test & Audition Lab (Waveform Scrubber, Borderless Take History Bank & Living Sanctuary Processor)
 import { Theme } from "theme.slint";
 import { FocusBus, LabState, ShellState, StageState } from "state.slint";
-import { Card, ChipButton, ScrollPane, StudioButton, StudioSpinBox, VectorIcon } from "components.slint";
+import { Card, CardIconBadge, ChipButton, ScrollPane, SegmentedControl, StudioButton, StudioSpinBox, VectorIcon } from "components.slint";
 
 export component TestLabWorkspace inherits Rectangle {
     out property <length> wave-w: wave-box.width;
@@ -56,18 +56,9 @@ export component TestLabWorkspace inherits Rectangle {
                     spacing: 8px;
                     VerticalLayout {
                         alignment: center;
-                        Rectangle {
-                            width: 26px;
-                            height: 26px;
-                            border-radius: 8px;
-                            background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-a.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
-                            border-width: 1px;
-                            border-color: Theme.high-contrast ? Theme.accent-a : Theme.accent-a.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
-                            VectorIcon {
-                                x: 6px; y: 6px; width: 14px; height: 14px;
-                                icon-color: Theme.accent-a;
-                                commands: "M2 12h4l3-7 4 14 3-7h6";
-                            }
+                        CardIconBadge {
+                            icon-color: Theme.accent-a;
+                            icon-commands: "M2 12h4l3-7 4 14 3-7h6";
                         }
                     }
                     VerticalLayout {
@@ -92,6 +83,9 @@ export component TestLabWorkspace inherits Rectangle {
                 background: Theme.inset-bg;
                 border-width: 1px;
                 border-color: Theme.border-card;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.inset-shadow-color;
                 clip: true;
 
                 Image {
@@ -180,23 +174,19 @@ export component TestLabWorkspace inherits Rectangle {
 
             // Quick Preset Audition Strip
             HorizontalLayout {
-                spacing: 6px;
+                spacing: 8px;
                 alignment: start;
                 Text { text: "Quick preset:"; font-size: 11.2px; color: Theme.text-muted; vertical-alignment: center; }
-                ChipButton {
-                    text: "Light";
-                    checked: StageState.preset-name == "Light";
-                    clicked => { root.preset-clicked("Light"); }
-                }
-                ChipButton {
-                    text: "Medium";
-                    checked: StageState.preset-name == "Medium";
-                    clicked => { root.preset-clicked("Medium"); }
-                }
-                ChipButton {
-                    text: "Strong";
-                    checked: StageState.preset-name == "Strong";
-                    clicked => { root.preset-clicked("Strong"); }
+                SegmentedControl {
+                    width: 246px;
+                    a11y-label: "Quick preset audition";
+                    seg-height: 28px;
+                    font-size: 11.2px;
+                    options: ["Light", "Medium", "Strong"];
+                    selected: StageState.preset-name == "Light" ? 0 : (StageState.preset-name == "Strong" ? 2 : 1);
+                    changed(i) => {
+                        root.preset-clicked(i == 0 ? "Light" : (i == 2 ? "Strong" : "Medium"));
+                    }
                 }
             }
 
@@ -224,18 +214,9 @@ export component TestLabWorkspace inherits Rectangle {
                         spacing: 8px;
                         VerticalLayout {
                             alignment: center;
-                            Rectangle {
-                                width: 26px;
-                                height: 26px;
-                                border-radius: 8px;
-                                background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
-                                border-width: 1px;
-                                border-color: Theme.high-contrast ? Theme.accent-b : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
-                                VectorIcon {
-                                    x: 6px; y: 6px; width: 14px; height: 14px;
-                                    icon-color: Theme.accent-b;
-                                    commands: "M12 8v4l3 3 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z";
-                                }
+                            CardIconBadge {
+                                icon-color: Theme.accent-b;
+                                icon-commands: "M12 8v4l3 3 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z";
                             }
                         }
                         VerticalLayout {
@@ -247,10 +228,12 @@ export component TestLabWorkspace inherits Rectangle {
                     HorizontalLayout {
                         spacing: 6px;
                         StudioButton {
-                            text: "↻";
+                            text: "";
+                            icon-commands: "M23 4v6h-6 M1 20v-6h6 M3.51 9a9 9 0 0 1 14.85-3.36L23 10 M1 14l4.64 4.36A9 9 0 0 0 20.49 15";
                             a11y-label: "Refresh takes";
+                            tooltip: "Refresh take history";
                             min-h: 26px;
-                            h-pad: 9px;
+                            h-pad: 8px;
                             clicked => { root.refresh-takes-clicked(); }
                         }
                         StudioButton {
@@ -270,6 +253,9 @@ export component TestLabWorkspace inherits Rectangle {
                     background: Theme.inset-bg;
                     border-width: 1px;
                     border-color: Theme.border-card;
+                    inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                    inner-shadow-color: Theme.inset-shadow-color;
                     clip: true;
 
                     if LabState.take-labels.length == 0: VerticalLayout {
@@ -417,6 +403,23 @@ export component TestLabWorkspace inherits Rectangle {
                         alignment: center;
                         padding: 18px;
                         spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 42px;
+                                height: 42px;
+                                border-radius: 21px;
+                                background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-cyan.with-alpha(Theme.dark-mode ? 0.16 : 0.10);
+                                border-width: 1px;
+                                border-color: Theme.high-contrast ? Theme.accent-cyan : Theme.accent-cyan.with-alpha(0.45);
+                                VectorIcon {
+                                    x: 11px; y: 11px; width: 20px; height: 20px;
+                                    icon-color: Theme.accent-cyan;
+                                    commands: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12";
+                                }
+                            }
+                        }
 
                         Text {
                             text: root.lab-drop-hover

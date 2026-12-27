@@ -563,9 +563,19 @@ static void ps_synth(Psola *s, const PsCtl *c) {
         const double g = mk->voiced ? pow(clampd(Tout / L, 0.5, 1.5), 0.5) : clampd(Tout / L, 0.5, 1.5);
         /* HNM split active on voiced grains when pitch is shifted: PSOLA synthesizes x_lo only,
          * while x_hi bypasses pitch-grain repetition cleanly in ps_pull() (eliminates HF buzz!).
-         * Full weight when pitching UP (grain duplication creates HF buzz); gentle 0.35x when DOWN. */
-        const double use_hnm =
-            (mk->voiced && rho > 1.03) ? hnm_amt : ((mk->voiced && rho < 0.97) ? 0.35 * hnm_amt : 0.0);
+         * Smooth ramp across rho in [1.015, 1.045] and [0.955, 0.985] + per-grain slew avoids HF flutter. */
+        double hnm_tgt = 0.0;
+        if (mk->voiced) {
+            if (rho > 1.015) {
+                double ramp = clampd((rho - 1.015) / 0.030, 0.0, 1.0);
+                hnm_tgt = ramp * hnm_amt;
+            } else if (rho < 0.985) {
+                double ramp = clampd((0.985 - rho) / 0.030, 0.0, 1.0);
+                hnm_tgt = ramp * 0.35 * hnm_amt;
+            }
+        }
+        s->hnm_blend_sm += 0.25 * (hnm_tgt - s->hnm_blend_sm);
+        const double use_hnm = clampd(s->hnm_blend_sm, 0.0, 1.0);
         const float *src_arr = (use_hnm >= 0.99) ? s->x_lo : s->x;
 
         int64_t k0 = (int64_t)ceil(s->ts - L), k1 = (int64_t)floor(s->ts + L);

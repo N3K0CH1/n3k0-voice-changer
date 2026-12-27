@@ -14,6 +14,7 @@ export component TitleBar inherits Rectangle {
     callback toggle-maximize();
     callback close-window();
 
+    callback toggle-power();
     callback engine-mode-selected(int);
     callback voice-mode-selected(int);
     callback toggle-monitor();
@@ -175,8 +176,8 @@ export component TitleBar inherits Rectangle {
             }
         }
 
-        // ── Virtual Mic Routing Shield Pill ───────────────────────────────
-        if !ShellState.compact-mode && root.width >= 1260px: VerticalLayout {
+        // ── Virtual Mic Routing Shield Pill (visible at >= 1060px!) ─────
+        if !ShellState.compact-mode && root.width >= 1060px: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
 
@@ -199,9 +200,12 @@ export component TitleBar inherits Rectangle {
                     : (OpticalState.route-shield-tone == "neutral"
                         ? Theme.border-card
                         : Theme.chip-border(OpticalState.route-shield-tone));
-                drop-shadow-blur: (Theme.dark-mode || Theme.high-contrast) ? 0px : 10px;
-                drop-shadow-offset-y: (Theme.dark-mode || Theme.high-contrast) ? 0px : 2px;
-                drop-shadow-color: rgba(20, 22, 34, 0.08);
+                inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.specular-top;
+                drop-shadow-blur: Theme.high-contrast ? 0px : (Theme.dark-mode ? 6px : 10px);
+                drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
+                drop-shadow-color: Theme.btn-shadow-color;
                 animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
                 accessible-role: button;
                 accessible-label: shield-tip;
@@ -221,8 +225,8 @@ export component TitleBar inherits Rectangle {
 
                 HorizontalLayout {
                     padding-left: 9px;
-                    padding-right: 10px;
-                    spacing: 5px;
+                    padding-right: root.width >= 1180px ? 10px : 9px;
+                    spacing: root.width >= 1180px ? 5px : 0px;
                     alignment: center;
 
                     VerticalLayout {
@@ -238,7 +242,7 @@ export component TitleBar inherits Rectangle {
                         }
                     }
 
-                    Text {
+                    if root.width >= 1180px: Text {
                         text: OpticalState.route-shield-label;
                         font-size: 11px;
                         font-weight: 600;
@@ -265,6 +269,96 @@ export component TitleBar inherits Rectangle {
             }
         }
 
+        // ── Global Power Pill (Start / Live from any workspace!) ─────────
+        if !ShellState.compact-mode: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                property <string> pwr-tip: root.is-live
+                    ? "Engine Live · Click to stop voice changer (Space)"
+                    : "Engine Standby · Click to start voice changer (Space)";
+                horizontal-stretch: 0;
+                height: 28px;
+                border-radius: Theme.radius-pill;
+                transform-scale: pwr-ta.pressed ? 0.94 : (pwr-ta.has-hover ? 1.02 : 1.0);
+                background: root.is-live
+                    ? (Theme.high-contrast ? Theme.card-selected
+                        : (pwr-ta.has-hover
+                            ? @linear-gradient(135deg, Theme.accent-emerald.with-alpha(Theme.dark-mode ? 0.34 : 0.24) 0%, Theme.accent-cyan.with-alpha(Theme.dark-mode ? 0.24 : 0.16) 100%)
+                            : @linear-gradient(135deg, Theme.accent-emerald.with-alpha(Theme.dark-mode ? 0.24 : 0.17) 0%, Theme.accent-cyan.with-alpha(Theme.dark-mode ? 0.16 : 0.11) 100%)))
+                    : (pwr-ta.pressed ? Theme.cta-pressed-grad : (pwr-ta.has-hover ? Theme.cta-hover-grad : Theme.cta-gradient));
+                border-width: pwr-fs.has-focus ? 1.5px : 1px;
+                border-color: pwr-fs.has-focus ? Theme.focus-ring
+                    : (root.is-live
+                        ? (Theme.high-contrast ? Theme.accent-emerald : Theme.accent-emerald.with-alpha(0.62))
+                        : (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.30 : 0.48)));
+                inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.high-contrast ? transparent : rgba(255, 255, 255, 0.32);
+                drop-shadow-blur: Theme.high-contrast ? 0px
+                    : (root.is-live ? (10px * max(0.5, Theme.glow-strength)) : (Theme.dark-mode ? (10px * Theme.glow-strength) : 8px));
+                drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
+                drop-shadow-color: Theme.high-contrast ? transparent
+                    : (root.is-live ? Theme.accent-emerald.with-alpha(0.32) : Theme.cta-glow);
+                animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+                accessible-role: button;
+                accessible-label: pwr-tip;
+                accessible-action-default => { root.toggle-power(); }
+
+                pwr-fs := FocusScope {
+                    focus-on-tab-navigation: !FocusBus.modal-open;
+                    focus-gained => { FocusBus.focus-owner = ""; }
+                    key-pressed(ev) => {
+                        if ev.text == " " || ev.text == Key.Return {
+                            root.toggle-power();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 10px;
+                    spacing: 5px;
+                    alignment: center;
+
+                    VerticalLayout {
+                        alignment: center;
+                        VectorIcon {
+                            width: 12px;
+                            height: 12px;
+                            icon-stroke: 2.2px;
+                            icon-color: root.is-live ? Theme.accent-emerald : Theme.text-on-accent;
+                            commands: "M18.36 6.64a9 9 0 1 1-12.73 0 M12 2v10";
+                        }
+                    }
+
+                    Text {
+                        text: root.is-live ? "Live" : "Start";
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: root.is-live ? Theme.accent-emerald : Theme.text-on-accent;
+                        vertical-alignment: center;
+                    }
+                }
+
+                pwr-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipState.show-owned("tb-pwr", pwr-tip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                        } else {
+                            TooltipState.hide-owner("tb-pwr");
+                        }
+                    }
+                    clicked => { TooltipState.hide(); root.toggle-power(); }
+                }
+            }
+        }
+
         // ── Live Pitch Activity Pill (Clicks into Focus Aquarium Mode F!) ──
         if !ShellState.compact-mode: VerticalLayout {
             alignment: center;
@@ -287,10 +381,13 @@ export component TitleBar inherits Rectangle {
                     : (root.is-live
                         ? (Theme.high-contrast ? Theme.border-strong : Theme.accent-a.with-alpha(Theme.dark-mode ? 0.48 : 0.30))
                         : Theme.border-card);
+                inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.specular-top;
                 drop-shadow-blur: Theme.high-contrast ? 0px
-                    : (Theme.dark-mode ? (root.is-live ? (10px * Theme.halo-strength) : 0px) : 10px);
-                drop-shadow-offset-y: (Theme.dark-mode || Theme.high-contrast) ? 0px : 2px;
-                drop-shadow-color: Theme.dark-mode ? Theme.glow-indigo : rgba(16, 24, 40, 0.08);
+                    : (Theme.dark-mode ? (root.is-live ? (10px * Theme.halo-strength) : 6px) : 10px);
+                drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
+                drop-shadow-color: (Theme.dark-mode && root.is-live) ? Theme.glow-indigo : Theme.btn-shadow-color;
                 animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
                 accessible-role: button;
                 accessible-label: pitch-tip;
@@ -374,30 +471,116 @@ export component TitleBar inherits Rectangle {
             }
         }
 
-        // ── Quick Audio Controls (Monitor + ▾, A/B, Mute, HUD, Compact) ───
+        // ── Unified Split Monitor Pill (Monitor toggle + VectorIcon chevron) ──
         if !ShellState.compact-mode: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
-            HorizontalLayout {
-                spacing: 2px;
-                ChipButton {
-                    text: "Monitor";
-                    tooltip: "Hear your transformed voice through headphones (M)";
-                    checked: ShellState.monitor-on;
-                    min-h: 28px;
-                    h-pad: 8px;
-                    font-size: 11px;
-                    clicked => { root.toggle-monitor(); }
-                }
-                ChipButton {
-                    text: "▾";
-                    a11y-label: "Monitor output and volume";
-                    tooltip: "Monitor output device & volume";
-                    checkable: false;
-                    min-h: 28px;
-                    h-pad: 6px;
-                    font-size: 11px;
-                    clicked => { root.open-monitor-popover(); }
+            Rectangle {
+                height: 28px;
+                border-radius: 9px;
+                background: ShellState.monitor-on
+                    ? (mon-ta.pressed ? Theme.cta-pressed-grad : (mon-ta.has-hover ? Theme.cta-hover-grad : Theme.cta-gradient))
+                    : (mon-ta.pressed || chev-ta.pressed ? Theme.btn-glass-pressed-grad
+                        : (mon-ta.has-hover || chev-ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
+                border-width: (mon-fs.has-focus || chev-fs.has-focus) ? 1.5px : 1px;
+                border-color: (mon-fs.has-focus || chev-fs.has-focus) ? Theme.focus-ring
+                    : ShellState.monitor-on ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.30 : 0.46))
+                    : (mon-ta.has-hover || chev-ta.has-hover) ? Theme.border-strong : Theme.border-card;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.high-contrast ? transparent
+                    : (ShellState.monitor-on ? rgba(255, 255, 255, 0.34) : Theme.specular-top);
+                drop-shadow-blur: Theme.high-contrast ? 0px
+                    : (ShellState.monitor-on ? (Theme.dark-mode ? (11px * Theme.glow-strength) : 9px) : 5px);
+                drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
+                drop-shadow-color: Theme.high-contrast ? transparent
+                    : (ShellState.monitor-on ? Theme.cta-glow : Theme.btn-shadow-color);
+                clip: true;
+
+                HorizontalLayout {
+                    spacing: 0px;
+
+                    // Left half: Monitor toggle
+                    Rectangle {
+                        background: transparent;
+                        accessible-role: button;
+                        accessible-label: "Monitor";
+                        accessible-checkable: true;
+                        accessible-checked: ShellState.monitor-on;
+                        accessible-action-default => { root.toggle-monitor(); }
+                        mon-fs := FocusScope {
+                            focus-on-tab-navigation: !FocusBus.modal-open;
+                            key-pressed(ev) => {
+                                if ev.text == " " || ev.text == Key.Return { root.toggle-monitor(); return accept; }
+                                return reject;
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 7px;
+                            alignment: center;
+                            Text {
+                                text: "Monitor";
+                                font-size: 11px;
+                                font-weight: ShellState.monitor-on ? 650 : 520;
+                                color: ShellState.monitor-on ? Theme.text-on-accent : Theme.text-primary;
+                                vertical-alignment: center;
+                            }
+                        }
+                        mon-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                let tip = "Hear your transformed voice through headphones (M)";
+                                if self.has-hover { TooltipState.show-owned("tb-mon", tip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height); }
+                                else { TooltipState.hide-owner("tb-mon"); }
+                            }
+                            clicked => { TooltipState.hide(); root.toggle-monitor(); }
+                        }
+                    }
+
+                    // Hairline divider
+                    Rectangle {
+                        width: 1px;
+                        y: 5px;
+                        height: parent.height - 10px;
+                        background: ShellState.monitor-on
+                            ? rgba(255, 255, 255, 0.28)
+                            : Theme.divider;
+                    }
+
+                    // Right half: Popover chevron
+                    Rectangle {
+                        width: 22px;
+                        background: chev-ta.has-hover ? rgba(255, 255, 255, Theme.dark-mode ? 0.08 : 0.14) : transparent;
+                        accessible-role: button;
+                        accessible-label: "Monitor output and volume";
+                        accessible-action-default => { root.open-monitor-popover(); }
+                        chev-fs := FocusScope {
+                            focus-on-tab-navigation: !FocusBus.modal-open;
+                            key-pressed(ev) => {
+                                if ev.text == " " || ev.text == Key.Return { root.open-monitor-popover(); return accept; }
+                                return reject;
+                            }
+                        }
+                        VectorIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 11px;
+                            height: 11px;
+                            icon-stroke: 2.2px;
+                            icon-color: ShellState.monitor-on ? Theme.text-on-accent : Theme.text-secondary;
+                            commands: "M6 9l6 6 6-6";
+                        }
+                        chev-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                let tip = "Monitor output device & volume";
+                                if self.has-hover { TooltipState.show-owned("tb-mon-pop", tip, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height); }
+                                else { TooltipState.hide-owner("tb-mon-pop"); }
+                            }
+                            clicked => { TooltipState.hide(); root.open-monitor-popover(); }
+                        }
+                    }
                 }
             }
         }
@@ -477,13 +660,16 @@ export component TitleBar inherits Rectangle {
                 border-radius: 14px;
                 transform-scale: theme-ta.pressed ? 0.91 : (theme-ta.has-hover ? 1.04 : 1.0);
                 background: theme-ta.pressed
-                    ? Theme.pill-hover.darker(0.10)
-                    : (theme-ta.has-hover ? Theme.pill-hover : Theme.floating-pill-bg);
+                    ? Theme.btn-glass-pressed-grad
+                    : (theme-ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad);
                 border-width: theme-fs.has-focus ? 1.5px : 1px;
                 border-color: theme-fs.has-focus ? Theme.focus-ring : (theme-ta.has-hover ? Theme.border-strong : Theme.border-card);
-                drop-shadow-blur: (Theme.dark-mode || Theme.high-contrast) ? 0px : 10px;
-                drop-shadow-offset-y: (Theme.dark-mode || Theme.high-contrast) ? 0px : 2px;
-                drop-shadow-color: rgba(16, 24, 40, 0.08);
+                inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.specular-top;
+                drop-shadow-blur: Theme.high-contrast ? 0px : (Theme.dark-mode ? 6px : 10px);
+                drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
+                drop-shadow-color: Theme.btn-shadow-color;
                 animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
                 accessible-role: button;
                 accessible-label: th-tip;

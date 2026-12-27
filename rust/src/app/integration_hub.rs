@@ -389,6 +389,8 @@ impl StudioController {
                             | DirtyFlags::PROFILE
                             | DirtyFlags::ALL_CHARTS
                             | DirtyFlags::HUD
+                            | DirtyFlags::TRAY
+                            | DirtyFlags::STATUS_SNAP
                             | DirtyFlags::UNDO_BUTTONS
                             | DirtyFlags::OPTICAL_SCENE
                             | DirtyFlags::CONFIG_SAVE,
@@ -432,6 +434,10 @@ impl StudioController {
         if self.quitting {
             return;
         }
+        let bool_arg = |fallback: bool| -> &'static str {
+            let v = args.first().map(|a| a.as_bool(fallback)).unwrap_or(fallback);
+            if v { "on" } else { "off" }
+        };
         match addr {
             "/n3k0/preset" => {
                 if let Some(OscArg::Str(s)) = args.first() {
@@ -439,41 +445,78 @@ impl StudioController {
                 }
             }
             "/n3k0/bypass" => {
-                let val = args
-                    .first()
-                    .map(|a| a.as_bool(!self.bypass))
-                    .unwrap_or(!self.bypass);
-                self.set_bypass(win, val, true);
+                let _ = self.handle_control_cmd(win, &format!("bypass {}", bool_arg(!self.bypass)));
             }
             "/n3k0/mute" => {
-                let val = args
-                    .first()
-                    .map(|a| a.as_bool(!self.muted))
-                    .unwrap_or(!self.muted);
-                self.set_mute(win, val);
+                let _ = self.handle_control_cmd(win, &format!("mute {}", bool_arg(!self.muted)));
             }
             "/n3k0/monitor" => {
-                let val = args
-                    .first()
-                    .map(|a| a.as_bool(!self.cfg.mon_enable))
-                    .unwrap_or(!self.cfg.mon_enable);
-                self.set_monitor(win, val);
+                let _ = self.handle_control_cmd(
+                    win,
+                    &format!("monitor {}", bool_arg(!self.cfg.mon_enable)),
+                );
             }
             "/n3k0/persona" => {
-                let val = args
-                    .first()
-                    .map(|a| a.as_bool(!self.cfg.rvc_enable))
-                    .unwrap_or(!self.cfg.rvc_enable);
-                let _ = self.set_rvc_enabled(win, val, true);
+                let _ = self.handle_control_cmd(
+                    win,
+                    &format!("persona {}", bool_arg(!self.cfg.rvc_enable)),
+                );
+            }
+            "/n3k0/flashsr" => {
+                let _ = self.handle_control_cmd(
+                    win,
+                    &format!("flashsr {}", bool_arg(!self.cfg.neural_polish)),
+                );
+            }
+            "/n3k0/hud" => {
+                let _ = self.handle_control_cmd(
+                    win,
+                    &format!("hud {}", bool_arg(!self.hud_is_open())),
+                );
+            }
+            "/n3k0/workspace" => {
+                if let Some(a) = args.first() {
+                    let arg_s = match a {
+                        OscArg::Float(f) if f.is_finite() => (f.round() as i32).to_string(),
+                        _ => a.as_str_owned(),
+                    };
+                    let _ = self.handle_control_cmd(win, &format!("workspace {arg_s}"));
+                }
             }
             "/n3k0/toggle" => {
                 if args.first().is_none_or(|a| a.as_bool(true)) {
                     let _ = self.handle_control_cmd(win, "toggle");
                 }
             }
+            "/n3k0/start" => {
+                if args.first().is_none_or(|a| a.as_bool(true)) {
+                    let _ = self.handle_control_cmd(win, "start");
+                }
+            }
+            "/n3k0/stop" => {
+                if args.first().is_none_or(|a| a.as_bool(true)) {
+                    let _ = self.handle_control_cmd(win, "stop");
+                }
+            }
+            "/n3k0/focus" => {
+                if args.first().is_none_or(|a| a.as_bool(true)) {
+                    let _ = self.handle_control_cmd(win, "focus");
+                }
+            }
             "/n3k0/mode" => {
-                if let Some(a) = args.first() {
-                    let _ = self.handle_control_cmd(win, &format!("mode {}", a.as_str_owned()));
+                let mode_arg = match args.first() {
+                    None => Some("toggle".to_string()),
+                    Some(OscArg::Float(f)) => {
+                        if f.is_finite() {
+                            Some(if *f == 0.0 { "fem".to_string() } else { "masc".to_string() })
+                        } else {
+                            None
+                        }
+                    }
+                    Some(a) => Some(a.as_str_owned()),
+                };
+                if let Some(m) = mode_arg {
+                    let _ = self.handle_control_cmd(win, &format!("mode {m}"));
                 }
             }
             "/avatar/change" => {
@@ -585,6 +628,12 @@ impl StudioController {
                 HotkeyAction::TogglePersona => {
                     let n = !self.cfg.rvc_enable;
                     let _ = self.set_rvc_enabled(win, n, true);
+                }
+                HotkeyAction::ToggleFlashSr => {
+                    let _ = self.handle_control_cmd(win, "flashsr toggle");
+                }
+                HotkeyAction::ToggleHud => {
+                    self.toggle_hud(win);
                 }
             },
             UiEvent::RvcDlProgress { dl_gen, pct, msg } => {
@@ -765,6 +814,9 @@ impl StudioController {
                 self.lab.busy = false;
                 let lab = win.global::<LabState>();
                 lab.set_busy_processing(false);
+                if self.lab.recording_active {
+                    return;
+                }
                 if err == "cancelled" || err == "Offline DSP cancelled" {
                     lab.set_status_text("".into());
                 } else {
@@ -1106,7 +1158,7 @@ impl StudioController {
             monitor: self.cfg.mon_enable,
             masc: self.cfg.voice_mode == MODE_MASC,
             hud_visible: self.hud_is_open(),
-            preset: self.cfg.preset.clone(),
+            preset: self.active_preset_display_name(),
             error: self.engine_state == EngineState::Error,
         };
         if let Ok(tr) = SystemTrayController::start(init, cb) {
@@ -1203,6 +1255,9 @@ impl StudioController {
         }
         if let Some(mut vb) = self.devices.vbcable_installer.take() {
             vb.join();
+        }
+        if let Some(h) = self.lab.offline_handle.take() {
+            let _ = h.join();
         }
     }
 }

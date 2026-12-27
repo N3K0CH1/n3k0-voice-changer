@@ -38,6 +38,14 @@ void n3k0_ort_set_lib_hint(const char *path) {
     n3k0_ort_set_lib_hint_impl(path);
 }
 
+void n3k0_ort_set_asset_dir(const char *dir) {
+    n3k0_ort_set_asset_dir_impl(dir);
+}
+
+void n3k0_ort_set_asset_override(const char *rel_path, const char *target_path) {
+    n3k0_ort_set_asset_override_impl(rel_path, target_path);
+}
+
 N3k0NeuralCtx *n3k0_neural_create(int use_async, int force_np_pipe) {
     N3k0NeuralCtx *ctx = (N3k0NeuralCtx *)calloc(1, sizeof(N3k0NeuralCtx));
     if (!ctx) return NULL;
@@ -225,6 +233,13 @@ int n3k0_neural_rvc_active_chunk_ms(const N3k0NeuralCtx *ctx) {
 int n3k0_neural_rvc_pending_chunk_ms(const N3k0NeuralCtx *ctx) {
     if (!ctx) return 0;
     return ctx->rvc.pending_chunk_ms;
+}
+
+int n3k0_neural_rvc_pending_hotswap(const N3k0NeuralCtx *ctx) {
+    if (!ctx) return 0;
+    if (!__atomic_load_n(&ctx->rvc.ready, __ATOMIC_ACQUIRE)) return 0;
+    uint32_t lg = __atomic_load_n(&ctx->rvc.load_gen, __ATOMIC_ACQUIRE);
+    return (lg != ctx->rvc.seen_load_gen && ctx->rvc.mix > 1e-6) ? 1 : 0;
 }
 
 int n3k0_neural_rvc_latency_samples(const N3k0NeuralCtx *ctx) {

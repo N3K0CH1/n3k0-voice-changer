@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Mobile Persona Workspace — RVC v2 ONNX, Bundled SwiftF0, Direct SHA-256 ContentVec Downloader,
+// Corner-Caliper Voice Cards with Delete, Accelerator SegmentedControl & Auto-Pitch Target Hz Swap.
+
+import { Theme } from "../theme.slint";
+import {
+    BadgePill,
+    Card,
+    CornerCaliper,
+    NoticeBanner,
+    SegmentedControl,
+    StudioButton,
+    ThinBar,
+    ToggleRow,
+    VectorIcon,
+} from "../components.slint";
+import { MobilePersona, MobileShell } from "state_mobile.slint";
+import { MobileTouchSlider } from "stage_mobile.slint";
+
+export component MobilePersonaWorkspace inherits Flickable {
+    interactive: !MobileShell.slider-dragging;
+    content-width: self.width;
+    content-height: content.preferred-height;
+
+    content := VerticalLayout {
+        width: root.width;
+        padding-left: 12px + MobileShell.inset-left;
+        padding-right: 12px + MobileShell.inset-right;
+        padding-top: 8px;
+        padding-bottom: 18px;
+        spacing: 10px;
+
+        // ── 1. Persona Engine Status & ContentVec Base Encoder Card ──────────
+        Card {
+            title: "Persona Sanctuary (RVC v2 ONNX)";
+            subtitle: MobilePersona.status-detail;
+            icon-commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z M19 16v4 M17 18h4";
+            icon-color: Theme.accent-b;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                BadgePill {
+                    text: MobilePersona.status-text;
+                    live: MobileShell.engine-mode == 2;
+                }
+                BadgePill {
+                    text: "Infer " + MobilePersona.inference-ms-text;
+                    live: MobileShell.engine-mode == 2;
+                }
+            }
+
+            if !MobilePersona.contentvec-ready: NoticeBanner {
+                tone: MobilePersona.downloading-base ? "indigo" : "amber";
+                text: MobilePersona.downloading-base
+                    ? "Downloading ContentVec v2 base encoder (" + round(MobilePersona.download-prog * 100.0) + "%) — SHA-256 verified…"
+                    : "ContentVec base encoder needed once for RVC v2 voices (SwiftF0 132 KB is already bundled).";
+            }
+
+            if MobilePersona.downloading-base: ThinBar {
+                progress: MobilePersona.download-prog;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                if !MobilePersona.contentvec-ready && !MobilePersona.downloading-base: StudioButton {
+                    horizontal-stretch: 1;
+                    height: 44px;
+                    primary: true;
+                    text: "Download ContentVec";
+                    clicked => {
+                        MobileShell.haptic(1);
+                        MobilePersona.download-contentvec();
+                    }
+                }
+                if MobilePersona.downloading-base: StudioButton {
+                    horizontal-stretch: 1;
+                    height: 44px;
+                    danger: true;
+                    text: "Cancel Download";
+                    clicked => {
+                        MobileShell.haptic(0);
+                        MobilePersona.cancel-contentvec-download();
+                    }
+                }
+                StudioButton {
+                    horizontal-stretch: 1;
+                    height: 44px;
+                    primary: MobilePersona.contentvec-ready;
+                    text: MobilePersona.contentvec-ready ? "Import .onnx Voice" : "Import Local .onnx";
+                    clicked => {
+                        MobileShell.haptic(0);
+                        MobilePersona.import-onnx();
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                StudioButton {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    text: "Attach FAISS .index";
+                    clicked => { MobilePersona.import-index(); }
+                }
+                if MobilePersona.active-voice != "": StudioButton {
+                    width: 96px;
+                    height: 40px;
+                    danger: true;
+                    text: "Unload";
+                    clicked => { MobilePersona.unload-voice(); }
+                }
+            }
+        }
+
+        // ── 2. Installed Voice Library (Sanctuary Empty State / Corner-Caliper Cards) ──
+        Card {
+            title: "Your Voice Models";
+            subtitle: "imported locally · zero cloud uploads";
+            icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2";
+            icon-color: Theme.accent-a;
+
+            if MobilePersona.voices.length == 0: Rectangle {
+                border-radius: 12px;
+                background: Theme.inset-bg;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 5px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.inset-shadow-color;
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 8px;
+                    alignment: center;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            border-radius: 22px;
+                            background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.20 : 0.12);
+                            border-width: 1px;
+                            border-color: Theme.high-contrast ? Theme.accent-b : Theme.accent-b.with-alpha(0.48);
+                            VectorIcon {
+                                x: 11px; y: 11px; width: 22px; height: 22px;
+                                icon-color: Theme.accent-b;
+                                commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z M19 16v4 M17 18h4";
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "Your Neural Persona Sanctuary";
+                        font-family: Theme.font-display;
+                        font-size: 14.5px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: MobilePersona.contentvec-ready
+                            ? "Tap \"Import .onnx Voice\" above to add any RVC v2 voice model (.onnx) and optional FAISS .index feature bank."
+                            : "Tap \"Download ContentVec\" (or \"Import Local .onnx\") above to install the base encoder and add RVC v2 voices.";
+                        font-family: Theme.font-ui;
+                        font-size: 11.5px;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            for v in MobilePersona.voices: Rectangle {
+                height: 58px;
+                border-radius: 12px;
+                transform-scale: v-ta.pressed ? 0.98 : 1.0;
+                background: Theme.high-contrast
+                    ? (v.active ? Theme.card-selected : Theme.inset-bg)
+                    : (v.active
+                        ? @linear-gradient(145deg,
+                            Theme.accent-a.with-alpha(Theme.dark-mode ? 0.22 : 0.13) 0%,
+                            Theme.accent-b.with-alpha(Theme.dark-mode ? 0.14 : 0.06) 100%)
+                        : Theme.btn-glass-grad);
+                border-width: v.active ? 1.5px : 1px;
+                border-color: v.active ? Theme.accent-b : Theme.border-card;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: v.active ? Theme.accent-b.with-alpha(0.35) : Theme.specular-top;
+                animate transform-scale { duration: Theme.motion-enabled ? 130ms : 0ms; easing: ease-out; }
+
+                if v.active: CornerCaliper {
+                    width: 100%;
+                    height: 100%;
+                    active: true;
+                    caliper-color: Theme.accent-b;
+                    arm: 8px;
+                    radius: 12px;
+                }
+
+                accessible-role: button;
+                accessible-label: v.name + (v.active ? " (Active)" : " (Load voice model)");
+                accessible-checkable: true;
+                accessible-checked: v.active;
+                accessible-action-default => {
+                    MobileShell.haptic(1);
+                    MobilePersona.select-voice(v.path);
+                }
+
+                v-ta := TouchArea {
+                    clicked => {
+                        MobileShell.haptic(1);
+                        MobilePersona.select-voice(v.path);
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: v.name;
+                            font-family: Theme.font-display;
+                            font-size: 13.5px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: v.has-index ? "FAISS .index paired" : "Direct ONNX inference";
+                            font-family: Theme.font-ui;
+                            font-size: 11px;
+                            color: Theme.text-secondary;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            BadgePill {
+                                text: v.active ? "Active" : "Load";
+                                live: v.active;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 36px;
+                                height: 36px;
+                                border-radius: 10px;
+                                transform-scale: del-ta.pressed ? 0.90 : 1.0;
+                                background: del-ta.pressed ? Theme.danger-pressed-grad : Theme.danger-grad;
+                                border-width: 1px;
+                                border-color: Theme.high-contrast ? Theme.accent-rose : Theme.accent-rose.with-alpha(0.50);
+                                accessible-role: button;
+                                accessible-label: "Delete " + v.name;
+                                accessible-action-default => {
+                                    MobileShell.haptic(2);
+                                    MobilePersona.delete-voice(v.path);
+                                }
+                                VectorIcon {
+                                    x: 10px; y: 10px; width: 16px; height: 16px;
+                                    icon-color: Theme.danger-fg;
+                                    commands: "M3 6h18 M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2";
+                                }
+                                del-ta := TouchArea {
+                                    clicked => {
+                                        MobileShell.haptic(2);
+                                        MobilePersona.delete-voice(v.path);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 3. Mobile Accelerator & Voice Shaping ────────────────────────────
+        Card {
+            title: "Accelerator & Persona Tuning";
+            subtitle: "Snapdragon QNN / NNAPI / XNNPACK CPU with automatic thermal protection";
+            icon-commands: "M13 2L3 14h9l-1 8 10-12h-9l1-8z";
+            icon-color: Theme.accent-cyan;
+
+            SegmentedControl {
+                seg-height: 38px;
+                font-size: 11.2px;
+                a11y-label: "ONNX execution accelerator";
+                options: ["Auto", "CPU Only", "NPU / GPU"];
+                selected: MobilePersona.ep-pref;
+                changed(idx) => {
+                    MobileShell.haptic(0);
+                    MobilePersona.set-ep-pref(idx);
+                }
+            }
+
+            ToggleRow {
+                title: "Auto-match pitch to target Hz";
+                subtitle: "Uses SwiftF0 + your speaker profile automatically";
+                checked <=> MobilePersona.rvc-auto-pitch;
+                toggled(v) => { MobilePersona.set-rvc-auto-pitch(v); }
+            }
+
+            if MobilePersona.rvc-auto-pitch: MobileTouchSlider {
+                label: "Target pitch (Auto)";
+                value-text: round(MobilePersona.rvc-target-hz) + " Hz";
+                value: MobilePersona.rvc-target-hz;
+                minimum: 80.0;
+                maximum: 320.0;
+                step: 1.0;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? 185.0 : 110.0;
+                changed(v) => { MobilePersona.set-rvc-param("rvc_target_hz", v); }
+            }
+
+            if !MobilePersona.rvc-auto-pitch: MobileTouchSlider {
+                label: "Manual pitch transpose";
+                value-text: (MobilePersona.rvc-pitch-st >= 0.0 ? "+" : "") + round(MobilePersona.rvc-pitch-st) + " st";
+                value: MobilePersona.rvc-pitch-st;
+                minimum: -24.0;
+                maximum: 24.0;
+                step: 1.0;
+                has-origin: true;
+                origin: 0.0;
+                has-default-mark: true;
+                default-val: 0.0;
+                changed(v) => { MobilePersona.set-rvc-param("rvc_pitch_st", v); }
+            }
+
+            MobileTouchSlider {
+                label: "FAISS index blend";
+                value-text: round(MobilePersona.rvc-index-rate * 100.0) + "%";
+                value: MobilePersona.rvc-index-rate;
+                minimum: 0.0;
+                maximum: 1.0;
+                step: 0.05;
+                has-default-mark: true;
+                default-val: 0.35;
+                changed(v) => { MobilePersona.set-rvc-param("rvc_index_rate", v); }
+            }
+
+            MobileTouchSlider {
+                label: "Consonant protect";
+                value-text: round(MobilePersona.rvc-protect * 100.0) + "%";
+                value: MobilePersona.rvc-protect;
+                minimum: 0.0;
+                maximum: 0.5;
+                step: 0.02;
+                has-default-mark: true;
+                default-val: 0.33;
+                changed(v) => { MobilePersona.set-rvc-param("rvc_protect", v); }
+            }
+
+            MobileTouchSlider {
+                label: "Volume envelope mix";
+                value-text: round(MobilePersona.rvc-rms-mix * 100.0) + "%";
+                value: MobilePersona.rvc-rms-mix;
+                minimum: 0.0;
+                maximum: 1.0;
+                step: 0.05;
+                has-default-mark: true;
+                default-val: 0.25;
+                changed(v) => { MobilePersona.set-rvc-param("rvc_rms_mix", v); }
+            }
+        }
+    }
+}

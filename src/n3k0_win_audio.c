@@ -514,13 +514,17 @@ void n3k0_win_audio_push_out(WinAudioSession *wa, const float *out_256, int mon_
             unsigned cur_mon = rt_ring_count(&wa->mon_ring);
             if (cur_mon < wa->out_target_samples)
                 rt_ring_push_zeros(&wa->mon_ring, wa->out_target_samples - cur_mon, 6144u);
+            rt_ring_push(&wa->mon_ring, out_256, BLOCK_SIZE, 6144u);
+            /* Keep state 1 across this first block so any in-flight mst==0 callback finishes before live */
+            wa->prev_mon_on = 1;
+        } else {
+            rt_ring_push(&wa->mon_ring, out_256, BLOCK_SIZE, 6144u);
+            __atomic_store_n(&wa->mon_enabled, 2, __ATOMIC_RELEASE);
         }
-        rt_ring_push(&wa->mon_ring, out_256, BLOCK_SIZE, 6144u);
-        __atomic_store_n(&wa->mon_enabled, 2, __ATOMIC_RELEASE);
     } else {
         __atomic_store_n(&wa->mon_enabled, 0, __ATOMIC_RELEASE);
+        wa->prev_mon_on = 0;
     }
-    wa->prev_mon_on = (mon_on && wa->has_mon);
     double cur_fill = (double)(rt_ring_count(&wa->in_ring) + rt_ring_count(&wa->out_ring));
     wa->io_ema += 0.04 * (cur_fill - wa->io_ema);
 }

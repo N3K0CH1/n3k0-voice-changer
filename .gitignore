@@ -27,3 +27,14 @@ config.json
 *.mp3
 calibration/recordings/
 calibration/previews/
+# Android build outputs & local SDK pointer
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/rust/target/
+*.apk
+*.aab
+*.jks
+*.keystore

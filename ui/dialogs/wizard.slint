@@ -20,6 +20,7 @@ export component SetupWizardModal inherits Rectangle {
     wiz-dlg := ModalDialog {
         max-w: 690px;
         max-h: 500px;
+        auto-height: false;
         margin: 48px;
         pad: 20px;
         body-spacing: 12px;
@@ -34,8 +35,10 @@ export component SetupWizardModal inherits Rectangle {
                     : ModalState.wiz-step == 1 ? "Step 2 of 4 — Virtual Microphone Verification"
                     : ModalState.wiz-step == 2 ? "Step 3 of 4 — Configure Discord, VRChat & OBS"
                     : "Step 4 of 4 — Ready to Calibrate";
-                font-size: 15px;
-                font-weight: 750;
+                font-family: Theme.font-display;
+                font-size: 15.5px;
+                font-weight: 700;
+                letter-spacing: -0.25px;
                 color: Theme.text-primary;
                 overflow: elide;
                 vertical-alignment: center;
@@ -75,9 +78,10 @@ export component SetupWizardModal inherits Rectangle {
                 }
                 StudioButton {
                     in-modal: true;
-                    text: "↻";
+                    text: "";
+                    icon-commands: "M23 4v6h-6 M1 20v-6h6 M3.51 9a9 9 0 0 1 14.85-3.36L23 10 M1 14l4.64 4.36A9 9 0 0 0 20.49 15";
                     a11y-label: "Refresh microphones";
-                    h-pad: 10px;
+                    h-pad: 9px;
                     clicked => { root.refresh-mics(); }
                 }
             }

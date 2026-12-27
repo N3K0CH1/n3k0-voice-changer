@@ -1,0 +1,1036 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Mobile Stage Workspace — Hero Vocal Core Orb, Live Pitch Ribbon, Sun/Moon Quick Switch,
+// Anti-Flat Presets, Drag-Locked Bipolar Sliders, Segmented Controls, Pitch Monitor & Voice Profile.
+
+import { Theme } from "../theme.slint";
+import {
+    BadgePill,
+    Card,
+    ChipButton,
+    CornerCaliper,
+    GlassCard,
+    NoticeBanner,
+    RadialGauge,
+    SegmentedControl,
+    StudioButton,
+    ToggleRow,
+    VectorIcon,
+} from "../components.slint";
+import { MobileOptical, MobileRouting, MobileShell, MobileStage } from "state_mobile.slint";
+
+// Touch-first optical slider that cleanly locks parent Flickable while dragging horizontally (zero scroll fight).
+// Supports bipolar origin ticks, preset-default ghost marks, disabled dimming & recessed glowing groove.
+export component MobileTouchSlider inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> value: 0.0;
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 1.0;
+    in property <float> step: 0.01;
+    in property <float> default-val: 0.0;
+    in property <bool> has-origin: false;
+    in property <float> origin: 0.0;
+    in property <bool> has-default-mark: false;
+    in property <bool> enabled: true;
+    callback changed(float);
+
+    spacing: 3px;
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value-text;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => {
+        if (root.enabled) {
+            root.changed(clamp(root.value + root.step, root.minimum, root.maximum));
+        }
+    }
+    accessible-action-decrement => {
+        if (root.enabled) {
+            root.changed(clamp(root.value - root.step, root.minimum, root.maximum));
+        }
+    }
+
+    HorizontalLayout {
+        Text {
+            text: root.label;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            font-weight: 600;
+            color: root.enabled ? Theme.text-primary : Theme.text-muted;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.value-text;
+            font-family: Theme.font-mono;
+            font-size: 12.5px;
+            font-weight: 700;
+            color: root.enabled ? Theme.accent-a : Theme.text-muted;
+        }
+    }
+
+    // 44px touch target track container
+    track-box := Rectangle {
+        height: 44px;
+        background: transparent;
+        opacity: root.enabled ? 1.0 : 0.42;
+
+        property <float> norm: root.maximum > root.minimum
+            ? clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0.0, 1.0)
+            : 0.0;
+        property <float> orig-norm: root.maximum > root.minimum
+            ? clamp((root.origin - root.minimum) / (root.maximum - root.minimum), 0.0, 1.0)
+            : 0.0;
+        property <float> def-norm: root.maximum > root.minimum
+            ? clamp((root.default-val - root.minimum) / (root.maximum - root.minimum), 0.0, 1.0)
+            : 0.0;
+        property <length> span-w: max(parent.width - 24px, 1px);
+
+        // Recessed optical track groove
+        Rectangle {
+            x: 12px;
+            y: (parent.height - 7px) / 2;
+            width: track-box.span-w;
+            height: 7px;
+            border-radius: 3.5px;
+            background: Theme.track-bg;
+            border-width: 1px;
+            border-color: Theme.high-contrast ? Theme.border-strong : Theme.border-card;
+            inner-shadow-blur: Theme.high-contrast ? 0px : 3px;
+            inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+            inner-shadow-color: Theme.inset-shadow-color;
+        }
+
+        // Luminous 3-stop active fill (bipolar from origin when has-origin is set)
+        Rectangle {
+            x: 12px + (root.has-origin ? min(track-box.norm, track-box.orig-norm) : 0.0) * track-box.span-w;
+            y: (parent.height - 7px) / 2;
+            width: max(0px, (root.has-origin ? abs(track-box.norm - track-box.orig-norm) : track-box.norm) * track-box.span-w);
+            height: 7px;
+            border-radius: 3.5px;
+            background: Theme.progress-grad;
+            drop-shadow-blur: Theme.high-contrast ? 0px : ((ta.pressed ? 10px : 5px) * Theme.halo-strength);
+            drop-shadow-color: Theme.accent-a.with-alpha(0.55);
+        }
+
+        // Neutral origin tick
+        if root.has-origin: Rectangle {
+            x: 12px + track-box.orig-norm * track-box.span-w - 1px;
+            y: (parent.height - 13px) / 2;
+            width: 2px;
+            height: 13px;
+            border-radius: 1px;
+            background: Theme.border-strong;
+        }
+
+        // Default ghost tick mark
+        if root.has-default-mark && abs(track-box.def-norm - track-box.norm) > 0.02: Rectangle {
+            x: 12px + track-box.def-norm * track-box.span-w - 1.5px;
+            y: (parent.height - 15px) / 2;
+            width: 3px;
+            height: 15px;
+            border-radius: 1.5px;
+            background: Theme.accent-a;
+            opacity: 0.60;
+        }
+
+        // Sculpted tactile glass thumb
+        Rectangle {
+            width: (ta.pressed && root.enabled) ? 25px : 22px;
+            height: self.width;
+            x: 12px + track-box.span-w * track-box.norm - self.width / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: Theme.high-contrast
+                ? #ffffff
+                : @linear-gradient(180deg, #ffffff 0%, #e5eaf4 100%);
+            border-width: 2.5px;
+            border-color: ta.pressed ? Theme.accent-b : Theme.accent-a;
+            drop-shadow-blur: Theme.high-contrast ? 0px : (ta.pressed ? (14px * max(0.5, Theme.glow-strength)) : 7px);
+            drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
+            drop-shadow-color: ta.pressed ? Theme.cta-glow : rgba(0, 0, 0, 0.32);
+            animate width, height { duration: Theme.motion-enabled ? 110ms : 0ms; easing: ease-out; }
+
+            if !Theme.high-contrast: Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: ta.pressed ? Theme.accent-b : Theme.accent-a.with-alpha(0.55);
+            }
+        }
+
+        ta := TouchArea {
+            enabled: root.enabled;
+            changed pressed => {
+                if (!self.pressed) {
+                    MobileShell.slider-dragging = false;
+                }
+            }
+            pointer-event(ev) => {
+                if (!root.enabled) { return; }
+                if (ev.kind == PointerEventKind.down) {
+                    MobileShell.slider-dragging = true;
+                    let w = max((track-box.width - 24px) / 1px, 1.0);
+                    let f = clamp((self.mouse-x / 1px - 12.0) / w, 0.0, 1.0);
+                    let raw = root.minimum + f * (root.maximum - root.minimum);
+                    let stepped = root.step > 0.0 ? round(raw / root.step) * root.step : raw;
+                    let clamped = clamp(stepped, root.minimum, root.maximum);
+                    root.changed(clamped);
+                } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                    let w = max((track-box.width - 24px) / 1px, 1.0);
+                    let f = clamp((self.mouse-x / 1px - 12.0) / w, 0.0, 1.0);
+                    let raw = root.minimum + f * (root.maximum - root.minimum);
+                    let stepped = root.step > 0.0 ? round(raw / root.step) * root.step : raw;
+                    let clamped = clamp(stepped, root.minimum, root.maximum);
+                    if (abs(clamped - root.value) >= root.step * 0.45) {
+                        root.changed(clamped);
+                    }
+                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                    MobileShell.slider-dragging = false;
+                }
+            }
+            double-clicked => {
+                if (!root.enabled) { return; }
+                MobileShell.haptic(0);
+                root.changed(root.default-val);
+            }
+        }
+    }
+}
+
+component MobilePresetTile inherits Rectangle {
+    in property <string> name;
+    in property <string> sub;
+    in property <int> dots;
+    in property <bool> selected: MobileStage.active-preset == name;
+
+    horizontal-stretch: 1;
+    height: 78px;
+    border-radius: 14px;
+    transform-scale: tile-ta.pressed ? 0.95 : 1.0;
+    background: Theme.high-contrast
+        ? (root.selected ? Theme.card-selected : Theme.card-bg)
+        : (root.selected
+            ? @linear-gradient(145deg,
+                Theme.accent-a.with-alpha(Theme.dark-mode ? 0.24 : 0.14) 0%,
+                Theme.accent-b.with-alpha(Theme.dark-mode ? 0.14 : 0.07) 100%)
+            : Theme.btn-glass-grad);
+    border-width: root.selected ? (Theme.high-contrast ? 2.5px : 1.5px) : 1px;
+    border-color: root.selected ? Theme.accent-b : Theme.border-card;
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: root.selected ? Theme.accent-b.with-alpha(0.38) : Theme.specular-top;
+    drop-shadow-blur: Theme.high-contrast ? 0px
+        : (root.selected ? (14px * max(0.5, Theme.glow-strength)) : 5px);
+    drop-shadow-offset-y: Theme.high-contrast ? 0px : (root.selected ? 3px : 2px);
+    drop-shadow-color: root.selected ? Theme.cta-glow : Theme.btn-shadow-color;
+
+    animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+    if !Theme.high-contrast: Rectangle {
+        x: 8px;
+        y: 0px;
+        width: max(0px, parent.width - 16px);
+        height: 1px;
+        background: @linear-gradient(90deg, transparent 0%, (root.selected ? Theme.accent-b.with-alpha(0.60) : Theme.specular-top) 50%, transparent 100%);
+    }
+
+    if root.selected: CornerCaliper {
+        width: 100%;
+        height: 100%;
+        active: true;
+        caliper-color: Theme.accent-b;
+        arm: 9px;
+        radius: 14px;
+    }
+
+    accessible-role: button;
+    accessible-label: root.name + " preset: " + root.sub;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => {
+        MobileShell.haptic(0);
+        MobileStage.apply-preset(root.name);
+    }
+
+    tile-ta := TouchArea {
+        clicked => {
+            MobileShell.haptic(0);
+            MobileStage.apply-preset(root.name);
+        }
+    }
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        alignment: center;
+
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            for i in 3: Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: i < root.dots ? (root.selected ? Theme.accent-b : Theme.accent-a) : Theme.track-bg;
+            }
+        }
+
+        Text {
+            text: root.name;
+            font-family: Theme.font-display;
+            font-size: 14px;
+            font-weight: 700;
+            color: Theme.text-primary;
+        }
+
+        Text {
+            text: root.sub;
+            font-family: Theme.font-ui;
+            font-size: 10.5px;
+            color: root.selected ? Theme.text-primary : Theme.text-secondary;
+            overflow: elide;
+        }
+    }
+}
+
+export component MobileStageWorkspace inherits Flickable {
+    out property <length> pitch-chart-w: pitch-box.width;
+    out property <length> pitch-chart-h: pitch-box.height;
+    out property <length> res-bar-w: res-box.width;
+    out property <length> res-bar-h: res-box.height;
+
+    interactive: !MobileShell.slider-dragging;
+    content-width: self.width;
+    content-height: content.preferred-height;
+
+    content := VerticalLayout {
+        width: root.width;
+        padding-left: 12px + MobileShell.inset-left;
+        padding-right: 12px + MobileShell.inset-right;
+        padding-top: 8px;
+        padding-bottom: 18px;
+        spacing: 10px;
+
+        // ── 1. Top Command Strip: Engine Mode + Fem/Masc + Sun/Moon Surface Switch ──
+        HorizontalLayout {
+            spacing: 6px;
+            height: 42px;
+
+            SegmentedControl {
+                horizontal-stretch: 1;
+                seg-height: 42px;
+                font-size: 11.5px;
+                a11y-label: "Engine mode";
+                options: ["Pure DSP", "Hybrid", "Persona"];
+                selected: MobileShell.engine-mode;
+                changed(i) => {
+                    MobileShell.haptic(0);
+                    MobileShell.set-engine-mode(i);
+                }
+            }
+
+            // Fem / Masc quick liquid toggle (48dp+ touch width)
+            Rectangle {
+                width: 78px;
+                border-radius: 11px;
+                transform-scale: vm-ta.pressed ? 0.94 : 1.0;
+                background: vm-ta.pressed ? Theme.cta-pressed-grad : Theme.cta-gradient;
+                border-width: Theme.high-contrast ? 2px : 1px;
+                border-color: Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.30 : 0.45);
+                inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: rgba(255, 255, 255, 0.34);
+                drop-shadow-blur: Theme.high-contrast ? 0px : (10px * max(0.5, Theme.glow-strength));
+                drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
+                drop-shadow-color: Theme.cta-glow;
+                animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+                accessible-role: button;
+                accessible-label: MobileShell.voice-mode == 0 ? "Voice mode: Feminine (tap to switch to Masculine)" : "Voice mode: Masculine (tap to switch to Feminine)";
+                accessible-action-default => {
+                    MobileShell.haptic(0);
+                    MobileShell.set-voice-mode(MobileShell.voice-mode == 0 ? 1 : 0);
+                }
+
+                if !Theme.high-contrast: Rectangle {
+                    width: 100%;
+                    height: 28%;
+                    y: 0px;
+                    border-radius: parent.border-radius;
+                    background: @linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, transparent 100%);
+                }
+
+                vm-ta := TouchArea {
+                    clicked => {
+                        MobileShell.haptic(0);
+                        MobileShell.set-voice-mode(MobileShell.voice-mode == 0 ? 1 : 0);
+                    }
+                }
+                Text {
+                    text: MobileShell.voice-mode == 0 ? "♀ Fem" : "♂ Masc";
+                    font-family: Theme.font-display;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    color: Theme.text-on-accent;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // 1-Tap Sun/Moon Surface Toggle (Obsidian <-> Porcelain)
+            Rectangle {
+                width: 42px;
+                height: 42px;
+                border-radius: 11px;
+                transform-scale: th-ta.pressed ? 0.92 : 1.0;
+                background: th-ta.pressed ? Theme.btn-glass-pressed-grad : Theme.btn-glass-grad;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.specular-top;
+                drop-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
+                drop-shadow-color: Theme.btn-shadow-color;
+                animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+
+                accessible-role: button;
+                accessible-label: MobileShell.is-light ? "Switch to Obsidian Dark theme" : "Switch to Porcelain Light theme";
+                accessible-action-default => {
+                    MobileShell.haptic(0);
+                    MobileShell.toggle-quick-surface();
+                }
+
+                VectorIcon {
+                    x: 12px;
+                    y: 12px;
+                    width: 18px;
+                    height: 18px;
+                    icon-stroke: 2.0px;
+                    icon-color: Theme.dark-mode ? Theme.text-secondary : Theme.accent-amber;
+                    commands: Theme.dark-mode
+                        ? "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"
+                        : "M12 1v2 M12 21v2 M4.22 4.22l1.42 1.42 M18.36 18.36l1.42 1.42 M1 12h2 M21 12h2 M4.22 19.78l1.42-1.42 M18.36 5.64l1.42-1.42 M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10z";
+                }
+
+                th-ta := TouchArea {
+                    clicked => {
+                        MobileShell.haptic(0);
+                        MobileShell.toggle-quick-surface();
+                    }
+                }
+            }
+        }
+
+        // ── 2. Optical Routing Status Pill (Tap to open Virtual Mic Setup / Routing Hub) ──
+        rt-pill := Rectangle {
+            property <color> pill-accent: MobileShell.capture-silenced ? Theme.accent-rose
+                : (MobileShell.virtual-mic-active ? Theme.accent-emerald
+                : (MobileShell.engine-state == "live" ? Theme.accent-a : Theme.accent-amber));
+
+            height: 42px;
+            border-radius: 12px;
+            transform-scale: rt-ta.pressed ? 0.98 : 1.0;
+            background: Theme.high-contrast
+                ? Theme.card-bg
+                : @linear-gradient(105deg,
+                    self.pill-accent.with-alpha(Theme.dark-mode ? 0.16 : 0.12) 0%,
+                    Theme.card-bg 72%);
+            border-width: 1px;
+            border-color: Theme.high-contrast ? self.pill-accent : self.pill-accent.with-alpha(0.46);
+            inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+            inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+            inner-shadow-color: Theme.specular-top;
+            clip: true;
+            animate transform-scale { duration: Theme.motion-enabled ? 130ms : 0ms; easing: ease-out; }
+
+            // 3px glowing left bar
+            Rectangle {
+                x: 0px;
+                y: 6px;
+                width: 3px;
+                height: parent.height - 12px;
+                border-radius: 2px;
+                background: rt-pill.pill-accent;
+                drop-shadow-blur: 8px * Theme.halo-strength;
+                drop-shadow-color: rt-pill.pill-accent;
+            }
+
+            accessible-role: button;
+            accessible-label: MobileShell.capture-silenced
+                ? "Mic silenced by another app — set up Virtual Mic"
+                : MobileShell.routing-badge;
+            accessible-action-default => {
+                MobileShell.haptic(0);
+                if (MobileShell.routing-tier == 0) {
+                    MobileRouting.start-wireless-wizard();
+                } else {
+                    MobileShell.system-subtab = 0;
+                    MobileShell.select-tab(4);
+                }
+            }
+
+            rt-ta := TouchArea {
+                clicked => {
+                    MobileShell.haptic(0);
+                    if (MobileShell.routing-tier == 0) {
+                        MobileRouting.start-wireless-wizard();
+                    } else {
+                        MobileShell.system-subtab = 0;
+                        MobileShell.select-tab(4);
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                spacing: 8px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 4px;
+                        background: rt-pill.pill-accent;
+                        drop-shadow-blur: 6px * Theme.halo-strength;
+                        drop-shadow-color: rt-pill.pill-accent;
+                    }
+                    Text {
+                        text: MobileShell.capture-silenced
+                            ? "Mic silenced by another app — set up Virtual Mic"
+                            : MobileShell.routing-badge;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                Text {
+                    text: MobileShell.routing-tier == 0 ? "Set up →" : MobileShell.latency-text;
+                    font-family: Theme.font-mono;
+                    font-size: 11.5px;
+                    font-weight: 700;
+                    color: MobileShell.routing-tier == 0 ? Theme.accent-a : Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Optional BT SCO 16 kHz / Thermal notices
+        if MobileShell.bt-sco-badge != "": NoticeBanner {
+            tone: "amber";
+            text: MobileShell.bt-sco-badge;
+        }
+        if MobileShell.thermal-badge != "": NoticeBanner {
+            tone: "rose";
+            text: MobileShell.thermal-badge;
+        }
+
+        // ── 3. Hero Vocal Prism Card (GLES 3.0 Vocal Core Orb + Live Pitch Ribbon) ──
+        GlassCard {
+            corner-radius: Theme.radius-lg;
+            // CRITICAL: keep clip-content false so GLES BorrowedOpenGLTexture FBO never freezes!
+            clip-content: false;
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+
+                    // Raymarched 3D Vocal Core Orb (Tap = Go Live / Stop, unified with Desktop!)
+                    Rectangle {
+                        width: 112px;
+                        height: 112px;
+                        background: transparent;
+                        transform-scale: orb-ta.pressed ? 0.94 : 1.0;
+                        animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                        accessible-role: button;
+                        accessible-label: MobileShell.engine-state == "live"
+                            ? "Vocal Core Live — tap to stop voice changer"
+                            : "Vocal Core Standby — tap to go live";
+                        accessible-action-default => {
+                            MobileShell.haptic(1);
+                            MobileShell.toggle-live();
+                        }
+
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: MobileOptical.core-image;
+                            image-fit: contain;
+                        }
+
+                        orb-ta := TouchArea {
+                            clicked => {
+                                MobileShell.haptic(1);
+                                MobileShell.toggle-live();
+                            }
+                        }
+                    }
+
+                    // Live readout + Power button
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 5px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Text {
+                                text: MobileOptical.gold-streak-active
+                                    ? "⚡ CHAMPAGNE GOLD STREAK"
+                                    : (MobileShell.voice-mode == 0 ? "● FEMININE VOCAL CORE" : "● MASCULINE VOCAL CORE");
+                                font-family: Theme.font-mono;
+                                font-size: 10px;
+                                font-weight: 700;
+                                color: MobileOptical.gold-streak-active ? Theme.accent-gold : Theme.accent-a;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Text {
+                                text: MobileOptical.hero-hz;
+                                font-family: Theme.font-display;
+                                font-size: 28px;
+                                font-weight: 700;
+                                letter-spacing: -0.6px;
+                                color: MobileOptical.gold-streak-active ? Theme.accent-gold : Theme.text-primary;
+                            }
+                            StudioButton {
+                                text: MobileShell.engine-state == "live" ? "Stop"
+                                    : (MobileShell.engine-state == "starting" ? "Starting…" : "Go Live");
+                                primary: MobileShell.engine-state != "live";
+                                danger: MobileShell.engine-state == "live";
+                                height: 42px;
+                                min-h: 42px;
+                                h-pad: 14px;
+                                clicked => {
+                                    MobileShell.haptic(1);
+                                    MobileShell.toggle-live();
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            BadgePill {
+                                text: MobileOptical.hero-delta;
+                            }
+                            BadgePill {
+                                text: MobileOptical.hero-vowel;
+                                live: MobileShell.engine-state == "live";
+                            }
+                        }
+
+                        Text {
+                            text: MobileOptical.gold-streak-active ? MobileOptical.gold-streak-text : MobileOptical.hero-subtitle;
+                            font-family: Theme.font-ui;
+                            font-size: 11px;
+                            color: Theme.text-secondary;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // Live GLES 3.0 Pitch Ribbon (unclipped ancestor, crisp recessed border)
+                Rectangle {
+                    height: 54px;
+                    border-radius: 10px;
+                    background: Theme.inset-bg;
+                    border-width: 1px;
+                    border-color: Theme.border-card;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: MobileOptical.ribbon-image;
+                        image-fit: fill;
+                    }
+                }
+
+                // Quick action row (44dp touch height)
+                HorizontalLayout {
+                    spacing: 6px;
+                    height: 44px;
+
+                    ChipButton {
+                        horizontal-stretch: 1;
+                        text: MobileShell.bypassed ? "Bypass ON" : "A/B Bypass";
+                        checked: MobileShell.bypassed;
+                        amber-when-checked: true;
+                        clicked => {
+                            MobileShell.haptic(0);
+                            MobileShell.toggle-bypass();
+                        }
+                    }
+                    ChipButton {
+                        horizontal-stretch: 1;
+                        text: MobileShell.muted ? "Muted" : "Mute";
+                        checked: MobileShell.muted;
+                        danger-when-checked: true;
+                        clicked => {
+                            MobileShell.haptic(0);
+                            MobileShell.toggle-mute();
+                        }
+                    }
+                    ChipButton {
+                        horizontal-stretch: 1;
+                        text: MobileShell.monitor-on ? "Hear ON" : "Monitor";
+                        checked: MobileShell.monitor-on;
+                        clicked => {
+                            MobileShell.haptic(0);
+                            MobileShell.toggle-monitor();
+                        }
+                    }
+                    ChipButton {
+                        width: 68px;
+                        text: "Focus";
+                        checkable: false;
+                        clicked => {
+                            MobileShell.haptic(0);
+                            MobileShell.set-focus-mode(true);
+                        }
+                    }
+                }
+
+                // Slim live glowing In / Out level meter strip
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 18px;
+                    Text {
+                        text: "In " + MobileOptical.input-db-text;
+                        font-family: Theme.font-mono;
+                        font-size: 10.5px;
+                        color: Theme.text-secondary;
+                        width: 66px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 7px;
+                        y: 5.5px;
+                        border-radius: 3.5px;
+                        background: Theme.track-bg;
+                        inner-shadow-blur: Theme.high-contrast ? 0px : 3px;
+                        inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-color: Theme.inset-shadow-color;
+                        clip: true;
+                        Rectangle {
+                            width: parent.width * clamp(MobileOptical.input-level, 0.0, 1.0);
+                            height: parent.height;
+                            border-radius: 3.5px;
+                            background: Theme.high-contrast
+                                ? Theme.accent-cyan
+                                : @linear-gradient(90deg, Theme.accent-cyan 0%, Theme.accent-emerald 100%);
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 7px;
+                        y: 5.5px;
+                        border-radius: 3.5px;
+                        background: Theme.track-bg;
+                        inner-shadow-blur: Theme.high-contrast ? 0px : 3px;
+                        inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-color: Theme.inset-shadow-color;
+                        clip: true;
+                        Rectangle {
+                            width: parent.width * clamp(MobileOptical.output-level, 0.0, 1.0);
+                            height: parent.height;
+                            border-radius: 3.5px;
+                            background: Theme.progress-grad;
+                        }
+                    }
+                    Text {
+                        text: "Out " + MobileOptical.output-db-text;
+                        font-family: Theme.font-mono;
+                        font-size: 10.5px;
+                        color: Theme.text-secondary;
+                        width: 68px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        if MobileShell.engine-mode == 2: NoticeBanner {
+            tone: "indigo";
+            text: "Persona Mode (RVC v2) active — Pure DSP pitch & timbre sliders paused.";
+            link-label: "Persona →";
+            link-clicked => { MobileShell.select-tab(2); }
+        }
+
+        // ── 4. Voice Presets & Primary Sliders ───────────────────────────────
+        Card {
+            title: "Voice Presets & Pitch";
+            subtitle: "tap preset · double-tap slider to reset";
+            icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2";
+            icon-color: Theme.accent-b;
+
+            HorizontalLayout {
+                spacing: 8px;
+                MobilePresetTile {
+                    name: "Light";
+                    sub: MobileShell.voice-mode == 0 ? "Androgynous" : "Gentle baritone";
+                    dots: 1;
+                }
+                MobilePresetTile {
+                    name: "Medium";
+                    sub: MobileShell.voice-mode == 0 ? "Natural female" : "Natural male";
+                    dots: 2;
+                }
+                MobilePresetTile {
+                    name: "Strong";
+                    sub: MobileShell.voice-mode == 0 ? "Bright female" : "Deep resonant";
+                    dots: 3;
+                }
+            }
+
+            // Pitch mode optical SegmentedControl
+            SegmentedControl {
+                seg-height: 38px;
+                font-size: 11.5px;
+                a11y-label: "Pitch mode";
+                options: ["Auto · speech", "Fixed shift", "Off · singing"];
+                selected: MobileStage.pitch-mode == 2 ? 0 : (MobileStage.pitch-mode == 1 ? 1 : 2);
+                changed(idx) => {
+                    MobileShell.haptic(0);
+                    MobileStage.set-pitch-mode(idx == 0 ? 2 : (idx == 1 ? 1 : 0));
+                }
+            }
+
+            MobileTouchSlider {
+                label: "Timbre (Formant)";
+                value-text: round(MobileStage.formant * 100.0) / 100.0 + "×";
+                value: MobileStage.formant;
+                minimum: 0.75;
+                maximum: 1.40;
+                step: 0.01;
+                has-origin: true;
+                origin: 1.00;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? 1.19 : 0.81;
+                changed(v) => { MobileStage.set-formant(v); }
+            }
+
+            if MobileStage.pitch-mode == 2: MobileTouchSlider {
+                label: "Target pitch";
+                value-text: round(MobileStage.target-hz) + " Hz";
+                value: MobileStage.target-hz;
+                minimum: 85.0;
+                maximum: 260.0;
+                step: 1.0;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? 185.0 : 110.0;
+                changed(v) => { MobileStage.set-target-hz(v); }
+            }
+
+            if MobileStage.pitch-mode == 1: MobileTouchSlider {
+                label: "Fixed shift";
+                value-text: (MobileStage.pitch-st >= 0.0 ? "+" : "") + round(MobileStage.pitch-st * 10.0) / 10.0 + " st";
+                value: MobileStage.pitch-st;
+                minimum: -12.0;
+                maximum: 12.0;
+                step: 0.5;
+                has-origin: true;
+                origin: 0.0;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? 6.0 : -7.0;
+                changed(v) => { MobileStage.set-pitch-st(v); }
+            }
+
+            // Pre-PSOLA Denoiser optical SegmentedControl
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Denoiser";
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+                SegmentedControl {
+                    horizontal-stretch: 1;
+                    seg-height: 36px;
+                    font-size: 11.2px;
+                    a11y-label: "Pre-PSOLA denoiser";
+                    options: ["Off", "Bark 5ms", "GTCRN"];
+                    selected: MobileStage.denoise-mode;
+                    changed(idx) => {
+                        MobileShell.haptic(0);
+                        MobileStage.set-denoise-mode(idx);
+                    }
+                }
+            }
+        }
+
+        // ── 5. Live Pitch Monitor Card ───────────────────────────────────────
+        Card {
+            title: "Live Pitch Monitor";
+            subtitle: "you (cyan) · output (accent) · drag dashed target";
+            icon-commands: "M2 12h4l3-7 4 14 3-7h6";
+            icon-color: Theme.accent-cyan;
+
+            HorizontalLayout {
+                alignment: end;
+                SegmentedControl {
+                    width: 140px;
+                    seg-height: 34px;
+                    font-size: 11px;
+                    a11y-label: "Pitch monitor time window";
+                    options: ["5s", "10s", "30s"];
+                    selected: MobileStage.pitch-window == 5 ? 0 : (MobileStage.pitch-window == 30 ? 2 : 1);
+                    changed(idx) => {
+                        MobileShell.haptic(0);
+                        MobileStage.set-pitch-window(idx == 0 ? 5 : (idx == 2 ? 30 : 10));
+                    }
+                }
+            }
+
+            pitch-box := Rectangle {
+                height: 168px;
+                min-width: 0px;
+                preferred-width: 0px;
+                border-radius: 10px;
+                background: Theme.inset-bg;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.inset-shadow-color;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: MobileStage.pitch-chart;
+                    image-fit: fill;
+                }
+
+                TouchArea {
+                    enabled: MobileStage.pitch-mode == 2;
+                    changed pressed => {
+                        if (!self.pressed) {
+                            MobileShell.slider-dragging = false;
+                        }
+                    }
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                            MobileShell.slider-dragging = true;
+                            let norm = clamp(1.0 - (self.mouse-y / max(pitch-box.height, 1px)), 0.0, 1.0);
+                            MobileStage.drag-target-hz(norm);
+                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            MobileShell.slider-dragging = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 6. Voice Profile & Adaptation Card ───────────────────────────────
+        Card {
+            title: "Your Voice Profile";
+            subtitle: "learned automatically while speaking";
+            icon-commands: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z";
+            icon-color: Theme.accent-emerald;
+
+            HorizontalLayout {
+                spacing: 10px;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    RadialGauge {
+                        ring-size: 40px;
+                        progress: MobileStage.profile-f0-prog;
+                        tone: MobileStage.profile-f0-prog >= 0.99 ? "emerald" : "indigo";
+                        active-glow: MobileStage.profile-f0-prog >= 0.99;
+                        center-text: MobileStage.profile-f0-prog >= 0.99 ? "✓" : round(MobileStage.profile-f0-prog * 100.0) + "%";
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: MobileStage.profile-f0; font-family: Theme.font-display; font-size: 15px; font-weight: 700; color: Theme.text-primary; }
+                        Text { text: MobileStage.profile-f0-sub; font-family: Theme.font-ui; font-size: 10.5px; color: Theme.text-secondary; overflow: elide; }
+                    }
+                }
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    RadialGauge {
+                        ring-size: 40px;
+                        progress: MobileStage.profile-timbre-prog;
+                        tone: MobileStage.profile-timbre-prog >= 0.99 ? "emerald" : "cyan";
+                        active-glow: MobileStage.profile-timbre-prog >= 0.99;
+                        center-text: MobileStage.profile-timbre-sub;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: MobileStage.profile-timbre; font-family: Theme.font-display; font-size: 15px; font-weight: 700; color: Theme.text-primary; }
+                        Text { text: MobileStage.profile-applied; font-family: Theme.font-mono; font-size: 11px; font-weight: 700; color: Theme.accent-a; }
+                    }
+                }
+            }
+
+            res-box := Rectangle {
+                height: 28px;
+                min-width: 0px;
+                preferred-width: 0px;
+                background: transparent;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: MobileStage.resonance-bar;
+                    image-fit: fill;
+                }
+            }
+
+            ToggleRow {
+                title: "Adapt to my voice";
+                subtitle: "Auto-fits presets to your natural pitch & vocal tract";
+                checked <=> MobileStage.auto-formant;
+                toggled(v) => { MobileStage.set-auto-formant(v); }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                StudioButton {
+                    horizontal-stretch: 1;
+                    height: 42px;
+                    primary: MobileStage.profile-f0-prog < 0.99;
+                    text: "Calibrate…";
+                    clicked => { MobileStage.open-calibration(); }
+                }
+                StudioButton {
+                    horizontal-stretch: 1;
+                    height: 42px;
+                    text: "Relearn";
+                    clicked => { MobileStage.relearn-profile(); }
+                }
+            }
+        }
+    }
+}

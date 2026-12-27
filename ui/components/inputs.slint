@@ -90,26 +90,31 @@ export component StudioSlider inherits Rectangle {
         }
     }
 
-    // Optical Track
+    // Optical Recessed Track Groove
     track := Rectangle {
         x: 7px;
-        y: (parent.height - 5px) / 2;
+        y: (parent.height - 6px) / 2;
         width: max(1px, parent.width - 14px);
-        height: 5px;
-        border-radius: 2.5px;
+        height: 6px;
+        border-radius: 3px;
         background: Theme.track-bg;
         border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
         border-color: (fs.has-focus && root.enabled) ? Theme.focus-ring : Theme.border-card;
+        inner-shadow-blur: Theme.high-contrast ? 0px : 3px;
+        inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+        inner-shadow-color: Theme.inset-shadow-color;
     }
 
-    // Luminous 3-stop active fill
+    // Luminous 3-stop active fill with optical halo
     Rectangle {
-        y: (parent.height - 5px) / 2;
-        height: 5px;
-        border-radius: 2.5px;
+        y: (parent.height - 6px) / 2;
+        height: 6px;
+        border-radius: 3px;
         x: 7px + (root.has-origin ? min(root.norm, root.orig-norm) : 0.0) * track.width;
         width: max(0px, (root.has-origin ? abs(root.norm - root.orig-norm) : root.norm) * track.width);
         background: Theme.progress-grad;
+        drop-shadow-blur: Theme.high-contrast ? 0px : ((ta.has-hover || ta.pressed ? 8px : 4px) * Theme.halo-strength);
+        drop-shadow-color: Theme.accent-a.with-alpha(0.55);
     }
 
     // Neutral origin tick mark
@@ -133,19 +138,30 @@ export component StudioSlider inherits Rectangle {
         opacity: 0.65;
     }
 
-    // Luminous glass thumb with halo
+    // Luminous glass thumb with sculptural bevel & halo
     Rectangle {
-        width: (ta.has-hover || ta.pressed) ? 15px : 14px;
+        width: ta.pressed ? 16px : (ta.has-hover ? 15px : 14px);
         height: self.width;
         border-radius: self.width / 2;
         x: root.norm * track.width - (self.width - 14px) / 2;
         y: (parent.height - self.height) / 2;
-        background: #ffffff;
+        background: Theme.high-contrast ? #ffffff : @linear-gradient(180deg, #ffffff 0%, #e5eaf3 100%);
         border-width: (fs.has-focus && root.enabled) ? 2.5px : 2px;
         border-color: (fs.has-focus && root.enabled) ? Theme.focus-ring
             : (ta.pressed ? Theme.accent-b : Theme.accent-a);
-        drop-shadow-blur: Theme.high-contrast ? 0px : ((ta.has-hover || ta.pressed) ? (10px * Theme.glow-strength + 3px) : 4px);
-        drop-shadow-color: (ta.has-hover || ta.pressed) ? Theme.glow-indigo : rgba(0, 0, 0, 0.25);
+        drop-shadow-blur: Theme.high-contrast ? 0px : ((ta.has-hover || ta.pressed) ? (12px * Theme.glow-strength + 4px) : 5px);
+        drop-shadow-offset-y: Theme.high-contrast ? 0px : 1.5px;
+        drop-shadow-color: (ta.has-hover || ta.pressed) ? Theme.cta-glow : rgba(0, 0, 0, 0.30);
+        animate width, height { duration: Theme.motion-enabled ? 120ms : 0ms; easing: ease-out; }
+
+        if !Theme.high-contrast: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: ta.pressed ? Theme.accent-b : Theme.accent-a.with-alpha(0.55);
+        }
     }
 
     ta := TouchArea {
@@ -443,6 +459,9 @@ export component SegmentedControl inherits Rectangle {
     background: Theme.segment-bg;
     border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
     border-color: (fs.has-focus && root.enabled) ? Theme.focus-ring : root.pill-border;
+    inner-shadow-blur: Theme.high-contrast ? 0px : 5px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.inset-shadow-color;
     opacity: root.enabled ? 1.0 : 0.45;
     clip: true;
 
@@ -473,7 +492,7 @@ export component SegmentedControl inherits Rectangle {
         }
     }
 
-    // Animated sliding CTA optical pill
+    // Animated sliding CTA optical pill (physically elevated above recessed trough)
     Rectangle {
         y: 2px;
         height: max(1px, parent.height - 4px);
@@ -482,7 +501,13 @@ export component SegmentedControl inherits Rectangle {
         border-radius: 8px;
         background: Theme.cta-gradient;
         border-width: 1px;
-        border-color: Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, 0.24);
+        border-color: Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.28 : 0.42);
+        inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+        inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+        inner-shadow-color: Theme.high-contrast ? transparent : rgba(255, 255, 255, 0.34);
+        drop-shadow-blur: Theme.high-contrast ? 0px : (Theme.dark-mode ? (8px * Theme.glow-strength + 2px) : 6px);
+        drop-shadow-offset-y: Theme.high-contrast ? 0px : 1.5px;
+        drop-shadow-color: Theme.cta-glow;
         animate x {
             duration: Theme.motion-enabled ? 180ms : 0ms;
             easing: cubic-bezier(0.34, 1.40, 0.64, 1.0);
@@ -490,10 +515,10 @@ export component SegmentedControl inherits Rectangle {
 
         if !Theme.high-contrast: Rectangle {
             width: 100%;
-            height: 26%;
+            height: 28%;
             y: 0px;
             border-radius: parent.border-radius;
-            background: @linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.0) 100%);
+            background: @linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.0) 100%);
         }
     }
 
@@ -503,6 +528,8 @@ export component SegmentedControl inherits Rectangle {
 
         for item[idx] in root.options: Rectangle {
             horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
             border-radius: 8px;
             background: root.selected != idx && seg-ta.has-hover ? Theme.pill-bg : transparent;
             accessible-role: tab;
@@ -891,6 +918,9 @@ export component StudioSpinBox inherits Rectangle {
     background: Theme.input-glass-grad;
     border-width: ti.has-focus ? 1.5px : 1px;
     border-color: ti.has-focus ? Theme.focus-ring : Theme.border-card;
+    inner-shadow-blur: Theme.high-contrast ? 0px : 4px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.inset-shadow-color;
     opacity: root.enabled ? 1.0 : 0.45;
     clip: true;
 
@@ -898,14 +928,22 @@ export component StudioSpinBox inherits Rectangle {
         padding: 2px;
         spacing: 2px;
         Rectangle {
-            width: 22px;
+            width: 23px;
             border-radius: 6px;
-            background: minus-ta.has-hover ? Theme.pill-hover : transparent;
+            transform-scale: minus-ta.pressed ? 0.92 : 1.0;
+            background: minus-ta.pressed ? Theme.btn-glass-pressed-grad
+                : (minus-ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad);
+            border-width: 1px;
+            border-color: minus-ta.has-hover ? Theme.border-strong : Theme.border-card;
+            inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+            inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+            inner-shadow-color: Theme.specular-top;
+            animate transform-scale { duration: Theme.motion-enabled ? 120ms : 0ms; easing: ease-out; }
             Text {
                 text: "−";
                 font-size: 13px;
                 font-weight: 700;
-                color: Theme.text-secondary;
+                color: minus-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -999,14 +1037,22 @@ export component StudioSpinBox inherits Rectangle {
             }
         }
         Rectangle {
-            width: 22px;
+            width: 23px;
             border-radius: 6px;
-            background: plus-ta.has-hover ? Theme.pill-hover : transparent;
+            transform-scale: plus-ta.pressed ? 0.92 : 1.0;
+            background: plus-ta.pressed ? Theme.btn-glass-pressed-grad
+                : (plus-ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad);
+            border-width: 1px;
+            border-color: plus-ta.has-hover ? Theme.border-strong : Theme.border-card;
+            inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+            inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+            inner-shadow-color: Theme.specular-top;
+            animate transform-scale { duration: Theme.motion-enabled ? 120ms : 0ms; easing: ease-out; }
             Text {
                 text: "+";
                 font-size: 13px;
                 font-weight: 700;
-                color: Theme.text-secondary;
+                color: plus-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }

@@ -18,6 +18,8 @@ pub enum HotkeyAction {
     ToggleMode,
     ToggleMute,
     TogglePersona,
+    ToggleFlashSr,
+    ToggleHud,
 }
 
 /// Platform-independent Win32 modifier/VK parser for strings like `"Ctrl+Alt+Space"`,
@@ -121,7 +123,7 @@ impl GlobalHotkeyManager {
                 ("mute", 108, default_mods, 0x55, HotkeyAction::ToggleMute),
                 ("persona", 109, default_mods, 0x50, HotkeyAction::TogglePersona),
             ];
-            let bindings: Vec<(i32, u32, u32, HotkeyAction)> = spec_list
+            let mut bindings: Vec<(i32, u32, u32, HotkeyAction)> = spec_list
                 .iter()
                 .map(|&(key, id, def_m, def_vk, act)| {
                     let (m, vk) = custom
@@ -131,8 +133,16 @@ impl GlobalHotkeyManager {
                     (id, m | MOD_NOREPEAT, vk, act)
                 })
                 .collect();
+            for &(key, id, act) in &[
+                ("flashsr", 110, HotkeyAction::ToggleFlashSr),
+                ("hud", 111, HotkeyAction::ToggleHud),
+            ] {
+                if let Some((m, vk)) = custom.get(key).and_then(|s| parse_hotkey_binding(s)) {
+                    bindings.push((id, m | MOD_NOREPEAT, vk, act));
+                }
+            }
 
-            let (tx, rx) = mpsc::sync_channel::<(u32, bool)>(1);
+            let (tx, rx) = mpsc::sync_channel::<(u32, bool)>(0);
             let th = thread::Builder::new()
                 .name("n3k0-hotkeys".into())
                 .spawn(move || {

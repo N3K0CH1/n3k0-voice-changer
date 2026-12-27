@@ -1,26 +1,27 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="N3K0 Voice Changer — Real-time voice feminization and masculinization studio" width="100%">
+  <img src="docs/banner.svg" alt="N3K0 Voice Changer — Vocal Prism Optical Kinetic Studio for Linux, Windows, Android & CLAP 1.2" width="100%">
 </p>
 
 <p align="center">
   <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/N3K0CH1/n3k0-voice-changer?style=for-the-badge&color=7c3aed&label=release"></a>
   <a href="https://github.com/N3K0CH1/n3k0-voice-changer/actions/workflows/test.yml"><img alt="CI Tests" src="https://img.shields.io/github/actions/workflow/status/N3K0CH1/n3k0-voice-changer/test.yml?branch=main&style=for-the-badge&label=CI%20Tests"></a>
   <a href="https://github.com/N3K0CH1/n3k0-voice-changer/releases"><img alt="Total Downloads" src="https://img.shields.io/github/downloads/N3K0CH1/n3k0-voice-changer/total?style=for-the-badge&color=06b6d4"></a>
-  <img alt="Platforms" src="https://img.shields.io/badge/Linux%20%7C%20Windows-PipeWire%20%26%20WASAPI-ec4899?style=for-the-badge">
+  <img alt="Platforms" src="https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20Android-PipeWire%20%C2%B7%20WASAPI%20%C2%B7%20Zero--Root-ec4899?style=for-the-badge">
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-22c55e?style=for-the-badge"></a>
 </p>
 
 <p align="center">
-  <b>A native Rust + Slint real-time voice feminization &amp; masculinization studio over a zero-mutex C11 DSP engine — engineered to sound unmistakably human.</b><br>
-  Works in Discord, VRChat, OBS, DAWs, games, and browsers via virtual microphone or native <b>CLAP 1.2 plugin</b> — ultra-clean <b>Pure DSP (HNM-PSOLA v2)</b> by default (~1.5% CPU, keeps your own voice identity), bundled <b>GTCRN Neural Denoiser</b> &amp; <b>FlashSR</b> air polish, plus an optional <b>Persona / Neural Mode (RVC v2 ONNX)</b> with bundled <b>SwiftF0</b>, native <b>FAISS `.index`</b>, and live <b>Dual-Voice Morphing</b>.
+  <b>A native Rust + Slint real-time voice feminization &amp; masculinization studio for Linux, Windows, and Android — powered by a zero-mutex C11 DSP engine engineered to sound unmistakably human.</b><br>
+  Works in Discord, VRChat, OBS, phone/VoIP apps, DAWs, games, and browsers via virtual microphone (including <b>zero-root Android AudioPolicy routing</b>) or native <b>CLAP 1.2 plugin</b> — ultra-clean <b>Pure DSP (HNM-PSOLA v2)</b> by default (~1.5% CPU, keeps your own voice identity), bundled <b>GTCRN Neural Denoiser</b> &amp; <b>FlashSR</b> air polish, plus optional <b>Persona / Neural Mode (RVC v2 ONNX)</b> with bundled <b>SwiftF0</b>, native <b>FAISS `.index`</b>, and live <b>Dual-Voice Morphing</b>.
 </p>
 
 <p align="center">
-  <a href="#-download--quick-start"><b>Download v5.1.0</b></a> ·
+  <a href="#-download--quick-start"><b>Download v5.2.0</b></a> ·
+  <a href="#-android-zero-root-virtual-mic-for-discord--calls">Android</a> ·
   <a href="#-choose-your-processing-mode">Modes</a> ·
   <a href="#-studio-workspaces--themes">Screenshots</a> ·
   <a href="#-key-features">Features</a> ·
-  <a href="#-whats-new-in-v510">What's New</a> ·
+  <a href="#-whats-new-in-v520">What's New</a> ·
   <a href="#-how-it-works">How It Works</a> ·
   <a href="#-benchmarks--presets">Benchmarks</a> ·
   <a href="#-integrations-cli--clap-12-plugin">CLI / OBS / OSC / CLAP</a> ·
@@ -33,7 +34,7 @@
   <img src="docs/screenshot_masculine.png" alt="Live Stage — Masculine Vocal Prism (Obsidian Studio)" width="49%">
 </p>
 <p align="center">
-  <sub><b>Left:</b> ♀ Feminine Live Stage (Obsidian Studio) &nbsp;·&nbsp; <b>Right:</b> ♂ Masculine Live Stage (Obsidian Studio) — 3-layer OpenGL 3.3 Vocal Core orb with orbiting DSP satellites, live Pitch Ribbon, draggable target pitch, and clickable Signal Chain.</sub>
+  <sub><b>Left:</b> ♀ Feminine Live Stage (Obsidian Studio) &nbsp;·&nbsp; <b>Right:</b> ♂ Masculine Live Stage (Obsidian Studio) — 3-layer OpenGL 3.3 Vocal Core orb with orbiting DSP satellites, live Pitch Ribbon, global TitleBar power control, draggable target pitch, and clickable Signal Chain.</sub>
 </p>
 
 ---
@@ -42,15 +43,16 @@
 
 | Platform | Package | What's Included |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [**`n3k0-voice-changer-5.1.0-windows-x64-setup.exe`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Per-user installer (no admin required) with **1-Click VB-Cable Setup** inside the wizard. Bundles `N3K0VoiceChanger.exe`, `n3k0vc-ctl.exe`, `N3K0VoiceChanger.clap`, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, and `SwiftF0`. |
-| **Windows Portable (x64)** | [**`n3k0-voice-changer-5.1.0-windows-x64.zip`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` — same complete bundle and 1-Click Setup Wizard. |
-| **Linux Prebuilt (x86_64)** | [**`n3k0-voice-changer-linux.tar.gz`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent latest URL — zero Python, zero Qt, zero compiler required. Bundles `n3k0-voice-changer`, `n3k0vc-ctl`, `N3K0VoiceChanger.clap`, `GTCRN`, `FlashSR`, `SwiftF0`, and ONNX Runtime `v1.32.0`. |
+| **Windows 10 / 11 (x64)** | [**`n3k0-voice-changer-5.2.0-windows-x64-setup.exe`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Per-user installer (no admin required) with **1-Click VB-Cable Setup** inside the wizard. Bundles `N3K0VoiceChanger.exe`, `n3k0vc-ctl.exe`, `N3K0VoiceChanger.clap`, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, and `SwiftF0`. |
+| **Windows Portable (x64)** | [**`n3k0-voice-changer-5.2.0-windows-x64.zip`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` — same complete bundle and 1-Click Setup Wizard. |
+| **Linux Prebuilt (x86_64)** | [**`n3k0-voice-changer-linux.tar.gz`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent latest URL — zero Python, zero Qt, zero GLib required. Bundles `n3k0-voice-changer`, `n3k0vc-ctl`, `N3K0VoiceChanger.clap`, `GTCRN`, `FlashSR`, `SwiftF0`, and ONNX Runtime `v1.32.0`. |
+| **Android 10–16 (`arm64-v8a`)** | [**`n3k0-voice-changer-5.2.0-android-arm64.apk`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | **Single full APK** (16 KB ELF page-aligned for Android 15/16 & Samsung Galaxy S25 Ultra). Bundles Slint 1.19 GLES 3.0 UI, C11 `HNM-PSOLA v2`, ONNX Runtime (`QNN`/`NNAPI`/`XNNPACK`), `GTCRN`, `FlashSR`, `SwiftF0`, **Zero-Root Virtual Mic** (Shizuku + Built-in Wireless ADB), and **Experimental Cellular Call Mode**. |
 
 <sub>All releases publish verifiable SHA-256 digests in [`SHA256SUMS.txt`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/SHA256SUMS.txt). Packaging manifests for **Scoop**, **WinGet**, **AUR**, **AppImage**, and **Flatpak** live under [`packaging/`](packaging/README.md).</sub>
 
 ### Windows 10 / 11 (x64)
 
-1. Run **`n3k0-voice-changer-5.1.0-windows-x64-setup.exe`** (upgrades cleanly over `v3.x` / `v4.x` / `v5.0` installs).
+1. Run **`n3k0-voice-changer-5.2.0-windows-x64-setup.exe`** (upgrades cleanly over `v3.x` / `v4.x` / `v5.x` installs).
    - Because releases are unsigned community builds, Windows SmartScreen may show *"Windows protected your PC"* → click **More info → Run anyway**.
 2. Launch **N3K0 Voice Changer** — if no virtual audio cable is detected, click **Install VB-Cable (1-Click)** in the Setup Wizard (or on Live Stage). N3K0 downloads the verified official driver from [vb-cable.com](https://vb-cable.com/) (donationware by VB-Audio Software) and **automatically restores your original speakers/headphones** if Windows switches default playback to `CABLE Input`. *(Also compatible with [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver).)*
 3. Press the power button (or `Space`) and pick **`CABLE Output (VB-Audio Virtual Cable)`** in Discord / VRChat / OBS — or enable **System → Make it the system default mic while live** for automatic routing.
@@ -89,6 +91,20 @@ cd n3k0-voice-changer
 
 > [!TIP]
 > On Wayland (Hyprland, Sway, KDE, GNOME), bind compositor hotkeys directly to `n3k0vc-ctl bypass toggle`, `n3k0vc-ctl mute toggle`, `n3k0vc-ctl preset Strong`, or `n3k0vc-ctl mode toggle` for instant zero-latency global shortcuts!
+
+### 📱 Android (Zero-Root Virtual Mic for Discord & Calls)
+
+Install **`n3k0-voice-changer-5.2.0-android-arm64.apk`** on Android 10–16 (`arm64-v8a`, full 16 KB ELF page-size compliance for **Android 15/16** and **Samsung Galaxy S25 Ultra / One UI 7–8**):
+
+| Routing Tier | Setup Required | What It Enables |
+|---|---|---|
+| **Tier 0 — Standalone Monitor** | **None (instant)** | Immediate low-latency `AAudio` headphone monitoring, Voice Coach, Calibration, Test Lab & offline audio file processing. |
+| **Tier 1 — Built-In Wireless Bridge** | **30-sec one-time pairing (no PC, no root, no extra apps)** | Native **SPAKE2 + TLS 1.3 + mDNS** Wireless Debugging pairing inside N3K0 starts a `UID 2000` `AudioPolicy` virtual mic that automatically feeds **Discord, Telegram, WhatsApp, and games** (with silent Wi-Fi auto-reconnect after reboot). |
+| **Tier 2 — Shizuku (Auto-Detected)** | **Zero taps if already running** | Automatically detects an existing Shizuku service and binds the same `UID 2000` `AudioPolicy` virtual mic seamlessly. |
+| **Experimental Cellular Call Mode** | **Optional toggle (UID 2000)** | Uses `AudioManager.MODE_CALL_REDIRECT` with a built-in hardware Audio HAL probe and an **unconditional fail-closed emergency bypass** (`911`, `112`, `999`, `000`+ and live `TelecomManager` emergency detection). |
+
+- **Out-of-App Controls:** Toggle presets, A/B bypass, Mute, and Live right inside Discord via the **Floating Vocal Prism Mini-Orb** or **Android Quick Settings Tile**.
+- **100% Desktop Sync:** Import/export `.n3k0profile` backups and `n3k0://preset/...` share codes seamlessly between Linux, Windows, and Android.
 
 ---
 
@@ -145,6 +161,18 @@ Six purpose-built workspaces, **Acoustic Aquarium Focus Mode (`F`)**, **`Ctrl+K`
 </p>
 </details>
 
+### 📱 Android Studio Showcase (Slint 1.19 + GLES 3.0)
+
+<p align="center">
+  <img src="docs/screenshot_android_stage.png" width="23.5%" alt="Android Live Stage — Vocal Core, Presets & Quick Controls">
+  <img src="docs/screenshot_android_focus.png" width="23.5%" alt="Android Focus Aquarium Mode — Edge-to-Edge Vocal Core & Dock">
+  <img src="docs/screenshot_android_studio.png" width="23.5%" alt="Android Voice Studio — Touch Parametric EQ & 2D Vowel Space">
+  <img src="docs/screenshot_android_routing.png" width="23.5%" alt="Android System — Zero-Root Virtual Mic & Experimental Cellular Call Mode">
+</p>
+<p align="center">
+  <sub><b>Left → Right:</b> Android Live Stage (Obsidian Studio) · Focus Aquarium Mode · Voice Studio (4-Band Touch EQ + Vowel Space) · Zero-Root Virtual Mic &amp; Experimental Cellular Call Mode</sub>
+</p>
+
 ---
 
 ## ✨ Key Features
@@ -160,20 +188,21 @@ Six purpose-built workspaces, **Acoustic Aquarium Focus Mode (`F`)**, **`Ctrl+K`
 | 🧠 **Speaker Adaptation & Voice Coach** | Automatically learns your natural pitch (Viterbi histogram) and vocal-tract length (LPC F3/F4 VTL), plus a guided **2-phase Calibration Dialog**, **Voice Coach** practice sessions with history, and deterministic **Fixed shift** mode. |
 | 🧪 **Test & Audition Lab** | Simultaneous sample-aligned **Original + Changed** recording, dual waveform with live playhead, Take History Bank, **Re-Audition Dry Take** offline re-processing, and drag-and-drop offline file processing (`.wav`/`.mp3`/`.flac`/`.ogg`/`.m4a`, pure Rust — no `ffmpeg` needed). |
 | 🔌 **Automation, Streaming & DAW Ecosystem** | Native **`n3k0vc-ctl` CLI**, loopback **HTTP REST API** + transparent **OBS Browser Overlay (`/overlay`)**, **VRChat UDP OSC** (`/avatar/change` auto-presets), **Discord Share Codes (`n3k0://preset/...`)**, **`.n3k0profile`** backup/restore, **Undo/Redo**, **hotplug auto-reconnect**, and a **native CLAP 1.2 plugin**. |
-| 🖥️ **Cross-Platform Virtual Mic & AEC** | Native **Linux (PipeWire + WebRTC AEC + RTKit)** and **Windows 10/11 (WASAPI + allocation-free WebRTC AEC3 + 1-Click VB-Cable + multi-role default mic switching)** with status-badged system tray, global hotkeys, and sanitized Diagnostics export. |
+| 🖥️ **Cross-Platform Virtual Mic & AEC** | Native **Linux (PipeWire + WebRTC AEC + RTKit)**, **Windows 10/11 (WASAPI + allocation-free WebRTC AEC3 + 1-Click VB-Cable + multi-role default mic switching)**, and **Android 10–16 (Zero-Root `AudioPolicy` Virtual Mic via Shizuku or built-in Wireless ADB + Experimental Cellular Call Mode with fail-closed emergency bypass)** with status-badged system tray, Floating Orb, Quick Settings Tile, global hotkeys, and sanitized Diagnostics export. |
 
 ---
 
-## 🌟 What's New in v5.1.0
+## 🌟 What's New in v5.2.0
 
-- **Isolated `n3k0-engine-sys` Crate, Faster RVC FAISS IVF & Full 16-Parameter CLAP 1.2 Plugin:** Extracted C11 compilation into `crates/n3k0-engine-sys` (preserving fast incremental Slint/UI rebuilds) with `lto = "thin"`, upgraded native FAISS `IndexIVFFlat` to true coarse-quantizer Voronoi probing, added Windows WASAPI low-latency buffer tuning + PipeWire monitor unplug/replug recovery, and expanded the CLAP 1.2 plugin to all 16 DSP parameters with forward-compatible keyed v2 state serialization (full v1 backward compatibility).
-- **Unified Token SSOT, Modular GPU Shaders & Controller Commit Architecture:** Unified all design tokens into `tokens.toml` (auto-generating Rust & Slint tokens at build time), split the OpenGL 3.3 / ES 3.0 shaders, HiDPI charts, and Slint components/dialogs into clean focused modules with zero-allocation FBO lifecycle management, moved all 145 UI callbacks onto 9 typed Slint domain globals, introduced `DirtyFlags::commit()` + a single-shot housekeeping timer, and unified config/tray/async-task abstractions.
-- **Expanded Verification & 4 Full Scan-and-Fix Convergence Rounds:** Added offline `naga` GLSL AST/IR + uniform binding validation, an exhaustive C11 `rt_ring.h` & FAISS/NumPy parser fuzz harness, a 900-color HSV WCAG AA sweep, deterministic `motion.rs` physics/phase/idle-freeze tests, and dedicated Linux ASAN+UBSAN+LSAN & TSAN CI jobs (74 workspace tests passing with 0 GLib dependencies), followed by four full codebase + live AMD dGPU visual polish rounds.
+- **Full Native Android Studio (`arm64-v8a` Single APK, Zero-Root Virtual Mic & Experimental Cellular Call Mode):** Ships the complete **Slint 1.19 + Skia GLES 3.0 + C11 HNM-PSOLA v2 + ONNX Runtime (`GTCRN`, `FlashSR`, `SwiftF0`, `RVC v2`)** studio on Android 10–16 with strict **16 KB ELF page alignment** (Samsung Galaxy S25 Ultra / One UI 7–8 ready). Features 3-tier zero-root routing (Standalone `AAudio`, built-in SPAKE2/TLS 1.3 Wireless Debugging ADB bridge with silent boot auto-reconnect, and automatic Shizuku detection), per-app Smart Scope (Discord, Telegram, WhatsApp, games) + Global Mode, Floating Vocal Prism Mini-Orb, Quick Settings Tile, Focus Aquarium + Teleprompter, Experimental Cellular Call Mode with unconditional fail-closed emergency bypass, and 100% `.n3k0profile` / `n3k0://` Desktop sync.
+- **Shared Cross-Platform Domain SSOT & Tactile Optical UI Elevation:** Extracted shared platform-neutral domain logic (`rust/src/domain/`: RVC state, output F0, pitch ribbon resampling, `n3k0://` share codes, Voice Coach Vocal Sky projection, and runtime parameter builders) shared 1:1 between Desktop and Android; added a global TitleBar Power Pill & unified split Monitor/Route Shield; removed all GPU `BorrowedOpenGLTexture` rounded-clip pitfalls (hoisting Appearance live preview above scroll); aligned all `SegmentedControl` tracks & Focus/Compact/Coach/Test Lab/Modal controls; and sealed **WCAG AAA High Contrast Dark & Light** across every Slint component, HiDPI chart, Dock meter, software canvas, and OpenGL/GLES shader.
+- **Three-Loop Full-Codebase QC & 98+ Automated Cross-Platform Tests:** Completed three full adversarial audit-fix-verify loops across C11/ONNX/RVC, Linux PipeWire, Windows WASAPI, CLAP 1.2, Android Kotlin/Rust/AAudio, IPC/CLI/HTTP/OSC, and CI release pipelines — eliminating compressor toggle clicks, RVC hot-swap lock-order races, A2DP resampled monitor underruns, Slint 1.19 Android 15/16 Back/Insets collisions, and detached shutdown workers, backed by expanded Desktop, Android Rust, and Kotlin regression suites.
 
 <details>
-<summary><b>Earlier highlights (v5.0.0, v4.3.0, v4.2.3, v4.2, v4.1) — see full <a href="CHANGELOG.md">CHANGELOG.md</a></b></summary>
+<summary><b>Earlier highlights (v5.1.0, v5.0.0, v4.3.0, v4.2.3, v4.2, v4.1) — see full <a href="CHANGELOG.md">CHANGELOG.md</a></b></summary>
 <br>
 <ul>
+  <li><b>v5.1.0:</b> Extracted <code>n3k0-engine-sys</code> with thin LTO, upgraded FAISS <code>IndexIVFFlat</code> to coarse Voronoi probing, expanded CLAP 1.2 to all 16 parameters with keyed v2 state, unified <code>tokens.toml</code> codegen &amp; modular OpenGL shaders, moved 145 callbacks onto 9 typed globals with <code>DirtyFlags::commit()</code>, and added <code>naga</code> shader validation + ASAN/TSAN CI.</li>
   <li><b>v5.0.0:</b> Introduced the <b>Vocal Prism — Optical Kinetic Studio</b> redesign: 3-layer OpenGL 3.3 / ES 3.0 optical canvas (with <code>tiny-skia</code> software fallback), raymarched Vocal Core &amp; orbiting DSP satellites, Acoustic Aquarium Focus Mode (<code>F</code>), 1:1 Voice Coach Vocal Sky Observatory, Spotlight Command Palette (<code>Ctrl+K</code>), orthogonal Surfaces × 7 Energy Spectra × WCAG AAA themes, embedded SIL OFL fonts, and redesigned Vocal Prism icon.</li>
   <li><b>v4.3.0:</b> Modularized C11 engine with SSOT parameters, wait-free SPSC neural workers (GTCRN/FlashSR/RVC), 0 Hz reactive Rust event loop, serialized atomic config saves, field-diff Undo/Redo, complete AccessKit support, and hardened HTTP/OSC/installer security.</li>
   <li><b>v4.2.3:</b> Fixed fractional/HiDPI chart width feedback across Voice Coach &amp; Voice Studio (pinned by multi-DPR <code>1.0× / 1.5× / 2.0×</code> layout stability tests) and decoupled live <code>F1 × F2</code> Vowel Space &amp; Vocal Weight tracking so both always work even when <i>Adapt to my voice</i> is off.</li>
@@ -374,9 +403,14 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 # Build native Rust + Slint binaries, standalone engine, and CLAP plugin
 ./build.sh
 
-# Strict Rust lints + full pure-Rust parallel test suite (65 tests — zero Python required)
+# Strict Rust lints + full pure-Rust parallel test suite (Desktop + Android Rust + Kotlin)
 cargo clippy --locked --workspace --all-targets -- -D warnings
 N3K0_REQUIRE_ORT=1 cargo test --locked --workspace
+(cd android/rust && cargo clippy --locked --lib -- -D warnings && cargo test --locked --lib)
+(cd android && ./gradlew testDebugUnitTest)
+
+# Build full 16 KB-aligned Android arm64-v8a Release APK
+(cd android && ./gradlew -Pn3k0Abi=arm64-v8a assembleRelease)
 
 # Optional isolated live PipeWire GUI + IPC smoke test (Linux desktop session)
 cargo test --test suite live_pipewire -- --ignored
@@ -393,21 +427,28 @@ Offline CLI DSP processing (mono `float32` raw PCM @ 48 kHz):
 <summary><b>Project layout &amp; architecture map</b></summary>
 
 ```text
-Cargo.toml / build.rs      Cargo workspace root & build script (C11 engine + WebRTC AEC3 + Slint UI + Win32 metadata)
+Cargo.toml / build.rs      Cargo workspace root & build script (tokens.toml codegen + Slint UI + Win32 metadata)
+tokens.toml                Single-source-of-truth design tokens (surfaces, 7 spectra, WCAG AAA, motion springs)
 crates/                    Standalone lightweight workspace crates:
+  n3k0-engine-sys/           isolated C11 engine & WebRTC AEC3 static library build crate
   n3k0-ipc/                  zero-dependency owner-only IPC (POSIX socket / Windows SDDL Named Pipe)
   n3k0vc-ctl/                ~0.6 MB remote CLI controller for Wayland hotkeys & Stream Deck
+android/                   Native Android 10-16 app (Slint 1.19 + Skia GLES 3.0 + 16 KB ELF aligned arm64-v8a):
+  rust/                      shared Rust/Slint mobile studio (`mobile_app/*`, `jni_bridge`, `engine_transport`)
+  app/                       Kotlin GameActivity shell, Shizuku + Built-in Wireless ADB (SPAKE2/TLS/mDNS), UID 2000 AudioPolicy bridge, Experimental Cellular Call Mode + fail-closed EmergencyCallGuard, Floating Orb & Quick Tile
 rust/src/                  Native Rust Studio frontend & backend:
   main.rs / lib.rs           binary entrypoint, crate root & unit/security/WCAG/FFI tests
-  app/                       modular reactive Slint controller (`core`, `state`, `engine_worker`, `engine_coord`, `ui_sync`, `integration_hub`, `persona`, `test_lab`, `modals`, `demo`, `headless`, `callbacks/*`)
+  domain/                    platform-neutral SSOT shared by Desktop & Android (`rvc`, `telemetry`, `share`, `coach`, `optical_sync`)
+  app/                       modular reactive Slint controller (`core`, `state`, `optical`, `engine_worker`, `engine_coord`, `ui_sync`, `integration_hub`, `persona`, `test_lab`, `modals`, `demo`, `headless`, `callbacks/*`)
+  gpu_renderer/              modular OpenGL 3.3 / GLES 3.0 3-layer optical shader pipeline (`shaders/*.{vert,frag}`)
+  charts/                    modular HiDPI tiny-skia + ab_glyph vector charts (pitch, EQ/FFT, vowel, chain, gauges, meter, waveform)
   engine_ffi.rs              safe Rust wrapper around in-process C11 N3k0EngineHost ABI & wait-free telemetry
   audio_sys/                 PipeWire/PulseAudio virtual mic & WebRTC AEC (`linux.rs`), WASAPI routing (`windows.rs`), pure-Rust symphonia decoding (`codecs.rs`) & audition (`player.rs`)
   vbcable/                   1-Click Windows VB-Cable downloader, SHA-256 verifier & ZIP-slip-hardened extractor
-  charts.rs                  HiDPI tiny-skia + ab_glyph + fontdb vector charts with glyph/layer caching & HSV picker
-  theme.rs                   6 WCAG-verified color palettes (Midnight, Abyss, Daylight, OLED, High-Contrast, Custom)
+  theme.rs / motion.rs       orthogonal Surfaces × 7 Spectra × WCAG AAA palettes & deterministic spring motion physics
   config.rs                  serialized atomic config, presets, share codes, .n3k0profile backup/restore
   integrations/              modular `lock`, `http_api`, `osc`, `tray` (ksni / native Win32), `hotkeys`, `updater`, `diagnostics`
-ui/                        Declarative Slint 1.19 Studio UI (`main`, `theme`, `state`, `components`, 6 workspaces, `dialogs`, `hud`)
+ui/                        Declarative Slint 1.19 Studio UI (Desktop `main`/`components`/`dialogs` + Mobile `ui/mobile/*`)
 voicechanger_engine.c      real-time C11 standalone CLI engine driver (`--offline`, `--list-devices`)
 CMakeLists.txt             unified cross-platform CMake build (engine, libn3k0dsp, CLAP 1.2 plugin)
 scripts/c_sources.env      canonical C11 translation unit manifest shared by build.rs, build.sh, build_win.sh, CMake & CI

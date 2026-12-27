@@ -2,9 +2,10 @@
 //! Keeps PipeWire `pw-loopback` startup, `pactl`/WASAPI enumeration, `pthread_join` teardown,
 //! 200 ms VRChat detach grace sleep, and 50–400 MB `.onnx` file copies completely off the UI thread!
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -71,6 +72,11 @@ pub enum WorkerJob {
         wet: Option<PathBuf>,
         dry: Option<PathBuf>,
     },
+    SwitchDefaultMic {
+        enable: bool,
+        restore_target: Option<String>,
+        force_check: bool,
+    },
     SyncSavedDefault(Option<String>),
     Shutdown,
 }
@@ -101,8 +107,15 @@ pub enum WorkerResult {
     },
     RvcFilesCopied {
         count: usize,
+        copy_errors: usize,
         last_onnx: String,
         last_idx: String,
+    },
+    DefaultMicSwitched {
+        enable: bool,
+        prev_default_saved: Option<String>,
+        restored: bool,
+        err: Option<String>,
     },
     ConfigSaveResult {
         gen: u64,
@@ -119,6 +132,7 @@ pub enum WorkerResult {
 pub struct EngineLifecycleWorker {
     tx: mpsc::Sender<WorkerJob>,
     latest_gen: Arc<AtomicU64>,
+    copy_cancel: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -131,16 +145,19 @@ impl EngineLifecycleWorker {
     ) -> Self {
         let (tx, rx) = mpsc::channel::<WorkerJob>();
         let latest_gen = Arc::new(AtomicU64::new(0));
+        let copy_cancel = Arc::new(AtomicBool::new(false));
         let lg = latest_gen.clone();
+        let cc = copy_cancel.clone();
         let handle = thread::Builder::new()
             .name("n3k0-lifecycle".into())
             .spawn(move || {
-                worker_loop(rx, lg, vmic, aec, ui_tx, wake);
+                worker_loop(rx, lg, cc, vmic, aec, ui_tx, wake);
             })
             .ok();
         Self {
             tx,
             latest_gen,
+            copy_cancel,
             handle,
         }
     }
@@ -158,6 +175,7 @@ impl EngineLifecycleWorker {
 
     pub fn shutdown(mut self) {
         self.latest_gen.store(u64::MAX, Ordering::Release);
+        self.copy_cancel.store(true, Ordering::Release);
         let _ = self.tx.send(WorkerJob::Shutdown);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
@@ -165,9 +183,147 @@ impl EngineLifecycleWorker {
     }
 }
 
+fn copy_rvc_files_batch(
+    files: Vec<PathBuf>,
+    dst_dir: PathBuf,
+    cancel: &AtomicBool,
+    seq_ctr: &AtomicU64,
+    tx_cp: &mpsc::Sender<UiEvent>,
+    wake_cp: &Arc<dyn Fn() + Send + Sync>,
+) {
+    const MAX_RVC_FILE_BYTES: u64 = 512 * 1024 * 1024;
+    let _ = fs::create_dir_all(&dst_dir);
+    let mut count = 0usize;
+    let mut copy_errors = 0usize;
+    let mut last_onnx = String::new();
+    let mut last_idx = String::new();
+    let pid = std::process::id();
+    let mut buf = vec![0u8; 256 * 1024];
+
+    for src in files {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        let Some(fname) = src.file_name().and_then(|n| n.to_str()) else {
+            copy_errors += 1;
+            continue;
+        };
+        if fname.contains('|') || fname.contains('\n') || fname.contains('\r') {
+            copy_errors += 1;
+            continue;
+        }
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "onnx" | "index" | "npy") {
+            copy_errors += 1;
+            continue;
+        }
+        let dst = dst_dir.join(fname);
+        if src == dst {
+            let ok = fs::metadata(&src)
+                .map(|m| m.is_file() && m.len() > 0 && m.len() <= MAX_RVC_FILE_BYTES)
+                .unwrap_or(false);
+            if ok {
+                count += 1;
+                if ext == "onnx" {
+                    last_onnx = dst.to_string_lossy().into_owned();
+                } else if ext == "index" || ext == "npy" {
+                    last_idx = dst.to_string_lossy().into_owned();
+                }
+            } else {
+                copy_errors += 1;
+            }
+            continue;
+        }
+
+        // Open source once and verify it's a regular non-empty file before streaming bounded bytes.
+        let Ok(src_file) = fs::File::open(&src) else {
+            copy_errors += 1;
+            continue;
+        };
+        let meta_ok = src_file
+            .metadata()
+            .map(|m| m.is_file() && m.len() > 0 && m.len() <= MAX_RVC_FILE_BYTES)
+            .unwrap_or(false);
+        if !meta_ok {
+            copy_errors += 1;
+            continue;
+        }
+
+        let seq = seq_ctr.fetch_add(1, Ordering::Relaxed);
+        let stem = dst
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("rvc");
+        let tmp = dst_dir.join(format!(".{stem}.{pid}.{seq}.{ext}.part"));
+        let Ok(mut out_file) = OpenOptions::new().write(true).create_new(true).open(&tmp) else {
+            copy_errors += 1;
+            continue;
+        };
+
+        let mut reader = src_file.take(MAX_RVC_FILE_BYTES + 1);
+        let mut total: u64 = 0;
+        let mut stream_ok = true;
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                stream_ok = false;
+                break;
+            }
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total += n as u64;
+                    if total > MAX_RVC_FILE_BYTES || out_file.write_all(&buf[..n]).is_err() {
+                        stream_ok = false;
+                        break;
+                    }
+                }
+                Err(_) => {
+                    stream_ok = false;
+                    break;
+                }
+            }
+        }
+        if stream_ok && total > 0 && out_file.flush().is_ok() {
+            drop(out_file);
+            if fs::rename(&tmp, &dst).is_ok() {
+                count += 1;
+                if ext == "onnx" {
+                    last_onnx = dst.to_string_lossy().into_owned();
+                } else if ext == "index" || ext == "npy" {
+                    last_idx = dst.to_string_lossy().into_owned();
+                }
+            } else {
+                copy_errors += 1;
+                let _ = fs::remove_file(&tmp);
+            }
+        } else {
+            drop(out_file);
+            let _ = fs::remove_file(&tmp);
+            if !cancel.load(Ordering::Acquire) {
+                copy_errors += 1;
+            }
+        }
+    }
+
+    if !cancel.load(Ordering::Acquire) {
+        let _ = tx_cp.send(UiEvent::Worker(WorkerResult::RvcFilesCopied {
+            count,
+            copy_errors,
+            last_onnx,
+            last_idx,
+        }));
+        wake_cp();
+    }
+}
+
 fn worker_loop(
     rx: mpsc::Receiver<WorkerJob>,
     latest_gen: Arc<AtomicU64>,
+    copy_cancel: Arc<AtomicBool>,
     vmic: Arc<VirtualMic>,
     aec: Arc<EchoCancel>,
     ui_tx: mpsc::Sender<UiEvent>,
@@ -176,35 +332,59 @@ fn worker_loop(
     let mut active_host: Option<Arc<EngineHost>> = None;
     let mut saved_prev_default: Option<String> = None;
 
-    let restore_saved_default = |saved: &mut Option<String>, explicit: Option<&str>| -> bool {
-        if explicit.is_none() && saved.is_none() {
-            return false;
-        }
-        let target = explicit
-            .filter(|t| !t.is_empty() && !is_own_virtual_mic(t))
-            .map(str::to_string)
-            .or_else(|| saved.take().filter(|t| !t.is_empty() && !is_own_virtual_mic(t)));
-        *saved = None;
-        if any_default_capture_is_virtual() {
-            let restored = target
-                .as_deref()
-                .is_some_and(|t| restore_default_capture_target(t).is_ok());
-            if !restored {
-                if let Some(fb) = list_devices_for(DeviceFlow::Capture, true)
-                    .into_iter()
-                    .find(|d| {
-                        target.as_deref() != Some(d.name.as_str())
-                            && !is_own_virtual_mic(&d.name)
-                            && !d.name.ends_with(".monitor")
-                    })
-                    .map(|d| d.name)
-                {
-                    let _ = restore_default_capture_target(&fb);
+    // Dedicated serialized RVC copy worker owned and cleanly joined on Shutdown.
+    let copy_seq = Arc::new(AtomicU64::new(1));
+    let (copy_tx_raw, copy_rx) = mpsc::channel::<(Vec<PathBuf>, PathBuf)>();
+    let mut copy_tx: Option<mpsc::Sender<(Vec<PathBuf>, PathBuf)>> = Some(copy_tx_raw);
+    let mut copy_handle = {
+        let cc = copy_cancel.clone();
+        let cs = copy_seq.clone();
+        let tx_cp = ui_tx.clone();
+        let wake_cp = wake.clone();
+        thread::Builder::new()
+            .name("n3k0-rvc-copy".into())
+            .spawn(move || {
+                while let Ok((files, dst_dir)) = copy_rx.recv() {
+                    if cc.load(Ordering::Acquire) {
+                        break;
+                    }
+                    copy_rvc_files_batch(files, dst_dir, &cc, &cs, &tx_cp, &wake_cp);
                 }
-            }
-        }
-        true
+            })
+            .ok()
     };
+
+    let restore_saved_default =
+        |saved: &mut Option<String>, explicit: Option<&str>, force_check: bool| -> bool {
+            if !force_check && explicit.is_none() && saved.is_none() {
+                return false;
+            }
+            let target = explicit
+                .filter(|t| !t.is_empty() && !is_own_virtual_mic(t))
+                .map(str::to_string)
+                .or_else(|| saved.take().filter(|t| !t.is_empty() && !is_own_virtual_mic(t)));
+            *saved = None;
+            if any_default_capture_is_virtual() {
+                let restored = target
+                    .as_deref()
+                    .is_some_and(|t| restore_default_capture_target(t).is_ok());
+                if !restored {
+                    if let Some(fb) = list_devices_for(DeviceFlow::Capture, true)
+                        .into_iter()
+                        .find(|d| {
+                            target.as_deref() != Some(d.name.as_str())
+                                && !is_own_virtual_mic(&d.name)
+                                && !d.name.ends_with(".monitor")
+                        })
+                        .map(|d| d.name)
+                    {
+                        let _ = restore_default_capture_target(&fb);
+                    }
+                }
+                return true;
+            }
+            target.is_some()
+        };
 
     while let Ok(job) = rx.recv() {
         let job_kind = match &job {
@@ -220,6 +400,57 @@ fn worker_loop(
             match job {
                 WorkerJob::SyncSavedDefault(next) => {
                     saved_prev_default = next;
+                }
+                WorkerJob::SwitchDefaultMic {
+                    enable,
+                    restore_target,
+                    force_check,
+                } => {
+                    if enable {
+                        let cur = default_device_fresh_for(DeviceFlow::Capture);
+                        let mut prev_saved: Option<String> = None;
+                        let err = if !is_own_virtual_mic(&cur) {
+                            let target = active_virtual_mic_target();
+                            if target.is_empty() {
+                                Some("Could not find virtual microphone endpoint to set as default".into())
+                            } else {
+                                match set_default_source(&target) {
+                                    Ok(()) => {
+                                        saved_prev_default = Some(cur.clone());
+                                        if !cur.is_empty() {
+                                            prev_saved = Some(cur);
+                                        }
+                                        None
+                                    }
+                                    Err(_) => {
+                                        Some("Could not switch system default microphone".into())
+                                    }
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        let _ = ui_tx.send(UiEvent::Worker(WorkerResult::DefaultMicSwitched {
+                            enable: true,
+                            prev_default_saved: prev_saved,
+                            restored: false,
+                            err,
+                        }));
+                        wake();
+                    } else {
+                        let restored = restore_saved_default(
+                            &mut saved_prev_default,
+                            restore_target.as_deref(),
+                            force_check,
+                        );
+                        let _ = ui_tx.send(UiEvent::Worker(WorkerResult::DefaultMicSwitched {
+                            enable: false,
+                            prev_default_saved: None,
+                            restored,
+                            err: None,
+                        }));
+                        wake();
+                    }
                 }
                 WorkerJob::SaveConfig { gen, paths, cfg } => {
                     let res = crate::config::save_config_with_gen(&paths, &cfg, Some(gen))
@@ -247,11 +478,16 @@ fn worker_loop(
                     wake();
                 }
                 WorkerJob::Shutdown => {
+                    copy_cancel.store(true, Ordering::Release);
+                    drop(copy_tx.take());
+                    if let Some(ch) = copy_handle.take() {
+                        let _ = ch.join();
+                    }
                     if let Some(h) = active_host.take() {
                         h.stop_shared();
                     }
                     aec.close();
-                    let _ = restore_saved_default(&mut saved_prev_default, None);
+                    let _ = restore_saved_default(&mut saved_prev_default, None, false);
                     return false;
                 }
             WorkerJob::DisposeHost { host, close_aec } => {
@@ -284,49 +520,20 @@ fn worker_loop(
                 wake();
             }
             WorkerJob::CopyRvcFiles { files, dst_dir } => {
-                let _ = fs::create_dir_all(&dst_dir);
-                let mut count = 0usize;
-                let mut last_onnx = String::new();
-                let mut last_idx = String::new();
-                for src in files {
-                    let Some(fname) = src.file_name().and_then(|n| n.to_str()) else {
-                        continue;
-                    };
-                    if fname.contains('|') || fname.contains('\n') || fname.contains('\r') {
-                        continue;
-                    }
-                    let ext = src
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    if !matches!(ext.as_str(), "onnx" | "index" | "npy") {
-                        continue;
-                    }
-                    let dst = dst_dir.join(fname);
-                    let tmp = dst.with_extension(format!("{ext}.part"));
-                    let copy_ok = if src == dst {
-                        true
-                    } else {
-                        fs::copy(&src, &tmp).and_then(|_| fs::rename(&tmp, &dst)).is_ok()
-                    };
-                    if copy_ok {
-                        count += 1;
-                        if ext == "onnx" {
-                            last_onnx = dst.to_string_lossy().into_owned();
-                        } else if ext == "index" || ext == "npy" {
-                            last_idx = dst.to_string_lossy().into_owned();
-                        }
-                    } else {
-                        let _ = fs::remove_file(&tmp);
-                    }
+                let n_files = files.len();
+                let dispatched = copy_handle.is_some()
+                    && copy_tx
+                        .as_ref()
+                        .is_some_and(|tx| tx.send((files, dst_dir)).is_ok());
+                if !dispatched {
+                    let _ = ui_tx.send(UiEvent::Worker(WorkerResult::RvcFilesCopied {
+                        count: 0,
+                        copy_errors: n_files.max(1),
+                        last_onnx: String::new(),
+                        last_idx: String::new(),
+                    }));
+                    wake();
                 }
-                let _ = ui_tx.send(UiEvent::Worker(WorkerResult::RvcFilesCopied {
-                    count,
-                    last_onnx,
-                    last_idx,
-                }));
-                wake();
             }
             WorkerJob::Stop {
                 gen,
@@ -348,6 +555,7 @@ fn worker_loop(
                     restored_default = restore_saved_default(
                         &mut saved_prev_default,
                         restore_default_target.as_deref(),
+                        !IS_WIN,
                     );
                     if !IS_WIN && detach_virtual_clients(&detach_fallback) > 0 {
                         thread::sleep(Duration::from_millis(200));
@@ -571,6 +779,7 @@ fn worker_loop(
                                 fallback_saved
                                     .as_deref()
                                     .or(switched_default_mic.then_some("")),
+                                false,
                             );
                             return true;
                         }
@@ -589,6 +798,7 @@ fn worker_loop(
                                 fallback_saved
                                     .as_deref()
                                     .or(switched_default_mic.then_some("")),
+                                false,
                             );
                             if !IS_WIN && spec.keep_vmic_on_restart {
                                 let fb = fallback_saved.unwrap_or_else(|| real_mic.clone());
@@ -625,6 +835,8 @@ fn worker_loop(
                     .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                     .unwrap_or("unexpected internal error");
                 aec.close();
+                let _ = restore_saved_default(&mut saved_prev_default, None, false);
+                vmic.close();
                 match job_kind {
                     Some((0, gen, is_reconnect, _)) => {
                         let _ = ui_tx.send(UiEvent::Worker(WorkerResult::Started {

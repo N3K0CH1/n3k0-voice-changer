@@ -25,6 +25,7 @@ pub use hsv::{
 pub use meter::{meter_x_to_gate_db, render_level_meter, render_level_meter_hidpi, MeterSmoother};
 pub use pitch::PitchGraphState;
 #[cfg(test)]
+#[allow(unused_imports)]
 pub(crate) use primitives::make_pixmap;
 pub use primitives::hz_to_note;
 pub use vowel::VowelSpaceState;

@@ -1645,7 +1645,9 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
 
     // Sanitize coach_history
     if let Some(Value::Array(arr)) = obj.get("coach_history") {
-        let start = arr.len().saturating_sub(50);
+        let start = arr
+            .len()
+            .saturating_sub(crate::domain::coach::COACH_HISTORY_CAP);
         for item in &arr[start..] {
             if let Value::Object(h) = item {
                 let pct = h.get("in_zone_pct").and_then(finite_f64).unwrap_or(0.0).clamp(0.0, 100.0);
@@ -1787,12 +1789,26 @@ pub fn decode_share_code(code: &str) -> Option<Value> {
 pub const HOST_LOCAL_STRIP_KEYS: &[&str] = &[
     "input_device",
     "monitor_device",
+    "mon_enable",
     "prev_default_source",
+    "rvc_enable",
+    "rvc_ep",
     "rvc_voice_path",
     "rvc_voice2_path",
     "rvc_index_path",
+    "app_profiles",
     "last_workspace",
     "compact_mode",
+    "frameless_chrome",
+    "window_w",
+    "window_h",
+    "window_x",
+    "window_y",
+    "window_maximized",
+    "full_width",
+    "hud_pos",
+    "hud_visible",
+    "first_run_done",
     "ws_enable",
     "ws_port",
     "osc_enable",
@@ -1805,18 +1821,32 @@ pub const HOST_LOCAL_STRIP_KEYS: &[&str] = &[
     "close_to_tray",
 ];
 
-/// Typed snapshot of the exact 18 host-local fields in `HOST_LOCAL_STRIP_KEYS` preserved
+/// Typed snapshot of the exact host-local fields in `HOST_LOCAL_STRIP_KEYS` preserved
 /// across `.n3k0profile` backup restoration.
 #[derive(Debug, Clone)]
 pub struct HostLocalConfig {
     pub input_device: String,
     pub monitor_device: String,
+    pub mon_enable: bool,
     pub prev_default_source: String,
+    pub rvc_enable: bool,
+    pub rvc_ep: i32,
     pub rvc_voice_path: String,
     pub rvc_voice2_path: String,
     pub rvc_index_path: String,
+    pub app_profiles: BTreeMap<String, String>,
     pub last_workspace: i32,
     pub compact_mode: bool,
+    pub frameless_chrome: bool,
+    pub window_w: i32,
+    pub window_h: i32,
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
+    pub window_maximized: bool,
+    pub full_width: i32,
+    pub hud_pos: Vec<i32>,
+    pub hud_visible: bool,
+    pub first_run_done: bool,
     pub ws_enable: bool,
     pub ws_port: u16,
     pub osc_enable: bool,
@@ -1834,12 +1864,26 @@ impl HostLocalConfig {
         Self {
             input_device: cfg.input_device.clone(),
             monitor_device: cfg.monitor_device.clone(),
+            mon_enable: cfg.mon_enable,
             prev_default_source: cfg.prev_default_source.clone(),
+            rvc_enable: cfg.rvc_enable,
+            rvc_ep: cfg.rvc_ep,
             rvc_voice_path: cfg.rvc_voice_path.clone(),
             rvc_voice2_path: cfg.rvc_voice2_path.clone(),
             rvc_index_path: cfg.rvc_index_path.clone(),
+            app_profiles: cfg.app_profiles.clone(),
             last_workspace: cfg.last_workspace,
             compact_mode: cfg.compact_mode,
+            frameless_chrome: cfg.frameless_chrome,
+            window_w: cfg.window_w,
+            window_h: cfg.window_h,
+            window_x: cfg.window_x,
+            window_y: cfg.window_y,
+            window_maximized: cfg.window_maximized,
+            full_width: cfg.full_width,
+            hud_pos: cfg.hud_pos.clone(),
+            hud_visible: cfg.hud_visible,
+            first_run_done: cfg.first_run_done,
             ws_enable: cfg.ws_enable,
             ws_port: cfg.ws_port,
             osc_enable: cfg.osc_enable,
@@ -1856,12 +1900,26 @@ impl HostLocalConfig {
     pub fn restore_into(self, cfg: &mut AppConfig) {
         cfg.input_device = self.input_device;
         cfg.monitor_device = self.monitor_device;
+        cfg.mon_enable = self.mon_enable;
         cfg.prev_default_source = self.prev_default_source;
+        cfg.rvc_enable = self.rvc_enable;
+        cfg.rvc_ep = self.rvc_ep;
         cfg.rvc_voice_path = self.rvc_voice_path;
         cfg.rvc_voice2_path = self.rvc_voice2_path;
         cfg.rvc_index_path = self.rvc_index_path;
+        cfg.app_profiles = self.app_profiles;
         cfg.last_workspace = self.last_workspace;
         cfg.compact_mode = self.compact_mode;
+        cfg.frameless_chrome = self.frameless_chrome;
+        cfg.window_w = self.window_w;
+        cfg.window_h = self.window_h;
+        cfg.window_x = self.window_x;
+        cfg.window_y = self.window_y;
+        cfg.window_maximized = self.window_maximized;
+        cfg.full_width = self.full_width;
+        cfg.hud_pos = self.hud_pos;
+        cfg.hud_visible = self.hud_visible;
+        cfg.first_run_done = self.first_run_done;
         cfg.ws_enable = self.ws_enable;
         cfg.ws_port = self.ws_port;
         cfg.osc_enable = self.osc_enable;

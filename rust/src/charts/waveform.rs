@@ -3,12 +3,14 @@
 use std::cell::RefCell;
 
 use slint::Image;
-use tiny_skia::{Pixmap, Transform};
+use tiny_skia::{
+    FillRule, GradientStop, LinearGradient, Paint, Pixmap, Point, Rect, SpreadMode, Transform,
+};
 
 use crate::theme::{Rgba, ThemePalette};
 use super::primitives::{
-    clamp_safe, fill_solid, hidpi_dims, line_path, pal_fingerprint, render_hidpi_cached,
-    rounded_rect_path, stroke_solid,
+    circle_path, clamp_safe, fill_solid, hidpi_dims, line_path, pal_fingerprint,
+    render_hidpi_cached, rounded_rect_path, solid_paint, stroke_solid,
 };
 use super::text::{draw_text_dpr, Align, FontKind};
 
@@ -96,14 +98,17 @@ impl WaveformState {
             phys_w,
             phys_h,
             |pm| {
-                if let Some(bg) = rounded_rect_path(0.5, 0.5, w - 1.0, h - 1.0, 12.0) {
-                    fill_solid(pm, &bg, pal.well, xf);
-                    stroke_solid(pm, &bg, pal.card_border, 1.0, None, xf);
+                if let Some(bg) = Rect::from_xywh(0.0, 0.0, w, h) {
+                    pm.fill_rect(bg, &solid_paint(pal.well), xf, None);
                 }
                 if empty {
+                    #[cfg(target_os = "android")]
+                    let hint = "Record a test phrase or pick an audio file";
+                    #[cfg(not(target_os = "android"))]
+                    let hint = "Record a test clip or drop an audio file to compare Original vs Changed";
                     draw_text_dpr(
                         pm,
-                        "Record a test clip or drop an audio file to compare Original vs Changed",
+                        hint,
                         rx,
                         ry,
                         rw,
@@ -131,12 +136,34 @@ impl WaveformState {
                         continue;
                     }
                     let bw = rw / peaks.len() as f32;
+                    let active_grad = if active && !pal.high_contrast {
+                        let edge_col = if self.playing_original { pal.accent_hi } else { pal.accent2_hi };
+                        let mid_col = if self.playing_original { pal.input_col } else { pal.accent };
+                        LinearGradient::new(
+                            Point::from_xy(0.0, cy - half_h),
+                            Point::from_xy(0.0, cy + half_h),
+                            vec![
+                                GradientStop::new(0.0, edge_col.with_alpha_f(0.95).to_skia()),
+                                GradientStop::new(0.5, mid_col.with_alpha_f(0.84).to_skia()),
+                                GradientStop::new(1.0, edge_col.with_alpha_f(0.95).to_skia()),
+                            ],
+                            SpreadMode::Pad,
+                            Transform::identity(),
+                        )
+                        .map(|shader| Paint { shader, anti_alias: true, ..Paint::default() })
+                    } else {
+                        None
+                    };
                     let fill = col.with_alpha_f(if active { 0.88 } else { 0.24 });
                     for (i, &amp) in peaks.iter().enumerate() {
                         let bh = (amp.clamp(0.0, 1.0) * half_h).max(2.0);
                         let x = rx + i as f32 * bw;
-                        if let Some(bar) = rounded_rect_path(x, cy - bh, (bw - 1.0).max(1.5), bh * 2.0, 1.2) {
-                            fill_solid(pm, &bar, fill, xf);
+                        if let Some(bar) = rounded_rect_path(x, cy - bh, (bw - 1.0).max(1.5), bh * 2.0, 1.4) {
+                            if let Some(ref paint) = active_grad {
+                                pm.fill_path(&bar, paint, FillRule::Winding, xf, None);
+                            } else {
+                                fill_solid(pm, &bar, fill, xf);
+                            }
                         }
                     }
                 }
@@ -164,8 +191,16 @@ impl WaveformState {
                 let ph_clamped = if self.playhead.is_finite() { self.playhead.clamp(0.0, 1.0) } else { 0.0 };
                 let dur_safe = if self.duration_s.is_finite() { self.duration_s.max(0.0) } else { 0.0 };
                 let plx = rx + (ph_clamped as f32) * rw;
+                let head_col = if pal.is_light { pal.text } else { Rgba::rgb(255, 255, 255) };
                 if let Some(pl) = line_path(plx, ry, plx, rb) {
-                    stroke_solid(pm, &pl, if pal.is_light { pal.text } else { Rgba::rgb(255, 255, 255) }, 2.0, None, xf);
+                    if !pal.high_contrast {
+                        let halo_col = if self.playing_original { pal.input_col } else { pal.accent2_hi };
+                        stroke_solid(pm, &pl, halo_col.with_alpha_f(0.28), 6.0, None, xf);
+                    }
+                    stroke_solid(pm, &pl, head_col, 2.0, None, xf);
+                }
+                if let Some(cap) = circle_path(plx, ry + 2.0, 3.4) {
+                    fill_solid(pm, &cap, head_col, xf);
                 }
 
                 let cur_s = ph_clamped * dur_safe;

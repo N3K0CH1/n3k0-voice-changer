@@ -15,6 +15,7 @@ import {
     SegmentedControl,
     StudioButton,
     StudioCombo,
+    SubCard,
     ToggleRow,
     TooltipState,
     VbCableBanner,
@@ -34,6 +35,12 @@ component HorizonIconBtn inherits Rectangle {
         : (ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad);
     border-width: fs.has-focus ? 1.5px : 1px;
     border-color: fs.has-focus ? Theme.focus-ring : (ta.has-hover ? Theme.border-strong : Theme.border-card);
+    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+    inner-shadow-color: Theme.specular-top;
+    drop-shadow-blur: Theme.high-contrast ? 0px : (ta.has-hover ? 8px : 4px);
+    drop-shadow-offset-y: Theme.high-contrast ? 0px : 1.5px;
+    drop-shadow-color: Theme.btn-shadow-color;
     animate transform-scale { duration: Theme.motion-enabled ? 140ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
 
     fs := FocusScope {
@@ -168,8 +175,8 @@ export component StageWorkspace inherits Rectangle {
             preferred-width: 0px;
             height: ShellState.compact-mode ? 0px : (OpticalState.horizon-compact ? 58px : clamp(root.height * 0.21, 112px, 144px));
             corner-radius: Theme.radius-lg;
-            // CRITICAL: `clip-content: false` when visible so FemtoVG never freezes live BorrowedOpenGLTexture FBOs!
-            clip-content: ShellState.compact-mode;
+            // CRITICAL: ALWAYS `clip-content: false` so FemtoVG never freezes live BorrowedOpenGLTexture FBOs!
+            clip-content: false;
             surface-bg: Theme.chrome-bg;
             surface-border: OpticalState.live-streak-gold
                 ? (Theme.high-contrast ? Theme.accent-gold : Theme.accent-gold.with-alpha(0.75))
@@ -201,14 +208,13 @@ export component StageWorkspace inherits Rectangle {
                 accessible-role: none;
             }
 
-            // ---- Collapsed 58px Horizon Strip
+            // ---- Collapsed 58px Horizon Strip (never clip: true around BorrowedOpenGLTexture!)
             Rectangle {
                 visible: OpticalState.horizon-compact;
                 x: 0px; y: 0px;
                 width: parent.width;
                 height: parent.height;
                 border-radius: 0px;
-                clip: parent.height < 56px;
                 background: transparent;
 
                 HorizontalLayout {
@@ -316,14 +322,13 @@ export component StageWorkspace inherits Rectangle {
                 }
             }
 
-            // ---- Full Optical Vocal Core Horizon
+            // ---- Full Optical Vocal Core Horizon (never clip: true around BorrowedOpenGLTexture!)
             Rectangle {
                 visible: !OpticalState.horizon-compact;
                 x: 0px; y: 0px;
                 width: parent.width;
                 height: parent.height;
                 border-radius: 0px;
-                clip: parent.height < 110px;
                 background: transparent;
 
                 HorizontalLayout {
@@ -454,9 +459,10 @@ export component StageWorkspace inherits Rectangle {
                                 StudioButton {
                                     text: root.is-live-ui ? "Stop" : "Go Live";
                                     primary: !root.is-live-ui;
-                                    min-h: 26px;
-                                    h-pad: 11px;
-                                    font-size: 11px;
+                                    danger: root.is-live-ui;
+                                    min-h: 27px;
+                                    h-pad: 12px;
+                                    font-size: 11.2px;
                                     clicked => { root.toggle-power(); }
                                 }
                             }
@@ -580,12 +586,28 @@ export component StageWorkspace inherits Rectangle {
                             horizontal-stretch: 1;
                             alignment: center;
                             spacing: 3px;
-                            Text {
-                                text: (root.is-live-ui && !ShellState.muted) ? (StageState.status-title + " · " + OpticalState.live-pitch-text) : StageState.status-title;
-                                font-family: Theme.font-display;
-                                font-size: 18px;
-                                font-weight: 700;
-                                color: StageState.status-color;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: space-between;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: (root.is-live-ui && !ShellState.muted) ? (StageState.status-title + " · " + OpticalState.live-pitch-text) : StageState.status-title;
+                                    font-family: Theme.font-display;
+                                    font-size: 17.5px;
+                                    font-weight: 700;
+                                    color: StageState.status-color;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                StudioButton {
+                                    text: root.is-live-ui ? "Stop" : "Go Live";
+                                    primary: !root.is-live-ui;
+                                    danger: root.is-live-ui;
+                                    min-h: 26px;
+                                    h-pad: 10px;
+                                    font-size: 11px;
+                                    clicked => { root.toggle-power(); }
+                                }
                             }
                             Text {
                                 text: StageState.status-desc;
@@ -617,7 +639,7 @@ export component StageWorkspace inherits Rectangle {
                 // Voice Presets & Quick Controls Card
                 Card {
                     title: "Voice Presets";
-                    subtitle: "shortcuts 1 · 2 · 3  ·  corner-caliper selection";
+                    subtitle: "choose a preset  ·  shortcuts 1 · 2 · 3";
                     icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2";
                     icon-color: Theme.accent-b;
                     vertical-stretch: 1;
@@ -706,76 +728,80 @@ export component StageWorkspace inherits Rectangle {
                             clicked => { root.delete-custom-clicked(); }
                         }
                         StudioButton {
-                            text: "Share ▾";
+                            text: "Share";
+                            tooltip: "Copy or import an n3k0:// share code";
                             h-pad: 9px;
                             clicked => { root.share-menu-clicked(); }
                         }
                     }
 
-                    Text {
-                        text: "Pitch mode";
-                        font-size: 10.6px;
-                        font-weight: 600;
-                        color: Theme.text-muted;
-                    }
-                    SegmentedControl {
-                        a11y-label: "Pitch mode";
-                        options: ["Auto · speech", "Fixed shift", "Off · singing"];
-                        selected: StageState.pitch-mode == 2 ? 0 : (StageState.pitch-mode == 1 ? 1 : 2);
-                        changed(idx) => {
-                            root.pitch-mode-changed(idx == 0 ? 2 : (idx == 1 ? 1 : 0));
+                    SubCard {
+                        pad: 8px;
+                        Text {
+                            text: "Pitch mode";
+                            font-size: 10.6px;
+                            font-weight: 600;
+                            color: Theme.text-muted;
                         }
-                    }
+                        SegmentedControl {
+                            a11y-label: "Pitch mode";
+                            options: ["Auto · speech", "Fixed shift", "Off · singing"];
+                            selected: StageState.pitch-mode == 2 ? 0 : (StageState.pitch-mode == 1 ? 1 : 2);
+                            changed(idx) => {
+                                root.pitch-mode-changed(idx == 0 ? 2 : (idx == 1 ? 1 : 0));
+                            }
+                        }
 
-                    p-formant := ParamRow {
-                        label: "Timbre";
-                        tooltip: "Shifts vocal-tract resonance (formants). Higher = brighter/smaller vocal tract; lower = deeper/warmer.";
-                        param: StageState.formant;
-                        label-width: 84px;
-                        value-width: 58px;
-                        changed(v) => { root.param-changed("formant", v); }
-                        reset => { root.param-reset("formant"); }
-                        text-submitted(t) => { root.param-text-submitted("formant", t); }
-                        focus-released => { root.focus-released(); }
-                    }
-
-                    Rectangle {
-                        height: StageState.pitch-mode == 0 ? 0px : 26px;
-                        visible: StageState.pitch-mode != 0;
-                        clip: true;
-                        background: transparent;
-
-                        p-target := ParamRow {
-                            width: 100%;
-                            height: 26px;
-                            visible: StageState.pitch-mode == 2;
-                            enabled: StageState.pitch-mode == 2;
-                            focus-tag: "pitch-param";
-                            label: "Target pitch";
-                            tooltip: "Target average speaking pitch in Hz. Automatically adapts to your natural baseline while keeping your melody.";
-                            param: StageState.target-hz;
+                        p-formant := ParamRow {
+                            label: "Timbre";
+                            tooltip: "Shifts vocal-tract resonance (formants). Higher = brighter/smaller vocal tract; lower = deeper/warmer.";
+                            param: StageState.formant;
                             label-width: 84px;
                             value-width: 58px;
-                            changed(v) => { root.param-changed("target_hz", v); }
-                            reset => { root.param-reset("target_hz"); }
-                            text-submitted(t) => { root.param-text-submitted("target_hz", t); }
+                            changed(v) => { root.param-changed("formant", v); }
+                            reset => { root.param-reset("formant"); }
+                            text-submitted(t) => { root.param-text-submitted("formant", t); }
                             focus-released => { root.focus-released(); }
                         }
-                        p-pitch-st := ParamRow {
-                            width: 100%;
-                            height: 26px;
-                            visible: StageState.pitch-mode == 1;
-                            enabled: StageState.pitch-mode == 1;
-                            focus-tag: "pitch-param";
-                            label: "Pitch shift";
-                            tooltip: "Fixed pitch transposition in semitones regardless of your input pitch.";
-                            param: StageState.pitch-st;
-                            label-width: 84px;
-                            value-width: 58px;
-                            changed(v) => { root.param-changed("pitch_st", v); }
-                            reset => { root.param-reset("pitch_st"); }
-                            text-submitted(t) => { root.param-text-submitted("pitch_st", t); }
-                            focus-released => { root.focus-released(); }
+
+                        Rectangle {
+                            height: StageState.pitch-mode == 0 ? 0px : 26px;
+                            visible: StageState.pitch-mode != 0;
+                            clip: true;
+                            background: transparent;
+
+                            p-target := ParamRow {
+                                width: 100%;
+                                height: 26px;
+                                visible: StageState.pitch-mode == 2;
+                                enabled: StageState.pitch-mode == 2;
+                                focus-tag: "pitch-param";
+                                label: "Target pitch";
+                                tooltip: "Target average speaking pitch in Hz. Automatically adapts to your natural baseline while keeping your melody.";
+                                param: StageState.target-hz;
+                                label-width: 84px;
+                                value-width: 58px;
+                                changed(v) => { root.param-changed("target_hz", v); }
+                                reset => { root.param-reset("target_hz"); }
+                                text-submitted(t) => { root.param-text-submitted("target_hz", t); }
+                                focus-released => { root.focus-released(); }
+                            }
+                            p-pitch-st := ParamRow {
+                                width: 100%;
+                                height: 26px;
+                                visible: StageState.pitch-mode == 1;
+                                enabled: StageState.pitch-mode == 1;
+                                focus-tag: "pitch-param";
+                                label: "Pitch shift";
+                                tooltip: "Fixed pitch transposition in semitones regardless of your input pitch.";
+                                param: StageState.pitch-st;
+                                label-width: 84px;
+                                value-width: 58px;
+                                changed(v) => { root.param-changed("pitch_st", v); }
+                                reset => { root.param-reset("pitch_st"); }
+                                text-submitted(t) => { root.param-text-submitted("pitch_st", t); }
+                                focus-released => { root.focus-released(); }
+                            }
                         }
                     }
 
@@ -788,45 +814,28 @@ export component StageWorkspace inherits Rectangle {
 
                     Rectangle { vertical-stretch: 1; background: transparent; }
 
-                    // Quick Denoiser Strip + Tune -> Studio jump
+                    // Quick Denoiser Segmented Strip + Tune -> Studio jump
                     HorizontalLayout {
-                        spacing: 6px;
-                        alignment: space-between;
-                        HorizontalLayout {
-                            spacing: 4px;
-                            Text {
-                                text: "Denoiser";
-                                font-size: 10.8px;
-                                font-weight: 600;
-                                color: Theme.text-muted;
-                                vertical-alignment: center;
-                            }
-                            ChipButton {
-                                text: "Off";
-                                a11y-label: "Denoiser off";
-                                min-h: 24px;
-                                h-pad: 8px;
-                                checked: StageState.stage-denoise-choice == 0;
-                                clicked => { root.stage-denoise-clicked(0); }
-                            }
-                            ChipButton {
-                                text: "Bark 5ms";
-                                tooltip: "Ultra-low latency 5 ms DSP spectral denoiser";
-                                min-h: 24px;
-                                h-pad: 8px;
-                                checked: StageState.stage-denoise-choice == 1;
-                                clicked => { root.stage-denoise-clicked(1); }
-                            }
-                            ChipButton {
-                                text: "GTCRN";
-                                tooltip: "Bundled 524 KB neural studio denoiser — strips mechanical keyboards & fans";
-                                min-h: 24px;
-                                h-pad: 8px;
-                                checked: StageState.stage-denoise-choice == 2;
-                                clicked => { root.stage-denoise-clicked(2); }
-                            }
+                        spacing: 8px;
+                        Text {
+                            text: "Denoiser";
+                            font-size: 10.8px;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                        SegmentedControl {
+                            horizontal-stretch: 1;
+                            min-width: 190px;
+                            a11y-label: "Quick denoiser mode";
+                            seg-height: 26px;
+                            font-size: 10.6px;
+                            options: ["Off", "Bark 5ms", "GTCRN"];
+                            selected: StageState.stage-denoise-choice;
+                            changed(idx) => { root.stage-denoise-clicked(idx); }
                         }
                         if !ShellState.compact-mode: LinkButton {
+                            y: (parent.height - self.height) / 2;
                             text: "Tune →";
                             font-size: 11.2px;
                             clicked => { root.tune-clicked(); }
@@ -880,31 +889,15 @@ export component StageWorkspace inherits Rectangle {
                                 }
                                 if StageState.pitch-target-visible: Text { text: "-- target (drag)"; font-size: 10.6px; color: Theme.accent-amber; vertical-alignment: center; }
 
-                                HorizontalLayout {
-                                    spacing: 4px;
-                                    ChipButton {
-                                        text: "5s";
-                                        min-h: 21px;
-                                        h-pad: 7px;
-                                        font-size: 10.5px;
-                                        checked: StageState.pitch-window-sec == 5;
-                                        clicked => { root.pitch-window-changed(5); }
-                                    }
-                                    ChipButton {
-                                        text: "10s";
-                                        min-h: 21px;
-                                        h-pad: 7px;
-                                        font-size: 10.5px;
-                                        checked: StageState.pitch-window-sec == 10;
-                                        clicked => { root.pitch-window-changed(10); }
-                                    }
-                                    ChipButton {
-                                        text: "30s";
-                                        min-h: 21px;
-                                        h-pad: 7px;
-                                        font-size: 10.5px;
-                                        checked: StageState.pitch-window-sec == 30;
-                                        clicked => { root.pitch-window-changed(30); }
+                                SegmentedControl {
+                                    width: 116px;
+                                    seg-height: 24px;
+                                    font-size: 10.4px;
+                                    a11y-label: "Pitch monitor time window";
+                                    options: ["5s", "10s", "30s"];
+                                    selected: StageState.pitch-window-sec == 5 ? 0 : (StageState.pitch-window-sec == 30 ? 2 : 1);
+                                    changed(idx) => {
+                                        root.pitch-window-changed(idx == 0 ? 5 : (idx == 2 ? 30 : 10));
                                     }
                                 }
                             }
@@ -920,6 +913,9 @@ export component StageWorkspace inherits Rectangle {
                             background: Theme.inset-bg;
                             border-width: 1px;
                             border-color: Theme.border-card;
+                            inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                            inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                            inner-shadow-color: Theme.inset-shadow-color;
                             clip: true;
 
                             Image {

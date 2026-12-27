@@ -3,7 +3,7 @@ members = [".", "crates/n3k0-engine-sys", "crates/n3k0-ipc", "crates/n3k0vc-ctl"
 resolver = "2"
 
 [workspace.package]
-version = "5.1.0"
+version = "5.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -85,7 +85,7 @@ naga = { version = "24", default-features = false, features = ["glsl-in"] }
 opt-level = "s"
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+panic = "unwind"
 strip = "symbols"
 
 [profile.release.package.tiny-skia]

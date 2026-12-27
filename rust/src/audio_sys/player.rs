@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "windows"))]
 use std::process::Child;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::config::{IS_WIN, WIN_VIRTUAL_SINKS};
 use crate::engine_ffi;
@@ -21,7 +21,7 @@ pub struct SamplePlayer {
     start_frac: f64,
     total_dur: f64,
     playing_dry: bool,
-    cached_path: Option<PathBuf>,
+    cached_key: Option<(PathBuf, u64, Option<SystemTime>)>,
     cached_pcm: Vec<f32>,
 }
 
@@ -41,7 +41,7 @@ impl SamplePlayer {
             start_frac: 0.0,
             total_dur: 0.0,
             playing_dry: false,
-            cached_path: None,
+            cached_key: None,
             cached_pcm: Vec::new(),
         }
     }
@@ -108,9 +108,12 @@ impl SamplePlayer {
     ) -> Result<(), String> {
         self.stop();
 
-        if self.cached_path.as_deref() != Some(path) || self.cached_pcm.is_empty() {
+        let cache_key = std::fs::metadata(path)
+            .ok()
+            .map(|m| (path.to_path_buf(), m.len(), m.modified().ok()));
+        if cache_key.is_none() || self.cached_key != cache_key || self.cached_pcm.is_empty() {
             self.cached_pcm = decode_audio_to_48k_mono(path)?;
-            self.cached_path = Some(path.to_path_buf());
+            self.cached_key = cache_key;
         }
         let low_dev = device_name.to_ascii_lowercase();
         let is_win_vsink = IS_WIN
@@ -194,7 +197,7 @@ impl SamplePlayer {
     }
 
     pub fn invalidate_cache(&mut self) {
-        self.cached_path = None;
+        self.cached_key = None;
         self.cached_pcm.clear();
     }
 }

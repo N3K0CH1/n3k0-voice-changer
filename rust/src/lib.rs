@@ -4,7 +4,9 @@ pub mod app;
 pub mod audio_sys;
 pub mod charts;
 pub mod config;
+pub mod domain;
 pub mod engine_ffi;
+pub mod engine_transport;
 pub mod gpu_renderer;
 pub mod integrations;
 pub mod motion;
@@ -556,6 +558,28 @@ mod tests {
         s5.read_to_string(&mut r5).unwrap();
         assert!(r5.contains("200 OK"), "expected 200 OK for same-origin localhost, got: {r5}");
 
+        // POST /cmd with plain-text "status" and JSON {"cmd":"status"} must return live StatusSnapshot JSON
+        let mut s6 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req6 = format!(
+            "POST /cmd HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 6\r\nConnection: close\r\n\r\nstatus"
+        );
+        s6.write_all(req6.as_bytes()).unwrap();
+        let mut r6 = String::new();
+        s6.read_to_string(&mut r6).unwrap();
+        assert!(r6.contains("200 OK"), "POST /cmd status failed: {r6}");
+        assert!(r6.contains(r#""live":false"#) && r6.contains(VERSION), "POST /cmd status did not return live snapshot: {r6}");
+
+        let body7 = r#"{"cmd":"status"}"#;
+        let mut s7 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req7 = format!(
+            "POST /cmd HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body7}",
+            body7.len()
+        );
+        s7.write_all(req7.as_bytes()).unwrap();
+        let mut r7 = String::new();
+        s7.read_to_string(&mut r7).unwrap();
+        assert!(r7.contains("200 OK") && r7.contains(r#""live":false"#), "POST /cmd JSON status failed: {r7}");
+
         api.stop();
     }
 
@@ -601,10 +625,14 @@ mod tests {
                 "preset": "Strong",
                 "input_device": "attacker_mic",
                 "monitor_device": "N3K0_VoiceChanger_Sink",
+                "mon_enable": true,
                 "prev_default_source": "evil_src",
+                "rvc_enable": true,
+                "rvc_ep": 2,
                 "rvc_voice_path": "\\\\attacker.smb\\share\\steal.onnx",
                 "rvc_voice2_path": "/etc/passwd",
                 "rvc_index_path": "\\\\attacker.smb\\share\\steal.index",
+                "app_profiles": { "Discord": "Strong" },
                 "persona_profiles": {
                     "v.onnx": {
                         "rvc_pitch_st": 4.0,
@@ -618,10 +646,20 @@ mod tests {
         let imported = import_full_profile(&prof_path).expect("import valid profile");
         assert!(imported.get("input_device").is_none());
         assert!(imported.get("monitor_device").is_none());
+        assert!(imported.get("mon_enable").is_none());
         assert!(imported.get("prev_default_source").is_none());
+        assert!(imported.get("rvc_enable").is_none());
+        assert!(imported.get("rvc_ep").is_none());
         assert!(imported.get("rvc_voice_path").is_none());
         assert!(imported.get("rvc_voice2_path").is_none());
         assert!(imported.get("rvc_index_path").is_none());
+        assert!(imported.get("app_profiles").is_none());
+        for k in ["mon_enable", "rvc_enable", "rvc_ep", "app_profiles"] {
+            assert!(
+                crate::config::HOST_LOCAL_STRIP_KEYS.contains(&k),
+                "HOST_LOCAL_STRIP_KEYS missing {k}"
+            );
+        }
         assert!(imported["persona_profiles"]["v.onnx"].get("rvc_index_path").is_none());
         let scfg = sanitize(Some(&imported));
         assert_eq!(scfg.preset, "Strong");

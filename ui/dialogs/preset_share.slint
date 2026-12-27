@@ -27,7 +27,14 @@ export component SharePresetModal inherits Rectangle {
         radius: 14px;
         dismiss => { root.close(); }
 
-        Text { text: "Share & Import Voice Preset"; font-size: 14px; font-weight: 700; color: Theme.text-primary; }
+        Text {
+            text: "Share & Import Voice Preset";
+            font-family: Theme.font-display;
+            font-size: 15px;
+            font-weight: 700;
+            letter-spacing: -0.25px;
+            color: Theme.text-primary;
+        }
         Text {
             text: "Copy a compact Discord-friendly `n3k0://preset/…` code, paste one below, or export/import a `.json` file.";
             font-size: 11px;
@@ -69,10 +76,26 @@ export component SharePresetModal inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 32px;
-                border-radius: 8px;
-                background: Theme.input-bg;
+                border-radius: 9px;
+                background: Theme.input-glass-grad;
                 border-width: paste-ti.has-focus ? 1.5px : 1px;
                 border-color: paste-ti.has-focus ? Theme.focus-ring : Theme.border-strong;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 4px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.inset-shadow-color;
+                clip: true;
+
+                if ModalState.share-paste-input == "": Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text: "Paste n3k0://preset/… code here";
+                    font-family: Theme.font-mono;
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
                 paste-ti := TextInput {
                     accessible-label: "Preset share code";
                     changed has-focus => { if self.has-focus { FocusBus.focus-owner = ""; } }
@@ -85,7 +108,12 @@ export component SharePresetModal inherits Rectangle {
                     selection-background-color: Theme.cta-start;
                     selection-foreground-color: Theme.text-on-accent;
                     vertical-alignment: center;
-                    accepted => { root.apply-share-code(ModalState.share-paste-input); }
+                    single-line: true;
+                    accepted => {
+                        if ModalState.share-paste-input != "" {
+                            root.apply-share-code(ModalState.share-paste-input);
+                        }
+                    }
                     key-pressed(ev) => {
                         if ev.text == Key.Escape {
                             root.close();
@@ -96,10 +124,14 @@ export component SharePresetModal inherits Rectangle {
                 }
             }
             StudioButton { in-modal: true; text: "Paste"; clicked => { root.paste-from-clipboard(); } }
-            StudioButton { in-modal: true; text: "Apply"; primary: true; clicked => { root.apply-share-code(ModalState.share-paste-input); } }
+            StudioButton {
+                in-modal: true;
+                text: "Apply";
+                primary: true;
+                enabled: ModalState.share-paste-input != "";
+                clicked => { root.apply-share-code(ModalState.share-paste-input); }
+            }
         }
-
-        Rectangle { vertical-stretch: 1; background: transparent; }
 
         HorizontalLayout {
             alignment: end;

@@ -7,14 +7,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use slint::{ComponentHandle, SharedString};
 
 use crate::audio_sys::{find_vbcable_sink, virtual_mic_display_name};
 use crate::charts::hex_to_hsv;
 use crate::config::{
     import_full_profile, sanitize, virtual_mic_desc, HostLocalConfig, DENOISE_GTCRN, IS_WIN,
-    MODE_MASC, PITCH_AUTO, PRESET_KEYS,
+    MODE_MASC, PITCH_AUTO,
 };
 use crate::integrations::build_diagnostics_report;
 use crate::theme::parse_hex;
@@ -276,44 +276,25 @@ impl StudioController {
     // ========================================================================
 
     pub fn build_preset_share_payload(&self) -> Value {
-        json!({
-            "name": self.cfg.preset,
-            "voice_mode": self.cfg.voice_mode,
-            "pitch_mode": self.cfg.pitch_mode,
-            "auto_formant": self.cfg.auto_formant,
-            "params": self.cfg.preset_param_snapshot(),
-        })
+        crate::domain::share::build_preset_share_payload(&self.cfg, &self.active_preset_display_name())
     }
 
     pub fn apply_imported_preset_payload(&mut self, win: &MainWindow, val: &Value) -> bool {
-        let Some(Value::Object(pmap)) = val.get("params") else {
+        if !val.is_object() {
             return false;
-        };
-        let has_valid_param = pmap.iter().any(|(k, v)| {
-            PRESET_KEYS.contains(&k.as_str()) && v.as_f64().is_some_and(f64::is_finite)
-        });
-        if !has_valid_param {
+        }
+        // Validate via the shared SSOT importer on a scratch clone first so an invalid code
+        // never triggers a side-effecting `switch_voice_mode`!
+        let mut probe = self.cfg.clone();
+        if crate::domain::share::apply_preset_share_value(&mut probe, val).is_err() {
             return false;
         }
         if let Some(vm) = val.get("voice_mode").and_then(|v| v.as_i64()) {
             self.switch_voice_mode(win, vm as i32);
         }
         let before = ConfigUndoSnap::capture(&self.cfg);
-        for (k, v) in pmap {
-            // Strict allowlist to voice-shaping PRESET_KEYS (never hardware gain / monitor / gate!)
-            if PRESET_KEYS.contains(&k.as_str()) {
-                if let Some(fv) = v.as_f64() {
-                    self.cfg.set_param(k, fv);
-                }
-            }
-        }
-        if let Some(pm) = val.get("pitch_mode").and_then(|v| v.as_i64()) {
-            if (0..=2).contains(&pm) {
-                self.cfg.pitch_mode = pm as i32;
-            }
-        }
-        if let Some(af) = val.get("auto_formant").and_then(|v| v.as_bool()) {
-            self.cfg.auto_formant = af;
+        if crate::domain::share::apply_preset_share_value(&mut self.cfg, val).is_err() {
+            return false;
         }
         let after = ConfigUndoSnap::capture(&self.cfg);
         self.push_undo_snapshot(before, after, win);
@@ -323,7 +304,7 @@ impl StudioController {
                 .set_cal_warn_text(SharedString::from(self.calib_warning_text()));
         }
         self.set_custom_preset_sel(win, -1);
-        self.dirty.set(DirtyFlags::ALL);
+        self.dirty.set(DirtyFlags::ALL | DirtyFlags::STATUS_SNAP | DirtyFlags::TRAY);
         self.sync_dirty(win);
         if !self.engine_state.is_live() {
             self.step_motion_and_gpu(win, false);
@@ -401,6 +382,8 @@ impl StudioController {
         }
         self.cfg = restored;
         host_local.restore_into(&mut self.cfg);
+        // Never auto-arm Persona on cross-host backup import (voice paths are host-local and stripped).
+        self.cfg.rvc_enable = false;
         if self.cfg.simple_mode && (self.cfg.last_workspace == 1 || self.cfg.last_workspace == 3) {
             self.cfg.last_workspace = 0;
         }
@@ -505,5 +488,48 @@ impl StudioController {
         win.global::<ModalState>().set_diag_copied(false);
         self.set_active_modal(win, ActiveModal::Diag);
         self.pending_win.queue_focus(FocusOp::FocusShortcuts);
+    }
+
+    pub fn open_cli_modal(&mut self, win: &MainWindow, modal: &str, headless_demo: bool) {
+        match modal.trim().to_ascii_lowercase().as_str() {
+            "wizard" => self.open_setup_wizard(win),
+            "cmd" | "palette" => {
+                if headless_demo {
+                    self.cfg.reduced_motion = true;
+                    self.apply_theme(win);
+                }
+                self.open_command_palette(win);
+            }
+            "focus" => {
+                if headless_demo {
+                    self.cfg.reduced_motion = true;
+                    self.apply_theme(win);
+                }
+                self.toggle_focus_mode(win);
+            }
+            "accent" => {
+                let vm = self.cfg.voice_mode;
+                self.open_accent_picker(win, vm);
+            }
+            "calib" => {
+                self.open_calibration(win);
+                if headless_demo {
+                    self.calib.phase = 1;
+                    let ms = win.global::<ModalState>();
+                    ms.set_cal_show_quiet(false);
+                    ms.set_cal_phase_title(
+                        "Phase 2 of 2 — Read the sentence aloud at your natural volume".into(),
+                    );
+                    ms.set_cal_summary(
+                        "Baseline voice: 128 Hz · resonance 1.00× (3/4 vowels captured)".into(),
+                    );
+                    ms.set_cal_pitch_prog(0.76);
+                    ms.set_cal_pitch_pct("76%".into());
+                    ms.set_cal_vbins(3);
+                }
+            }
+            "diag" => self.open_diagnostics(win),
+            other => self.set_active_modal(win, ActiveModal::from_str_id(other)),
+        }
     }
 }

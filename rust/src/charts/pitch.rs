@@ -10,10 +10,10 @@ use tiny_skia::{
     SpreadMode, Transform,
 };
 
-use crate::theme::ThemePalette;
+use crate::theme::{Rgba, ThemePalette};
 use super::primitives::{
-    catmull_rom_path, clamp_safe, fill_solid, hidpi_dims, hz_to_note, line_path, pal_fingerprint,
-    render_hidpi_cached, rounded_rect_path, solid_paint, stroke_solid,
+    catmull_rom_path, circle_path, clamp_safe, fill_solid, hidpi_dims, hz_to_note, line_path,
+    pal_fingerprint, render_hidpi_cached, rounded_rect_path, solid_paint, stroke_solid,
 };
 use super::text::{draw_text_dpr, measure_text, Align, FontKind};
 
@@ -230,7 +230,7 @@ impl PitchGraphState {
                 segs.push(cur);
             }
             for seg in &segs {
-                if seg.len() >= 2 && glow {
+                if seg.len() >= 2 && glow && !pal.high_contrast {
                     if let Some(fill_p) = catmull_rom_path(seg, Some(pb), Some((py, pb))) {
                         if let Some(shader) = LinearGradient::new(
                             Point::from_xy(0.0, py),
@@ -248,10 +248,30 @@ impl PitchGraphState {
                     }
                 }
                 if let Some(path) = catmull_rom_path(seg, None, Some((py, pb))) {
-                    if glow {
+                    if glow && !pal.high_contrast {
                         stroke_solid(pm, &path, col.with_alpha_f(0.24), width + 4.4, None, xf);
                     }
                     stroke_solid(pm, &path, col, width, None, xf);
+                }
+            }
+            // Luminous live comet-head beacon at the freshest active output pitch sample
+            if is_out && self.live {
+                if let Some(&(t, _, fo)) = self.points.back() {
+                    if fo.is_finite() && fo > 0.0 && now.duration_since(t).as_secs_f64() <= 0.35 {
+                        let hx = x_of(t).clamp(px, pr);
+                        let hy = Self::y_of(fo, py, ph);
+                        if !pal.high_contrast {
+                            if let Some(halo) = circle_path(hx, hy, 8.5) {
+                                fill_solid(pm, &halo, col.with_alpha_f(0.28), xf);
+                            }
+                        }
+                        if let Some(mid) = circle_path(hx, hy, 4.4) {
+                            fill_solid(pm, &mid, col, xf);
+                        }
+                        if let Some(core) = circle_path(hx, hy, 2.2) {
+                            fill_solid(pm, &core, Rgba::rgb(255, 255, 255), xf);
+                        }
+                    }
                 }
             }
         }
@@ -354,11 +374,24 @@ impl PitchGraphState {
 
         if !any_visible {
             let msg = if self.live {
-                "Speak to see your live pitch spline"
+                "Speak to see your live pitch"
             } else {
-                "Start the voice changer to see live pitch"
+                "Go Live to see pitch trace"
             };
-            draw_text_dpr(pm, msg, px, py, pw, ph, 12.5, eff_dpr, FontKind::Sans, Align::Center, pal.muted.with_alpha_f(0.9));
+            let mw = (measure_text(msg, 11.4, FontKind::Sans) + 22.0).min(pw - 16.0);
+            let mh = 26.0;
+            // Anchor clear of the right-aligned "typical male/female" band labels on narrow viewports
+            let mx = if pw < 360.0 {
+                (px + (pw - mw) * 0.36).max(px + 6.0)
+            } else {
+                px + (pw - mw) * 0.5
+            };
+            let my = py + (ph - mh) * 0.56;
+            if let Some(pill) = rounded_rect_path(mx, my, mw, mh, 13.0) {
+                fill_solid(pm, &pill, pal.popup.with_alpha_f(if pal.high_contrast { 1.0 } else { 0.92 }), xf);
+                stroke_solid(pm, &pill, pal.card_border, 1.0, None, xf);
+            }
+            draw_text_dpr(pm, msg, mx, my, mw, mh, 11.4, eff_dpr, FontKind::Sans, Align::Center, pal.text.with_alpha_f(0.88));
         }
             },
         )
@@ -377,9 +410,8 @@ impl PitchGraphState {
         let pb = py + ph;
         let pr = px + pw;
 
-        if let Some(bg) = rounded_rect_path(0.5, 0.5, w - 1.0, h - 1.0, 12.0) {
-            fill_solid(pm, &bg, pal.well, xf);
-            stroke_solid(pm, &bg, pal.card_border, 1.0, None, xf);
+        if let Some(bg) = Rect::from_xywh(0.0, 0.0, w, h) {
+            pm.fill_rect(bg, &solid_paint(pal.well), xf, None);
         }
 
         for (lo, hi, col, label) in [
@@ -389,21 +421,16 @@ impl PitchGraphState {
             let y1 = Self::y_of(hi, py, ph);
             let y2 = Self::y_of(lo, py, ph);
             if let Some(rect) = Rect::from_xywh(px, y1, pw, (y2 - y1).max(1.0)) {
-                if let Some(shader) = LinearGradient::new(
+                if pal.high_contrast {
+                    pm.fill_rect(rect, &solid_paint(col.with_alpha_f(0.08)), xf, None);
+                } else if let Some(shader) = LinearGradient::new(
                     Point::from_xy(px, 0.0),
                     Point::from_xy(pr, 0.0),
                     vec![
                         GradientStop::new(0.0, col.with_alpha_f(0.02).to_skia()),
                         GradientStop::new(
                             1.0,
-                            col.with_alpha_f(if pal.high_contrast {
-                                0.08
-                            } else if pal.is_light {
-                                0.12
-                            } else {
-                                0.14
-                            })
-                            .to_skia(),
+                            col.with_alpha_f(if pal.is_light { 0.12 } else { 0.14 }).to_skia(),
                         ),
                     ],
                     SpreadMode::Pad,
@@ -413,11 +440,22 @@ impl PitchGraphState {
                     pm.fill_rect(rect, &paint, xf, None);
                 }
             }
+            // Avoid colliding with Coach emerald corridor border near 235–255 Hz
+            let lbl_y = if let Some((_, thi)) = self.target_band {
+                let ty1 = Self::y_of(thi, py, ph);
+                if (y1 - ty1).abs() < 15.0 {
+                    (y1 - 15.0).max(py + 2.0)
+                } else {
+                    y1 + 2.0
+                }
+            } else {
+                y1 + 2.0
+            };
             draw_text_dpr(
                 pm,
                 label,
                 pr - 138.0,
-                y1 + 2.0,
+                lbl_y,
                 134.0,
                 14.0,
                 10.5,
@@ -453,9 +491,9 @@ impl PitchGraphState {
             }
             draw_text_dpr(pm, lbl, 2.0, y - 7.0, 39.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.9));
         }
-        draw_text_dpr(pm, &format!("−{} s", self.span_s as i32), px, pb + 4.0, 80.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Left, pal.muted.with_alpha_f(0.85));
-        draw_text_dpr(pm, "now", pr - 50.0, pb + 4.0, 50.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.85));
-        draw_text_dpr(pm, if self.singing_grid { "Note" } else { "Hz" }, 2.0, 2.0, 39.0, 13.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.85));
+        draw_text_dpr(pm, &format!("−{} s", self.span_s as i32), px, pb + 4.0, 80.0, 14.0, 10.5, dpr, FontKind::Sans, Align::Left, pal.muted.with_alpha_f(0.9));
+        draw_text_dpr(pm, "now", pr - 50.0, pb + 4.0, 50.0, 14.0, 10.5, dpr, FontKind::Sans, Align::Right, pal.muted.with_alpha_f(0.9));
+        draw_text_dpr(pm, if self.singing_grid { "Note" } else { "Hz" }, 2.0, 2.0, 39.0, 13.0, 10.5, dpr, FontKind::Sans, Align::Right, pal.muted.with_alpha_f(0.9));
     }
 }
 

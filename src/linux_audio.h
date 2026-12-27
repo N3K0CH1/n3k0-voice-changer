@@ -541,6 +541,7 @@ static void la_pw_on_out(void *data) {
             float *dst = (float *)sd->data;
             uint32_t cq = __atomic_load_n(&la->cap_quantum, __ATOMIC_RELAXED);
             uint32_t qmax = nf > cq ? nf : cq;
+            if (qmax > 4096u) qmax = 4096u;
             double tgt = la->out_target;
             if ((double)qmax + 256.0 > tgt) tgt = (double)qmax + 256.0;
             rt_ring_pop_play_stereo(&la->out_ring, dst, nf, 1.0f, tgt, 512u, 1024u);
@@ -575,6 +576,7 @@ static void la_pw_on_mon(void *data) {
             } else {
                 uint32_t cq = __atomic_load_n(&la->cap_quantum, __ATOMIC_RELAXED);
                 uint32_t qmax = nf > cq ? nf : cq;
+                if (qmax > 4096u) qmax = 4096u;
                 double tgt = la->mon_target;
                 if ((double)qmax + 256.0 > tgt) tgt = (double)qmax + 256.0;
                 rt_ring_pop_play_stereo(&la->mon_ring, dst, nf, gain, tgt, 512u, 1024u);
@@ -1107,6 +1109,7 @@ static int linux_audio_wait_block(LinuxAudio *la, float *in_dst, int is_silent, 
             uint32_t pq = __atomic_load_n(&la->live_quantum, __ATOMIC_RELAXED);
             uint32_t cq = __atomic_load_n(&la->cap_quantum, __ATOMIC_RELAXED);
             uint32_t q = cq > pq ? cq : pq;
+            if (q > 4096u) q = 4096u;
             unsigned tgt = la->in_target;
             unsigned hi = la->in_high;
             if (q > tgt) {
@@ -2179,10 +2182,13 @@ static int la_sample_play_f32(const float *pcm, size_t n_samples, const char *de
             n3k0_build_pw_fmt_pod(&pod, 48000u, 2u);
             const struct n3k0_spa_pod *pp = &pod.pod;
             int flags = N3K0_PW_FLAG_AUTOCONNECT | N3K0_PW_FLAG_MAP_BUFFERS | N3K0_PW_FLAG_RT_PROCESS;
-            if (st && g_linux_sp.pw.stream_connect(st, N3K0_PW_DIR_OUTPUT, 0xFFFFFFFFu, flags, &pp, 1u) == 0 &&
-                g_linux_sp.pw.tloop_start(g_linux_sp.pw_loop) == 0) {
+            if (st) {
+                /* Publish pw_stream BEFORE stream_connect so N3K0_PW_FLAG_RT_PROCESS callback never races */
                 g_linux_sp.pw_stream = st;
                 g_linux_sp.backend = LA_PIPEWIRE;
+            }
+            if (st && g_linux_sp.pw.stream_connect(st, N3K0_PW_DIR_OUTPUT, 0xFFFFFFFFu, flags, &pp, 1u) == 0 &&
+                g_linux_sp.pw.tloop_start(g_linux_sp.pw_loop) == 0) {
                 g_linux_sp.pw.tloop_unlock(g_linux_sp.pw_loop);
                 /* Wait briefly (<=200 ms) so PulseAudio-only hosts fall through cleanly if PW cannot connect */
                 int pw_ok = 0;
@@ -2207,9 +2213,11 @@ static int la_sample_play_f32(const float *pcm, size_t n_samples, const char *de
                 __atomic_store_n(&g_linux_sp.playing, 1, __ATOMIC_RELEASE);
             } else {
                 if (st) g_linux_sp.pw.stream_destroy(st);
+                g_linux_sp.pw_stream = NULL;
                 g_linux_sp.pw.tloop_unlock(g_linux_sp.pw_loop);
                 g_linux_sp.pw.tloop_destroy(g_linux_sp.pw_loop);
                 g_linux_sp.pw_loop = NULL;
+                g_linux_sp.backend = LA_NONE;
             }
         }
     }

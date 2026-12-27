@@ -64,6 +64,8 @@ fn main() {
         "src/n3k0_session.c",
         "src/n3k0_linux_audio.h",
         "src/n3k0_linux_audio.c",
+        "src/n3k0_android_audio.h",
+        "src/n3k0_android_audio.c",
         "src/n3k0_win_audio.h",
         "src/n3k0_win_audio.c",
         "src/n3k0_miniaudio.c",
@@ -109,6 +111,8 @@ fn main() {
     }
     let plat_key = if target_os == "windows" {
         "N3K0_WIN_SRCS"
+    } else if target_os == "android" {
+        "N3K0_ANDROID_SRCS"
     } else {
         "N3K0_LINUX_SRCS"
     };
@@ -222,6 +226,10 @@ fn main() {
 
     if target_os == "windows" {
         for lib in ["ole32", "winmm", "ksuser", "shell32", "uuid", "pthread"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    } else if target_os == "android" {
+        for lib in ["aaudio", "log", "dl", "m"] {
             println!("cargo:rustc-link-lib={lib}");
         }
     } else if target_os == "linux" {

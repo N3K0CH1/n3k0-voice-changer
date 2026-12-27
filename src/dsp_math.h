@@ -522,8 +522,9 @@ static inline void n3k0_spec_update_band(float *dst_db, const double *pow_spec, 
         for (int k = k0; k <= k1; k++) sum += pow_spec[k];
         double avg = sum / (double)(k1 - k0 + 1);
         double db = 10.0 * log10(avg + 1e-12) - 20.0 * log10((double)(nb - 1) * 0.5);
-        if (db < -90.0) db = -90.0;
+        if (!isfinite(db) || db < -90.0) db = -90.0;
         if (db > 0.0) db = 0.0;
+        if (!isfinite(dst_db[b])) dst_db[b] = -90.0f;
         dst_db[b] = (float)(0.60 * dst_db[b] + 0.40 * db);
         fl = fh;
     }

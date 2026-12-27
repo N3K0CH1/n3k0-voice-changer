@@ -91,6 +91,7 @@ typedef struct {
     float out48_buf[GT_HOP48];
     int out48_pos;
     int out48_ready;
+    int skip_warmup_hops; /* RT-owned: discard 1 catching-up hop after deadline miss to avoid STFT seam */
 
     /* RT-owned 4096-sample raw delay ring for lock-free wet/dry blending */
     float rt_dry_ring[4096];
@@ -157,6 +158,7 @@ static void gtcrn_reset(GtcrnDenoiser *g) {
     g->rt_dry_pos = 0;
     g->miss_fade = 1.0;
     g->expected_seq = 0;
+    g->skip_warmup_hops = 0;
     g->prime_pending = 0;
     g->prime_retries = 0;
     g->prime_backoff_blocks = 0;
@@ -700,6 +702,7 @@ static int gtcrn_prime_async_poll(GtcrnDenoiser *g, const float *ring4096, uint6
     }
     g->out48_ready = 1;
     g->miss_fade = 1.0;
+    g->skip_warmup_hops = 0;
     g->prime_pending = 0;
     g->prime_retries = 0;
     g->prime_backoff_blocks = 0;
@@ -750,12 +753,18 @@ static void gtcrn_process(GtcrnDenoiser *g, float *buf, int n, double strength) 
                 float att_f = 0.0f;
                 memcpy(&att_f, &ab, sizeof(att_f));
                 g->last_att_db = (double)att_f;
-                g->out48_ready = 1;
+                if (g->skip_warmup_hops > 0) {
+                    g->skip_warmup_hops--;
+                    g->out48_ready = 0;
+                } else {
+                    g->out48_ready = 1;
+                }
             } else {
-                /* Worker late -> smoothly fade to time-aligned dry and discard stale hop so it is
-                 * NEVER harvested 16 ms out of sync on the next hop! */
+                /* Worker late -> smoothly fade to time-aligned dry; only require 1 warmup hop after a real miss */
+                int was_missed = (g->expected_seq != 0u);
                 g->out48_ready = 0;
                 g->expected_seq = 0u;
+                if (was_missed) g->skip_warmup_hops = 1;
             }
             if (dseq == __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED)) {
                 memcpy(g->job_in, g->in48_buf, sizeof(g->job_in));

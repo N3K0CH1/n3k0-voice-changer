@@ -28,8 +28,27 @@ export component FocusModeOverlay inherits Rectangle {
     callback toggle-maximize();
     callback close-window();
 
-    // Pure Layer 1 GPU atmosphere shines edge-to-edge when active!
-    background: Theme.gpu-atmosphere-active ? transparent : Theme.bg-base;
+    // Pure Layer 1 GPU atmosphere shines edge-to-edge when active; software/headless fallback uses rich depth gradient
+    background: Theme.gpu-atmosphere-active ? transparent
+        : (Theme.high-contrast || Theme.is-oled ? Theme.bg-base : Theme.base-grad);
+
+    // Subtle radial caustic ambience when GPU atmosphere is inactive (matches Aquarium aesthetic cleanly!)
+    if !Theme.gpu-atmosphere-active && !Theme.high-contrast && !Theme.is-oled: Rectangle {
+        x: (parent.width - self.width) / 2 - parent.width * 0.14;
+        y: parent.height * 0.08;
+        width: min(parent.width, parent.height) * 0.85;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, Theme.accent-a.with-alpha(Theme.dark-mode ? 0.16 : 0.09) 0%, transparent 68%);
+    }
+    if !Theme.gpu-atmosphere-active && !Theme.high-contrast && !Theme.is-oled: Rectangle {
+        x: (parent.width - self.width) / 2 + parent.width * 0.16;
+        y: parent.height * 0.22;
+        width: min(parent.width, parent.height) * 0.72;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, Theme.accent-b.with-alpha(Theme.dark-mode ? 0.14 : 0.08) 0%, transparent 68%);
+    }
 
     // Intercept clicks while Focus Mode is visible so background controls never receive stray hits
     TouchArea { enabled: OpticalState.focus-mode; }
@@ -320,11 +339,11 @@ export component FocusModeOverlay inherits Rectangle {
                 }
             }
 
-            // Active DSP Satellites Legend Pill Row
+            // Active DSP Modules Legend Pill Row
             if OpticalState.active-satellites-text != "": HorizontalLayout {
                 alignment: center;
                 GlassChip {
-                    text: "Satellites · " + OpticalState.active-satellites-text;
+                    text: "Active DSP · " + OpticalState.active-satellites-text;
                     tone: "neutral";
                     monospace: true;
                     max-chip-width: max(180px, root.width - 36px);
@@ -399,6 +418,7 @@ export component FocusModeOverlay inherits Rectangle {
                             tab-focusable: root.focus-tab-ok;
                             text: root.is-live ? (root.width < 560px ? "Pause" : "Pause Engine") : "Go Live";
                             primary: !root.is-live;
+                            danger: root.is-live;
                             min-h: 30px;
                             h-pad: root.width < 560px ? 10px : 14px;
                             clicked => { root.toggle-power(); }
@@ -442,17 +462,6 @@ export component FocusModeOverlay inherits Rectangle {
                             min-h: 28px;
                             h-pad: root.width < 560px ? 8px : 10px;
                             clicked => { root.toggle-mute(); }
-                        }
-                    }
-                    if root.width >= 560px: VerticalLayout {
-                        alignment: center;
-                        StudioButton {
-                            in-modal: true;
-                            tab-focusable: root.focus-tab-ok;
-                            text: "Return to Studio";
-                            min-h: 28px;
-                            h-pad: 12px;
-                            clicked => { root.close-focus(); }
                         }
                     }
                 }

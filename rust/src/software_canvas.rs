@@ -111,7 +111,11 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
     if err > 0.005 {
         if hc {
             if err > 0.5 {
-                let hc_err = if dark { [255, 92, 117] } else { [184, 28, 28] };
+                let hc_err = if dark {
+                    to_u8_rgb(tokens::HC_DARK_ROSE)
+                } else {
+                    to_u8_rgb(tokens::HC_LIGHT_ROSE)
+                };
                 acc_a = hc_err;
                 acc_b = hc_err;
                 acc_c = hc_err;
@@ -235,10 +239,12 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
     }
     if let Some(path) = arc_pb.finish() {
         let mut paint = Paint { anti_alias: true, ..Paint::default() };
-        if let Some(grad) = LinearGradient::new(
+        if hc {
+            paint.set_color(Color::from_rgba8(acc_a[0], acc_a[1], acc_a[2], 255));
+        } else if let Some(grad) = LinearGradient::new(
             Point::from_xy(bez_cx - bezel_r, bez_cy - bezel_r),
             Point::from_xy(bez_cx + bezel_r, bez_cy + bezel_r),
-            if !hc && gold > 0.15 {
+            if gold > 0.15 {
                 let g0 = to_u8_rgb(if dark { tokens::GOLD_DARK } else { tokens::GOLD_LIGHT });
                 let g1 = to_u8_rgb(if dark { tokens::GOLD_HI_DARK } else { tokens::GOLD_HI_LIGHT });
                 vec![
@@ -265,46 +271,61 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
         pm.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
     }
 
-    // 4. Blown-glass & plasma sphere
+    // 4. Blown-glass & plasma sphere (solid crisp high-contrast emblem in WCAG AAA mode)
     if let Some(orb) = PathBuilder::from_circle(orb_cx, orb_cy, r) {
-        let (c0, c1, c2) = if !hc && gold > 0.25 {
-            let g = to_u8_rgb(if dark { tokens::GOLD_DARK } else { tokens::GOLD_LIGHT });
-            let gh = to_u8_rgb(if dark { tokens::GOLD_HI_DARK } else { tokens::GOLD_HI_LIGHT });
-            (
-                Color::from_rgba8(gh[0], gh[1], gh[2], 255),
-                Color::from_rgba8(g[0], g[1], g[2], 245),
-                Color::from_rgba8(146, 64, 14, 235),
-            )
-        } else if dark {
-            let hi = mix_rgb(acc_a, [255, 255, 255], 0.72);
-            let deep = mix_rgb(acc_b, [10, 12, 24], 0.78);
-            (
-                Color::from_rgba8(hi[0], hi[1], hi[2], 255),
-                Color::from_rgba8(acc_b[0], acc_b[1], acc_b[2], 245),
-                Color::from_rgba8(deep[0], deep[1], deep[2], 250),
-            )
+        if hc {
+            let mut fill_p = Paint { anti_alias: true, ..Paint::default() };
+            fill_p.set_color(if dark {
+                Color::from_rgba8(12, 16, 26, 255)
+            } else {
+                Color::from_rgba8(255, 255, 255, 255)
+            });
+            pm.fill_path(&orb, &fill_p, FillRule::Winding, Transform::identity(), None);
+            if let Some(inner) = PathBuilder::from_circle(orb_cx, orb_cy, r * 0.48) {
+                let mut ip = Paint { anti_alias: true, ..Paint::default() };
+                ip.set_color(Color::from_rgba8(acc_a[0], acc_a[1], acc_a[2], 255));
+                pm.fill_path(&inner, &ip, FillRule::Winding, Transform::identity(), None);
+            }
         } else {
-            (
-                Color::from_rgba8(255, 255, 255, 250),
-                Color::from_rgba8(acc_a[0], acc_a[1], acc_a[2], 225),
-                Color::from_rgba8(acc_b[0], acc_b[1], acc_b[2], 240),
-            )
-        };
-        if let Some(shader) = RadialGradient::new(
-            Point::from_xy(orb_cx - r * 0.28, orb_cy - r * 0.30),
-            0.0,
-            Point::from_xy(orb_cx, orb_cy),
-            r * 1.15,
-            vec![
-                GradientStop::new(0.0, c0),
-                GradientStop::new(0.48, c1),
-                GradientStop::new(1.0, c2),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-            pm.fill_path(&orb, &paint, FillRule::Winding, Transform::identity(), None);
+            let (c0, c1, c2) = if gold > 0.25 {
+                let g = to_u8_rgb(if dark { tokens::GOLD_DARK } else { tokens::GOLD_LIGHT });
+                let gh = to_u8_rgb(if dark { tokens::GOLD_HI_DARK } else { tokens::GOLD_HI_LIGHT });
+                (
+                    Color::from_rgba8(gh[0], gh[1], gh[2], 255),
+                    Color::from_rgba8(g[0], g[1], g[2], 245),
+                    Color::from_rgba8(146, 64, 14, 235),
+                )
+            } else if dark {
+                let hi = mix_rgb(acc_a, [255, 255, 255], 0.72);
+                let deep = mix_rgb(acc_b, [10, 12, 24], 0.78);
+                (
+                    Color::from_rgba8(hi[0], hi[1], hi[2], 255),
+                    Color::from_rgba8(acc_b[0], acc_b[1], acc_b[2], 245),
+                    Color::from_rgba8(deep[0], deep[1], deep[2], 250),
+                )
+            } else {
+                (
+                    Color::from_rgba8(255, 255, 255, 250),
+                    Color::from_rgba8(acc_a[0], acc_a[1], acc_a[2], 225),
+                    Color::from_rgba8(acc_b[0], acc_b[1], acc_b[2], 240),
+                )
+            };
+            if let Some(shader) = RadialGradient::new(
+                Point::from_xy(orb_cx - r * 0.28, orb_cy - r * 0.30),
+                0.0,
+                Point::from_xy(orb_cx, orb_cy),
+                r * 1.15,
+                vec![
+                    GradientStop::new(0.0, c0),
+                    GradientStop::new(0.48, c1),
+                    GradientStop::new(1.0, c2),
+                ],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+                pm.fill_path(&orb, &paint, FillRule::Winding, Transform::identity(), None);
+            }
         }
         let mut rim_paint = Paint { anti_alias: true, ..Paint::default() };
         rim_paint.set_color(if hc {
@@ -436,14 +457,20 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
         }
         if let Some(ipath) = ipb.finish() {
             let mut ipaint = Paint { anti_alias: true, ..Paint::default() };
-            let in_c = if scene.mode_blend > 0.5 && !hc {
+            let in_c = if hc {
+                if dark {
+                    to_u8_rgb(tokens::HC_DARK_ACCENT_B)
+                } else {
+                    to_u8_rgb(tokens::HC_LIGHT_ACCENT_B)
+                }
+            } else if scene.mode_blend > 0.5 {
                 if dark { to_u8_rgb(tokens::AMBER_DARK) } else { to_u8_rgb(tokens::AMBER_LIGHT) }
             } else if dark {
                 to_u8_rgb(tokens::CYAN_DARK)
             } else {
                 to_u8_rgb(tokens::CYAN_LIGHT)
             };
-            ipaint.set_color(Color::from_rgba8(in_c[0], in_c[1], in_c[2], if hc { 215 } else if dark { 132 } else { 118 }));
+            ipaint.set_color(Color::from_rgba8(in_c[0], in_c[1], in_c[2], if hc { 230 } else if dark { 132 } else { 118 }));
             let istroke = Stroke { width: 1.6, line_cap: LineCap::Round, ..Stroke::default() };
             pm.stroke_path(&ipath, &ipaint, &istroke, Transform::identity(), None);
         }
@@ -478,7 +505,9 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
         let eb = err_tint(acc_b);
         let ec = err_tint(acc_c);
         let mut paint = Paint { anti_alias: true, ..Paint::default() };
-        if let Some(grad) = LinearGradient::new(
+        if hc {
+            paint.set_color(Color::from_rgba8(acc_a[0], acc_a[1], acc_a[2], 255));
+        } else if let Some(grad) = LinearGradient::new(
             Point::from_xy(pad_x, 0.0),
             Point::from_xy(wf - pad_x, 0.0),
             if scene.gold_flare > 0.15 {

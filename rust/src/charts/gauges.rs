@@ -5,7 +5,7 @@ use tiny_skia::{FillRule, GradientStop, LinearGradient, Paint, Point, SpreadMode
 
 use crate::theme::{Rgba, ThemePalette};
 use super::primitives::{
-    circle_path, fill_solid, render_hidpi_direct, rounded_rect_path, stroke_solid,
+    circle_path, fill_solid, line_path, render_hidpi_direct, rounded_rect_path, stroke_solid,
 };
 use super::text::{draw_text_dpr, Align, FontKind};
 
@@ -34,7 +34,9 @@ pub fn render_vocal_weight_hidpi(
     let bh = if h < 46.0 { 8.0 } else { 10.0 };
 
     if let Some(clip) = rounded_rect_path(bx, by, bw, bh, 5.0) {
-        if let Some(shader) = LinearGradient::new(
+        if pal.high_contrast {
+            fill_solid(pm, &clip, pal.track, xf);
+        } else if let Some(shader) = LinearGradient::new(
             Point::from_xy(bx, 0.0),
             Point::from_xy(bx + bw, 0.0),
             vec![
@@ -49,6 +51,11 @@ pub fn render_vocal_weight_hidpi(
             pm.fill_path(&clip, &paint, FillRule::Winding, xf, None);
         }
         stroke_solid(pm, &clip, pal.card_border, 1.0, None, xf);
+    }
+    if !pal.high_contrast {
+        if let Some(sp) = line_path(bx + 4.0, by + 1.0, bx + bw - 4.0, by + 1.0) {
+            stroke_solid(pm, &sp, Rgba::rgb(255, 255, 255).with_alpha_f(if pal.is_light { 0.65 } else { 0.24 }), 1.0, None, xf);
+        }
     }
 
     let title = if bw < 260.0 { "Vocal weight" } else { "Vocal weight (H1*−H2*)" };
@@ -67,12 +74,14 @@ pub fn render_vocal_weight_hidpi(
         let eff = (h12 + boost).clamp(-4.0, 18.0);
         let mx = bx + ((eff + 4.0) / 22.0) as f32 * bw;
         let cy = by + bh * 0.5;
-        if let Some(halo) = circle_path(mx, cy, 7.5) {
-            fill_solid(pm, &halo, pal.accent2.with_alpha_f(0.35), xf);
+        if !pal.high_contrast {
+            if let Some(halo) = circle_path(mx, cy, 7.5) {
+                fill_solid(pm, &halo, pal.accent2.with_alpha_f(0.35), xf);
+            }
         }
         if let Some(dot) = circle_path(mx, cy, 4.2) {
             fill_solid(pm, &dot, Rgba::rgb(255, 255, 255), xf);
-            if pal.is_light {
+            if pal.is_light || pal.high_contrast {
                 stroke_solid(pm, &dot, pal.accent2_hi, 1.5, None, xf);
             }
         }
@@ -109,40 +118,50 @@ pub fn render_resonance_bar_hidpi(
     let x_of = |hz: f64| bx + ((hz - 1100.0) / 500.0).clamp(0.0, 1.0) as f32 * bw;
 
     if let Some(bg) = rounded_rect_path(bx, by, bw, bh, 5.0) {
-        fill_solid(pm, &bg, pal.well, xf);
-        let c_m = pal.male_band.with_alpha_f(0.36).to_skia();
-        let c_a = pal.accent_hi.with_alpha_f(0.36).to_skia();
-        let c_f = pal.female_band.with_alpha_f(0.36).to_skia();
-        let p1 = ((1295.0 - 1100.0) / 500.0) as f32;
-        let p2 = ((1370.0 - 1100.0) / 500.0) as f32;
-        if let Some(shader) = LinearGradient::new(
-            Point::from_xy(bx, by),
-            Point::from_xy(bx + bw, by),
-            vec![
-                GradientStop::new(0.0, c_m),
-                GradientStop::new(p1, c_m),
-                GradientStop::new(p1, c_a),
-                GradientStop::new(p2, c_a),
-                GradientStop::new(p2, c_f),
-                GradientStop::new(1.0, c_f),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-            pm.fill_path(&bg, &paint, FillRule::Winding, xf, None);
+        fill_solid(pm, &bg, if pal.high_contrast { pal.track } else { pal.well }, xf);
+        if !pal.high_contrast {
+            let c_m = pal.male_band.with_alpha_f(0.40).to_skia();
+            let c_a = pal.accent_hi.with_alpha_f(0.40).to_skia();
+            let c_f = pal.female_band.with_alpha_f(0.42).to_skia();
+            let p1 = ((1295.0 - 1100.0) / 500.0) as f32;
+            let p2 = ((1370.0 - 1100.0) / 500.0) as f32;
+            let feather = 0.032_f32;
+            if let Some(shader) = LinearGradient::new(
+                Point::from_xy(bx, by),
+                Point::from_xy(bx + bw, by),
+                vec![
+                    GradientStop::new(0.0, c_m),
+                    GradientStop::new((p1 - feather).max(0.0), c_m),
+                    GradientStop::new((p1 + feather).min(1.0), c_a),
+                    GradientStop::new((p2 - feather).max(0.0), c_a),
+                    GradientStop::new((p2 + feather).min(1.0), c_f),
+                    GradientStop::new(1.0, c_f),
+                ],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+                pm.fill_path(&bg, &paint, FillRule::Winding, xf, None);
+            }
         }
         stroke_solid(pm, &bg, pal.card_border, 1.0, None, xf);
+    }
+    if !pal.high_contrast {
+        if let Some(sp) = line_path(bx + 4.0, by + 1.0, bx + bw - 4.0, by + 1.0) {
+            stroke_solid(pm, &sp, Rgba::rgb(255, 255, 255).with_alpha_f(if pal.is_light { 0.65 } else { 0.24 }), 1.0, None, xf);
+        }
     }
     if timbre > 0.0 && timbre.is_finite() {
         let mx = x_of(timbre);
         let cy = by + bh * 0.5;
-        if let Some(halo) = circle_path(mx, cy, 7.5) {
-            fill_solid(pm, &halo, pal.accent2_hi.with_alpha_f(0.38), xf);
+        if !pal.high_contrast {
+            if let Some(halo) = circle_path(mx, cy, 7.5) {
+                fill_solid(pm, &halo, pal.accent2_hi.with_alpha_f(0.38), xf);
+            }
         }
         if let Some(dot) = circle_path(mx, cy, 4.5) {
             fill_solid(pm, &dot, Rgba::rgb(255, 255, 255), xf);
-            if pal.is_light {
+            if pal.is_light || pal.high_contrast {
                 stroke_solid(pm, &dot, pal.accent2_hi, 1.5, None, xf);
             }
         }
@@ -150,7 +169,7 @@ pub fn render_resonance_bar_hidpi(
     draw_text_dpr(pm, "male zone", bx, lbl_y, 88.0, lbl_h, 10.2, eff_dpr, FontKind::Sans, Align::Left, pal.muted);
     draw_text_dpr(pm, "female zone", bx + bw - 92.0, lbl_y, 92.0, lbl_h, 10.2, eff_dpr, FontKind::Sans, Align::Right, pal.muted);
     if f1.is_finite() && f2.is_finite() && f1 > 0.0 && f2 > 0.0 && bw >= 240.0 {
-        draw_text_dpr(pm, &format!("F1 {f1:.0} · F2 {f2:.0} Hz"), bx + 80.0, lbl_y, bw - 160.0, lbl_h, 10.2, eff_dpr, FontKind::Mono, Align::Center, pal.accent_hi);
+        draw_text_dpr(pm, &format!("F1 {f1:.0} · F2 {f2:.0} Hz"), bx + 80.0, lbl_y, bw - 160.0, lbl_h, 10.4, eff_dpr, FontKind::SansBold, Align::Center, pal.accent_hi);
     }
     })
 }

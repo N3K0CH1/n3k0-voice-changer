@@ -53,6 +53,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                     | DirtyFlags::PROFILE
                                     | DirtyFlags::ALL_CHARTS
                                     | DirtyFlags::HUD
+                                    | DirtyFlags::TRAY
+                                    | DirtyFlags::STATUS_SNAP
                                     | DirtyFlags::UNDO_BUTTONS
                                     | DirtyFlags::OPTICAL_SCENE
                                     | DirtyFlags::CONFIG_SAVE,
@@ -90,7 +92,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             ToastTone::Muted,
                             2200,
                         );
-                        s.dirty.set(DirtyFlags::CONFIG_SAVE);
+                        s.dirty.set(
+                            DirtyFlags::HUD
+                                | DirtyFlags::TRAY
+                                | DirtyFlags::STATUS_SNAP
+                                | DirtyFlags::CONFIG_SAVE,
+                        );
                     }
                 });
             }
@@ -293,7 +300,22 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             if !s.demo_mode
                                 && matches!(s.engine_state, EngineState::Live | EngineState::Reconnecting)
                             {
-                                if on && s.engine_state.is_live() {
+                                if let Some(ref w) = s.worker {
+                                    if on && s.engine_state.is_live() {
+                                        w.send(super::super::engine_worker::WorkerJob::SwitchDefaultMic {
+                                            enable: true,
+                                            restore_target: None,
+                                            force_check: false,
+                                        });
+                                    } else if !on {
+                                        let target = s.valid_prev_default_source();
+                                        w.send(super::super::engine_worker::WorkerJob::SwitchDefaultMic {
+                                            enable: false,
+                                            restore_target: (!target.is_empty()).then_some(target),
+                                            force_check: true,
+                                        });
+                                    }
+                                } else if on && s.engine_state.is_live() {
                                     let target = active_virtual_mic_target();
                                     if target.is_empty() {
                                         s.push_toast(

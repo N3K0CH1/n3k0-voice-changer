@@ -240,11 +240,11 @@ static const ParamSpec kParams[P_COUNT] = {
     {P_WET,          N3K0_PARAM_WET,          "Effect Mix",                0.0,   1.0,   1.0, CLAP_PARAM_IS_AUTOMATABLE},
     {P_BYPASS,       N3K0_PARAM_BYPASS,       "A/B Bypass",                0.0,   1.0,   0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_BYPASS | CLAP_PARAM_IS_AUTOMATABLE},
     {P_AUTO_FORMANT, N3K0_PARAM_AUTO_FORMANT, "Adapt to My Voice",         0.0,   1.0,   1.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
-    {P_INTONATION,   N3K0_PARAM_INTONATION,   "Intonation",                0.50,  2.00,  1.25, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_INTONATION,   N3K0_PARAM_INTONATION,   "Intonation",                0.60,  1.60,  1.25, CLAP_PARAM_IS_AUTOMATABLE},
     {P_WARP,         N3K0_PARAM_WARP,         "Fant Formant Warp",         0.00,  1.50,  0.50, CLAP_PARAM_IS_AUTOMATABLE},
     {P_LIGHT,        N3K0_PARAM_LIGHT,        "Vocal Weight / Lightness",  0.00,  1.00,  0.30, CLAP_PARAM_IS_AUTOMATABLE},
     {P_BREATH,       N3K0_PARAM_BREATH,       "Breathiness / Air",         0.00,  1.00,  0.30, CLAP_PARAM_IS_AUTOMATABLE},
-    {P_FRIC,         N3K0_PARAM_FRIC,         "Sibilance Lift",            0.75,  1.25,  1.00, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_FRIC,         N3K0_PARAM_FRIC,         "Sibilance Lift",            0.80,  1.20,  1.00, CLAP_PARAM_IS_AUTOMATABLE},
     {P_HNM,          N3K0_PARAM_HNM,          "HNM Residual Split",        0.0,   1.0,   1.0, CLAP_PARAM_IS_AUTOMATABLE},
     {P_RELEARN,      N3K0_PARAM_RELEARN,      "Relearn Voice Profile",     0.0,   1.0,   0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
 };
@@ -394,7 +394,7 @@ static void clap_reset_io_buffers(N3k0ClapInst *inst, int reinit_lut) {
 static const char *const kFeatures[] = {"audio-effect", "pitch-shifter", "voice", "mono", "stereo", NULL};
 
 #ifndef N3K0_VERSION
-#define N3K0_VERSION "5.1.0"
+#define N3K0_VERSION "5.2.0"
 #endif
 
 static const clap_plugin_descriptor_t kDesc = {
@@ -521,6 +521,7 @@ static bool par_v2t(const clap_plugin_t *p, clap_id id, double v, char *buf, uin
             snprintf(buf, cap, "%s", v >= 0.5 ? "On" : "Off");
             return true;
         case P_FORMANT:
+        case P_INTONATION:
         case P_FRIC:
             snprintf(buf, cap, "%.2fx", v);
             return true;
@@ -532,6 +533,7 @@ static bool par_v2t(const clap_plugin_t *p, clap_id id, double v, char *buf, uin
             return true;
         case P_DENOISE:
         case P_WET:
+        case P_WARP:
         case P_LIGHT:
         case P_BREATH:
         case P_HNM:
@@ -560,7 +562,7 @@ static bool par_t2v(const clap_plugin_t *p, clap_id id, const char *txt, double 
     char *end = NULL;
     double v = strtod(txt, &end);
     if (end == txt || !isfinite(v)) return false;
-    if (*end == '%' && (id == P_DENOISE || id == P_WET || id == P_LIGHT || id == P_BREATH || id == P_HNM)) {
+    if (*end == '%' && (id == P_DENOISE || id == P_WET || id == P_WARP || id == P_LIGHT || id == P_BREATH || id == P_HNM)) {
         v *= 0.01;
     }
     if (v < kParams[id].lo) v = kParams[id].lo;

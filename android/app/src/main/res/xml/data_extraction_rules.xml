@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="adb_key.enc" />
+        <exclude domain="file" path="adb_key.pub.der" />
+        <exclude domain="sharedpref" path="n3k0_routing_prefs.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="adb_key.enc" />
+        <exclude domain="file" path="adb_key.pub.der" />
+        <exclude domain="sharedpref" path="n3k0_routing_prefs.xml" />
+    </device-transfer>
+</data-extraction-rules>

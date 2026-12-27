@@ -871,8 +871,8 @@ impl StudioController {
                 self.out_meter.clipped,
                 None,
                 false,
-                p.accent,
-                p.accent2,
+                if p.high_contrast { p.accent_hi } else { p.accent },
+                if p.high_contrast { p.accent2_hi } else { p.accent2 },
                 p,
             ));
             sh.set_dock_mic_db(SharedString::from(if in_db > -85.0 {
@@ -1038,6 +1038,21 @@ impl StudioController {
         tel.f0_hz * 2.0_f64.powf(total_st / 12.0)
     }
 
+    /// Returns the active display preset name (custom preset if selected, else built-in preset).
+    pub fn active_preset_display_name(&self) -> String {
+        if self.custom_preset_idx >= 0 {
+            if let Some(name) = self
+                .custom_names_cache
+                .get(self.custom_preset_idx as usize)
+            {
+                if !name.is_empty() {
+                    return name.clone();
+                }
+            }
+        }
+        self.cfg.preset.clone()
+    }
+
     pub fn build_status_value(&self) -> Value {
         let live = self.engine_state.is_live();
         let f0_in = if live { self.last_tel.f0_hz } else { 0.0 };
@@ -1055,7 +1070,7 @@ impl StudioController {
             } else {
                 "Feminine".to_string()
             },
-            preset: self.cfg.preset.clone(),
+            preset: self.active_preset_display_name(),
             bypass: self.bypass,
             muted: self.muted,
             monitor: self.cfg.mon_enable,
@@ -1080,6 +1095,7 @@ impl StudioController {
 
     pub fn sync_tray(&mut self) {
         let hud_open = self.hud_is_open();
+        let preset_name = self.active_preset_display_name();
         if let Some(ref mut tr) = self.hub.tray {
             tr.update(TrayState {
                 live: self.engine_state.is_live(),
@@ -1088,7 +1104,7 @@ impl StudioController {
                 monitor: self.cfg.mon_enable,
                 masc: self.cfg.voice_mode == MODE_MASC,
                 hud_visible: hud_open,
-                preset: self.cfg.preset.clone(),
+                preset: preset_name,
                 error: self.engine_state == EngineState::Error,
             });
         }
@@ -1111,9 +1127,10 @@ impl StudioController {
         } else {
             ""
         };
+        let preset_disp = self.active_preset_display_name();
         hud.set_hud_opacity(self.cfg.hud_opacity as f32);
-        hud.set_title_text(SharedString::from(format!("{mode_s} · {}{tag}", self.cfg.preset)));
-        hud.set_preset_name(SharedString::from(self.cfg.preset.as_str()));
+        hud.set_title_text(SharedString::from(format!("{mode_s} · {preset_disp}{tag}")));
+        hud.set_preset_name(SharedString::from(preset_disp.as_str()));
         hud.set_muted(self.muted);
         hud.set_bypassed(self.bypass);
         hud.set_monitor_on(self.cfg.mon_enable);

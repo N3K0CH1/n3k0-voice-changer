@@ -323,6 +323,18 @@ pub fn ensure_no_feedback(real_mic: &str, echo_active: bool) -> usize {
     }
 }
 
+pub fn ensure_aec_monitor_target(fallback_sink: &str) -> usize {
+    #[cfg(not(target_os = "windows"))]
+    {
+        linux::linux_ensure_aec_monitor_target(fallback_sink)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = fallback_sink;
+        0
+    }
+}
+
 pub fn detach_virtual_clients(fallback_source: &str) -> usize {
     #[cfg(not(target_os = "windows"))]
     {

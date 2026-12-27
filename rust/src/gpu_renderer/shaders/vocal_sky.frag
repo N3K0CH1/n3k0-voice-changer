@@ -102,6 +102,7 @@ void main() {
     vec2 uvAsp = uv * asp;
     float px = 1.0 / max(u_res.y, 1.0);
     float dMix = smoothstep(0.0, 1.0, clamp(u_dark, 0.0, 1.0));
+    bool isHc = u_hc > 0.5;
 
     vec3 nebA = u_ca;
     vec3 nebB = u_cb;
@@ -215,13 +216,15 @@ void main() {
         float pulsePos = fract(u_sky_pulse_phase + float(i) * 0.29);
         float dTail = pulsePos - segT;
         float segEnds = smoothstep(0.0, 0.05, segT) * invSmooth(0.95, 1.0, segT);
-        float packet = (dTail >= 0.0 && dTail < 0.24) ? exp(-dTail * 16.0) * segEnds : 0.0;
-        float headGlow = exp(-sq((segT - pulsePos) * 32.0)) * segEnds;
-        float pulseLine = invSmooth(0.2 * px, 1.8 * px, d) * (packet * 0.90 + headGlow * 1.25);
-        vec3 lc = mix(vec3(0.24, 0.32, 0.52), vec3(0.64, 0.82, 1.0), dMix);
+        float packet = isHc ? 0.0 : ((dTail >= 0.0 && dTail < 0.24) ? exp(-dTail * 16.0) * segEnds : 0.0);
+        float headGlow = isHc ? 0.0 : (exp(-sq((segT - pulsePos) * 32.0)) * segEnds);
+        float pulseLine = isHc ? 0.0 : (invSmooth(0.2 * px, 1.8 * px, d) * (packet * 0.90 + headGlow * 1.25));
+        vec3 lc = isHc ? mix(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0), dMix) : mix(vec3(0.24, 0.32, 0.52), vec3(0.64, 0.82, 1.0), dMix);
         vec3 pc = mix(u_star_col[i].rgb, vec3(1.0), 0.60 * dMix);
-        col = mix(col, lc, line * (0.28 + 0.14 * dMix) * dimF);
-        col = mix(mix(col, pc, clamp(pulseLine * 0.75 * dimF, 0.0, 1.0)), col + pc * pulseLine * 1.15 * dimF, dMix);
+        col = mix(col, lc, line * (isHc ? 0.72 : (0.28 + 0.14 * dMix)) * dimF);
+        if (!isHc) {
+            col = mix(mix(col, pc, clamp(pulseLine * 0.75 * dimF, 0.0, 1.0)), col + pc * pulseLine * 1.15 * dimF, dMix);
+        }
     }
 
     // Jewel 4-point JWST diffraction session stars + hover sonar pings
@@ -237,20 +240,25 @@ void main() {
 
         float rCore = (1.55 + sp.z * 2.35) * px * boost;
         float core = invSmooth(max(0.0, rCore - 0.50 * px), rCore + 0.75 * px, dist) * bright;
-        float tightHalo = exp(-dist * dist / max(rCore * rCore * 8.0, 0.0000005)) * 0.56 * bright * twinkle;
-        float spikeLen = rCore * (7.5 + sp.z * 6.5) * boost;
-        float spX = exp(-abs(d.y) / (0.78 * px)) * exp(-abs(d.x) / spikeLen);
-        float spY = exp(-abs(d.x) / (0.78 * px)) * exp(-abs(d.y) / spikeLen);
-        float spikes = (spX + spY) * 0.90 * bright * twinkle;
-
         vec3 starRgb = u_record > 0.05 ? mix(sc.rgb, goldHi, u_record * 0.45) : sc.rgb;
-        vec3 darkStar = col + starRgb * (tightHalo + spikes * 0.95);
-        darkStar = mix(darkStar, mix(starRgb, vec3(1.0), 0.86), clamp(core, 0.0, 1.0));
-        vec3 lightStar = mix(col, starRgb, clamp(tightHalo * 0.55 + spikes * 0.52, 0.0, 0.88));
-        lightStar = mix(lightStar, mix(starRgb, vec3(0.08, 0.10, 0.18), 0.25), clamp(core, 0.0, 1.0));
-        col = mix(lightStar, darkStar, dMix);
+        if (isHc) {
+            vec3 hcStar = sp.w > 0.5 ? gold : sc.rgb;
+            col = mix(col, hcStar, clamp(core * 1.15, 0.0, 1.0));
+        } else {
+            float tightHalo = exp(-dist * dist / max(rCore * rCore * 8.0, 0.0000005)) * 0.56 * bright * twinkle;
+            float spikeLen = rCore * (7.5 + sp.z * 6.5) * boost;
+            float spX = exp(-abs(d.y) / (0.78 * px)) * exp(-abs(d.x) / spikeLen);
+            float spY = exp(-abs(d.x) / (0.78 * px)) * exp(-abs(d.y) / spikeLen);
+            float spikes = (spX + spY) * 0.90 * bright * twinkle;
 
-        if (bright > 1.2) {
+            vec3 darkStar = col + starRgb * (tightHalo + spikes * 0.95);
+            darkStar = mix(darkStar, mix(starRgb, vec3(1.0), 0.86), clamp(core, 0.0, 1.0));
+            vec3 lightStar = mix(col, starRgb, clamp(tightHalo * 0.55 + spikes * 0.52, 0.0, 0.88));
+            lightStar = mix(lightStar, mix(starRgb, vec3(0.08, 0.10, 0.18), 0.25), clamp(core, 0.0, 1.0));
+            col = mix(lightStar, darkStar, dMix);
+        }
+
+        if (bright > 1.2 && !isHc) {
             bool isRecordStar = sp.w > 0.5;
             vec3 ringBase = isRecordStar ? gold : starRgb;
             for (int rIdx = 0; rIdx < 2; rIdx++) {

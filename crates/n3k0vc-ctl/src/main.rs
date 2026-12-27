@@ -16,7 +16,7 @@
 
 use std::process::ExitCode;
 
-use n3k0_ipc::run_ctl_command;
+use n3k0_ipc::{run_ctl_command, ControlCommand};
 
 const HELP: &str = "\
 n3k0vc-ctl — control a running N3K0 Voice Changer instance
@@ -44,6 +44,10 @@ fn main() -> ExitCode {
     let cmd = args.join(" ").trim().to_string();
     if cmd.is_empty() {
         println!("{HELP}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(err) = cmd.parse::<ControlCommand>() {
+        eprintln!("Error: {err}");
         return ExitCode::FAILURE;
     }
     match run_ctl_command(&cmd, 1200) {

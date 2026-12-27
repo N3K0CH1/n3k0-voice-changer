@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// N3K0 Voice Changer — Android Mobile Slint 1.19 Root Window ("Vocal Prism · Mobile").
+// 3-Layer OpenGL ES 3.0 Pipeline:
+//   Layer 1 (BeforeRendering): Voice-reactive Obsidian/Porcelain/OLED Atmosphere
+//   Layer 2 (Slint UI):        Safe-area-aware 5-Tab Studio + Focus Aquarium + Modals
+//   Layer 3 (AfterRendering):  Transient Champagne Gold & Star Comet Celebrations
+
+import { Theme } from "../theme.slint";
+import { VectorIcon } from "../components.slint";
+import {
+    MobileAppearance,
+    MobileCalib,
+    MobileCoach,
+    MobileCoachEntry,
+    MobileLab,
+    MobileOptical,
+    MobilePersona,
+    MobilePersonaRow,
+    MobileRouting,
+    MobileShell,
+    MobileStage,
+    MobileStudio,
+    MobileTargetApp,
+} from "state_mobile.slint";
+import { MobileNavBar } from "nav_bar.slint";
+import { MobileStageWorkspace } from "stage_mobile.slint";
+import { MobileStudioWorkspace } from "studio_mobile.slint";
+import { MobilePersonaWorkspace } from "persona_mobile.slint";
+import { MobileCoachWorkspace } from "coach_mobile.slint";
+import { MobileSystemWorkspace } from "system_mobile.slint";
+import {
+    MobileAppPickerModal,
+    MobileCalibrationModal,
+    MobileFocusOverlay,
+    MobileRoutingWizardModal,
+} from "modals_mobile.slint";
+
+export {
+    Theme,
+    MobileShell,
+    MobileOptical,
+    MobileStage,
+    MobileStudio,
+    MobilePersona,
+    MobileCoach,
+    MobileLab,
+    MobileRouting,
+    MobileAppearance,
+    MobileCalib,
+    MobileTargetApp,
+    MobilePersonaRow,
+    MobileCoachEntry,
+}
+
+export component MobileWindow inherits Window {
+    title: "N3K0 Voice Changer";
+    default-font-family: Theme.font-ui;
+    background: Theme.gpu-atmosphere-active
+        ? (Theme.dark-mode ? rgba(0, 0, 0, 0.0) : rgba(255, 255, 255, 0.0))
+        : Theme.bg-base;
+
+    // Exported exact logical dimensions for 1:1 HiDPI chart rendering
+    out property <length> stage-pitch-w: stage-ws.pitch-chart-w;
+    out property <length> stage-pitch-h: stage-ws.pitch-chart-h;
+    out property <length> stage-res-w: stage-ws.res-bar-w;
+    out property <length> stage-res-h: stage-ws.res-bar-h;
+    out property <length> studio-eq-w: studio-ws.eq-w;
+    out property <length> studio-eq-h: studio-ws.eq-h;
+    out property <length> studio-vowel-w: studio-ws.vowel-w;
+    out property <length> studio-vowel-h: studio-ws.vowel-h;
+    out property <length> studio-weight-w: studio-ws.weight-w;
+    out property <length> studio-weight-h: studio-ws.weight-h;
+    out property <length> studio-chain-w: studio-ws.chain-w;
+    out property <length> studio-chain-h: studio-ws.chain-h;
+    out property <length> coach-sky-w: coach-ws.sky-w;
+    out property <length> coach-sky-h: coach-ws.sky-h;
+    out property <length> coach-corridor-w: coach-ws.corridor-w;
+    out property <length> coach-corridor-h: coach-ws.corridor-h;
+    out property <length> lab-wave-w: sys-ws.wave-w;
+    out property <length> lab-wave-h: sys-ws.wave-h;
+
+    // Fallback background gradient when software canvas is active
+    if !Theme.gpu-atmosphere-active: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.base-grad;
+    }
+
+    // Main 5-Tab Layout (hidden during fullscreen Focus Aquarium Mode)
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        visible: !MobileShell.focus-mode;
+        padding-top: max(root.safe-area-insets.top, MobileShell.inset-top);
+
+        // Active workspace host (NEVER clip: true around live GLES BorrowedOpenGLTexture FBOs!)
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+
+            stage-ws := MobileStageWorkspace {
+                width: 100%;
+                height: 100%;
+                visible: MobileShell.active-tab == 0;
+            }
+            studio-ws := MobileStudioWorkspace {
+                width: 100%;
+                height: 100%;
+                visible: MobileShell.active-tab == 1;
+            }
+            persona-ws := MobilePersonaWorkspace {
+                width: 100%;
+                height: 100%;
+                visible: MobileShell.active-tab == 2;
+            }
+            coach-ws := MobileCoachWorkspace {
+                width: 100%;
+                height: 100%;
+                visible: MobileShell.active-tab == 3;
+            }
+            sys-ws := MobileSystemWorkspace {
+                width: 100%;
+                height: 100%;
+                visible: MobileShell.active-tab == 4;
+            }
+        }
+
+        // Bottom Floating Glass Navigation Bar
+        MobileNavBar {}
+    }
+
+    // Fullscreen Acoustic Aquarium Focus Mode
+    if MobileShell.focus-mode: MobileFocusOverlay {
+        width: 100%;
+        height: 100%;
+    }
+
+    // Active Modal Layer
+    if MobileShell.active-modal == "routing_wizard": MobileRoutingWizardModal {
+        width: 100%;
+        height: 100%;
+    }
+    if MobileShell.active-modal == "app_picker": MobileAppPickerModal {
+        width: 100%;
+        height: 100%;
+    }
+    if MobileShell.active-modal == "calibration": MobileCalibrationModal {
+        width: 100%;
+        height: 100%;
+    }
+
+    // Floating Toast Banner (topmost layer above modals, top safe-area cleared)
+    if MobileShell.toast-visible: Rectangle {
+        x: 14px + MobileShell.inset-left;
+        y: max(root.safe-area-insets.top, MobileShell.inset-top) + 10px;
+        width: root.width - 28px - MobileShell.inset-left - MobileShell.inset-right;
+        height: 46px;
+        border-radius: 12px;
+        background: Theme.dropdown-bg;
+        border-width: 1.5px;
+        border-color: MobileShell.toast-kind == "ok" ? Theme.accent-emerald
+            : (MobileShell.toast-kind == "err" ? Theme.accent-rose
+            : (MobileShell.toast-kind == "warn" ? Theme.accent-amber : Theme.accent-a));
+        drop-shadow-blur: Theme.high-contrast ? 0px : 16px;
+        drop-shadow-color: Theme.high-contrast ? transparent : rgba(0, 0, 0, 0.35);
+
+        TouchArea {
+            clicked => { MobileShell.dismiss-toast(); }
+        }
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 12px;
+            spacing: 8px;
+            Text {
+                text: MobileShell.toast-text;
+                font-family: Theme.font-ui;
+                font-size: 12.5px;
+                font-weight: 600;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                VectorIcon {
+                    width: 14px;
+                    height: 14px;
+                    icon-color: Theme.text-muted;
+                    icon-stroke: 2.2px;
+                    commands: "M 6 6 L 18 18 M 18 6 L 6 18";
+                }
+            }
+        }
+    }
+}

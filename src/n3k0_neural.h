@@ -42,6 +42,8 @@ typedef struct {
 } N3k0RvcCtl;
 
 void n3k0_ort_set_lib_hint(const char *path);
+void n3k0_ort_set_asset_dir(const char *dir);
+void n3k0_ort_set_asset_override(const char *rel_path, const char *target_path);
 
 N3k0NeuralCtx *n3k0_neural_create(int use_async, int force_np_pipe);
 void n3k0_neural_destroy(N3k0NeuralCtx *ctx);
@@ -86,6 +88,7 @@ int n3k0_neural_rvc_is_failed(const N3k0NeuralCtx *ctx);
 double n3k0_neural_rvc_mix(const N3k0NeuralCtx *ctx);
 int n3k0_neural_rvc_active_chunk_ms(const N3k0NeuralCtx *ctx);
 int n3k0_neural_rvc_pending_chunk_ms(const N3k0NeuralCtx *ctx);
+int n3k0_neural_rvc_pending_hotswap(const N3k0NeuralCtx *ctx);
 int n3k0_neural_rvc_latency_samples(const N3k0NeuralCtx *ctx);
 double n3k0_neural_rvc_last_ms(const N3k0NeuralCtx *ctx);
 int n3k0_neural_rvc_ep_active(const N3k0NeuralCtx *ctx);

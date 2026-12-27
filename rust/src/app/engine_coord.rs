@@ -645,6 +645,7 @@ impl StudioController {
             }
             WorkerResult::RvcFilesCopied {
                 count,
+                copy_errors,
                 last_onnx,
                 last_idx,
             } => {
@@ -673,11 +674,16 @@ impl StudioController {
                     self.push_all_params_to_engine();
                 }
                 if count > 0 {
+                    let msg = if copy_errors > 0 {
+                        format!("Imported {count} Persona file(s) ({copy_errors} skipped/failed)")
+                    } else {
+                        format!("Imported {count} Persona file(s)")
+                    };
                     self.push_toast(
                         win,
-                        &format!("Imported {count} Persona file(s)"),
-                        ToastTone::Green,
-                        2800,
+                        &msg,
+                        if copy_errors > 0 { ToastTone::Amber } else { ToastTone::Green },
+                        3200,
                     );
                     if self.cfg.rvc_enable && self.engine_state.is_live() {
                         self.ensure_rvc_loaded_or_disarm(win, true);
@@ -686,12 +692,40 @@ impl StudioController {
                 } else {
                     self.push_toast(
                         win,
-                        "No valid .onnx / .index / .npy files imported",
+                        "No valid .onnx / .index / .npy files imported (max 512 MiB)",
                         ToastTone::Amber,
-                        2800,
+                        3200,
                     );
                 }
                 self.commit(win);
+            }
+            WorkerResult::DefaultMicSwitched {
+                enable,
+                prev_default_saved,
+                restored,
+                err,
+            } => {
+                if enable {
+                    if let Some(msg) = err {
+                        self.push_toast(win, &msg, ToastTone::Amber, 3400);
+                    } else {
+                        if let Some(prev) = prev_default_saved {
+                            self.default_mic_guard.record_original(&prev);
+                            self.cfg.prev_default_source = prev;
+                            self.mark_dirty();
+                            self.flush_save(true);
+                        }
+                        self.prev_default_restored = false;
+                    }
+                } else if restored {
+                    self.prev_default_restored = true;
+                    self.default_mic_guard.clear();
+                    if IS_WIN && !self.cfg.prev_default_source.is_empty() {
+                        self.cfg.prev_default_source.clear();
+                        self.mark_dirty();
+                        self.flush_save(true);
+                    }
+                }
             }
             WorkerResult::ConfigSaveResult { gen, res } => {
                 if gen != self.save_gen {
@@ -972,10 +1006,16 @@ impl StudioController {
     }
 
     /// Single SSOT helper for toggling FlashSR Neural Polish across all UI/IPC/chain triggers.
+    /// Enforces FlashSR ↔ Persona mutual exclusion cleanly in one place.
     pub fn set_neural_polish(&mut self, win: &MainWindow, on: bool, record_undo: bool) {
         let before = record_undo.then(|| ConfigUndoSnap::capture(&self.cfg));
         self.cfg.neural_polish = on;
         if on {
+            if self.cfg.rvc_enable {
+                self.cfg.rvc_enable = false;
+                self.send_param("rvc_enable", 0.0);
+                self.send_param("target_hz", self.cfg.effective_engine_target_hz());
+            }
             self.np_warned = false;
             win.global::<StudioState>().set_neural_polish_sub(
                 "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into(),
@@ -988,8 +1028,11 @@ impl StudioController {
         self.send_param("neural_polish", if on { 1.0 } else { 0.0 });
         self.dirty.set(
             DirtyFlags::PARAMS
+                | DirtyFlags::RVC
+                | DirtyFlags::COACH
                 | DirtyFlags::CHART_CHAIN
                 | DirtyFlags::CHART_STUDIO
+                | DirtyFlags::CHART_PITCH
                 | DirtyFlags::HUD
                 | DirtyFlags::OPTICAL_SCENE
                 | DirtyFlags::STATUS_SNAP
@@ -1298,7 +1341,22 @@ impl StudioController {
                 EngineEvent::Ready(_) => {
                     self.engine_state = EngineState::Live;
                     self.was_live = true;
-                    {
+                    if let Some(ref w) = self.worker {
+                        if self.cfg.set_default_mic {
+                            w.send(WorkerJob::SwitchDefaultMic {
+                                enable: true,
+                                restore_target: None,
+                                force_check: false,
+                            });
+                        } else if !IS_WIN || !self.prev_default_restored {
+                            let target = self.valid_prev_default_source();
+                            w.send(WorkerJob::SwitchDefaultMic {
+                                enable: false,
+                                restore_target: (!target.is_empty()).then_some(target),
+                                force_check: !IS_WIN,
+                            });
+                        }
+                    } else {
                         let cur = default_device_fresh_for(DeviceFlow::Capture);
                         if self.cfg.set_default_mic {
                             let switched = if !is_own_virtual_mic(&cur) {
@@ -1485,6 +1543,7 @@ impl StudioController {
                 self.last_pw_graph_seq = cur_seq;
                 self.last_pw_guard = now;
                 let busy = self.graph_probe_busy.clone();
+                let shutting_down = self.shutting_down.clone();
                 let fallback_sink = self.selected_mon_name();
                 let real_mic = self.selected_mic_name();
                 let aec_active = self.aec.active();
@@ -1492,16 +1551,27 @@ impl StudioController {
                 let tx = self.ui_tx.clone();
                 let wake = self.ui_wake.clone();
                 thread::spawn(move || {
-                    let info = inspect_virtual_graph(Some(pid));
-                    if !info.stray_writers.is_empty() && !fallback_sink.is_empty() {
-                        let _ = evacuate_stray_sink_writers(&fallback_sink);
+                    if shutting_down.load(Ordering::Acquire) {
+                        busy.store(false, Ordering::Release);
+                        return;
                     }
-                    if info.self_capture && !real_mic.is_empty() {
-                        let _ = ensure_no_feedback(&real_mic, aec_active);
+                    let info = inspect_virtual_graph(Some(pid));
+                    if !shutting_down.load(Ordering::Acquire) {
+                        if !info.stray_writers.is_empty() && !fallback_sink.is_empty() {
+                            let _ = evacuate_stray_sink_writers(&fallback_sink);
+                        }
+                        if info.self_capture && !real_mic.is_empty() {
+                            let _ = ensure_no_feedback(&real_mic, aec_active);
+                        }
+                        if info.aec_bad_mon {
+                            let _ = crate::audio_sys::ensure_aec_monitor_target(&fallback_sink);
+                        }
                     }
                     busy.store(false, Ordering::Release);
-                    let _ = tx.send(UiEvent::GraphProbeDone(info));
-                    wake();
+                    if !shutting_down.load(Ordering::Acquire) {
+                        let _ = tx.send(UiEvent::GraphProbeDone(info));
+                        wake();
+                    }
                 });
             }
         }
@@ -1699,7 +1769,10 @@ impl StudioController {
                     | DirtyFlags::RVC
                     | DirtyFlags::COACH
                     | DirtyFlags::HUD
-                    | DirtyFlags::CHART_PITCH,
+                    | DirtyFlags::CHART_PITCH
+                    | DirtyFlags::OPTICAL_SCENE
+                    | DirtyFlags::STATUS_SNAP
+                    | DirtyFlags::TRAY,
             );
         } else if state_changed {
             if tel.rvc_state == 1 {

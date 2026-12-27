@@ -14,7 +14,7 @@ use std::sync::{mpsc, Arc};
 use n3k0_studio::app::state::{CliArgs, StudioController};
 use n3k0_studio::app::{
     wire_callbacks, FocusBus, MainWindow, ModalState, OpticalState, ShellState, StageState,
-    SystemState,
+    StudioState, SystemState,
 };
 use n3k0_studio::audio_sys::{EchoCancel, VirtualMic};
 use n3k0_studio::config::{AppConfig, AppPaths};
@@ -404,4 +404,48 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     win.global::<OpticalState>().invoke_toggle_coach_sky();
     assert_eq!(win.global::<OpticalState>().get_coach_sky_visible(), was_sky);
     render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "coach_vocal_sky");
+
+    // ---- 8. Wave 2E regressions: Global Power toggle from non-Stage workspace, Stage<->Studio
+    // Denoiser sync, Persona Living Sanctuary empty state, System single-category & 1120px narrow.
+    win.global::<ShellState>().invoke_switch_workspace(1); // Studio
+    let before_live = win.global::<StageState>().get_status_title().to_string();
+    win.global::<ShellState>().invoke_toggle_power();
+    slint::platform::update_timers_and_animations();
+    assert_ne!(
+        win.global::<StageState>().get_status_title().as_str(),
+        before_live.as_str(),
+        "Global TitleBar Power Pill must toggle Live from Studio workspace"
+    );
+    assert_eq!(
+        win.global::<ShellState>().get_active_workspace(),
+        1,
+        "Global Power toggle must keep user on Studio workspace"
+    );
+    win.global::<ShellState>().invoke_toggle_power();
+    slint::platform::update_timers_and_animations();
+    assert_eq!(win.global::<StageState>().get_status_title().as_str(), before_live.as_str());
+
+    // Stage Denoiser SegmentedControl <-> Studio denoise-mode sync
+    win.global::<StageState>().invoke_stage_denoise_clicked(2); // GTCRN Neural
+    assert_eq!(win.global::<StageState>().get_stage_denoise_choice(), 2);
+    assert_eq!(win.global::<StudioState>().get_denoise_mode(), 1);
+    win.global::<StageState>().invoke_stage_denoise_clicked(1); // Bark DSP
+    assert_eq!(win.global::<StageState>().get_stage_denoise_choice(), 1);
+    assert_eq!(win.global::<StudioState>().get_denoise_mode(), 0);
+    win.global::<StageState>().invoke_stage_denoise_clicked(0); // Off
+    assert_eq!(win.global::<StageState>().get_stage_denoise_choice(), 0);
+
+    // Persona Living Sanctuary (ws=2) & System single-category views at standard + 1120px narrow
+    win.global::<ShellState>().invoke_switch_workspace(2);
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, "persona_sanctuary_1180");
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1120, 700, "persona_sanctuary_1120");
+
+    win.global::<ShellState>().invoke_switch_workspace(5);
+    for cat in ["appearance", "audio", "hotkeys", "integrations", "all"] {
+        win.global::<OpticalState>().set_sys_category(cat.into());
+        assert_eq!(win.global::<OpticalState>().get_sys_category().as_str(), cat);
+        render_and_assert_nonblank(&sw_win, &win, &ctrl, 1180, 744, &format!("system_{cat}_1180"));
+    }
+    win.global::<ShellState>().invoke_switch_workspace(0);
+    render_and_assert_nonblank(&sw_win, &win, &ctrl, 1120, 700, "stage_narrow_1120");
 }

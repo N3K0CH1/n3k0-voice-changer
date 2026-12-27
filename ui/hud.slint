@@ -1,7 +1,7 @@
 // Floating Always-on-Top Liquid Glass Capsule Mini-HUD (472x78)
 // Native Wayland / X11 / Windows dragging via `winit::window::Window::drag_window()`
 import { Theme } from "theme.slint";
-import { ChipButton } from "components.slint";
+import { ChipButton, VectorIcon } from "components.slint";
 
 export component MiniHudWindow inherits Window {
     title: "N3K0 Mini-HUD";
@@ -39,6 +39,15 @@ export component MiniHudWindow inherits Window {
         border-color: Theme.border-strong;
         opacity: root.hud-opacity;
         clip: true;
+
+        // Overhead vertical glass sheen wash
+        if !Theme.high-contrast: Rectangle {
+            width: 100%;
+            height: 44%;
+            y: 0px;
+            border-radius: parent.border-radius;
+            background: @linear-gradient(180deg, Theme.sheen-hi 0%, transparent 100%);
+        }
 
         // Top 1px specular glass catch
         if !Theme.high-contrast: Rectangle {
@@ -134,6 +143,9 @@ export component MiniHudWindow inherits Window {
                     min-h: 25px; h-pad: 7px; font-size: 10.8px;
                     clicked => { root.toggle-monitor(); }
                 }
+
+                Rectangle { width: 1px; height: 18px; y: (parent.height - self.height) / 2; background: Theme.divider; }
+
                 ChipButton {
                     height: 25px; y: (parent.height - self.height) / 2;
                     text: "1"; a11y-label: "Light preset";
@@ -155,34 +167,75 @@ export component MiniHudWindow inherits Window {
                     min-h: 25px; h-pad: 6px; font-size: 10.8px;
                     clicked => { root.preset-clicked("Strong"); }
                 }
-                ChipButton {
-                    height: 25px; y: (parent.height - self.height) / 2;
-                    text: "⤢"; a11y-label: "Show main window";
-                    checkable: false;
-                    min-h: 25px; h-pad: 7px; font-size: 10.8px;
-                    clicked => { root.show-main(); }
+
+                Rectangle { width: 1px; height: 18px; y: (parent.height - self.height) / 2; background: Theme.divider; }
+
+                Rectangle {
+                    width: 25px; height: 25px; y: (parent.height - self.height) / 2;
+                    border-radius: 8px;
+                    transform-scale: show-ta.pressed ? 0.92 : 1.0;
+                    background: show-ta.pressed ? Theme.btn-glass-pressed-grad
+                        : (show-ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad);
+                    border-width: 1px;
+                    border-color: show-ta.has-hover ? Theme.border-strong : Theme.border-card;
+                    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                    inner-shadow-color: Theme.specular-top;
+                    VectorIcon {
+                        x: 6px; y: 6px; width: 13px; height: 13px;
+                        icon-color: show-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+                        commands: "M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7";
+                    }
+                    show-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.show-main(); }
+                    }
+                    accessible-role: button;
+                    accessible-label: "Show main window";
+                    accessible-action-default => { root.show-main(); }
                 }
-                ChipButton {
-                    height: 25px; y: (parent.height - self.height) / 2;
-                    text: "×"; a11y-label: "Close Mini-HUD";
-                    checkable: false;
-                    min-h: 25px; h-pad: 7px; font-size: 10.8px;
-                    clicked => { root.close-hud(); }
+
+                Rectangle {
+                    width: 25px; height: 25px; y: (parent.height - self.height) / 2;
+                    border-radius: 8px;
+                    transform-scale: close-ta.pressed ? 0.92 : 1.0;
+                    background: close-ta.pressed ? Theme.danger-pressed-grad
+                        : (close-ta.has-hover ? Theme.danger-hover-grad : Theme.btn-glass-grad);
+                    border-width: 1px;
+                    border-color: close-ta.has-hover ? Theme.accent-rose : Theme.border-card;
+                    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                    inner-shadow-color: Theme.specular-top;
+                    VectorIcon {
+                        x: 6px; y: 6px; width: 13px; height: 13px;
+                        icon-color: close-ta.has-hover ? Theme.danger-fg : Theme.text-secondary;
+                        commands: "M18 6L6 18 M6 6l12 12";
+                    }
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-hud(); }
+                    }
+                    accessible-role: button;
+                    accessible-label: "Close Mini-HUD";
+                    accessible-action-default => { root.close-hud(); }
                 }
             }
 
-            // Luminous 3-stop output level bar
+            // Luminous 3-stop output level bar inside recessed groove
             Rectangle {
-                height: 4px;
-                border-radius: 2px;
+                height: 5px;
+                border-radius: 2.5px;
                 background: Theme.track-bg;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 3px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.inset-shadow-color;
                 clip: true;
                 Rectangle {
                     x: 0;
                     y: 0;
-                    height: 4px;
+                    height: 5px;
                     width: clamp(root.out-level-frac, 0.0, 1.0) * parent.width;
-                    border-radius: 2px;
+                    border-radius: 2.5px;
                     background: root.muted ? Theme.accent-rose
                         : root.bypassed ? Theme.accent-amber
                         : Theme.progress-grad;

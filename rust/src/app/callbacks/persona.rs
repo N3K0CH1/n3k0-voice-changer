@@ -220,12 +220,18 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                             .to_string_lossy()
                             .into_owned();
                     }
+                    s.persona_lib.load_error = false;
                     win.global::<PersonaState>()
                         .set_has_voice2(!s.cfg.rvc_voice2_path.is_empty());
                     if s.cfg.rvc_enable && s.engine_state.is_live() {
                         s.ensure_rvc_loaded_or_disarm(&win, true);
                     }
-                    s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CONFIG_SAVE);
+                    s.dirty.set(
+                        DirtyFlags::PARAMS
+                            | DirtyFlags::RVC
+                            | DirtyFlags::OPTICAL_SCENE
+                            | DirtyFlags::CONFIG_SAVE,
+                    );
                 });
             }
         });
@@ -238,6 +244,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 run_ctrl(&win, &c, EditPolicy::Commit, |s| {
                     s.cfg.rvc_voice2_path.clear();
                     s.cfg.rvc_morph = 0.0;
+                    s.persona_lib.load_error = false;
                     let per = win.global::<PersonaState>();
                     per.set_voice2_idx(0);
                     per.set_has_voice2(false);
@@ -245,7 +252,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     if s.cfg.rvc_enable && s.engine_state.is_live() {
                         s.ensure_rvc_loaded_or_disarm(&win, true);
                     }
-                    s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::CONFIG_SAVE);
+                    s.dirty.set(
+                        DirtyFlags::PARAMS
+                            | DirtyFlags::RVC
+                            | DirtyFlags::OPTICAL_SCENE
+                            | DirtyFlags::CONFIG_SAVE,
+                    );
                 });
             }
         });
@@ -324,13 +336,16 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         per.on_rvc_compute_ep_changed(move |ep| {
             if let Some(win) = w.upgrade() {
                 run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    s.persona_lib.load_error = false;
                     s.cfg.rvc_ep = ep.clamp(0, 2);
                     win.global::<PersonaState>().set_compute_ep(s.cfg.rvc_ep);
                     s.send_param("rvc_ep", s.cfg.rvc_ep as f64);
                     if s.cfg.rvc_enable && s.engine_state.is_live() {
                         s.ensure_rvc_loaded_or_disarm(&win, true);
                     }
-                    s.dirty.set(DirtyFlags::CONFIG_SAVE);
+                    s.dirty.set(
+                        DirtyFlags::RVC | DirtyFlags::OPTICAL_SCENE | DirtyFlags::CONFIG_SAVE,
+                    );
                 });
             }
         });

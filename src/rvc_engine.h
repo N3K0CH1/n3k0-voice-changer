@@ -158,6 +158,7 @@ typedef struct {
     OrtSessionOptions *swift_opts;
     OrtSession *swift_sess;
     int has_swiftf0;
+    int swift_fail_cnt;
 
     OrtSessionOptions *rvc_opts;
     OrtSession *rvc_sess;
@@ -418,6 +419,13 @@ static int rvc_faiss_skip_flat(FILE *fp, int64_t file_size, int32_t *out_d, int6
     if (d <= 0 || d > RVC_MAX_DIM || ntotal < 0 || ntotal > 50000000LL ||
         nfloats != (uint64_t)ntotal * (uint64_t)d)
         return 0;
+    /* Pre-malloc file-size check: prevent crafted small files from triggering 200+ MB OOM */
+    {
+        int64_t cur = rvc_tell64(fp);
+        if (cur < 0 || file_size < 0 || cur > file_size) return 0;
+        uint64_t rem = (uint64_t)(file_size - cur);
+        if (nfloats > rem / sizeof(float)) return 0;
+    }
     if (out_d) *out_d = d;
     if (out_ntotal) *out_ntotal = ntotal;
     if (out_vecs) {
@@ -571,6 +579,16 @@ static int rvc_load_faiss_index(FILE *fp, int expect_dim, float **out_raw, int *
         total_vecs += sizes[i];
     }
     if (total_vecs == 0) { free(sizes); free(q_centroids); return 0; }
+    /* Pre-malloc file-size check: verify remaining file actually holds declared vector + ID payload */
+    {
+        int64_t cur = rvc_tell64(fp);
+        uint64_t per_vec_bytes = (uint64_t)d * sizeof(float) + sizeof(int64_t);
+        if (cur < 0 || file_size < 0 || cur > file_size ||
+            total_vecs > (uint64_t)(file_size - cur) / per_vec_bytes) {
+            free(sizes); free(q_centroids);
+            return 0;
+        }
+    }
 
     size_t stride = (total_vecs > RVC_INDEX_MAX_ROWS) ? (size_t)(total_vecs / RVC_INDEX_MAX_ROWS + 1) : 1;
     size_t cap = (size_t)(total_vecs / stride + 16);
@@ -653,13 +671,7 @@ static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
     rvc_free_index(r);
     if (!path || !path[0]) return 0;
 
-    FILE *fp = NULL;
-#ifdef _WIN32
-    wchar_t wpath[2048];
-    if (n3k0_utf8_to_wide(path, wpath, 2048)) fp = _wfopen(wpath, L"rb");
-#else
-    fp = fopen(path, "rb");
-#endif
+    FILE *fp = n3k0_ort_fopen_ro(path);
     if (!fp) {
         n3k0_logf(N3K0_LOG_WARN, "RVC index not found: %s", path);
         return 0;
@@ -753,6 +765,21 @@ static int rvc_load_npy_index(RvcEngine *r, const char *path, int expect_dim) {
         n3k0_logf(N3K0_LOG_WARN, "RVC index unsupported format (rows=%ld cols=%ld expect_dim=%d)", rows, cols, expect_dim);
         fclose(fp);
         return 0;
+    }
+    /* Pre-malloc file-size check: reject crafted .npy headers claiming more bytes than remain in file */
+    {
+        int64_t data_off = rvc_tell64(fp);
+        if (data_off < 0 || rvc_seek64(fp, 0, SEEK_END) != 0) { fclose(fp); return 0; }
+        int64_t file_sz = rvc_tell64(fp);
+        if (file_sz < data_off || rvc_seek64(fp, data_off, SEEK_SET) != 0) { fclose(fp); return 0; }
+        uint64_t rem = (uint64_t)(file_sz - data_off);
+        uint64_t elem_sz = is_f32 ? sizeof(float) : sizeof(uint16_t);
+        uint64_t row_bytes = (uint64_t)cols * elem_sz;
+        if (row_bytes == 0 || (uint64_t)rows > rem / row_bytes) {
+            n3k0_logf(N3K0_LOG_WARN, "RVC .npy index truncated (declared %ldx%ld exceeds remaining bytes)", rows, cols);
+            fclose(fp);
+            return 0;
+        }
     }
     long total_rows = rows;
     size_t stride = (total_rows > RVC_INDEX_MAX_ROWS) ? (size_t)(total_rows / RVC_INDEX_MAX_ROWS + 1) : 1;
@@ -1306,6 +1333,54 @@ static void rvc_try_load_swiftf0(RvcEngine *r) {
         if (r->swift_opts) { r->api->ReleaseSessionOptions(r->swift_opts); r->swift_opts = NULL; }
         return;
     }
+    /* Warmup & tensor-schema validation (accepts both float64 and float32 pitch output) */
+    float warm_audio[1024];
+    memset(warm_audio, 0, sizeof(warm_audio));
+    int64_t ash[2] = {1, 1024};
+    float fmin_v = 50.0f, fmax_v = 1000.0f;
+    OrtValue *s_ins[3] = {NULL, NULL, NULL};
+    OrtValue *s_outs[2] = {NULL, NULL};
+    OrtStatus *ws = r->api->CreateTensorWithDataAsOrtValue(r->mem, warm_audio, sizeof(warm_audio), ash, 2,
+                                                           ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &s_ins[0]);
+    if (!ws) ws = r->api->CreateTensorWithDataAsOrtValue(r->mem, &fmin_v, sizeof(float), NULL, 0,
+                                                         ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &s_ins[1]);
+    if (!ws) ws = r->api->CreateTensorWithDataAsOrtValue(r->mem, &fmax_v, sizeof(float), NULL, 0,
+                                                         ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &s_ins[2]);
+    static const char *s_in_nm[3] = {"audio", "fmin", "fmax"};
+    static const char *s_out_nm[2] = {"pitch", "confidence"};
+    if (!ws) ws = r->api->Run(r->swift_sess, NULL, s_in_nm, (const OrtValue *const *)s_ins, 3, s_out_nm, 2, s_outs);
+    int warm_ok = 0;
+    if (!ws && s_outs[0] && s_outs[1]) {
+        OrtTensorTypeAndShapeInfo *pi = NULL, *ci = NULL;
+        ONNXTensorElementDataType pet = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+        ONNXTensorElementDataType cet = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+        OrtStatus *sp0 = r->api->GetTensorTypeAndShape(s_outs[0], &pi);
+        OrtStatus *sp1 = sp0 ? NULL : r->api->GetTensorTypeAndShape(s_outs[1], &ci);
+        OrtStatus *se0 = (!sp0 && !sp1 && pi) ? r->api->GetTensorElementType(pi, &pet) : NULL;
+        OrtStatus *se1 = (!sp0 && !sp1 && !se0 && ci) ? r->api->GetTensorElementType(ci, &cet) : NULL;
+        if (!sp0 && !sp1 && !se0 && !se1 && pi && ci &&
+            (pet == ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE || pet == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) &&
+            cet == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+            warm_ok = 1;
+        }
+        rvc_consume_st(r->api, sp0);
+        rvc_consume_st(r->api, sp1);
+        rvc_consume_st(r->api, se0);
+        rvc_consume_st(r->api, se1);
+        if (pi) r->api->ReleaseTensorTypeAndShapeInfo(pi);
+        if (ci) r->api->ReleaseTensorTypeAndShapeInfo(ci);
+    }
+    if (ws) r->api->ReleaseStatus(ws);
+    for (int i = 0; i < 3; i++) if (s_ins[i]) r->api->ReleaseValue(s_ins[i]);
+    for (int i = 0; i < 2; i++) if (s_outs[i]) r->api->ReleaseValue(s_outs[i]);
+    if (!warm_ok) {
+        r->api->ReleaseSession(r->swift_sess);
+        r->swift_sess = NULL;
+        if (r->swift_opts) { r->api->ReleaseSessionOptions(r->swift_opts); r->swift_opts = NULL; }
+        r->has_swiftf0 = 0;
+        return;
+    }
+    r->swift_fail_cnt = 0;
     r->has_swiftf0 = 1;
 }
 
@@ -1481,7 +1556,11 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
                               const char *index_path, const char *voice2_path, int ep_pref, int allow_cpu_fallback,
                               int check_gen, uint32_t expected_gen) {
     if (!r->w_feats || !r->w_rnd || !r->w_slice48) {
-        __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
+        pthread_mutex_lock(&r->ctrl_lock);
+        if (!check_gen || (__atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) == expected_gen && !r->ctrl_stop)) {
+            __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&r->ctrl_lock);
         return 0;
     }
     pthread_mutex_lock(&r->state_lock);
@@ -1492,14 +1571,22 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
         !n3k0_file_exists_utf8(voice_path) || !n3k0_file_exists_utf8(vec_path)) {
         n3k0_logf(N3K0_LOG_WARN, "RVC model file not found (voice='%s', vec='%s')",
                   voice_path ? voice_path : "", vec_path ? vec_path : "");
-        __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
+        pthread_mutex_lock(&r->ctrl_lock);
+        if (!check_gen || (__atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) == expected_gen && !r->ctrl_stop)) {
+            __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&r->ctrl_lock);
         pthread_mutex_unlock(&r->state_lock);
         return 0;
     }
 
     if (!r->ort_held) {
         if (!n3k0_ort_acquire(&r->api, &r->env, &r->mem, &r->lib)) {
-            __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
+            pthread_mutex_lock(&r->ctrl_lock);
+            if (!check_gen || (__atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) == expected_gen && !r->ctrl_stop)) {
+                __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
+            }
+            pthread_mutex_unlock(&r->ctrl_lock);
             pthread_mutex_unlock(&r->state_lock);
             return 0;
         }
@@ -1598,8 +1685,11 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
 
     r->rvc_ep_active = (ep_rvc != N3K0_EP_ACTIVE_CPU) ? ep_rvc : ep_vec;
     r->warned_run = 0;
-    if (check_gen && __atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) != expected_gen) {
-        /* Superseded by a newer load or unload request while loading — discard cleanly */
+    /* Canonical lock order: state_lock -> ctrl_lock prevents TOCTOU race with unload/new load/free */
+    pthread_mutex_lock(&r->ctrl_lock);
+    if (check_gen && (__atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) != expected_gen || r->ctrl_stop)) {
+        /* Superseded by a newer load, unload, or shutdown while loading — discard cleanly */
+        pthread_mutex_unlock(&r->ctrl_lock);
         rvc_release_sessions(r);
         pthread_mutex_unlock(&r->state_lock);
         return 0;
@@ -1609,6 +1699,7 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
     __atomic_add_fetch(&r->load_gen, 1u, __ATOMIC_ACQ_REL);
     __atomic_store_n(&r->ready, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&r->failed, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&r->ctrl_lock);
     n3k0_logf(N3K0_LOG_INFO, "RVC Persona ready (sr=%d Hz, dim=%d, f0=%s, ep=%s, idx=%d)",
               r->rvc_sr, r->vec_dim, r->has_fcpe ? "fcpe" : (r->has_swiftf0 ? "swiftf0" : "viterbi"),
               n3k0_ort_ep_name(r->rvc_ep_active), r->idx_rows);
@@ -1623,17 +1714,22 @@ fail:
     int used_gpu = (ep_vec != N3K0_EP_ACTIVE_CPU || ep_rvc != N3K0_EP_ACTIVE_CPU);
     rvc_release_sessions(r);
     pthread_mutex_unlock(&r->state_lock);
-    if (check_gen && __atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) != expected_gen) {
-        return 0;
+    if (check_gen) {
+        pthread_mutex_lock(&r->ctrl_lock);
+        int stale = (__atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) != expected_gen || r->ctrl_stop);
+        pthread_mutex_unlock(&r->ctrl_lock);
+        if (stale) return 0;
     }
     if (allow_cpu_fallback && used_gpu && ep_pref != N3K0_EP_CPU) {
         n3k0_logf(N3K0_LOG_WARN, "RVC GPU session failed — retrying on CPU");
         return rvc_load_sync_impl(r, voice_path, vec_path, fcpe_path, index_path, voice2_path, N3K0_EP_CPU, 0,
                                   check_gen, expected_gen);
     }
-    if (!check_gen || __atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) == expected_gen) {
+    pthread_mutex_lock(&r->ctrl_lock);
+    if (!check_gen || (__atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE) == expected_gen && !r->ctrl_stop)) {
         __atomic_store_n(&r->failed, 1, __ATOMIC_RELEASE);
     }
+    pthread_mutex_unlock(&r->ctrl_lock);
     return 0;
 }
 
@@ -2098,16 +2194,21 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
                 OrtStatus *c2 = (!p2 && !p3 && !p4) ? api->GetTensorElementType(ci, &cet) : NULL;
                 OrtStatus *c3 = (!p2 && !p3 && !p4 && !c2) ? api->GetDimensionsCount(ci, &cnd) : NULL;
                 OrtStatus *c4 = (!p2 && !p3 && !p4 && !c2 && !c3 && cnd == 2) ? api->GetDimensions(ci, cdims, 2) : NULL;
+                int p_is_f64 = (pet == ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE);
+                int p_is_f32 = (pet == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+                void *p_raw = NULL;
                 OrtStatus *p5 = (!p2 && !p3 && !p4 && !c2 && !c3 && !c4 &&
-                                 pet == ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE &&
+                                 (p_is_f64 || p_is_f32) &&
                                  cet == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
                                  pdims[0] == 1 && pdims[1] > 1 && pdims[1] <= 65536 && cdims[0] == 1 &&
                                  cdims[1] == pdims[1])
-                                    ? api->GetTensorMutableData(s_outs[0], (void **)&p_hz)
+                                    ? api->GetTensorMutableData(s_outs[0], &p_raw)
                                     : NULL;
-                OrtStatus *c5 = (!p5 && p_hz) ? api->GetTensorMutableData(s_outs[1], (void **)&p_conf) : NULL;
-                if (!p2 && !p3 && !p4 && !c2 && !c3 && !c4 && !p5 && !c5 && p_hz && p_conf) {
+                OrtStatus *c5 = (!p5 && p_raw) ? api->GetTensorMutableData(s_outs[1], (void **)&p_conf) : NULL;
+                if (!p2 && !p3 && !p4 && !c2 && !c3 && !c4 && !p5 && !c5 && p_raw && p_conf) {
                     int nf = (int)pdims[1];
+                    const double *p_d = p_is_f64 ? (const double *)p_raw : NULL;
+                    const float *p_f = p_is_f32 ? (const float *)p_raw : NULL;
                     for (int t = 0; t < T; t++) {
                         double pos = ((double)t * 160.0) / 256.0; /* 10 ms frame -> 16 ms SwiftF0 frame */
                         int idx = (int)floor(pos);
@@ -2115,16 +2216,19 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
                         if (idx < 0) idx = 0;
                         if (idx >= nf) idx = nf - 1;
                         int idx2 = (idx + 1 < nf) ? (idx + 1) : idx;
+                        double v1 = p_d ? p_d[idx] : (double)p_f[idx];
+                        double v2 = p_d ? p_d[idx2] : (double)p_f[idx2];
                         float c1v = p_conf[idx], c2v = p_conf[idx2];
-                        if (c1v >= 0.45f && c2v >= 0.45f && p_hz[idx] > 45.0 && p_hz[idx2] > 45.0) {
-                            f0_hz[t] = (float)((1.0 - fr) * p_hz[idx] + fr * p_hz[idx2]);
-                        } else if (c1v >= 0.50f && p_hz[idx] > 45.0) {
-                            f0_hz[t] = (float)p_hz[idx];
+                        if (c1v >= 0.45f && c2v >= 0.45f && v1 > 45.0 && v2 > 45.0) {
+                            f0_hz[t] = (float)((1.0 - fr) * v1 + fr * v2);
+                        } else if (c1v >= 0.50f && v1 > 45.0) {
+                            f0_hz[t] = (float)v1;
                         } else {
                             f0_hz[t] = 0.0f;
                         }
                     }
                     got_neural_f0 = 1;
+                    r->swift_fail_cnt = 0;
                 }
                 rvc_consume_st(api, p2); rvc_consume_st(api, p3); rvc_consume_st(api, p4);
                 rvc_consume_st(api, c2); rvc_consume_st(api, c3); rvc_consume_st(api, c4);
@@ -2134,10 +2238,15 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
             if (ci) api->ReleaseTensorTypeAndShapeInfo(ci);
             rvc_consume_st(api, p1);
             rvc_consume_st(api, c1);
+            (void)p_hz;
         }
         rvc_consume_st(api, ss);
         for (int i = 0; i < 3; i++) if (s_ins[i]) api->ReleaseValue(s_ins[i]);
         for (int i = 0; i < 2; i++) if (s_outs[i]) api->ReleaseValue(s_outs[i]);
+        if (!got_neural_f0 && ++r->swift_fail_cnt >= 5) {
+            r->has_swiftf0 = 0;
+            n3k0_logf(N3K0_LOG_WARN, "SwiftF0 failed repeatedly — falling back to Viterbi F0");
+        }
     }
     if (got_neural_f0 && T >= 3) {
         /* 3-frame median spike suppressor eliminates single-frame NSF-HiFiGAN sine chirps */
@@ -2567,6 +2676,46 @@ static void *rvc_worker_loop(void *arg) {
     return NULL;
 }
 
+static void rvc_close_owned_fd_uri(char *uri_buf) {
+#ifdef __ANDROID__
+    if (uri_buf && uri_buf[0]) {
+        int fd = n3k0_parse_fd_uri(uri_buf);
+        if (fd >= 3) close(fd);
+    }
+#endif
+    if (uri_buf) uri_buf[0] = '\0';
+}
+
+static void rvc_dup_or_copy_path(char *dst, size_t cap, const char *src) {
+    if (!dst || cap == 0) return;
+    dst[0] = '\0';
+    if (!src || !src[0]) return;
+#ifdef __ANDROID__
+    if (n3k0_is_fd_uri(src)) {
+        int fd = n3k0_parse_fd_uri(src);
+        if (fd < 3) return;
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) return;
+        int dup_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        if (dup_fd < 3 || dup_fd > 65535) {
+            if (dup_fd >= 0) close(dup_fd);
+            return;
+        }
+        snprintf(dst, cap, "fd://%d", dup_fd);
+        return;
+    }
+#endif
+    snprintf(dst, cap, "%s", src);
+}
+
+static void rvc_close_pending_req_fds_locked(RvcEngine *r) {
+    rvc_close_owned_fd_uri(r->req_voice);
+    rvc_close_owned_fd_uri(r->req_voice2);
+    rvc_close_owned_fd_uri(r->req_vec);
+    rvc_close_owned_fd_uri(r->req_fcpe);
+    rvc_close_owned_fd_uri(r->req_index);
+}
+
 /* Persistent async control thread handles model load/unload so audio thread NEVER blocks */
 static void *rvc_ctrl_loop(void *arg) {
     RvcEngine *r = (RvcEngine *)arg;
@@ -2576,11 +2725,12 @@ static void *rvc_ctrl_loop(void *arg) {
             pthread_cond_wait(&r->ctrl_cv, &r->ctrl_lock);
         }
         if (r->ctrl_stop) {
+            rvc_close_pending_req_fds_locked(r);
             pthread_mutex_unlock(&r->ctrl_lock);
             break;
         }
         int cmd = r->ctrl_cmd;
-        char v[1024], v2[1024], c[1024], f[1024], idx[1024];
+        char v[1024] = {0}, v2[1024] = {0}, c[1024] = {0}, f[1024] = {0}, idx[1024] = {0};
         int ep = r->req_ep;
         if (cmd == 1) {
             snprintf(v, sizeof(v), "%s", r->req_voice);
@@ -2588,6 +2738,12 @@ static void *rvc_ctrl_loop(void *arg) {
             snprintf(c, sizeof(c), "%s", r->req_vec);
             snprintf(f, sizeof(f), "%s", r->req_fcpe);
             snprintf(idx, sizeof(idx), "%s", r->req_index);
+            /* Transfer ownership of any dup'd fd:// descriptors to local buffers */
+            r->req_voice[0] = '\0';
+            r->req_voice2[0] = '\0';
+            r->req_vec[0] = '\0';
+            r->req_fcpe[0] = '\0';
+            r->req_index[0] = '\0';
         }
         uint32_t gen = __atomic_load_n(&r->ctrl_gen, __ATOMIC_ACQUIRE);
         r->ctrl_cmd = 0;
@@ -2596,6 +2752,11 @@ static void *rvc_ctrl_loop(void *arg) {
         if (cmd == 1) {
             __atomic_store_n(&r->loading, 1, __ATOMIC_RELEASE);
             rvc_load_sync_impl(r, v, c, f, idx, v2, ep, 1, 1, gen);
+            rvc_close_owned_fd_uri(v);
+            rvc_close_owned_fd_uri(v2);
+            rvc_close_owned_fd_uri(c);
+            rvc_close_owned_fd_uri(f);
+            rvc_close_owned_fd_uri(idx);
             pthread_mutex_lock(&r->ctrl_lock);
             if (r->ctrl_cmd == 0) __atomic_store_n(&r->loading, 0, __ATOMIC_RELEASE);
             pthread_mutex_unlock(&r->ctrl_lock);
@@ -2682,14 +2843,16 @@ static void rvc_request_load_async2(RvcEngine *r, const char *voice, const char 
     __atomic_add_fetch(&r->reset_gen, 1u, __ATOMIC_ACQ_REL);
 
     pthread_mutex_lock(&r->ctrl_lock);
-    snprintf(r->req_voice, sizeof(r->req_voice), "%s", voice ? voice : "");
-    snprintf(r->req_voice2, sizeof(r->req_voice2), "%s", voice2 ? voice2 : "");
-    snprintf(r->req_vec, sizeof(r->req_vec), "%s", vec ? vec : "");
-    snprintf(r->req_fcpe, sizeof(r->req_fcpe), "%s", fcpe ? fcpe : "");
-    snprintf(r->req_index, sizeof(r->req_index), "%s", index ? index : "");
+    rvc_close_pending_req_fds_locked(r);
+    rvc_dup_or_copy_path(r->req_voice, sizeof(r->req_voice), voice);
+    rvc_dup_or_copy_path(r->req_voice2, sizeof(r->req_voice2), voice2);
+    rvc_dup_or_copy_path(r->req_vec, sizeof(r->req_vec), vec);
+    rvc_dup_or_copy_path(r->req_fcpe, sizeof(r->req_fcpe), fcpe);
+    rvc_dup_or_copy_path(r->req_index, sizeof(r->req_index), index);
     r->req_ep = ep_pref;
     r->ctrl_cmd = 1;
     __atomic_add_fetch(&r->ctrl_gen, 1u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&r->ready, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&r->loading, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&r->failed, 0, __ATOMIC_RELEASE);
     pthread_cond_signal(&r->ctrl_cv);
@@ -2701,7 +2864,13 @@ static void rvc_unload_async(RvcEngine *r) {
     __atomic_store_n(&r->ready, 0, __ATOMIC_RELEASE);
     __atomic_add_fetch(&r->reset_gen, 1u, __ATOMIC_ACQ_REL);
 
+    pthread_mutex_lock(&r->ctrl_lock);
+    rvc_close_pending_req_fds_locked(r);
+    __atomic_add_fetch(&r->ctrl_gen, 1u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&r->ready, 0, __ATOMIC_RELEASE);
     if (!__atomic_load_n(&r->ctrl_started, __ATOMIC_ACQUIRE)) {
+        r->ctrl_cmd = 0;
+        pthread_mutex_unlock(&r->ctrl_lock);
         pthread_mutex_lock(&r->state_lock);
         rvc_release_sessions(r);
         __atomic_store_n(&r->failed, 0, __ATOMIC_RELEASE);
@@ -2709,9 +2878,7 @@ static void rvc_unload_async(RvcEngine *r) {
         pthread_mutex_unlock(&r->state_lock);
         return;
     }
-    pthread_mutex_lock(&r->ctrl_lock);
     r->ctrl_cmd = 2;
-    __atomic_add_fetch(&r->ctrl_gen, 1u, __ATOMIC_ACQ_REL);
     pthread_cond_signal(&r->ctrl_cv);
     pthread_mutex_unlock(&r->ctrl_lock);
 }
@@ -2721,6 +2888,9 @@ static void rvc_free(RvcEngine *r) {
     int cprev = __atomic_load_n(&r->ctrl_started, __ATOMIC_ACQUIRE);
     pthread_t cth = r->ctrl_th;
     r->ctrl_stop = 1;
+    __atomic_store_n(&r->ready, 0, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&r->ctrl_gen, 1u, __ATOMIC_ACQ_REL);
+    rvc_close_pending_req_fds_locked(r);
     __atomic_store_n(&r->ctrl_started, 0, __ATOMIC_RELEASE);
     pthread_cond_signal(&r->ctrl_cv);
     pthread_mutex_unlock(&r->ctrl_lock);
@@ -2799,11 +2969,16 @@ static int rvc_calc_latency_samples(const RvcEngine *r, int chunk_ms) {
 static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix_out, int n, float cur_viterbi_f0,
                        const RvcCtl *ctl) {
     int ready = __atomic_load_n(&r->ready, __ATOMIC_ACQUIRE);
+    int hotswap_pending = 0;
     if (ready) {
         uint32_t lg = __atomic_load_n(&r->load_gen, __ATOMIC_ACQUIRE);
         if (lg != r->seen_load_gen) {
-            r->seen_load_gen = lg;
-            rvc_reset_stream(r);
+            if (r->mix <= 1e-6) {
+                r->seen_load_gen = lg;
+                rvc_reset_stream(r);
+            } else {
+                hotswap_pending = 1;
+            }
         }
     }
     int active = (ctl->enable && ready);
@@ -2914,7 +3089,7 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                         }
                         uint32_t jseq = __atomic_load_n(&r->job_seq, __ATOMIC_RELAXED);
                         uint32_t cseq = __atomic_load_n(&r->job_consumed_seq, __ATOMIC_ACQUIRE);
-                        if (jseq == cseq) {
+                        if (jseq == cseq && !hotswap_pending && r->pending_chunk_ms == 0) {
                             memcpy(r->job_in16, r->hist16, (size_t)win16 * sizeof(float));
                             memcpy(r->job_f0, wf0, sizeof(wf0));
                             r->job_n16 = win16;
@@ -2933,7 +3108,7 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                             rvc_wake_worker(r);
                         }
                     }
-                } else {
+                } else if (!hotswap_pending && r->pending_chunk_ms == 0) {
                     rvc_infer_chunk(r, r->hist16, wf0, win16, use_ms, ctl, r->sync_out);
                     for (int s = 0; s < chunk48; s++) {
                         if (r->out_count < RVC_OUT_CAP) {
@@ -3004,7 +3179,10 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
         }
 
         /* Keep Pure DSP live until the first async RVC chunk is primed, and hold RVC at 1.0 during exit pre-roll */
-        double tgt = (ctl->dsp_preroll_hold || (active && r->primed && r->pending_chunk_ms == 0)) ? 1.0 : 0.0;
+        double tgt = (ctl->dsp_preroll_hold ||
+                      (active && r->primed && r->pending_chunk_ms == 0 && !hotswap_pending))
+                         ? 1.0
+                         : 0.0;
         r->mix += 0.0025 * (tgt - r->mix);
         if (r->mix < 1e-6 && tgt == 0.0) r->mix = 0.0;
         if (r->mix > 1.0 - 1e-6 && tgt == 1.0) r->mix = 1.0;

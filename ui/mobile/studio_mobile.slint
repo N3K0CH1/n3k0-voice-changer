@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Mobile Studio Workspace — Live 32-Band Bark FFT + Touch-Draggable 4-Band EQ,
+// 2D F1xF2 Vowel Space, Vocal Weight Meter, Source-Filter Timbre, Dynamics & Signal Chain.
+
+import { Theme } from "../theme.slint";
+import { Card, NoticeBanner, SegmentedControl, StudioButton, ToggleRow } from "../components.slint";
+import { MobileShell, MobileStage, MobileStudio } from "state_mobile.slint";
+import { MobileTouchSlider } from "stage_mobile.slint";
+
+export component MobileStudioWorkspace inherits Flickable {
+    out property <length> eq-w: eq-box.width;
+    out property <length> eq-h: eq-box.height;
+    out property <length> vowel-w: vowel-box.width;
+    out property <length> vowel-h: vowel-box.height;
+    out property <length> weight-w: weight-box.width;
+    out property <length> weight-h: weight-box.height;
+    out property <length> chain-w: chain-box.width;
+    out property <length> chain-h: chain-box.height;
+
+    interactive: !MobileShell.slider-dragging;
+    content-width: self.width;
+    content-height: content.preferred-height;
+
+    content := VerticalLayout {
+        width: root.width;
+        padding-left: 12px + MobileShell.inset-left;
+        padding-right: 12px + MobileShell.inset-right;
+        padding-top: 8px;
+        padding-bottom: 18px;
+        spacing: 10px;
+
+        if MobileShell.engine-mode == 2: NoticeBanner {
+            tone: "amber";
+            text: "Persona Mode (RVC v2) active — Pure DSP EQ & timbre controls are bypassed.";
+            primary-label: "Pure DSP";
+            primary-clicked => {
+                MobileShell.haptic(0);
+                MobileShell.set-engine-mode(0);
+            }
+        }
+
+        // ── 1. Live 32-Band Bark FFT + Touch-Draggable 4-Band Parametric EQ ──
+        Card {
+            title: "Parametric EQ & 32-Band FFT";
+            subtitle: MobileStudio.active-eq-hint;
+            icon-commands: "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6";
+            icon-color: Theme.accent-a;
+
+            eq-box := Rectangle {
+                height: 176px;
+                min-width: 0px;
+                preferred-width: 0px;
+                border-radius: 10px;
+                background: Theme.inset-bg;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.inset-shadow-color;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: MobileStudio.eq-chart;
+                    image-fit: fill;
+                }
+
+                TouchArea {
+                    changed pressed => {
+                        if (!self.pressed) {
+                            MobileShell.slider-dragging = false;
+                            MobileStudio.eq-pointer-up();
+                        }
+                    }
+                    pointer-event(ev) => {
+                        let nx = clamp(self.mouse-x / max(eq-box.width, 1px), 0.0, 1.0);
+                        let ny = clamp(self.mouse-y / max(eq-box.height, 1px), 0.0, 1.0);
+                        if (ev.kind == PointerEventKind.down) {
+                            MobileStudio.eq-pointer-down(nx, ny);
+                        } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                            MobileStudio.eq-pointer-move(nx, ny);
+                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            MobileShell.slider-dragging = false;
+                            MobileStudio.eq-pointer-up();
+                        }
+                    }
+                }
+            }
+
+            MobileTouchSlider {
+                label: "Chest / Warmth (180 Hz)";
+                value-text: (MobileStudio.body >= 0.0 ? "+" : "") + round(MobileStudio.body * 10.0) / 10.0 + " dB";
+                value: MobileStudio.body;
+                minimum: -10.0;
+                maximum: 6.0;
+                step: 0.5;
+                has-origin: true;
+                origin: 0.0;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? -3.0 : 3.0;
+                changed(v) => { MobileStudio.set-param("body", v); }
+            }
+
+            MobileTouchSlider {
+                label: "Presence (3.0 kHz)";
+                value-text: (MobileStudio.eq-pres >= 0.0 ? "+" : "") + round(MobileStudio.eq-pres * 10.0) / 10.0 + " dB";
+                value: MobileStudio.eq-pres;
+                minimum: -6.0;
+                maximum: 6.0;
+                step: 0.5;
+                has-origin: true;
+                origin: 0.0;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? 1.5 : 0.5;
+                changed(v) => { MobileStudio.set-param("eq_pres", v); }
+            }
+
+            MobileTouchSlider {
+                label: "De-Ess / Sibilance (7.0 kHz)";
+                value-text: (MobileStudio.eq-sib >= 0.0 ? "+" : "") + round(MobileStudio.eq-sib * 10.0) / 10.0 + " dB";
+                value: MobileStudio.eq-sib;
+                minimum: -8.0;
+                maximum: 3.0;
+                step: 0.5;
+                has-origin: true;
+                origin: 0.0;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? -0.5 : -1.5;
+                changed(v) => { MobileStudio.set-param("eq_sib", v); }
+            }
+
+            MobileTouchSlider {
+                label: "Air & Sparkle (9.5 kHz)";
+                value-text: (MobileStudio.eq-air >= 0.0 ? "+" : "") + round(MobileStudio.eq-air * 10.0) / 10.0 + " dB";
+                value: MobileStudio.eq-air;
+                minimum: -6.0;
+                maximum: 6.0;
+                step: 0.5;
+                has-origin: true;
+                origin: 0.0;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? 1.5 : -2.0;
+                changed(v) => { MobileStudio.set-param("eq_air", v); }
+            }
+
+            StudioButton {
+                height: 40px;
+                text: "Reset EQ to Flat";
+                clicked => {
+                    MobileShell.haptic(0);
+                    MobileStudio.reset-eq();
+                }
+            }
+        }
+
+        // ── 2. Always-On 2D F1xF2 Vowel Space & Vocal Weight ─────────────────
+        Card {
+            title: "Resonance & Vocal Weight";
+            subtitle: "live 2D F1×F2 vowel space & H1*−H2*";
+            icon-commands: "M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2z M12 8v8 M8 12h8";
+            icon-color: Theme.accent-b;
+
+            vowel-box := Rectangle {
+                height: 176px;
+                min-width: 0px;
+                preferred-width: 0px;
+                border-radius: 10px;
+                background: Theme.inset-bg;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                inner-shadow-color: Theme.inset-shadow-color;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: MobileStudio.vowel-chart;
+                    image-fit: fill;
+                }
+            }
+
+            weight-box := Rectangle {
+                height: 46px;
+                min-width: 0px;
+                preferred-width: 0px;
+                background: transparent;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: MobileStudio.weight-bar;
+                    image-fit: contain;
+                }
+            }
+        }
+
+        // ── 3. Source-Filter Tone & Articulation ─────────────────────────────
+        Card {
+            title: "Tone, Breath & Articulation";
+            subtitle: "cycle-locked breathiness, vocal weight & sibilant lift";
+            icon-commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z";
+            icon-color: Theme.accent-cyan;
+
+            MobileTouchSlider {
+                label: MobileShell.voice-mode == 0 ? "Vocal lightness (H1–H2)" : "Heavier voice weight";
+                value-text: round(MobileStudio.light * 100.0) + "%";
+                value: MobileStudio.light;
+                minimum: 0.0;
+                maximum: 1.0;
+                step: 0.02;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? 0.30 : 0.35;
+                changed(v) => { MobileStudio.set-param("light", v); }
+            }
+
+            MobileTouchSlider {
+                label: "Soft breathiness";
+                value-text: round(MobileStudio.breath * 100.0) + "%";
+                value: MobileStudio.breath;
+                minimum: 0.0;
+                maximum: 1.0;
+                step: 0.02;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? 0.30 : 0.00;
+                changed(v) => { MobileStudio.set-param("breath", v); }
+            }
+
+            MobileTouchSlider {
+                label: "Fricative / consonant lift";
+                value-text: round(MobileStudio.fric * 100.0) / 100.0 + "×";
+                value: MobileStudio.fric;
+                minimum: 0.80;
+                maximum: 1.20;
+                step: 0.02;
+                has-origin: true;
+                origin: 1.00;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? 1.00 : 0.91;
+                changed(v) => { MobileStudio.set-param("fric", v); }
+            }
+        }
+
+        // ── 4. Dynamics, Gate & Signal Chain ─────────────────────────────────
+        Card {
+            title: "Dynamics, Denoise & Signal Chain";
+            subtitle: "low-latency mobile pipeline";
+            icon-commands: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z";
+            icon-color: Theme.accent-emerald;
+
+            SegmentedControl {
+                seg-height: 38px;
+                font-size: 11.2px;
+                a11y-label: "Pre-denoiser mode";
+                options: ["Off", "Bark · 5ms", "GTCRN Neural"];
+                selected: MobileStage.denoise-mode;
+                changed(idx) => {
+                    MobileShell.haptic(0);
+                    MobileStage.set-denoise-mode(idx);
+                }
+            }
+
+            MobileTouchSlider {
+                label: "Denoiser strength";
+                value-text: round(MobileStudio.denoise * 100.0) + "%";
+                value: MobileStudio.denoise;
+                minimum: 0.0;
+                maximum: 1.0;
+                step: 0.02;
+                enabled: MobileStage.denoise-mode != 0;
+                has-default-mark: true;
+                default-val: 0.55;
+                changed(v) => { MobileStudio.set-param("denoise", v); }
+            }
+
+            MobileTouchSlider {
+                label: "Soft compressor";
+                value-text: round(MobileStudio.comp * 100.0) + "%";
+                value: MobileStudio.comp;
+                minimum: 0.0;
+                maximum: 1.0;
+                step: 0.02;
+                has-default-mark: true;
+                default-val: MobileShell.voice-mode == 0 ? 0.28 : 0.30;
+                changed(v) => { MobileStudio.set-param("comp", v); }
+            }
+
+            ToggleRow {
+                title: "Auto noise gate";
+                subtitle: "Tracks ambient room floor automatically";
+                checked <=> MobileStudio.auto-gate;
+                toggled(v) => { MobileStudio.set-bool-param("auto_gate", v); }
+            }
+
+            MobileTouchSlider {
+                label: "Noise gate threshold";
+                value-text: round(MobileStudio.gate-db) + " dB";
+                value: MobileStudio.gate-db;
+                minimum: -80.0;
+                maximum: -25.0;
+                step: 1.0;
+                enabled: !MobileStudio.auto-gate;
+                has-default-mark: true;
+                default-val: -55.0;
+                changed(v) => { MobileStudio.set-param("gate_db", v); }
+            }
+
+            ToggleRow {
+                title: "Auto loudness leveller";
+                subtitle: "Keeps Discord output volume steady";
+                checked <=> MobileStudio.auto-level;
+                toggled(v) => { MobileStudio.set-bool-param("auto_level", v); }
+            }
+            ToggleRow {
+                title: "FlashSR 8.2–24 kHz Air Polish";
+                subtitle: "Bundled 487 KB neural polish (auto-paused on BT SCO 16 kHz)";
+                checked <=> MobileStudio.flashsr-on;
+                toggled(v) => { MobileStudio.set-bool-param("neural_polish", v); }
+            }
+            ToggleRow {
+                title: "Low-latency mobile bursts";
+                subtitle: "Tighter AAudio burst sizing for responsive calls";
+                checked <=> MobileStudio.low-latency;
+                toggled(v) => { MobileStudio.set-bool-param("low_latency", v); }
+            }
+
+            chain-box := Rectangle {
+                height: 56px;
+                min-width: 0px;
+                preferred-width: 0px;
+                border-radius: 10px;
+                background: Theme.inset-bg;
+                border-width: 1px;
+                border-color: Theme.border-card;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: MobileStudio.chain-chart;
+                    image-fit: fill;
+                }
+            }
+        }
+    }
+}

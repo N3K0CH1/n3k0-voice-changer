@@ -22,8 +22,10 @@ export component CalibrationModal inherits Rectangle {
 
         Text {
             text: ModalState.cal-phase-title;
-            font-size: 14px;
+            font-family: Theme.font-display;
+            font-size: 15px;
             font-weight: 700;
+            letter-spacing: -0.25px;
             color: Theme.text-primary;
             wrap: word-wrap;
         }
@@ -166,8 +168,6 @@ export component CalibrationModal inherits Rectangle {
             color: Theme.text-secondary;
             wrap: word-wrap;
         }
-
-        Rectangle { vertical-stretch: 1; background: transparent; }
 
         HorizontalLayout {
             spacing: 8px;

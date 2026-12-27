@@ -824,6 +824,11 @@ impl MotionEngine {
     }
 
     pub fn set_dragging(&mut self, dragging: bool) {
+        if self.scene.effects_tier == 0 || self.scene.high_contrast {
+            self.drag_spring.snap(0.0);
+            self.scene.overlay.magnetic_drag = 0.0;
+            return;
+        }
         self.drag_spring.set_target(if dragging { 1.0 } else { 0.0 });
         if dragging {
             self.idle_secs = 0.0;
@@ -851,6 +856,8 @@ impl MotionEngine {
         self.scene.overlay.portal_progress = 0.0;
         self.cursor_x_spring.snap(0.0);
         self.cursor_y_spring.snap(0.0);
+        self.drag_spring.snap(0.0);
+        self.scene.overlay.magnetic_drag = 0.0;
         self.scene.cursor_parallax = [0.0, 0.0];
         self.error_agitation_secs = 0.0;
         self.scene.error_agitation = 0.0;
@@ -942,6 +949,19 @@ impl MotionEngine {
     }
 
     /// Strict 0 FPS idle freeze when engine is stopped, springs settled, and idle > 3s.
+    /// Returns true while any short-lived Layer 3 overlay effect (mode warp, star comet,
+    /// gold milestone burst, or drag portal) is actively animating.
+    pub fn has_active_overlay_fx(&self) -> bool {
+        if self.scene.effects_tier == 0 || self.scene.high_contrast {
+            return false;
+        }
+        self.scene.overlay.warp_active
+            || self.scene.overlay.comet_active
+            || self.scene.overlay.gold_burst_active
+            || self.scene.overlay.portal_active
+            || self.scene.overlay.magnetic_drag > 0.02
+    }
+
     pub fn is_idle_frozen(&self) -> bool {
         let springs_settled = !self.has_unsettled_springs();
         if self.scene.effects_tier == 0 || self.scene.high_contrast {

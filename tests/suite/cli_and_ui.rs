@@ -15,10 +15,19 @@ fn version_sync_across_all_manifests() {
         ver,
         "config::VERSION must match Cargo.toml workspace version"
     );
-    let checks: [(&str, String); 15] = [
+    let ver_parts: Vec<u32> = ver.split('.').filter_map(|p| p.parse::<u32>().ok()).collect();
+    let expected_ver_code = if ver_parts.len() == 3 {
+        ver_parts[0] * 10_000 + ver_parts[1] * 100 + ver_parts[2]
+    } else {
+        panic!("invalid semver in Cargo.toml: {ver}");
+    };
+    let checks: [(&str, String); 18] = [
         ("crates/n3k0-engine-sys/Cargo.toml", "version.workspace = true".to_string()),
         ("crates/n3k0-ipc/Cargo.toml", "version.workspace = true".to_string()),
         ("crates/n3k0vc-ctl/Cargo.toml", "version.workspace = true".to_string()),
+        ("android/rust/Cargo.toml", format!(r#"version = "{ver}""#)),
+        ("android/app/build.gradle.kts", format!(r#"versionName = "{ver}""#)),
+        ("android/app/build.gradle.kts", format!("versionCode = {expected_ver_code}")),
         ("CMakeLists.txt", format!("VERSION {ver}")),
         ("plugins/clap/n3k0_clap.c", format!(r#""{ver}""#)),
         ("installer/n3k0vc.iss", format!(r#"AppVersion "{ver}""#)),
@@ -60,11 +69,17 @@ fn version_sync_across_all_manifests() {
         );
     }
 
-    // Ensure ui/state.slint has no stale hardcoded version string (driven by config::VERSION SSOT)
+    // Ensure ui/state.slint and ui/mobile/state_mobile.slint have no stale hardcoded version strings
     let state_slint = fs::read_to_string(root.join("ui/state.slint")).expect("read ui/state.slint");
     assert!(
         state_slint.contains(r#"version-label: "";"#),
         "ui/state.slint should keep version-label empty (populated from config::VERSION)"
+    );
+    let mobile_state = fs::read_to_string(root.join("ui/mobile/state_mobile.slint"))
+        .expect("read ui/mobile/state_mobile.slint");
+    assert!(
+        mobile_state.contains(r#"version-label: "";"#),
+        "ui/mobile/state_mobile.slint should keep version-label empty (populated from config::VERSION)"
     );
 }
 
@@ -183,6 +198,99 @@ fn run_headless_screenshot(tag: &str, args: &[&str]) {
         "{tag} screenshot suspiciously small ({} bytes)",
         meta.len()
     );
+}
+
+#[test]
+fn cli_help_and_version_flags() {
+    let app_bin = env!("CARGO_BIN_EXE_n3k0-voice-changer");
+    let ver = read_cargo_version();
+    let v_out = Command::new(app_bin)
+        .arg("--version")
+        .output()
+        .expect("run n3k0-voice-changer --version");
+    assert!(v_out.status.success(), "--version must exit 0");
+    let v_str = String::from_utf8_lossy(&v_out.stdout);
+    assert!(
+        v_str.contains(&ver),
+        "--version output must include {ver}: {v_str}"
+    );
+
+    let h_out = Command::new(app_bin)
+        .arg("--help")
+        .output()
+        .expect("run n3k0-voice-changer --help");
+    assert!(h_out.status.success(), "--help must exit 0");
+    let h_str = String::from_utf8_lossy(&h_out.stdout);
+    assert!(
+        h_str.contains("--screenshot") && h_str.contains("--theme"),
+        "--help output missing flags:\n{h_str}"
+    );
+}
+
+#[test]
+fn ctl_live_ipc_roundtrip_and_strict_enum_rejection() {
+    let Some(ctl_bin) = find_workspace_bin("n3k0vc-ctl") else {
+        if std::env::var("N3K0_REQUIRE_ENGINE").ok().as_deref() == Some("1") {
+            panic!("N3K0_REQUIRE_ENGINE=1 is set, but n3k0vc-ctl binary was not built");
+        }
+        eprintln!("SKIP n3k0vc-ctl binary not built yet");
+        return;
+    };
+
+    let sock_path = {
+        #[cfg(unix)]
+        {
+            std::env::temp_dir()
+                .join(format!("n3k0-it-live-{}.sock", std::process::id()))
+                .to_string_lossy()
+                .into_owned()
+        }
+        #[cfg(windows)]
+        {
+            format!(r"\\.\pipe\n3k0-it-live-{}", std::process::id())
+        }
+    };
+    #[cfg(unix)]
+    let _ = fs::remove_file(&sock_path);
+    let mut srv = n3k0_ipc::LocalIpcServer::start_at(
+        sock_path.clone(),
+        std::sync::Arc::new(|| serde_json::json!({ "ok": true, "cmd": "status" })),
+        std::sync::Arc::new(|cmd: String| match cmd.parse::<n3k0_ipc::ControlCommand>() {
+            Ok(parsed) => (true, format!("cmd:{parsed}")),
+            Err(e) => (false, e),
+        }),
+    )
+    .expect("start LocalIpcServer");
+
+    let run = |args: &[&str]| {
+        Command::new(&ctl_bin)
+            .args(args)
+            .env("N3K0_IPC_NAME", &sock_path)
+            .output()
+            .expect("run n3k0vc-ctl")
+    };
+
+    let ok_st = run(&["status"]);
+    assert!(ok_st.status.success(), "live status failed: {:?}", ok_st);
+    assert!(String::from_utf8_lossy(&ok_st.stdout).contains(r#""cmd":"status""#));
+
+    let ok_bp = run(&["bypass", "on"]);
+    assert!(ok_bp.status.success(), "bypass on failed: {:?}", ok_bp);
+    assert!(String::from_utf8_lossy(&ok_bp.stdout).contains("cmd:bypass on"));
+
+    let bad_bp = run(&["bypass", "onn"]);
+    assert!(
+        !bad_bp.status.success(),
+        "typo 'bypass onn' must be rejected, not silently toggled!"
+    );
+
+    let bad_mode = run(&["mode", "fme"]);
+    assert!(
+        !bad_mode.status.success(),
+        "typo 'mode fme' must be rejected, not silently toggled!"
+    );
+
+    srv.stop();
 }
 
 #[test]

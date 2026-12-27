@@ -419,6 +419,10 @@ extern "C" {
         out_max_zero_run: *mut c_int,
         out_active: *mut c_int,
     ) -> c_int;
+    fn n3k0_host_set_asset_dir(dir: *const c_char);
+    fn n3k0_host_set_asset_override(rel_path: *const c_char, target_path: *const c_char);
+    #[cfg(target_os = "android")]
+    fn n3k0_android_bridge_set_monitor_allowed(allowed: c_int);
 }
 
 #[derive(Debug, Clone)]
@@ -602,6 +606,30 @@ impl EngineHost {
     pub fn set_param(&self, key: &str, val: f64) {
         if let Some(id) = ParamId::from_key(key) {
             self.set_param_id(id, val);
+        }
+    }
+
+    pub fn set_params_id_batch(&self, pairs: &[(ParamId, f64)]) {
+        if pairs.is_empty() {
+            return;
+        }
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if g.raw.is_null() {
+            return;
+        }
+        let items: Vec<ParamKvRaw> = pairs
+            .iter()
+            .filter_map(|&(id, v)| {
+                v.is_finite().then_some(ParamKvRaw {
+                    id: id as c_int,
+                    val: v,
+                })
+            })
+            .collect();
+        if !items.is_empty() {
+            unsafe {
+                n3k0_host_set_params_id_batch(g.raw, items.as_ptr(), items.len() as c_int);
+            }
         }
     }
 
@@ -797,6 +825,28 @@ pub fn set_ort_lib_hint(path: &str) {
     let cp = to_cstring(path);
     unsafe {
         n3k0_host_set_ort_lib_hint(cp.as_ptr());
+    }
+}
+
+pub fn set_asset_dir(dir: &str) {
+    let cd = to_cstring(dir);
+    unsafe {
+        n3k0_host_set_asset_dir(cd.as_ptr());
+    }
+}
+
+pub fn set_asset_override(rel_path: &str, target_path: &str) {
+    let cr = to_cstring(rel_path);
+    let ct = to_cstring(target_path);
+    unsafe {
+        n3k0_host_set_asset_override(cr.as_ptr(), ct.as_ptr());
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn android_set_monitor_allowed(allowed: bool) {
+    unsafe {
+        n3k0_android_bridge_set_monitor_allowed(if allowed { 1 } else { 0 });
     }
 }
 
@@ -1015,4 +1065,25 @@ pub fn test_gtcrn_async_zero_gap() -> Result<Option<(i32, bool)>, String> {
         return Err(format!("gtcrn async hook returned error {rc}"));
     }
     Ok(Some((max_zero, active != 0)))
+}
+
+#[cfg(target_os = "android")]
+extern "C" {
+    fn n3k0_android_bridge_get_capture_sr() -> c_int;
+    fn n3k0_android_bridge_is_capture_silenced() -> c_int;
+}
+
+#[cfg(target_os = "android")]
+pub fn android_get_capture_sr() -> u32 {
+    let sr = unsafe { n3k0_android_bridge_get_capture_sr() };
+    if (8_000..=192_000).contains(&sr) {
+        sr as u32
+    } else {
+        48_000
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn android_is_capture_silenced() -> bool {
+    unsafe { n3k0_android_bridge_is_capture_silenced() != 0 }
 }

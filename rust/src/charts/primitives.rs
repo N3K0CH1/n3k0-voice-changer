@@ -45,6 +45,7 @@ pub(crate) fn hidpi_dims(w_log: u32, h_log: u32, min_w: u32, min_h: u32, dpr: f3
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn make_pixmap(w_px: u32, h_px: u32, min_w: u32, min_h: u32) -> Option<Pixmap> {
     let (pw, ph, ..) = hidpi_dims(w_px, h_px, min_w, min_h, 1.0);
     Pixmap::new(pw, ph)

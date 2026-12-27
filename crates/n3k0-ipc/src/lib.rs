@@ -134,17 +134,18 @@ pub enum ToggleArg {
 }
 
 impl ToggleArg {
-    pub fn parse_opt(arg: Option<&str>) -> Self {
+    pub fn parse_opt(arg: Option<&str>) -> Result<Self, String> {
         let Some(raw) = arg else {
-            return Self::Toggle;
+            return Ok(Self::Toggle);
         };
         let low = raw.trim().to_ascii_lowercase();
-        if low.is_empty() || low == "toggle" {
-            Self::Toggle
-        } else if matches!(low.as_str(), "1" | "on" | "true" | "show") {
-            Self::On
-        } else {
-            Self::Off
+        match low.as_str() {
+            "" | "toggle" => Ok(Self::Toggle),
+            "1" | "on" | "true" | "yes" | "show" => Ok(Self::On),
+            "0" | "off" | "false" | "no" | "hide" => Ok(Self::Off),
+            _ => Err(format!(
+                "invalid toggle value '{raw}' (expected on|off|toggle|1|0)"
+            )),
         }
     }
 
@@ -174,14 +175,17 @@ pub enum ModeArg {
 }
 
 impl ModeArg {
-    pub fn parse_opt(arg: Option<&str>) -> Self {
+    pub fn parse_opt(arg: Option<&str>) -> Result<Self, String> {
         let Some(raw) = arg else {
-            return Self::Toggle;
+            return Ok(Self::Toggle);
         };
         match raw.trim().to_ascii_lowercase().as_str() {
-            "fem" | "feminine" | "0" | "0.0" | "false" => Self::Feminine,
-            "masc" | "masculine" | "1" | "1.0" | "true" => Self::Masculine,
-            _ => Self::Toggle,
+            "" | "toggle" => Ok(Self::Toggle),
+            "fem" | "feminine" | "0" | "0.0" | "false" => Ok(Self::Feminine),
+            "masc" | "masculine" | "1" | "1.0" | "true" => Ok(Self::Masculine),
+            _ => Err(format!(
+                "invalid mode value '{raw}' (expected fem|masc|toggle)"
+            )),
         }
     }
 
@@ -217,33 +221,86 @@ impl std::str::FromStr for ControlCommand {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let parts: Vec<&str> = s.split_whitespace().collect();
+        if s.contains(['\r', '\n', '\0']) {
+            return Err("invalid control character in command".into());
+        }
+        let trimmed = s.trim();
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
         if parts.is_empty() {
             return Err("empty command".into());
         }
         let cmd = parts[0].to_ascii_lowercase();
         let arg = parts.get(1).copied();
+        let reject_extra = |max_args: usize| -> Result<(), String> {
+            if parts.len() > max_args + 1 {
+                Err(format!(
+                    "unexpected extra argument(s) for '{cmd}': {}",
+                    parts[max_args + 1..].join(" ")
+                ))
+            } else {
+                Ok(())
+            }
+        };
         match cmd.as_str() {
-            "status" => Ok(Self::Status),
-            "focus" => Ok(Self::Focus),
-            "toggle" => Ok(Self::Toggle),
-            "start" => Ok(Self::Start),
-            "stop" => Ok(Self::Stop),
-            "bypass" => Ok(Self::Bypass(ToggleArg::parse_opt(arg))),
-            "monitor" => Ok(Self::Monitor(ToggleArg::parse_opt(arg))),
-            "mute" => Ok(Self::Mute(ToggleArg::parse_opt(arg))),
-            "flashsr" => Ok(Self::FlashSr(ToggleArg::parse_opt(arg))),
-            "mode" => Ok(Self::Mode(ModeArg::parse_opt(arg))),
+            "status" => {
+                reject_extra(0)?;
+                Ok(Self::Status)
+            }
+            "focus" => {
+                reject_extra(0)?;
+                Ok(Self::Focus)
+            }
+            "toggle" => {
+                reject_extra(0)?;
+                Ok(Self::Toggle)
+            }
+            "start" => {
+                reject_extra(0)?;
+                Ok(Self::Start)
+            }
+            "stop" => {
+                reject_extra(0)?;
+                Ok(Self::Stop)
+            }
+            "bypass" => {
+                reject_extra(1)?;
+                Ok(Self::Bypass(ToggleArg::parse_opt(arg)?))
+            }
+            "monitor" => {
+                reject_extra(1)?;
+                Ok(Self::Monitor(ToggleArg::parse_opt(arg)?))
+            }
+            "mute" => {
+                reject_extra(1)?;
+                Ok(Self::Mute(ToggleArg::parse_opt(arg)?))
+            }
+            "flashsr" => {
+                reject_extra(1)?;
+                Ok(Self::FlashSr(ToggleArg::parse_opt(arg)?))
+            }
+            "mode" => {
+                reject_extra(1)?;
+                Ok(Self::Mode(ModeArg::parse_opt(arg)?))
+            }
             "preset" => {
-                if parts.len() < 2 {
+                // Preserve exact internal spacing for custom preset names (e.g. "My  Voice").
+                let name = trimmed[parts[0].len()..].trim();
+                if name.is_empty() {
                     Err("missing preset name".into())
                 } else {
-                    Ok(Self::Preset(parts[1..].join(" ")))
+                    Ok(Self::Preset(name.to_string()))
                 }
             }
-            "persona" => Ok(Self::Persona(ToggleArg::parse_opt(arg))),
-            "hud" => Ok(Self::Hud(ToggleArg::parse_opt(arg))),
+            "persona" => {
+                reject_extra(1)?;
+                Ok(Self::Persona(ToggleArg::parse_opt(arg)?))
+            }
+            "hud" => {
+                reject_extra(1)?;
+                Ok(Self::Hud(ToggleArg::parse_opt(arg)?))
+            }
             "workspace" => {
+                reject_extra(1)?;
                 let raw = arg.unwrap_or("");
                 match raw.parse::<i32>() {
                     Ok(widx) if (0..=5).contains(&widx) => Ok(Self::Workspace(widx as u8)),
@@ -1275,6 +1332,7 @@ mod tests {
             ("mode toggle", ControlCommand::Mode(ModeArg::Toggle)),
             ("preset Light", ControlCommand::Preset("Light".into())),
             ("preset My Custom Voice", ControlCommand::Preset("My Custom Voice".into())),
+            ("preset My  Double  Space", ControlCommand::Preset("My  Double  Space".into())),
             ("persona show", ControlCommand::Persona(ToggleArg::On)),
             ("hud 1", ControlCommand::Hud(ToggleArg::On)),
             ("workspace 3", ControlCommand::Workspace(3)),
@@ -1290,6 +1348,22 @@ mod tests {
         assert!(ControlCommand::from_str("workspace 9").is_err());
         assert!(ControlCommand::from_str("workspace abc").is_err());
         assert!(ControlCommand::from_str("bogus_cmd").is_err());
+        assert!(ControlCommand::from_str("mute ttrue").is_err());
+        assert!(ControlCommand::from_str("bypass maybe").is_err());
+        assert!(ControlCommand::from_str("mode invalid").is_err());
+        // Strict arity & control-character guards (Loop 2 regression)
+        assert!(ControlCommand::from_str("status extra").is_err());
+        assert!(ControlCommand::from_str("focus now").is_err());
+        assert!(ControlCommand::from_str("toggle 1").is_err());
+        assert!(ControlCommand::from_str("start now").is_err());
+        assert!(ControlCommand::from_str("stop please").is_err());
+        assert!(ControlCommand::from_str("bypass on bogus").is_err());
+        assert!(ControlCommand::from_str("mute off extra").is_err());
+        assert!(ControlCommand::from_str("mode fem extra").is_err());
+        assert!(ControlCommand::from_str("workspace 2 extra").is_err());
+        assert!(ControlCommand::from_str("preset Foo\nstop").is_err());
+        assert!(ControlCommand::from_str("status\r").is_err());
+        assert!(ControlCommand::from_str("preset Foo\0Bar").is_err());
 
         assert!(ToggleArg::On.apply(false));
         assert!(!ToggleArg::Off.apply(true));

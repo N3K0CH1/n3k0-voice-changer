@@ -480,6 +480,7 @@ export component MainWindow inherits Window {
                 toggle-maximize => { ShellState.toggle-maximize(); }
                 close-window => { ShellState.close-window(); }
 
+                toggle-power => { ShellState.toggle-power(); }
                 engine-mode-selected(m) => { ShellState.engine-mode-selected(m); }
                 voice-mode-selected(m) => { ShellState.voice-mode-selected(m); }
                 toggle-monitor => { ShellState.toggle-monitor(); }
@@ -865,7 +866,7 @@ export component MainWindow inherits Window {
                             text: ShellState.dock-stats-text;
                             font-family: Theme.font-mono;
                             font-size: 10.6px;
-                            color: Theme.text-muted;
+                            color: Theme.text-secondary;
                             vertical-alignment: center;
                             overflow: elide;
                         }
@@ -931,13 +932,14 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        // Undo / Redo buttons
+                        // Undo / Redo buttons (crisp vector paths instead of fallback Unicode glyphs!)
                         if !ShellState.compact-mode: HorizontalLayout {
                             height: 26px;
                             y: 5px;
                             spacing: 4px;
                             StudioButton {
-                                text: "↶";
+                                text: "";
+                                icon-commands: "M9 14L4 9l5-5 M4 9h10.5a5.5 5.5 0 0 1 0 11H11";
                                 a11y-label: "Undo";
                                 tooltip: "Undo (Ctrl+Z)";
                                 min-h: 26px;
@@ -946,7 +948,8 @@ export component MainWindow inherits Window {
                                 clicked => { ShellState.undo-clicked(); }
                             }
                             StudioButton {
-                                text: "↷";
+                                text: "";
+                                icon-commands: "M15 14l5-5-5-5 M20 9H9.5a5.5 5.5 0 0 0 0 11H13";
                                 a11y-label: "Redo";
                                 tooltip: "Redo (Ctrl+Y)";
                                 min-h: 26px;

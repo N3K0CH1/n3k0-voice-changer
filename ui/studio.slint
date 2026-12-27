@@ -2,7 +2,7 @@
 // Plain-English Acoustic Hover Tooltips, Character & Dynamics)
 import { Theme } from "theme.slint";
 import { PersonaState, StageState, StudioState } from "state.slint";
-import { Card, NoticeBanner, ParamRow, ResonanceWeightCard, ScrollPane, SegmentedControl, StudioButton, ToggleRow, VectorIcon } from "components.slint";
+import { Card, CardIconBadge, NoticeBanner, ParamRow, ResonanceWeightCard, ScrollPane, SegmentedControl, StudioButton, ToggleRow } from "components.slint";
 
 export component StudioWorkspace inherits Rectangle {
     out property <length> eq-w: eq-box.width;
@@ -116,6 +116,9 @@ export component StudioWorkspace inherits Rectangle {
                     background: Theme.inset-bg;
                     border-width: 1px;
                     border-color: Theme.border-card;
+                    inner-shadow-blur: Theme.high-contrast ? 0px : 6px;
+                    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                    inner-shadow-color: Theme.inset-shadow-color;
                     clip: true;
 
                     Image {
@@ -191,18 +194,9 @@ export component StudioWorkspace inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             horizontal-stretch: 0;
-                            Rectangle {
-                                width: 26px;
-                                height: 26px;
-                                border-radius: 8px;
-                                background: Theme.high-contrast ? Theme.pill-bg : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.16 : 0.11);
-                                border-width: 1px;
-                                border-color: Theme.high-contrast ? Theme.accent-b : Theme.accent-b.with-alpha(Theme.dark-mode ? 0.34 : 0.24);
-                                VectorIcon {
-                                    x: 6px; y: 6px; width: 14px; height: 14px;
-                                    icon-color: Theme.accent-b;
-                                    commands: "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6";
-                                }
+                            CardIconBadge {
+                                icon-color: Theme.accent-b;
+                                icon-commands: "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6";
                             }
                         }
                         VerticalLayout {
@@ -389,7 +383,7 @@ export component StudioWorkspace inherits Rectangle {
                     }
 
                     p-denoise := ParamRow {
-                        label: "Pre-denoiser";
+                        label: "Denoise strength";
                         tooltip: "Removes room hum, PC fans, and keyboard clicks BEFORE pitch tracking so F0 stays rock steady.";
                         param: StudioState.denoise;
                         wheel-require-mod: true; label-width: 132px;

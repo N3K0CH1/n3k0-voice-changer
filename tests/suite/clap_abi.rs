@@ -748,6 +748,17 @@ fn clap_plugin_abi_full_lifecycle() {
         assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "Auto (Speech)");
         assert!((par.value_to_text.unwrap())(p_ptr, 8, 0.0, txt_buf.as_mut_ptr(), 64));
         assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "Off");
+        // Verify P_INTONATION (9) & P_FRIC (13) corrected bounds and % / x formatting
+        let mut info_int: ClapParamInfo = std::mem::zeroed();
+        assert!((par.get_info.unwrap())(p_ptr, 9, &mut info_int));
+        assert!((info_int.min_value - 0.60).abs() < 1e-6 && (info_int.max_value - 1.60).abs() < 1e-6);
+        assert!((par.value_to_text.unwrap())(p_ptr, 9, 1.25, txt_buf.as_mut_ptr(), 64));
+        assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "1.25x");
+        let mut info_fric: ClapParamInfo = std::mem::zeroed();
+        assert!((par.get_info.unwrap())(p_ptr, 13, &mut info_fric));
+        assert!((info_fric.min_value - 0.80).abs() < 1e-6 && (info_fric.max_value - 1.20).abs() < 1e-6);
+        assert!((par.value_to_text.unwrap())(p_ptr, 13, 1.10, txt_buf.as_mut_ptr(), 64));
+        assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "1.10x");
         let mut parsed_v = -1.0f64;
         let c_masc = CString::new("Masculine").unwrap();
         assert!((par.text_to_value.unwrap())(p_ptr, 0, c_masc.as_ptr(), &mut parsed_v));
