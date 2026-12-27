@@ -354,6 +354,9 @@ impl MobileCtrl {
 
         if rvc_failed_disarm {
             self.cfg.rvc_enable = false;
+            if let Some(ref tr) = self.transport {
+                tr.rvc_unload();
+            }
             self.sync_pitch_chart_target();
             self.send_param(ParamId::RvcEnable, 0.0);
             self.send_param(ParamId::TargetHz, self.cfg.effective_engine_target_hz());
@@ -397,8 +400,10 @@ impl MobileCtrl {
             return;
         }
 
-        self.update_satellites();
-        self.sync_pitch_ribbon_samples();
+        if self.live || !self.motion.is_idle_frozen() || self.charts_dirty {
+            self.update_satellites();
+            self.sync_pitch_ribbon_samples();
+        }
         self.motion.set_bypass_frost(self.live && self.effective_bypass());
         self.motion.scene.muted = self.effective_mute();
         let now = Instant::now();

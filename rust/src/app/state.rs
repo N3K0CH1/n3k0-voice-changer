@@ -20,7 +20,7 @@ use crate::config::{
 use crate::engine_ffi::{EngineHost, FullTelemetry};
 use crate::integrations::{
     BaseModelDownloader, GlobalHotkeyManager, HotkeyAction, InstanceLock, LocalApiServer,
-    LocalIpcServer, OscArg, SystemTrayController, TrayAction, UpdateCheckResult,
+    LocalIpcServer, ModelPackKind, OscArg, SystemTrayController, TrayAction, UpdateCheckResult,
     VrchatOscListener,
 };
 use crate::theme::{resolve_optical_palette, ThemePalette};
@@ -354,6 +354,23 @@ pub enum UiEvent {
         ok: bool,
         msg: String,
     },
+    ModelPackDlProgress {
+        dl_gen: u64,
+        pack: ModelPackKind,
+        pct: u32,
+        msg: String,
+    },
+    ModelPackDlDone {
+        dl_gen: u64,
+        pack: ModelPackKind,
+        ok: bool,
+        msg: String,
+    },
+    AsyncPickMeanVcRef {
+        slot: i32,
+        path: PathBuf,
+    },
+    AsyncPickSeedVcRef(PathBuf),
     VbCableSetupProgress {
         setup_gen: u64,
         pct: u32,
@@ -524,11 +541,19 @@ pub struct PersonaLibrary {
     pub voices: Vec<PathBuf>,
     pub voice2_paths: Vec<PathBuf>,
     pub loaded_key: Option<String>,
+    pub pcnsf_loaded_key: Option<String>,
+    pub mvc_loaded_key: Option<String>,
+    pub svc_loaded_key: Option<String>,
     pub load_req_at: Option<Instant>,
     pub last_state: i32,
     pub load_error: bool,
     pub downloader: Option<BaseModelDownloader>,
     pub dl_gen: u64,
+    pub dl_pack: Option<ModelPackKind>,
+    pub ref_rec_active: bool,
+    pub ref_rec_target_engine: i32,
+    pub ref_rec_end: Option<Instant>,
+    pub ref_rec_path: Option<PathBuf>,
 }
 
 pub struct TestLabState {
@@ -591,12 +616,21 @@ pub struct OpticalBridge {
     pub bound_ribbon_tex: u32,
     pub bound_sky_tex: u32,
     pub last_motion_at: Instant,
+    pub last_sw_draw_at: Instant,
     pub subtle_frame_odd: bool,
     pub last_gpu_scene_fp: u64,
     pub last_sky_stars_hash: Option<u64>,
     pub last_sw_core_key: Option<(u64, u32)>,
     pub last_sw_ribbon_key: Option<(u64, u32, u32)>,
     pub last_sw_sky_key: Option<(u64, u32, u32)>,
+    pub last_sat_summary: String,
+    pub last_pitch_text: String,
+    pub last_shift_text: String,
+    pub last_vowel_text: String,
+    pub last_shield_label: String,
+    pub last_shield_tone: String,
+    pub last_streak_text: String,
+    pub last_engine_pill: &'static str,
     pub focus_mode: bool,
     pub command_query: String,
     pub live_in_zone_streak_s: f32,
@@ -605,18 +639,28 @@ pub struct OpticalBridge {
 
 impl Default for OpticalBridge {
     fn default() -> Self {
+        let now = Instant::now();
         Self {
             bound_gl_epoch: 0,
             bound_core_tex: 0,
             bound_ribbon_tex: 0,
             bound_sky_tex: 0,
-            last_motion_at: Instant::now(),
+            last_motion_at: now,
+            last_sw_draw_at: now - Duration::from_secs(1),
             subtle_frame_odd: false,
             last_gpu_scene_fp: 0,
             last_sky_stars_hash: None,
             last_sw_core_key: None,
             last_sw_ribbon_key: None,
             last_sw_sky_key: None,
+            last_sat_summary: String::new(),
+            last_pitch_text: String::new(),
+            last_shift_text: String::new(),
+            last_vowel_text: String::new(),
+            last_shield_label: String::new(),
+            last_shield_tone: String::new(),
+            last_streak_text: String::new(),
+            last_engine_pill: "",
             focus_mode: false,
             command_query: String::new(),
             live_in_zone_streak_s: 0.0,
@@ -720,10 +764,17 @@ pub struct StudioController {
     pub coach_vowel_space: VowelSpaceState,
     pub last_vowel_f1: f64,
     pub last_vowel_f2: f64,
+    pub last_vowel_dirty_at: Instant,
+    pub last_studio_weight_sig: u64,
+    pub last_coach_weight_sig: u64,
     pub waveform: WaveformState,
     pub mic_meter: MeterSmoother,
     pub out_meter: MeterSmoother,
     pub last_level_hint: String,
+    pub last_pcnsf_sub_state: i8,
+    pub last_dock_badge: &'static str,
+    pub last_dock_stats: String,
+    pub last_dock_lat_ms: i32,
 
     // Undo/Redo & EQ/Gate drag
     pub undo: UndoHistory,
@@ -742,6 +793,8 @@ pub struct StudioController {
 
     // Periodic guards & async lifecycle flags
     pub last_pw_guard: Instant,
+    pub last_status_snap: Instant,
+    pub last_sat_text: String,
     pub last_pw_graph_seq: u64,
     pub pw_graph_ever_probed: bool,
     pub graph_probe_busy: Arc<std::sync::atomic::AtomicBool>,
@@ -902,10 +955,17 @@ impl StudioController {
             coach_vowel_space: VowelSpaceState::default(),
             last_vowel_f1: 0.0,
             last_vowel_f2: 0.0,
+            last_vowel_dirty_at: Instant::now() - Duration::from_secs(1),
+            last_studio_weight_sig: 0,
+            last_coach_weight_sig: 0,
             waveform: WaveformState::default(),
             mic_meter: MeterSmoother::default(),
             out_meter: MeterSmoother::default(),
             last_level_hint: String::new(),
+            last_pcnsf_sub_state: -128,
+            last_dock_badge: "",
+            last_dock_stats: String::new(),
+            last_dock_lat_ms: -1,
             undo: UndoHistory::default(),
             eq_drag_start_val: None,
             dock_gate_drag_before: None,
@@ -916,6 +976,8 @@ impl StudioController {
             next_toast_id: 1,
             warnings_log: Vec::new(),
             last_pw_guard: Instant::now(),
+            last_status_snap: Instant::now(),
+            last_sat_text: String::new(),
             last_pw_graph_seq: 0,
             pw_graph_ever_probed: false,
             graph_probe_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1246,6 +1308,7 @@ impl StudioController {
             || engine_needs_tick
             || self.engine_busy
             || self.lab.recording_active
+            || self.persona_lib.ref_rec_active
             || self.player.is_playing()
             || self.lab.playing_wet
             || self.lab.playing_dry
@@ -1253,9 +1316,6 @@ impl StudioController {
             || self.coach.active
             || self.hud_clickthrough_dirty
             || self.pending_save_err_toast.is_some()
-            || self.lab.busy
-            || self.persona_lib.downloader.as_ref().is_some_and(|d| d.is_running())
-            || self.devices.vbcable_installer.as_ref().is_some_and(|v| v.is_running())
             || self.mic_meter.rms_db > -89.0
             || self.mic_meter.peak_hold_db > -89.0
             || self.out_meter.rms_db > -89.0

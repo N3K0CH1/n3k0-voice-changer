@@ -253,8 +253,11 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 run_ctrl(&win, &c, EditPolicy::Commit, |s| match mode {
                     0 => {
                         let before = ConfigUndoSnap::capture(&s.cfg);
-                        if s.cfg.rvc_enable {
-                            let _ = s.set_rvc_enabled(&win, false, false);
+                        if s.cfg.any_persona_enabled() {
+                            let _ = s.set_active_persona_enabled(&win, false, false);
+                        }
+                        if s.cfg.pcnsf_enable {
+                            let _ = s.set_pcnsf_enabled(&win, false, false);
                         }
                         if s.cfg.neural_polish {
                             s.set_neural_polish(&win, false, false);
@@ -264,16 +267,22 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     }
                     1 => {
                         let before = ConfigUndoSnap::capture(&s.cfg);
-                        if s.cfg.rvc_enable {
-                            let _ = s.set_rvc_enabled(&win, false, false);
+                        if s.cfg.any_persona_enabled() {
+                            let _ = s.set_active_persona_enabled(&win, false, false);
                         }
-                        s.set_neural_polish(&win, true, false);
+                        if !s.cfg.pcnsf_enable && !s.cfg.neural_polish {
+                            if crate::integrations::valid_pcnsf_model(&s.pcnsf_model_path()) {
+                                let _ = s.set_pcnsf_enabled(&win, true, false);
+                            } else {
+                                s.set_neural_polish(&win, true, false);
+                            }
+                        }
                         let after = ConfigUndoSnap::capture(&s.cfg);
                         s.push_undo_snapshot(before, after, &win);
                     }
                     2 => {
                         let before = ConfigUndoSnap::capture(&s.cfg);
-                        if s.set_rvc_enabled(&win, true, false) {
+                        if s.set_active_persona_enabled(&win, true, false) {
                             let after = ConfigUndoSnap::capture(&s.cfg);
                             s.push_undo_snapshot(before, after, &win);
                         } else {
@@ -457,8 +466,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                 s.switch_voice_mode(&win, nm);
                             }
                             "p" => {
-                                let n = !s.cfg.rvc_enable;
-                                let _ = s.set_rvc_enabled(&win, n, true);
+                                let n = !s.cfg.any_persona_enabled();
+                                let _ = s.set_active_persona_enabled(&win, n, true);
                             }
                             _ => {}
                         }

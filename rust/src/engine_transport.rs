@@ -43,6 +43,12 @@ pub trait EngineTransport: Send + Sync {
     fn record_stop(&self);
     fn rvc_load(&self, voice: &str, voice2: &str, vec: &str, fcpe: &str, index: &str);
     fn rvc_unload(&self);
+    fn meanvc_load(&self, _dir: &str, _ref1: &str, _ref2: &str, _preset: i32) {}
+    fn meanvc_unload(&self) {}
+    fn pcnsf_load(&self, _model_path: &str) {}
+    fn pcnsf_unload(&self) {}
+    fn seedvc_load(&self, _dir: &str, _ref_path: &str) {}
+    fn seedvc_unload(&self) {}
     fn poll_telemetry(&self, out: &mut FullTelemetry) -> bool;
     fn is_alive(&self) -> bool;
     fn stop(&self);
@@ -96,6 +102,30 @@ impl EngineTransport for LocalEngineTransport {
 
     fn rvc_unload(&self) {
         self.host.rvc_unload();
+    }
+
+    fn meanvc_load(&self, dir: &str, ref1: &str, ref2: &str, preset: i32) {
+        self.host.meanvc_load(dir, ref1, ref2, preset);
+    }
+
+    fn meanvc_unload(&self) {
+        self.host.meanvc_unload();
+    }
+
+    fn pcnsf_load(&self, model_path: &str) {
+        self.host.pcnsf_load(model_path);
+    }
+
+    fn pcnsf_unload(&self) {
+        self.host.pcnsf_unload();
+    }
+
+    fn seedvc_load(&self, dir: &str, ref_path: &str) {
+        self.host.seedvc_load(dir, ref_path);
+    }
+
+    fn seedvc_unload(&self) {
+        self.host.seedvc_unload();
     }
 
     fn poll_telemetry(&self, out: &mut FullTelemetry) -> bool {

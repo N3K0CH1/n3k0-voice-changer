@@ -21,6 +21,25 @@ use crate::engine_ffi::{EngineHost, HostStartConfig};
 
 use super::state::UiEvent;
 
+#[derive(Debug, Clone, Default)]
+pub struct InitialNeuralModels {
+    pub rvc_voice: String,
+    pub rvc_voice2: String,
+    pub rvc_vec: String,
+    pub rvc_fcpe: String,
+    pub rvc_index: String,
+    pub meanvc_dir: String,
+    pub meanvc_ref: String,
+    pub meanvc_ref2: String,
+    pub pcnsf_model: String,
+    pub seedvc_dir: String,
+    pub seedvc_ref: String,
+    pub rvc_key: Option<String>,
+    pub mvc_key: Option<String>,
+    pub svc_key: Option<String>,
+    pub pcnsf_key: Option<String>,
+}
+
 pub struct StartSpec {
     pub gen: u64,
     pub paths: AppPaths,
@@ -34,6 +53,7 @@ pub struct StartSpec {
     pub timbre_init: f64,
     pub h12_init: Option<f64>,
     pub conf_init: f64,
+    pub initial_models: InitialNeuralModels,
     pub params: Vec<(String, f64)>,
     pub is_reconnect: bool,
     pub existing_host: Option<Arc<EngineHost>>,
@@ -90,6 +110,7 @@ pub enum WorkerResult {
         used_fallback_mic: Option<(String, String)>,
         aec_warn: Option<String>,
         is_reconnect: bool,
+        preloaded: InitialNeuralModels,
     },
     Stopped {
         gen: u64,
@@ -606,6 +627,7 @@ fn worker_loop(
                         used_fallback_mic,
                         aec_warn,
                         is_reconnect: spec.is_reconnect,
+                        preloaded: InitialNeuralModels::default(),
                     }));
                     wake();
                     return true;
@@ -672,6 +694,7 @@ fn worker_loop(
                         used_fallback_mic,
                         aec_warn,
                         is_reconnect: spec.is_reconnect,
+                        preloaded: InitialNeuralModels::default(),
                     }));
                     wake();
                     return true;
@@ -747,6 +770,7 @@ fn worker_loop(
                     virtual_sink()
                 };
 
+                let im = spec.initial_models;
                 let start_cfg = HostStartConfig {
                     in_dev: cap_dev,
                     out_dev,
@@ -757,11 +781,17 @@ fn worker_loop(
                     timbre_init: spec.timbre_init,
                     h12_init: spec.h12_init,
                     conf_init: spec.conf_init,
-                    rvc_voice: String::new(),
-                    rvc_voice2: String::new(),
-                    rvc_vec: String::new(),
-                    rvc_fcpe: String::new(),
-                    rvc_index: String::new(),
+                    rvc_voice: im.rvc_voice.clone(),
+                    rvc_voice2: im.rvc_voice2.clone(),
+                    rvc_vec: im.rvc_vec.clone(),
+                    rvc_fcpe: im.rvc_fcpe.clone(),
+                    rvc_index: im.rvc_index.clone(),
+                    meanvc_dir: im.meanvc_dir.clone(),
+                    meanvc_ref: im.meanvc_ref.clone(),
+                    meanvc_ref2: im.meanvc_ref2.clone(),
+                    pcnsf_model: im.pcnsf_model.clone(),
+                    seedvc_dir: im.seedvc_dir.clone(),
+                    seedvc_ref: im.seedvc_ref.clone(),
                     params: spec.params,
                 };
 
@@ -819,6 +849,7 @@ fn worker_loop(
                     used_fallback_mic,
                     aec_warn,
                     is_reconnect: spec.is_reconnect,
+                    preloaded: im,
                 }));
                 wake();
             }
@@ -847,6 +878,7 @@ fn worker_loop(
                             used_fallback_mic: None,
                             aec_warn: None,
                             is_reconnect,
+                            preloaded: InitialNeuralModels::default(),
                         }));
                         wake();
                     }

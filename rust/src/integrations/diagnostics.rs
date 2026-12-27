@@ -319,9 +319,23 @@ pub fn build_diagnostics_report(
     let has_flashsr = models_dir.join("flashsr.onnx").exists();
     let has_gtcrn = models_dir.join("gtcrn_simple.onnx").exists();
     let has_swiftf0 = models_dir.join("swiftf0.onnx").exists();
+    let has_pcnsf = super::valid_pcnsf_model(&paths.rvc_models_dir.join(crate::config::PCNSF_FILENAME))
+        || super::valid_pcnsf_model(&models_dir.join(crate::config::PCNSF_FILENAME));
+    let has_meanvc2 = super::valid_meanvc2_dir(&paths.rvc_models_dir.join("meanvc2"))
+        || super::valid_meanvc2_dir(&models_dir.join("meanvc2"));
+    let has_seedvc2 = super::valid_seedvc2_dir(&paths.rvc_models_dir.join("seedvc2"))
+        || super::valid_seedvc2_dir(&models_dir.join("seedvc2"));
 
     let bk_label = if last_meter.rvc_state == 1 {
-        "RVC v2"
+        if last_meter.rvc_sr == 22050 {
+            "Seed-VC v2"
+        } else if last_meter.rvc_sr == 16000 {
+            "MeanVC2"
+        } else {
+            "RVC v2"
+        }
+    } else if last_meter.np_state == 2 {
+        "PC-NSF 44k"
     } else if last_meter.backend == 0 {
         "TRUE-ENV CEP"
     } else {
@@ -351,15 +365,19 @@ pub fn build_diagnostics_report(
             }
         ),
         format!(
-            "FlashSR Neural Polish: {} | RVC Persona enabled: {}",
-            cfg.neural_polish, cfg.rvc_enable
+            "Neural engines: flashsr={} | pcnsf={} | rvc={} | meanvc2={} | seedvc2={}",
+            cfg.neural_polish,
+            cfg.pcnsf_enable,
+            cfg.rvc_enable,
+            cfg.meanvc_enable,
+            cfg.seedvc_enable
         ),
         format!(
             "Low latency: {} | Echo cancel: {}",
             cfg.low_latency, cfg.echo_cancel
         ),
         format!(
-            "Bundled ONNX models: flashsr={has_flashsr}, gtcrn={has_gtcrn}, swiftf0={has_swiftf0}"
+            "ONNX models: flashsr={has_flashsr}, gtcrn={has_gtcrn}, swiftf0={has_swiftf0}, pcnsf={has_pcnsf}, meanvc2={has_meanvc2}, seedvc2={has_seedvc2}"
         ),
         format!(
             "Connected apps: {}",

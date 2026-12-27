@@ -543,7 +543,8 @@ static void la_pw_on_out(void *data) {
             uint32_t qmax = nf > cq ? nf : cq;
             if (qmax > 4096u) qmax = 4096u;
             double tgt = la->out_target;
-            if ((double)qmax + 256.0 > tgt) tgt = (double)qmax + 256.0;
+            double qmin = (double)qmax + (la->low_latency ? 128.0 : 256.0);
+            if (qmin > tgt) tgt = qmin;
             rt_ring_pop_play_stereo(&la->out_ring, dst, nf, 1.0f, tgt, 512u, 1024u);
             if (sd->chunk) {
                 sd->chunk->offset = 0u;
@@ -1025,7 +1026,7 @@ static int linux_audio_open(LinuxAudio *la, const char *in_dev, const char *out_
 
     la->in_target = echo_cancel ? 480u : 256u;
     la->in_high = echo_cancel ? 1280u : (low_latency ? 768u : 1024u);
-    la->out_target = echo_cancel ? 768.0 : (low_latency ? 384.0 : 512.0);
+    la->out_target = echo_cancel ? 768.0 : (low_latency ? 256.0 : 512.0);
     la->mon_target = 512.0;
     la->io_lat_ema = (double)la->in_target + la->out_target;
     __atomic_store_n(&la->live_quantum, low_latency ? 128u : 256u, __ATOMIC_RELAXED);

@@ -27,7 +27,8 @@ impl MobileCtrl {
         use crate::motion::tokens;
         let dark = self.cfg.surface_theme != "porcelain";
         let hc = self.cfg.high_contrast;
-        let mut sats = Vec::new();
+        let sats = &mut self.motion.scene.satellites;
+        sats.clear();
         sats.push(DspSatellite {
             rgb: if hc {
                 if dark { tokens::HC_DARK_GOLD } else { tokens::HC_LIGHT_CTA_B }
@@ -56,7 +57,11 @@ impl MobileCtrl {
                 warning: false,
             });
         }
-        if self.cfg.neural_polish && !self.cfg.rvc_enable && !self.bt_sco_active {
+        if self.cfg.neural_polish
+            && !self.cfg.rvc_enable
+            && !self.bt_sco_active
+            && !self.thermal_stepped_down
+        {
             sats.push(DspSatellite {
                 rgb: if hc {
                     if dark { tokens::HC_DARK_ACCENT_A } else { tokens::HC_LIGHT_ACCENT_B }
@@ -71,7 +76,7 @@ impl MobileCtrl {
                 warning: false,
             });
         }
-        if self.cfg.rvc_enable {
+        if self.cfg.rvc_enable && !self.thermal_stepped_down {
             sats.push(DspSatellite {
                 rgb: if hc {
                     if dark { tokens::HC_DARK_EMERALD } else { tokens::HC_LIGHT_EMERALD }
@@ -86,7 +91,6 @@ impl MobileCtrl {
                 warning: false,
             });
         }
-        self.motion.scene.satellites = sats;
     }
 
     pub(crate) fn sync_pitch_ribbon_samples(&mut self) {
@@ -173,28 +177,53 @@ impl MobileCtrl {
         th.set_mode_blend(self.motion.scene.mode_blend);
         th.set_error_blend(self.motion.scene.error_blend);
 
+        let now = Instant::now();
+        let sky_idle_only = self.motion.is_sky_idle_only();
+        let animated_due = if !self.motion.is_idle_frozen() {
+            if sky_idle_only {
+                let due = now.saturating_duration_since(self.last_sw_draw_at)
+                    >= Duration::from_millis(80);
+                if due {
+                    self.last_sw_draw_at = now;
+                }
+                due
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+        let gpu_fp =
+            scene_static_visual_key(&self.motion.scene, render_sky, (sky_w_px, sky_h_px));
+        let fp_changed = gpu_fp != self.last_gpu_scene_fp;
+        let upload_scene = animated_due || fp_changed || self.bound_gl_epoch == 0;
+
         let active_gpu = {
             let mut g = self.gpu_shared.lock().unwrap_or_else(|e| e.into_inner());
-            g.scene = self.motion.scene.clone();
+            if upload_scene && g.active_gpu {
+                g.scene = std::sync::Arc::new(self.motion.scene.clone());
+            }
             g.render_sky = render_sky;
             g.sky_desired_size = (sky_w_px, sky_h_px);
             g.active_gpu
         };
 
         let opt = win.global::<MobileOptical>();
-        th.set_gpu_atmosphere_active(self.gpu_atmosphere_should_be_active(active_gpu));
         self.rebind_gpu_textures_if_needed(win);
 
         if active_gpu {
-            let gpu_fp =
-                scene_static_visual_key(&self.motion.scene, render_sky, (sky_w_px, sky_h_px));
-            if !self.motion.is_idle_frozen() || gpu_fp != self.last_gpu_scene_fp {
-                self.last_gpu_scene_fp = gpu_fp;
+            self.last_gpu_scene_fp = gpu_fp;
+            if animated_due || fp_changed {
                 win.window().request_redraw();
             }
         } else {
             let sw_fp = scene_static_visual_key(&self.motion.scene, render_sky, (640, 200));
-            if !self.motion.is_idle_frozen() || sw_fp != self.last_sw_scene_fp {
+            let sw_due = sw_fp != self.last_sw_scene_fp
+                || (!self.motion.is_idle_frozen()
+                    && now.saturating_duration_since(self.last_sw_draw_at)
+                        >= Duration::from_millis(40));
+            if sw_due {
+                self.last_sw_draw_at = now;
                 self.last_sw_scene_fp = sw_fp;
                 opt.set_core_image(render_core_software(&self.motion.scene, 256));
                 opt.set_ribbon_image(render_pitch_ribbon_software(&self.motion.scene, 640, 108));
@@ -276,8 +305,12 @@ impl MobileCtrl {
             1 => {
                 let su = win.global::<MobileStudio>();
                 let (ew, eh) = (dim_a, dim_b);
-                self.eq_chart.flashsr_on =
-                    self.cfg.neural_polish && !self.cfg.rvc_enable && !self.bt_sco_active;
+                let flashsr_eff = self.cfg.neural_polish
+                    && !self.cfg.rvc_enable
+                    && !self.bt_sco_active
+                    && !self.thermal_stepped_down;
+                let rvc_eff = self.cfg.rvc_enable && !self.thermal_stepped_down;
+                self.eq_chart.flashsr_on = flashsr_eff;
                 su.set_eq_chart(self.eq_chart.render_hidpi(ew, eh, dpr, &self.palette));
                 let vw = dim_c;
                 let vh = (win.get_studio_vowel_h().max(120.0) as u32).min(360);
@@ -301,74 +334,47 @@ impl MobileCtrl {
                 ));
                 let cw = dim_d;
                 let ch = (win.get_studio_chain_h().max(48.0) as u32).min(120);
-                self.chain_chart.stages = vec![
-                    ChainStage {
-                        id: "mic",
-                        label: "Mic".into(),
-                        sub: if self.bt_sco_active {
-                            "16k SCO".into()
-                        } else {
-                            "48kHz".into()
-                        },
-                        active: self.live,
-                        accent: false,
-                    },
-                    ChainStage {
-                        id: "denoise",
-                        label: "Denoise".into(),
-                        sub: if self.cfg.denoise <= 0.01 {
-                            "off".into()
-                        } else if self.cfg.denoise_mode == DENOISE_GTCRN {
-                            "GTCRN".into()
-                        } else {
-                            "Bark".into()
-                        },
-                        active: self.cfg.denoise > 0.01,
-                        accent: false,
-                    },
-                    ChainStage {
-                        id: "engine",
-                        label: if self.cfg.rvc_enable {
-                            "RVC v2".into()
-                        } else if self.cfg.pitch_mode == PITCH_OFF {
-                            "Cepstral".into()
-                        } else {
-                            "PSOLA".into()
-                        },
-                        sub: format!("{:.0}ms", self.last_tel.lat_ms),
-                        active: self.live && !self.effective_bypass(),
-                        accent: true,
-                    },
-                    ChainStage {
-                        id: "polish",
-                        label: "FlashSR".into(),
-                        sub: if self.cfg.neural_polish && !self.cfg.rvc_enable && !self.bt_sco_active
-                        {
-                            "48k air".into()
-                        } else {
-                            "off".into()
-                        },
-                        active: self.cfg.neural_polish
-                            && !self.cfg.rvc_enable
-                            && !self.bt_sco_active,
-                        accent: false,
-                    },
-                    ChainStage {
-                        id: "out",
-                        label: if self.routing.bridge_connected {
-                            "VMic".into()
-                        } else {
-                            "Mon".into()
-                        },
-                        sub: if self.routing.bridge_connected {
-                            "Discord".into()
-                        } else {
-                            "Local".into()
-                        },
-                        active: self.live,
-                        accent: true,
-                    },
-                ];
+                if self.chain_chart.stages.len() != 5 {
+                    self.chain_chart.stages = vec![
+                        ChainStage { id: "mic", label: "Mic".into(), sub: String::new(), active: false, accent: false },
+                        ChainStage { id: "denoise", label: "Denoise".into(), sub: String::new(), active: false, accent: false },
+                        ChainStage { id: "engine", label: String::new(), sub: String::new(), active: false, accent: true },
+                        ChainStage { id: "polish", label: "FlashSR".into(), sub: String::new(), active: false, accent: false },
+                        ChainStage { id: "out", label: String::new(), sub: String::new(), active: false, accent: true },
+                    ];
+                }
+                let eff_byp = self.effective_bypass();
+                let st = &mut self.chain_chart.stages;
+                st[0].sub.clear();
+                st[0].sub.push_str(if self.bt_sco_active { "16k SCO" } else { "48kHz" });
+                st[0].active = self.live;
+                st[1].sub.clear();
+                st[1].sub.push_str(if self.cfg.denoise <= 0.01 {
+                    "off"
+                } else if self.cfg.denoise_mode == DENOISE_GTCRN {
+                    "GTCRN"
+                } else {
+                    "Bark"
+                });
+                st[1].active = self.cfg.denoise > 0.01;
+                st[2].label.clear();
+                st[2].label.push_str(if rvc_eff {
+                    "RVC v2"
+                } else if self.cfg.pitch_mode == PITCH_OFF {
+                    "Cepstral"
+                } else {
+                    "PSOLA"
+                });
+                st[2].sub = format!("{:.0}ms", self.last_tel.lat_ms);
+                st[2].active = self.live && !eff_byp;
+                st[3].sub.clear();
+                st[3].sub.push_str(if flashsr_eff { "48k air" } else { "off" });
+                st[3].active = flashsr_eff;
+                st[4].label.clear();
+                st[4].label.push_str(if self.routing.bridge_connected { "VMic" } else { "Mon" });
+                st[4].sub.clear();
+                st[4].sub.push_str(if self.routing.bridge_connected { "Discord" } else { "Local" });
+                st[4].active = self.live;
                 self.chain_chart.bypassed = self.effective_bypass();
                 self.chain_chart.muted = self.effective_mute();
                 su.set_chain_chart(self.chain_chart.render_hidpi(cw, ch, dpr, &self.palette));

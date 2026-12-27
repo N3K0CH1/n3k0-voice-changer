@@ -9,7 +9,7 @@
 /*  - 2x zero-padded FFT (win=2048 -> fft=4096 std, 1024 -> 2048 ll): */
 /*    eliminates circular-convolution pre-ringing on ±22 dB formant   */
 /*    filters while keeping EXACT same algorithmic latency (37.3/16ms)*/
-/*  - Accelerated True-Envelope (6 iterations, lambda=1.25) for       */
+/*  - Accelerated True-Envelope (8 iterations, lambda=1.25) for       */
 /*    crisper soprano & vowel formants + live 32-band spectrum output.*/
 /* ------------------------------------------------------------------ */
 #include "dsp_math.h"
@@ -19,7 +19,7 @@
 #define CEP_MAX_NB (CEP_MAX_N / 2 + 1)
 #define CEP_HOP 256
 #define CEP_MAX_LAT (CEP_MAX_WIN - CEP_HOP)
-#define CEP_TE_ITERS 6
+#define CEP_TE_ITERS 8
 
 typedef struct {
     int win_n, n, nb, hop, lat, lmax;
@@ -34,6 +34,7 @@ typedef struct {
     double rtab[CEP_MAX_NB], ftab[CEP_MAX_NB];
     double tab_formant, tab_warp, tab_fric, tab_vtl;
     double h12_ema;
+    int h12_n;
     double phase, mod_f0;
     double prev_rms;
     int prev_voiced;
@@ -81,6 +82,7 @@ static void cep_init(CepStage *s, int low_latency) {
         s->win[n] = sqrt(0.5 - 0.5 * cos(2.0 * M_PI * n / s->win_n));
     s->rng = 0x9E3779B9u;
     s->h12_ema = 10.0;
+    s->h12_n = 0;
     s->tab_formant = s->tab_warp = s->tab_fric = s->tab_vtl = -1.0;
     for (int k = 0; k < s->nb; k++) s->rtab[k] = s->ftab[k] = (double)k;
 }
@@ -187,7 +189,9 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
     int v_active = rms > c->min_rms;
     s->voiced = v_active && vpk > SF_VTHR;
     s->voicing = vpk;
-    s->f0 = s->voiced ? SAMPLE_RATE / qf : 0.0;
+    double f0_est = SAMPLE_RATE / qf;
+    s->f0 = s->voiced ? f0_est : 0.0;
+    double v_w = v_active ? smoothstep(0.75 * SF_VTHR, 1.35 * SF_VTHR, vpk) : 0.0;
     double fric_prob = active ? (smoothstep(0.35, 0.52, e_hf / e_tot) * (1.0 - smoothstep(0.7 * SF_VTHR, 1.1 * SF_VTHR, vpk)))
                               : 0.0;
     s->fricative = (fric_prob > 0.5);
@@ -238,7 +242,7 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
 
     memset(s->G, 0, sizeof(double) * NB);
     cep_tables(s, c);
-    if (c->light <= 0.0 || !s->voiced) s->h1_boost_db = 0.0;
+    if (c->light <= 0.0 || v_w <= 0.01) s->h1_boost_db = 0.0;
     if (active) {
         if (fabs(c->formant - 1.0) > 1e-3) {
             double vw = 1.0 - fric_prob;
@@ -250,15 +254,15 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
         }
     }
     if (s->voiced) {
-        double bf = s->f0 * N / SAMPLE_RATE;
+        double bf_h12 = s->f0 * N / SAMPLE_RATE;
         /* Always track Iseli & Alwan H1*-H2* vocal weight on voiced frames for Coach/Studio meters;
          * only adapt H1 boost gain when both light > 0 and adapt_light (auto_formant) are enabled. */
         {
             double f1_in = c->f1, b1_in = c->b1, f2_in = c->f2, b2_in = c->b2;
             if (s->voicing > 0.10 && rms > 1.5 * c->min_rms && f1_in > 2.0 * s->f0 && b1_in > 0.0) {
                 double h1 = -1e9, h2 = -1e9;
-                int h1_lo = (int)(bf * 0.8), h1_hi = (int)(bf * 1.2) + 1;
-                int h2_lo = (int)(bf * 1.8), h2_hi = (int)(bf * 2.2) + 1;
+                int h1_lo = (int)(bf_h12 * 0.8), h1_hi = (int)(bf_h12 * 1.2) + 1;
+                int h2_lo = (int)(bf_h12 * 1.8), h2_hi = (int)(bf_h12 * 2.2) + 1;
                 if (h1_lo < 1) h1_lo = 1;
                 if (h2_lo <= h1_hi) h2_lo = h1_hi + 1;
                 for (int k = h1_lo; k <= h1_hi && k < NB; k++) h1 = fmax(h1, s->logm[k]);
@@ -269,34 +273,60 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
                                   (formant_resp_db(2.0 * s->f0, f1_in, b1_in) +
                                    formant_resp_db(2.0 * s->f0, f2_in, b2_in));
                     double h12_star = h12_raw - corr;
-                    if (isfinite(h12_star) && h12_star > -30.0 && h12_star < 40.0)
-                        s->h12_ema += 0.002 * (h12_star - s->h12_ema);
+                    if (isfinite(h12_star) && h12_star > -30.0 && h12_star < 40.0) {
+                        double a = (s->h12_n < 16) ? (1.0 / (double)(s->h12_n + 2)) : 0.025;
+                        s->h12_ema += a * (h12_star - s->h12_ema);
+                        if (s->h12_n < 1000) s->h12_n++;
+                    }
                 }
             }
         }
-        if (c->light > 0.0) {
-            double delta_db = 0.0;
-            if (c->adapt_light) {
-                if (c->voice_mode == MODE_MASC)
-                    delta_db = -clampd(s->h12_ema - c->h1_target, 0.0, 6.0) * c->light;
-                else
-                    delta_db = clampd(c->h1_target - s->h12_ema, 0.0, 6.0) * c->light;
-            } else {
-                delta_db = (c->voice_mode == MODE_MASC ? -6.0 : 6.0) * c->light;
+    }
+    /* Continuous soft-voicing weight (v_w) eliminates binary clicks across voiced/unvoiced edges */
+    if (v_w > 0.01 && c->light > 0.0 && f0_est > 1.0) {
+        double bf = f0_est * N / SAMPLE_RATE;
+        double delta_db = 0.0;
+        if (c->adapt_light) {
+            if (c->voice_mode == MODE_MASC)
+                delta_db = -clampd(s->h12_ema - c->h1_target, 0.0, 7.5) * c->light;
+            else
+                delta_db = clampd(c->h1_target - s->h12_ema, 0.0, 7.5) * c->light;
+        } else {
+            delta_db = (c->voice_mode == MODE_MASC ? -5.5 : 6.0) * c->light;
+        }
+        delta_db *= v_w;
+        s->h1_boost_db = delta_db;
+        if (fabs(delta_db) > 0.05)
+            for (int k = 1; k < NB; k++) {
+                double z = log2(((double)k / bf)) / 0.26;
+                if (fabs(z) < 4.0) s->G[k] += delta_db / 8.6859 * exp(-0.5 * z * z);
             }
-            s->h1_boost_db = delta_db;
-            if (fabs(delta_db) > 0.05)
-                for (int k = 1; k < NB; k++) {
-                    double z = log2(((double)k / bf)) / 0.28;
-                    if (fabs(z) < 4.0) s->G[k] += delta_db / 8.6859 * exp(-0.5 * z * z);
+        if (c->voice_mode == MODE_MASC) {
+            double h25_db = 1.4 * c->light * v_w;
+            for (int k = 1; k < NB; k++) {
+                double ratio = (double)k / bf;
+                if (ratio >= 1.6 && ratio <= 5.5) {
+                    double z = log2(ratio / 2.7) / 0.55;
+                    s->G[k] += (h25_db / 8.6859) * exp(-0.5 * z * z);
                 }
-            if (fabs(c->tilt_db_oct) > 0.01) {
-                for (int k = 1; k < NB; k++) {
-                    double f = (double)k * SAMPLE_RATE / N;
-                    double oct = clampd(log2(f / 700.0), -1.6, 2.6);
-                    double env_w = smoothstep(120.0, 260.0, f) * (1.0 - smoothstep(4200.0, 6200.0, f));
-                    s->G[k] += (c->tilt_db_oct * oct * env_w) / 8.6859;
+            }
+        } else {
+            double h23_cut = -1.2 * c->light * v_w;
+            for (int k = 1; k < NB; k++) {
+                double ratio = (double)k / bf;
+                if (ratio >= 1.55 && ratio <= 4.0) {
+                    double z = log2(ratio / 2.2) / 0.36;
+                    s->G[k] += (h23_cut / 8.6859) * exp(-0.5 * z * z);
                 }
+            }
+        }
+        if (fabs(c->tilt_db_oct) > 0.01) {
+            double tilt_eff = c->tilt_db_oct * v_w;
+            for (int k = 1; k < NB; k++) {
+                double f = (double)k * SAMPLE_RATE / N;
+                double oct = clampd(log2(f / 700.0), -1.6, 2.6);
+                double env_w = smoothstep(140.0, 280.0, f) * (1.0 - smoothstep(4200.0, 6200.0, f));
+                s->G[k] += (tilt_eff * oct * env_w) / 8.6859;
             }
         }
     }
@@ -374,7 +404,7 @@ static void cep_process(CepStage *s, const double *in, double *out, const SFCtl 
         memcpy(s->hist + s->win_n - s->hop, s->newbuf, sizeof(double) * s->hop);
         cep_frame(s, c);
         for (int j = 0; j < s->hop; j++) {
-            double m = 0.25 + 0.75 * 0.5 * (1.0 + cos(s->phase));
+            double m = 0.30 + 0.70 * 0.5 * (1.0 - cos(s->phase));
             if (s->mod_f0 > 0.0) {
                 s->phase += 2.0 * M_PI * s->mod_f0 / SAMPLE_RATE;
                 if (s->phase > 2.0 * M_PI) s->phase -= 2.0 * M_PI;

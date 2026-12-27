@@ -46,7 +46,7 @@ pub mod shaders {
 pub type FrameCaptureCallback = Box<dyn FnMut(u32, u32, Vec<u8>) + Send + 'static>;
 
 pub struct GpuSharedState {
-    pub scene: VocalSceneState,
+    pub scene: Arc<VocalSceneState>,
     pub renderer_name: String,
     pub core_tex: Option<(u32, u32, u32)>,
     pub ribbon_tex: Option<(u32, u32, u32)>,
@@ -64,7 +64,7 @@ pub struct GpuSharedState {
 impl Default for GpuSharedState {
     fn default() -> Self {
         Self {
-            scene: VocalSceneState::default(),
+            scene: Arc::new(VocalSceneState::default()),
             renderer_name: String::new(),
             core_tex: None,
             ribbon_tex: None,
@@ -787,7 +787,7 @@ pub fn attach_gpu_renderer_with_wake(
                 let (scene, render_sky, desired_sky, bound_sky_tex_id) = {
                     let g = shared.lock().unwrap_or_else(|e| e.into_inner());
                     (
-                        g.scene.clone(),
+                        Arc::clone(&g.scene),
                         g.render_sky || g.frame_count < 2,
                         (
                             g.sky_desired_size
@@ -843,24 +843,26 @@ pub fn attach_gpu_renderer_with_wake(
         }
         RenderingState::AfterRendering => {
             if let Some(res) = resources.as_ref() {
-                let (scene, capture_cb) = {
+                let (scene_opt, will_draw_fx, capture_cb) = {
                     let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
                     g.frame_count = g.frame_count.saturating_add(1);
-                    (g.scene.clone(), g.capture_next_frame.take())
+                    let fx = &g.scene.overlay;
+                    let draw = !g.scene.high_contrast
+                        && g.scene.effects_tier >= 1
+                        && (fx.warp_active
+                            || fx.comet_active
+                            || fx.gold_burst_active
+                            || fx.portal_active
+                            || fx.magnetic_drag > 0.02);
+                    let cb = g.capture_next_frame.take();
+                    let sc = if draw { Some(Arc::clone(&g.scene)) } else { None };
+                    (sc, draw, cb)
                 };
-                let fx = &scene.overlay;
-                let will_draw_fx = !scene.high_contrast
-                    && scene.effects_tier >= 1
-                    && (fx.warp_active
-                        || fx.comet_active
-                        || fx.gold_burst_active
-                        || fx.portal_active
-                        || fx.magnetic_drag > 0.02);
                 if !will_draw_fx && capture_cb.is_none() {
                     return;
                 }
                 let saved = unsafe { SavedGlState::capture(&res.gl) };
-                if will_draw_fx {
+                if let Some(scene) = scene_opt {
                     unsafe {
                         render_particle_overlay(res, &saved, &scene);
                     }

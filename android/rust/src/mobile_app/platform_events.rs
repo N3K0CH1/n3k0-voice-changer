@@ -165,6 +165,7 @@ impl MobileCtrl {
                     self.thermal_stepped_down = true;
                     self.send_param(ParamId::RvcEnable, 0.0);
                     self.send_param(ParamId::NeuralPolish, 0.0);
+                    self.mark_charts_dirty();
                     self.sync_shell(win);
                     self.sync_foreground_notification();
                     self.show_toast(
@@ -175,6 +176,7 @@ impl MobileCtrl {
                 } else if level == 0 && self.thermal_stepped_down {
                     self.thermal_stepped_down = false;
                     self.push_all_params_to_engine();
+                    self.mark_charts_dirty();
                     self.sync_shell(win);
                     self.sync_foreground_notification();
                 }
@@ -227,6 +229,12 @@ impl MobileCtrl {
                             .unwrap_or_default();
                         if self.resolve_contentvec_path().is_none() {
                             self.cfg.rvc_enable = false;
+                            self.cfg.pcnsf_enable = false;
+                            self.cfg.meanvc_enable = false;
+                            self.cfg.seedvc_enable = false;
+                            if let Some(ref tr) = self.transport {
+                                tr.rvc_unload();
+                            }
                             self.sync_pitch_chart_target();
                             self.mark_cfg_dirty();
                             self.sync_shell(win);
@@ -237,8 +245,11 @@ impl MobileCtrl {
                             );
                             return;
                         }
-                        // Enforce FlashSR <-> Persona mutual exclusion
+                        // Enforce FlashSR <-> Persona mutual exclusion & clear desktop-only neural flags
                         self.cfg.neural_polish = false;
+                        self.cfg.pcnsf_enable = false;
+                        self.cfg.meanvc_enable = false;
+                        self.cfg.seedvc_enable = false;
                         self.cfg.rvc_enable = true;
                         self.sync_pitch_chart_target();
                         if let Some(ref tr) = self.transport {
@@ -270,6 +281,12 @@ impl MobileCtrl {
                             self.cfg = sanitize(Some(&val));
                             local.restore_into(&mut self.cfg);
                             self.cfg.rvc_enable = false;
+                            self.cfg.pcnsf_enable = false;
+                            self.cfg.meanvc_enable = false;
+                            self.cfg.seedvc_enable = false;
+                            if let Some(ref tr) = self.transport {
+                                tr.rvc_unload();
+                            }
                             self.eq_chart.gains = [
                                 self.cfg.body,
                                 self.cfg.eq_pres,
@@ -389,6 +406,7 @@ impl MobileCtrl {
                     rvc_vec: req_cfg.rvc_vec,
                     rvc_fcpe: String::new(),
                     rvc_index: req_cfg.rvc_index,
+                    ..Default::default()
                 };
                 let (wet, _) = process_offline_f32(&req)?;
                 write_wav_16bit_48k_mono(&req_cfg.out_path, &wet)

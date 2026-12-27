@@ -484,7 +484,6 @@ static inline double lim_run(PeakLimiter *l, double x, double ceil_lin, double r
     if (!isfinite(y)) y = 0.0;
     else if (y > ceil_lin) y = ceil_lin;
     else if (y < -ceil_lin) y = -ceil_lin;
-    l->gr_db = 20.0 * log10(l->env + 1e-9);
     return y;
 }
 

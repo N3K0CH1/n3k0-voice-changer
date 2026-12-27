@@ -124,29 +124,6 @@ fn f0_to_norm(hz: f64) -> f32 {
     0.04 + raw * 0.96
 }
 
-fn classify_vowel_label(f1: f64, f2: f64) -> String {
-    if !f1.is_finite() || !f2.is_finite() || f1 < 150.0 || f2 < 500.0 {
-        return "Listening…".into();
-    }
-    if f2 >= 2050.0 {
-        if f1 < 430.0 {
-            "/i/ bright front".into()
-        } else {
-            "/e/ clear front".into()
-        }
-    } else if f2 >= 1550.0 {
-        if f1 > 640.0 {
-            "/æ/ open bright".into()
-        } else {
-            "/ə/ balanced".into()
-        }
-    } else if f1 > 620.0 {
-        "/ɑ/ open warm".into()
-    } else {
-        "/u/ deep back".into()
-    }
-}
-
 impl StudioController {
     /// Syncs Appearance Studio config fields into `MotionEngine`, `Theme`, and `OpticalState`.
     pub fn sync_optical_appearance(&mut self, win: &MainWindow, snap_springs: bool) {
@@ -249,7 +226,37 @@ impl StudioController {
         };
 
         // Primary voice transform module
-        if self.cfg.rvc_enable {
+        if self.cfg.seedvc_enable {
+            sats.push(DspSatellite {
+                rgb: if hc {
+                    if dark { tokens::HC_DARK_EMERALD } else { tokens::HC_LIGHT_EMERALD }
+                } else if dark {
+                    tokens::EMERALD_DARK
+                } else {
+                    tokens::EMERALD_LIGHT
+                },
+                activity: if live { 0.96 } else { 0.35 },
+                outward: false,
+                warning: self.persona_lib.load_error,
+                phase_offset: 0.0,
+            });
+            push_label("Seed-VC v2");
+        } else if self.cfg.meanvc_enable {
+            sats.push(DspSatellite {
+                rgb: if hc {
+                    if dark { tokens::HC_DARK_CYAN } else { tokens::HC_LIGHT_CYAN }
+                } else if dark {
+                    tokens::CYAN_DARK
+                } else {
+                    tokens::CYAN_LIGHT
+                },
+                activity: if live { 0.95 } else { 0.35 },
+                outward: false,
+                warning: self.persona_lib.load_error,
+                phase_offset: 0.0,
+            });
+            push_label("MeanVC2 Zero-Shot");
+        } else if self.cfg.rvc_enable {
             sats.push(DspSatellite {
                 rgb: if hc {
                     if dark { tokens::HC_DARK_CYAN } else { tokens::HC_LIGHT_CYAN }
@@ -264,6 +271,21 @@ impl StudioController {
                 phase_offset: 0.0,
             });
             push_label("Persona RVC v2");
+        } else if self.cfg.pcnsf_enable {
+            sats.push(DspSatellite {
+                rgb: if hc {
+                    if dark { tokens::HC_DARK_ACCENT_A } else { tokens::HC_LIGHT_ACCENT_B }
+                } else if dark {
+                    tokens::FEM_C_DARK
+                } else {
+                    tokens::FEM_C_LIGHT
+                },
+                activity: if live { 0.94 } else { 0.34 },
+                outward: false,
+                warning: false,
+                phase_offset: 0.0,
+            });
+            push_label("PC-NSF-HiFiGAN 44k");
         } else if self.cfg.pitch_mode == PITCH_OFF {
             sats.push(DspSatellite {
                 rgb: if hc {
@@ -299,7 +321,7 @@ impl StudioController {
         }
 
         // Neural Polish FlashSR (radiant outward filaments!)
-        if self.cfg.neural_polish && !self.cfg.rvc_enable {
+        if self.cfg.neural_polish && !self.cfg.rvc_enable && !self.cfg.pcnsf_enable {
             sats.push(DspSatellite {
                 rgb: if hc {
                     if dark { tokens::HC_DARK_ACCENT_A } else { tokens::HC_LIGHT_ACCENT_B }
@@ -357,7 +379,7 @@ impl StudioController {
         }
 
         // Adaptive Voice Profiler / Auto-Formant
-        if self.cfg.auto_formant && !self.cfg.rvc_enable {
+        if self.cfg.auto_formant && !self.cfg.any_persona_enabled() {
             sats.push(DspSatellite {
                 rgb: if hc {
                     if dark { tokens::HC_DARK_ACCENT_A } else { tokens::HC_LIGHT_ACCENT_A }
@@ -453,30 +475,48 @@ impl StudioController {
         // Project Voice Coach history into the 1:1 Vocal Sky Observatory starfield (dirty-gated!)
         self.rebuild_vocal_sky_stars(win);
 
-        // Populate live OpticalState labels & Virtual Mic Route Shield
+        // Populate live OpticalState labels & Virtual Mic Route Shield (cached to avoid 60 Hz allocs)
         let op = win.global::<OpticalState>();
-        op.set_active_satellites_text(SharedString::from(sat_labels[..sat_label_len].join(" · ")));
-        op.set_live_engine_pill(SharedString::from(if self.cfg.rvc_enable {
+        let sat_joined = sat_labels[..sat_label_len].join(" · ");
+        if sat_joined != self.last_sat_text {
+            self.last_sat_text = sat_joined;
+            op.set_active_satellites_text(SharedString::from(self.last_sat_text.as_str()));
+        }
+        let eng_pill = if self.cfg.seedvc_enable {
+            "Seed-VC v2"
+        } else if self.cfg.meanvc_enable {
+            "MeanVC2 Zero-Shot"
+        } else if self.cfg.rvc_enable {
             "Persona RVC v2"
+        } else if self.cfg.pcnsf_enable {
+            "Hybrid PC-NSF 44k"
         } else if self.cfg.neural_polish {
             "Hybrid FlashSR"
         } else {
             "Pure DSP"
-        }));
+        };
+        if eng_pill != self.optical.last_engine_pill {
+            self.optical.last_engine_pill = eng_pill;
+            op.set_live_engine_pill(SharedString::from(eng_pill));
+        }
 
         let f_out = if live && !self.muted {
             self.effective_output_f0(&self.last_tel)
         } else {
             0.0
         };
-        if live && self.muted {
-            op.set_live_pitch_text("Muted".into());
+        let pitch_lbl = if live && self.muted {
+            "Muted".to_string()
         } else if live && f_out > 50.0 {
-            op.set_live_pitch_text(SharedString::from(format!("{f_out:.0} Hz")));
+            format!("{f_out:.0} Hz")
         } else if live {
-            op.set_live_pitch_text("Listening".into());
+            "Listening".to_string()
         } else {
-            op.set_live_pitch_text("— Hz".into());
+            "— Hz".to_string()
+        };
+        if pitch_lbl != self.optical.last_pitch_text {
+            self.optical.last_pitch_text = pitch_lbl;
+            op.set_live_pitch_text(SharedString::from(self.optical.last_pitch_text.as_str()));
         }
 
         let cur_st = if self.cfg.rvc_enable {
@@ -499,7 +539,14 @@ impl StudioController {
         } else {
             self.cfg.pitch_st
         };
-        let shift_lbl = if self.cfg.rvc_enable {
+        let shift_lbl = if self.cfg.seedvc_enable {
+            format!("Zero-Shot · BigVGAN v2 ({} ms)", self.cfg.seedvc_chunk_ms)
+        } else if self.cfg.meanvc_enable {
+            format!(
+                "Zero-Shot · MeanVC2 ({})",
+                if self.cfg.meanvc_preset == 1 { "40 ms" } else { "120 ms" }
+            )
+        } else if self.cfg.rvc_enable {
             if !live && self.cfg.rvc_auto_pitch {
                 format!("Auto {:.0} Hz · Neural", self.cfg.rvc_target_hz)
             } else {
@@ -517,7 +564,10 @@ impl StudioController {
                 }
             )
         };
-        op.set_live_shift_text(SharedString::from(shift_lbl));
+        if shift_lbl != self.optical.last_shift_text {
+            self.optical.last_shift_text = shift_lbl;
+            op.set_live_shift_text(SharedString::from(self.optical.last_shift_text.as_str()));
+        }
 
         let f_zone = if self.coach.active {
             self.last_tel.f0_hz
@@ -526,13 +576,18 @@ impl StudioController {
         };
         let in_zone = live && !self.muted && f_zone >= lo_hz && f_zone <= hi_hz;
         op.set_live_in_zone(in_zone);
-        op.set_live_vowel_text(SharedString::from(if live && self.muted {
-            "Muted".into()
+        let vowel_lbl: &str = if live && self.muted {
+            "Muted"
         } else if live {
-            classify_vowel_label(self.last_tel.f1_hz, self.last_tel.f2_hz)
+            crate::domain::telemetry::classify_vowel_label(self.last_tel.f1_hz, self.last_tel.f2_hz)
         } else {
-            "Standby".into()
-        }));
+            "Standby"
+        };
+        if vowel_lbl != self.optical.last_vowel_text {
+            self.optical.last_vowel_text.clear();
+            self.optical.last_vowel_text.push_str(vowel_lbl);
+            op.set_live_vowel_text(SharedString::from(vowel_lbl));
+        }
 
         // Virtual Mic Routing Shield pill
         let (shield_lbl, shield_tone) = if self.devices.vbcable_missing {
@@ -549,8 +604,14 @@ impl StudioController {
         } else {
             ("Virtual Mic Ready".to_string(), "indigo")
         };
-        op.set_route_shield_label(SharedString::from(shield_lbl));
-        op.set_route_shield_tone(SharedString::from(shield_tone));
+        if shield_lbl != self.optical.last_shield_label {
+            self.optical.last_shield_label = shield_lbl;
+            op.set_route_shield_label(SharedString::from(self.optical.last_shield_label.as_str()));
+        }
+        if shield_tone != self.optical.last_shield_tone {
+            self.optical.last_shield_tone = shield_tone.to_string();
+            op.set_route_shield_tone(SharedString::from(shield_tone));
+        }
     }
 
     pub fn rebuild_vocal_sky_stars(&mut self, win: &MainWindow) {
@@ -716,7 +777,12 @@ impl StudioController {
     /// Uploads current `MotionEngine` scene to `GpuSharedState` and binds zero-copy OpenGL FBO
     /// textures onto `OpticalState`. Shared by production `step_motion_and_gpu` and `render_gpu_showcase`.
     /// Returns `(active_gpu, bound_changed, desired_sky_px)`.
-    pub fn sync_gpu_bindings(&mut self, win: &MainWindow, force_software: bool) -> (bool, bool, (u32, u32)) {
+    pub fn sync_gpu_bindings(
+        &mut self,
+        win: &MainWindow,
+        force_software: bool,
+        upload_scene: bool,
+    ) -> (bool, bool, (u32, u32)) {
         let dpr = win.window().scale_factor().max(1.0);
         let sky_vis = win.get_sky_visible();
         let sky_w = win.get_sky_logical_w().max(320.0);
@@ -729,7 +795,9 @@ impl StudioController {
 
         let (epoch, core_t, rib_t, sky_t, active_gpu) = {
             let mut g = self.gpu_shared.lock().unwrap_or_else(|e| e.into_inner());
-            g.scene = self.motion.scene.clone();
+            if upload_scene && g.active_gpu && !force_software {
+                g.scene = std::sync::Arc::new(self.motion.scene.clone());
+            }
             g.render_sky = sky_vis;
             g.sky_desired_size = desired_sky_px;
             (g.gl_epoch, g.core_tex, g.ribbon_tex, g.sky_tex, g.active_gpu)
@@ -900,70 +968,102 @@ impl StudioController {
 
         let op = win.global::<OpticalState>();
         op.set_live_streak_gold(gold_streak);
-        if self.optical.live_in_zone_streak_s >= 3.0 {
-            op.set_live_streak_text(SharedString::from(if gold_streak {
+        let streak_lbl = if self.optical.live_in_zone_streak_s >= 3.0 {
+            if gold_streak {
                 format!("⚡ {:.0}s gold streak", self.optical.live_in_zone_streak_s)
             } else {
                 format!("{:.0}s in zone", self.optical.live_in_zone_streak_s)
-            }));
+            }
         } else {
-            op.set_live_streak_text("".into());
+            String::new()
+        };
+        if streak_lbl != self.optical.last_streak_text {
+            self.optical.last_streak_text = streak_lbl;
+            op.set_live_streak_text(SharedString::from(self.optical.last_streak_text.as_str()));
         }
 
         // Sync GPU SharedState & bind zero-copy FBO textures when OpenGL is active
-        let (active_gpu, bound_changed, desired_sky_px) = self.sync_gpu_bindings(win, force_software);
+        let sky_idle_only = self.motion.is_sky_idle_only();
+        let animated_due = if !self.motion.is_idle_frozen() {
+            if sky_idle_only {
+                let due = now.saturating_duration_since(self.optical.last_sw_draw_at)
+                    >= std::time::Duration::from_millis(80);
+                if due {
+                    self.optical.last_sw_draw_at = now;
+                }
+                due
+            } else if self.motion.scene.effects_tier == 1 && !self.motion.has_unsettled_springs() {
+                self.optical.subtle_frame_odd = !self.optical.subtle_frame_odd;
+                self.optical.subtle_frame_odd
+            } else {
+                true
+            }
+        } else {
+            false
+        };
         let dpr = win.window().scale_factor().max(1.0);
+        let desired_sky_px_pre = (
+            (sky_w * dpr).round().clamp(320.0, 3840.0) as u32,
+            (sky_h * dpr).round().clamp(120.0, 1024.0) as u32,
+        );
+        let scene_fp_pre = scene_static_visual_key(&self.motion.scene, sky_vis, desired_sky_px_pre);
+        let upload_scene = animated_due
+            || scene_fp_pre != self.optical.last_gpu_scene_fp
+            || self.optical.bound_gl_epoch == 0;
+        let (active_gpu, bound_changed, desired_sky_px) =
+            self.sync_gpu_bindings(win, force_software, upload_scene);
 
         if active_gpu {
             self.optical.last_sw_core_key = None;
             self.optical.last_sw_ribbon_key = None;
             self.optical.last_sw_sky_key = None;
-            let scene_fp = scene_static_visual_key(&self.motion.scene, sky_vis, desired_sky_px);
+            let scene_fp = if desired_sky_px == desired_sky_px_pre {
+                scene_fp_pre
+            } else {
+                scene_static_visual_key(&self.motion.scene, sky_vis, desired_sky_px)
+            };
             let scene_changed = scene_fp != self.optical.last_gpu_scene_fp;
             self.optical.last_gpu_scene_fp = scene_fp;
-            if self.window_visible && !self.window_occluded && !self.window_minimized {
-                let animated_redraw = if !self.motion.is_idle_frozen() {
-                    if self.motion.scene.effects_tier == 1
-                        && !self.motion.has_unsettled_springs()
-                    {
-                        self.optical.subtle_frame_odd = !self.optical.subtle_frame_odd;
-                        self.optical.subtle_frame_odd
-                    } else {
-                        true
-                    }
-                } else {
-                    false
-                };
-                if animated_redraw || scene_changed || bound_changed {
-                    win.window().request_redraw();
-                }
+            if self.window_visible
+                && !self.window_occluded
+                && !self.window_minimized
+                && (animated_due || scene_changed || bound_changed)
+            {
+                win.window().request_redraw();
             }
         } else {
-            // High-craft tiny-skia software canvases (skip unchanged re-rasterization unless forced)
-            let core_px = ((256.0 * dpr).round() as u32).clamp(256, 512);
-            let core_key = (scene_core_fbo_key(&self.motion.scene), core_px);
-            if force_software || self.optical.last_sw_core_key != Some(core_key) {
-                op.set_core_image(render_core_software(&self.motion.scene, core_px));
-                self.optical.last_sw_core_key = Some(core_key);
-            }
-            let rib_w = (640.0 * dpr.min(1.5)).round() as u32;
-            let rib_h = (110.0 * dpr.min(1.5)).round() as u32;
-            let rib_key = (scene_ribbon_fbo_key(&self.motion.scene), rib_w, rib_h);
-            if force_software || self.optical.last_sw_ribbon_key != Some(rib_key) {
-                op.set_pitch_ribbon_image(render_pitch_ribbon_software(
-                    &self.motion.scene,
-                    rib_w,
-                    rib_h,
-                ));
-                self.optical.last_sw_ribbon_key = Some(rib_key);
-            }
-            if sky_vis || force_software {
-                let sw = (sky_w * dpr.min(1.5)).round().clamp(320.0, 1600.0) as u32;
-                let sh = (sky_h * dpr.min(1.5)).round().clamp(120.0, 420.0) as u32;
-                let sky_key = (scene_sky_fbo_key(&self.motion.scene, sw, sh), sw, sh);
-                if force_software || self.optical.last_sw_sky_key != Some(sky_key) {
-                    op.set_vocal_sky_image(render_vocal_sky_software(&self.motion.scene, sw, sh));
-                    self.optical.last_sw_sky_key = Some(sky_key);
+            // High-craft tiny-skia software canvases — throttle redraws to ~25 Hz (40 ms) to halve CPU load on SW-GL/VMs
+            let sw_due = force_software
+                || self.optical.last_sw_core_key.is_none()
+                || now.saturating_duration_since(self.optical.last_sw_draw_at)
+                    >= std::time::Duration::from_millis(40);
+            if sw_due {
+                self.optical.last_sw_draw_at = now;
+                let core_px = ((256.0 * dpr).round() as u32).clamp(256, 512);
+                let core_key = (scene_core_fbo_key(&self.motion.scene), core_px);
+                if force_software || self.optical.last_sw_core_key != Some(core_key) {
+                    op.set_core_image(render_core_software(&self.motion.scene, core_px));
+                    self.optical.last_sw_core_key = Some(core_key);
+                }
+                let rib_w = (640.0 * dpr.min(1.5)).round() as u32;
+                let rib_h = (110.0 * dpr.min(1.5)).round() as u32;
+                let rib_key = (scene_ribbon_fbo_key(&self.motion.scene), rib_w, rib_h);
+                if force_software || self.optical.last_sw_ribbon_key != Some(rib_key) {
+                    op.set_pitch_ribbon_image(render_pitch_ribbon_software(
+                        &self.motion.scene,
+                        rib_w,
+                        rib_h,
+                    ));
+                    self.optical.last_sw_ribbon_key = Some(rib_key);
+                }
+                if sky_vis || force_software {
+                    let sw = (sky_w * dpr.min(1.5)).round().clamp(320.0, 1600.0) as u32;
+                    let sh = (sky_h * dpr.min(1.5)).round().clamp(120.0, 420.0) as u32;
+                    let sky_key = (scene_sky_fbo_key(&self.motion.scene, sw, sh), sw, sh);
+                    if force_software || self.optical.last_sw_sky_key != Some(sky_key) {
+                        op.set_vocal_sky_image(render_vocal_sky_software(&self.motion.scene, sw, sh));
+                        self.optical.last_sw_sky_key = Some(sky_key);
+                    }
                 }
             }
         }
@@ -1250,8 +1350,8 @@ impl StudioController {
         // 3. Workspaces
         let ws_items = [
             (0, "Live Stage", "Ctrl+1"),
-            (1, "Voice Studio (EQ & Vowel Space)", "Ctrl+2"),
-            (2, "Persona AI (RVC v2)", "Ctrl+3"),
+            (1, "Voice Studio (EQ, Vowel Space & PC-NSF 44k)", "Ctrl+2"),
+            (2, "Persona & Zero-Shot Neural Engines", "Ctrl+3"),
             (3, "Voice Coach & Vocal Sky Observatory", "Ctrl+4"),
             (4, "Test & Audition Lab", "Ctrl+5"),
             (5, "System & Appearance Studio", "Ctrl+6"),
@@ -1266,6 +1366,44 @@ impl StudioController {
                 self.cfg.last_workspace == idx,
             );
         }
+
+        // 3b. Neural Engine Quick Toggles
+        push(
+            "neural.pcnsf",
+            "NEURAL ENGINES",
+            if self.cfg.pcnsf_enable {
+                "Disable PC-NSF-HiFiGAN 44.1 kHz Hybrid Neural"
+            } else {
+                "Enable PC-NSF-HiFiGAN 44.1 kHz Hybrid Neural"
+            },
+            "44.1 kHz",
+            "",
+            self.cfg.pcnsf_enable,
+        );
+        push(
+            "neural.meanvc",
+            "NEURAL ENGINES",
+            if self.cfg.meanvc_enable {
+                "Disable MeanVC2 Zero-Shot Streaming"
+            } else {
+                "Enable MeanVC2 Zero-Shot Streaming"
+            },
+            "Zero-Shot",
+            "",
+            self.cfg.meanvc_enable,
+        );
+        push(
+            "neural.seedvc",
+            "NEURAL ENGINES",
+            if self.cfg.seedvc_enable {
+                "Disable Seed-VC v2 Ultra-Natural Streaming"
+            } else {
+                "Enable Seed-VC v2 Ultra-Natural Streaming"
+            },
+            "BigVGAN v2",
+            "",
+            self.cfg.seedvc_enable,
+        );
 
         // 4. Persona Voices (live library — keep exact 1:1 indices with `self.persona_lib.voices`)
         let voices: Vec<(usize, String, bool)> = self
@@ -1420,6 +1558,7 @@ impl StudioController {
                     self.toggle_focus_mode(win);
                 }
                 if self.select_rvc_voice(win, idx) {
+                    self.cfg.persona_engine = 0;
                     let _ = self.set_rvc_enabled(win, true, true);
                     self.switch_workspace(win, 2);
                 }
@@ -1460,6 +1599,18 @@ impl StudioController {
             }
             "audio.hud" => self.toggle_hud(win),
             "audio.compact" => self.toggle_compact(win),
+            "neural.pcnsf" => {
+                let next = !self.cfg.pcnsf_enable;
+                let _ = self.set_pcnsf_enabled(win, next, true);
+            }
+            "neural.meanvc" => {
+                let next = !self.cfg.meanvc_enable;
+                let _ = self.set_meanvc_enabled(win, next, true);
+            }
+            "neural.seedvc" => {
+                let next = !self.cfg.seedvc_enable;
+                let _ = self.set_seedvc_enabled(win, next, true);
+            }
             "theme.toggle" => self.toggle_theme_surface(win),
             "theme.hc" => {
                 let next = !self.cfg.high_contrast;

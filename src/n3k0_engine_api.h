@@ -43,6 +43,12 @@ typedef struct {
     const char *rvc_vec;
     const char *rvc_fcpe;
     const char *rvc_index;
+    const char *meanvc_dir;
+    const char *meanvc_ref;
+    const char *meanvc_ref2;
+    const char *pcnsf_model;
+    const char *seedvc_dir;
+    const char *seedvc_ref;
     const char *const *param_keys;
     const double *param_vals;
     int param_count;
@@ -120,7 +126,7 @@ typedef struct {
     uint32_t final_latency_samples;
     uint32_t latencies_seen[8];
     int latencies_count;
-    int backend;    /* 0 = cepstral, 1 = psola, 2 = rvc */
+    int backend;    /* 0 = cepstral, 1 = psola, 2 = rvc, 3 = meanvc2, 4 = seedvc2, 5 = pcnsf */
     int ps_lat;
     int vbins;
     int spk_sw;
@@ -143,6 +149,13 @@ void n3k0_host_record_stop(N3k0Host *h);
 void n3k0_host_rvc_load(N3k0Host *h, const char *voice, const char *voice2,
                         const char *vec, const char *fcpe, const char *index);
 void n3k0_host_rvc_unload(N3k0Host *h);
+void n3k0_host_meanvc_load(N3k0Host *h, const char *dir, const char *ref1,
+                           const char *ref2, int preset);
+void n3k0_host_meanvc_unload(N3k0Host *h);
+void n3k0_host_pcnsf_load(N3k0Host *h, const char *model_path);
+void n3k0_host_pcnsf_unload(N3k0Host *h);
+void n3k0_host_seedvc_load(N3k0Host *h, const char *dir, const char *ref_path);
+void n3k0_host_seedvc_unload(N3k0Host *h);
 int n3k0_host_poll_telemetry(N3k0Host *h, N3k0FullTelemetry *out);
 
 typedef struct {
@@ -182,7 +195,31 @@ void n3k0_sample_stop(void);
 int n3k0_sample_is_playing(void);
 double n3k0_sample_progress_frac(void);
 
-/* Extended offline processor with scheduled parameter changes, trim toggle, cancellation & full stats */
+typedef struct {
+    const char *rvc_voice;
+    const char *rvc_voice2;
+    const char *rvc_vec;
+    const char *rvc_fcpe;
+    const char *rvc_index;
+    const char *meanvc_dir;
+    const char *meanvc_ref;
+    const char *meanvc_ref2;
+    const char *pcnsf_model;
+    const char *seedvc_dir;
+    const char *seedvc_ref;
+} N3k0OfflineModels;
+
+/* Extended offline processor supporting all 5 engines (DSP, PC-NSF, RVC v2, MeanVC2, Seed-VC v2) */
+int n3k0_host_process_offline_v2(
+    const float *in_f32, float *out_f32, size_t n_samples,
+    int low_latency, double f0_init, double timbre_init, double h12_init, double conf_init,
+    const char *const *param_keys, const double *param_vals, int param_count,
+    const N3k0ScheduledParam *sched, int sched_count,
+    const N3k0OfflineModels *models,
+    int trim_latency, const volatile int *cancel_flag,
+    N3k0OfflineStats *out_stats);
+
+/* Legacy offline processor (ABI-compatible wrapper around n3k0_host_process_offline_v2) */
 int n3k0_host_process_offline_ex(
     const float *in_f32, float *out_f32, size_t n_samples,
     int low_latency, double f0_init, double timbre_init, double h12_init, double conf_init,

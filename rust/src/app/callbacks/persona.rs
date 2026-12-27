@@ -1,23 +1,36 @@
-//! Persona / RVC v2 callbacks (async file dialogs, off-thread `.onnx` copy, separate FCPE download).
+//! Persona & Zero-Shot Neural Engine callbacks (RVC v2, MeanVC2, Seed-VC v2).
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Instant;
 
 use slint::ComponentHandle;
 
 use crate::config::parse_param_text;
-use crate::integrations::{valid_base_file, BaseModelDownloader};
+use crate::integrations::ModelPackKind;
 
 use super::super::core::{apply_rvc_param_change, ConfigUndoSnap};
-use super::super::state::{DirtyFlags, StudioController, ToastTone, UiEvent};
+use super::super::state::{DirtyFlags, StudioController, UiEvent};
 use super::super::{MainWindow, ModalState, PersonaState};
 use super::{run_ctrl, EditPolicy};
 
 pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
     let per = win.global::<PersonaState>();
 
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_persona_engine_selected(move |idx| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    s.cfg.persona_engine = idx.clamp(0, 2);
+                    win.global::<PersonaState>()
+                        .set_persona_engine(s.cfg.persona_engine);
+                    s.dirty.set(DirtyFlags::RVC | DirtyFlags::CONFIG_SAVE);
+                });
+            }
+        });
+    }
     {
         let c = ctrl.clone();
         let w = win.as_weak();
@@ -35,35 +48,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         per.on_rvc_unload_clicked(move || {
             if let Some(win) = w.upgrade() {
                 run_ctrl(&win, &c, EditPolicy::CommitAlways, |s| {
-                    let before = ConfigUndoSnap::capture(&s.cfg);
-                    if let Some(ref host) = s.engine {
-                        host.rvc_unload();
-                    }
-                    s.cfg.rvc_enable = false;
-                    let after = ConfigUndoSnap::capture(&s.cfg);
-                    s.push_undo_snapshot(before, after, &win);
-                    s.persona_lib.loaded_key = None;
-                    s.persona_lib.load_req_at = None;
-                    s.persona_lib.load_error = false;
-                    s.send_param("rvc_enable", 0.0);
-                    s.send_param("target_hz", s.cfg.effective_engine_target_hz());
-                    s.dirty.set(
-                        DirtyFlags::PARAMS
-                            | DirtyFlags::PROFILE
-                            | DirtyFlags::RVC
-                            | DirtyFlags::COACH
-                            | DirtyFlags::CHART_PITCH
-                            | DirtyFlags::HUD
-                            | DirtyFlags::OPTICAL_SCENE
-                            | DirtyFlags::STATUS_SNAP
-                            | DirtyFlags::CONFIG_SAVE,
-                    );
-                    s.push_toast(
-                        &win,
-                        "Unloaded Persona ONNX sessions from memory",
-                        ToastTone::Muted,
-                        2400,
-                    );
+                    s.unload_active_neural_engine(&win);
                 });
             }
         });
@@ -119,42 +104,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         per.on_rvc_download_clicked(move || {
             if let Some(win) = w.upgrade() {
                 run_ctrl(&win, &c, EditPolicy::Commit, |s| {
-                    if !s.host_env().allow_host_io() {
-                        return;
-                    }
-                    if let Some(ref dl) = s.persona_lib.downloader {
-                        if dl.is_running() {
-                            dl.cancel();
-                            win.global::<PersonaState>().set_dl_btn_text("Cancelling…".into());
-                            return;
-                        }
-                    }
-                    let (vec, fcpe) = s.rvc_base_paths();
-                    // Only re-hash existing files when BOTH vec + fcpe are already installed ("Re-check")!
-                    // When adding optional FCPE on top of existing ContentVec, skip re-hashing 378 MB ContentVec!
-                    let verify_existing = valid_base_file(&vec) && valid_base_file(&fcpe);
-                    s.persona_lib.dl_gen = s.persona_lib.dl_gen.wrapping_add(1);
-                    let dl_gen = s.persona_lib.dl_gen;
-                    let per = win.global::<PersonaState>();
-                    per.set_dl_running(true);
-                    per.set_dl_progress(0.0);
-                    per.set_dl_btn_text("Cancel".into());
-
-                    let tx_p = s.ui_tx.clone();
-                    let wake_p = s.ui_wake.clone();
-                    let on_prog = Arc::new(move |pct: u32, msg: String| {
-                        let _ = tx_p.send(UiEvent::RvcDlProgress { dl_gen, pct, msg });
-                        wake_p();
-                    });
-                    let tx_d = s.ui_tx.clone();
-                    let wake_d = s.ui_wake.clone();
-                    let on_done = Arc::new(move |ok: bool, msg: String| {
-                        let _ = tx_d.send(UiEvent::RvcDlDone { dl_gen, ok, msg });
-                        wake_d();
-                    });
-                    let dl = BaseModelDownloader::start(s.paths.clone(), verify_existing, on_prog, on_done);
-                    s.persona_lib.downloader = Some(dl);
-                    s.wake_ui();
+                    s.start_model_pack_download(&win, ModelPackKind::RvcBase);
                 });
             }
         });
@@ -340,8 +290,16 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     s.cfg.rvc_ep = ep.clamp(0, 2);
                     win.global::<PersonaState>().set_compute_ep(s.cfg.rvc_ep);
                     s.send_param("rvc_ep", s.cfg.rvc_ep as f64);
-                    if s.cfg.rvc_enable && s.engine_state.is_live() {
-                        s.ensure_rvc_loaded_or_disarm(&win, true);
+                    if s.engine_state.is_live() {
+                        if s.cfg.rvc_enable {
+                            s.ensure_rvc_loaded_or_disarm(&win, true);
+                        } else if s.cfg.meanvc_enable {
+                            s.ensure_meanvc_loaded_or_disarm(&win, true);
+                        } else if s.cfg.seedvc_enable {
+                            s.ensure_seedvc_loaded_or_disarm(&win, true);
+                        } else if s.cfg.pcnsf_enable {
+                            s.ensure_pcnsf_loaded_or_disarm(&win, true);
+                        }
                     }
                     s.dirty.set(
                         DirtyFlags::RVC | DirtyFlags::OPTICAL_SCENE | DirtyFlags::CONFIG_SAVE,
@@ -381,6 +339,225 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             }
         });
     }
+
+    // ---- MeanVC2 Zero-Shot Callbacks
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_meanvc_enable_toggled(move |on| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    let _ = s.set_meanvc_enabled(&win, on, true);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_meanvc_download_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    s.start_model_pack_download(&win, ModelPackKind::MeanVc2);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_meanvc_browse_ref_clicked(move |slot| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::CommitAlways, |s| {
+                    let title = if slot == 1 {
+                        "Select MeanVC2 Morph Reference B (.wav)"
+                    } else {
+                        "Select MeanVC2 Target Reference Voice (.wav)"
+                    };
+                    s.spawn_host_dialog(async move {
+                        let handle = rfd::AsyncFileDialog::new()
+                            .set_title(title)
+                            .add_filter("WAV Audio", &["wav"])
+                            .pick_file()
+                            .await?;
+                        Some(UiEvent::AsyncPickMeanVcRef {
+                            slot,
+                            path: handle.path().to_path_buf(),
+                        })
+                    });
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_meanvc_clear_ref_clicked(move |slot| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    if slot == 1 {
+                        s.cfg.meanvc_ref2_path.clear();
+                        s.cfg.meanvc_morph = 0.0;
+                        s.send_param("meanvc_morph", 0.0);
+                    } else {
+                        s.cfg.meanvc_ref_path.clear();
+                        if s.cfg.meanvc_enable {
+                            let _ = s.set_meanvc_enabled(&win, false, false);
+                        }
+                    }
+                    s.refresh_rvc_models(&win);
+                    if s.cfg.meanvc_enable && s.engine_state.is_live() {
+                        s.ensure_meanvc_loaded_or_disarm(&win, true);
+                    }
+                    s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::RVC | DirtyFlags::CONFIG_SAVE);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_meanvc_preset_changed(move |preset| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    s.cfg.meanvc_preset = if preset == 1 { 1 } else { 0 };
+                    win.global::<PersonaState>()
+                        .set_meanvc_preset(s.cfg.meanvc_preset);
+                    s.send_param("meanvc_preset", s.cfg.meanvc_preset as f64);
+                    if s.cfg.meanvc_enable && s.engine_state.is_live() {
+                        s.ensure_meanvc_loaded_or_disarm(&win, true);
+                    }
+                    s.sync_signal_chain_idle();
+                    s.dirty.set(
+                        DirtyFlags::PARAMS
+                            | DirtyFlags::RVC
+                            | DirtyFlags::CHART_CHAIN
+                            | DirtyFlags::CONFIG_SAVE,
+                    );
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_meanvc_steps_changed(move |idx| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    let steps = [2, 3, 4][idx.clamp(0, 2) as usize];
+                    s.cfg.meanvc_steps = steps;
+                    win.global::<PersonaState>()
+                        .set_meanvc_steps_idx(idx.clamp(0, 2));
+                    s.send_param("meanvc_steps", steps as f64);
+                    s.dirty.set(DirtyFlags::CONFIG_SAVE);
+                });
+            }
+        });
+    }
+
+    // ---- Seed-VC v2 Ultra-Natural Callbacks
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_seedvc_enable_toggled(move |on| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    let _ = s.set_seedvc_enabled(&win, on, true);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_seedvc_download_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    s.start_model_pack_download(&win, ModelPackKind::SeedVc2);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_seedvc_browse_ref_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::CommitAlways, |s| {
+                    s.spawn_host_dialog(async {
+                        let handle = rfd::AsyncFileDialog::new()
+                            .set_title("Select Seed-VC v2 Target Reference Voice (.wav)")
+                            .add_filter("WAV Audio", &["wav"])
+                            .pick_file()
+                            .await?;
+                        Some(UiEvent::AsyncPickSeedVcRef(handle.path().to_path_buf()))
+                    });
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_seedvc_clear_ref_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    s.cfg.seedvc_ref_path.clear();
+                    if s.cfg.seedvc_enable {
+                        let _ = s.set_seedvc_enabled(&win, false, false);
+                    }
+                    s.refresh_rvc_models(&win);
+                    s.dirty.set(DirtyFlags::PARAMS | DirtyFlags::RVC | DirtyFlags::CONFIG_SAVE);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_seedvc_steps_changed(move |steps| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Keep, |s| {
+                    s.cfg.seedvc_steps = steps.clamp(4, 16);
+                    s.send_param("seedvc_steps", s.cfg.seedvc_steps as f64);
+                    s.dirty.set(DirtyFlags::CONFIG_SAVE);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_seedvc_chunk_changed(move |idx| {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    let ci = idx.clamp(0, 3);
+                    let ms = [240, 320, 400, 500][ci as usize];
+                    s.cfg.seedvc_chunk_ms = ms;
+                    win.global::<PersonaState>().set_seedvc_chunk_idx(ci);
+                    s.send_param("seedvc_chunk_ms", ms as f64);
+                    s.sync_signal_chain_idle();
+                    s.dirty.set(
+                        DirtyFlags::PARAMS
+                            | DirtyFlags::RVC
+                            | DirtyFlags::CHART_CHAIN
+                            | DirtyFlags::CONFIG_SAVE,
+                    );
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        per.on_capture_self_ref_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    s.start_self_ref_capture(&win);
+                });
+            }
+        });
+    }
 }
 
 fn apply_rvc_param(s: &mut StudioController, key: &str, v: f64) {
@@ -390,7 +567,9 @@ fn apply_rvc_param(s: &mut StudioController, key: &str, v: f64) {
         return;
     };
     s.send_param(engine_key, engine_val);
-    s.save_current_persona_profile();
+    if !matches!(key, "meanvc_morph" | "seedvc_cfg") {
+        s.save_current_persona_profile();
+    }
     s.dirty.set(
         dirty_bits | DirtyFlags::UNDO_BUTTONS | DirtyFlags::OPTICAL_SCENE | DirtyFlags::CONFIG_SAVE,
     );

@@ -2,7 +2,7 @@
 // Plain-English Acoustic Hover Tooltips, Character & Dynamics)
 import { Theme } from "theme.slint";
 import { PersonaState, StageState, StudioState } from "state.slint";
-import { Card, CardIconBadge, NoticeBanner, ParamRow, ResonanceWeightCard, ScrollPane, SegmentedControl, StudioButton, ToggleRow } from "components.slint";
+import { Card, CardIconBadge, NoticeBanner, ParamRow, ResonanceWeightCard, ScrollPane, SegmentedControl, StudioButton, SubCard, ThinBar, ToggleRow } from "components.slint";
 
 export component StudioWorkspace inherits Rectangle {
     out property <length> eq-w: eq-box.width;
@@ -26,6 +26,7 @@ export component StudioWorkspace inherits Rectangle {
     callback denoise-mode-changed(int);
     callback open-persona-clicked();
     callback switch-pure-dsp-clicked();
+    callback pcnsf-download-clicked();
     callback focus-released();
 
     public function commit-inputs() {
@@ -80,10 +81,16 @@ export component StudioWorkspace inherits Rectangle {
     VerticalLayout {
         spacing: 10px;
 
-        if PersonaState.rvc-enable: NoticeBanner {
-            text: "Persona Mode (RVC v2) is active — Studio EQ, resonance, and Pure-DSP character controls are bypassed.";
+        if PersonaState.any-persona-enable || StudioState.pcnsf-enable: NoticeBanner {
+            text: PersonaState.seedvc-enable
+                ? "Seed-VC v2 Ultra-Natural Mode is active — Pure-DSP EQ & resonance controls are bypassed (FlashSR 48 kHz Air remains available below)."
+                : (PersonaState.meanvc-enable
+                    ? "MeanVC2 Zero-Shot Mode is active — Pure-DSP EQ & resonance controls are bypassed (FlashSR 48 kHz Air remains available below)."
+                    : (PersonaState.rvc-enable
+                        ? "Persona Mode (RVC v2) is active — Studio EQ, resonance, and Pure-DSP character controls are bypassed."
+                        : "PC-NSF-HiFiGAN 44.1 kHz Hybrid Neural is active — Pitch, Resonance, Intonation & Vocal Weight drive the neural vocoder (Pure-DSP EQ/HNM/breath bypassed)."));
             primary-label: "Switch to Pure DSP";
-            link-label: "Open Persona →";
+            link-label: PersonaState.any-persona-enable ? "Open Persona →" : "";
             focus-tag: "rvc-banner";
             primary-clicked => { root.switch-pure-dsp-clicked(); }
             link-clicked => { root.open-persona-clicked(); }
@@ -351,7 +358,7 @@ export component StudioWorkspace inherits Rectangle {
 
             Card {
                 title: "Input Cleanup, Dynamics & Polish";
-                subtitle: "pre-denoiser, FlashSR air, gate & true-peak limiter";
+                subtitle: "pre-denoiser, FlashSR air, PC-NSF 44k, gate & limiter";
                 icon-commands: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z";
                 icon-color: Theme.accent-emerald;
                 horizontal-stretch: 1;
@@ -376,7 +383,7 @@ export component StudioWorkspace inherits Rectangle {
                         SegmentedControl {
                             horizontal-stretch: 1;
                             a11y-label: "Pre-denoiser algorithm";
-                            options: ["Bark DSP · 5 ms", "GTCRN Neural · 27 ms"];
+                            options: ["Bark DSP · 5 ms", "GTCRN Neural · 33 ms"];
                             selected: StudioState.denoise-mode;
                             changed(v) => { root.denoise-mode-changed(v); }
                         }
@@ -396,9 +403,68 @@ export component StudioWorkspace inherits Rectangle {
                     ToggleRow {
                         title: "Neural Polish (FlashSR)";
                         subtitle: StudioState.neural-polish-sub;
-                        tooltip: "Reconstructs ultra-natural 48 kHz studio upper air over Pure DSP using bundled FlashSR ONNX.";
+                        tooltip: "Reconstructs ultra-natural 48 kHz studio upper air over Pure DSP, MeanVC2, or Seed-VC v2 using bundled FlashSR ONNX.";
                         checked <=> StudioState.neural-polish;
                         toggled(v) => { root.flag-toggled("neural_polish", v); }
+                    }
+
+                    ToggleRow {
+                        title: "PC-NSF-HiFiGAN 44.1 kHz (Hybrid Neural)";
+                        subtitle: StudioState.pcnsf-sub;
+                        tooltip: "Replaces TD-PSOLA with a 44.1 kHz neural source-filter vocoder — zero robotic buzz while preserving your own voice.";
+                        checked <=> StudioState.pcnsf-enable;
+                        toggled(v) => { root.flag-toggled("pcnsf_enable", v); }
+                    }
+
+                    SubCard {
+                        pad: 8px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: StudioState.pcnsf-dl-running
+                                    ? StudioState.pcnsf-sub
+                                    : (StudioState.pcnsf-installed
+                                        ? "OpenVPI 44.1 kHz ONNX installed locally (SHA-256 verified)."
+                                        : "Optional 55 MB OpenVPI model (CC BY-NC-SA 4.0) — downloads once locally.");
+                                font-size: 10.6px;
+                                color: StudioState.pcnsf-dl-running
+                                    ? Theme.accent-b
+                                    : (StudioState.pcnsf-installed ? Theme.accent-emerald : Theme.text-muted);
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+                            StudioButton {
+                                text: StudioState.pcnsf-dl-btn-text;
+                                primary: !StudioState.pcnsf-installed && !StudioState.pcnsf-dl-running;
+                                danger: StudioState.pcnsf-dl-running;
+                                min-h: 26px;
+                                h-pad: 10px;
+                                clicked => { root.pcnsf-download-clicked(); }
+                            }
+                        }
+                        if StudioState.pcnsf-dl-running: ThinBar {
+                            progress: StudioState.pcnsf-dl-progress;
+                        }
+                        if StudioState.pcnsf-installed: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                width: 64px;
+                                text: "Compute";
+                                font-size: 10.8px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            SegmentedControl {
+                                horizontal-stretch: 1;
+                                a11y-label: "PC-NSF compute device";
+                                font-size: 10.6px;
+                                seg-height: 24px;
+                                options: ["Auto", "CPU", "GPU Only"];
+                                selected: PersonaState.compute-ep;
+                                changed(v) => { PersonaState.rvc-compute-ep-changed(v); }
+                            }
+                        }
                     }
 
                     ToggleRow {

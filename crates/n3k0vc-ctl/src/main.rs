@@ -7,6 +7,7 @@
 //!   n3k0vc-ctl monitor toggle
 //!   n3k0vc-ctl mute toggle
 //!   n3k0vc-ctl flashsr toggle
+//!   n3k0vc-ctl pcnsf on|off|toggle
 //!   n3k0vc-ctl mode fem|masc|toggle
 //!   n3k0vc-ctl preset Light|Medium|Strong
 //!   n3k0vc-ctl persona on|off|toggle
@@ -28,6 +29,7 @@ Usage:
   n3k0vc-ctl monitor [on|off|toggle]
   n3k0vc-ctl mute [on|off|toggle]
   n3k0vc-ctl flashsr [on|off|toggle]
+  n3k0vc-ctl pcnsf [on|off|toggle]
   n3k0vc-ctl mode fem|masc|toggle
   n3k0vc-ctl preset <Light|Medium|Strong|CustomName>
   n3k0vc-ctl persona [on|off|toggle]

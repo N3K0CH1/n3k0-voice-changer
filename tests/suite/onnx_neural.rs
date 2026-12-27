@@ -149,10 +149,8 @@ fn rvc_synthetic_onnx_runtime_load_infer() {
             ("gate".into(), -90.0),
         ],
         rvc_voice: voice_p.to_string_lossy().into_owned(),
-        rvc_voice2: String::new(),
         rvc_vec: vec_p.to_string_lossy().into_owned(),
-        rvc_fcpe: String::new(),
-        rvc_index: String::new(),
+        ..Default::default()
     };
     let (y, st) = process_offline_f32_ex(&req, &[], false, None).expect("RVC offline failed");
     assert_eq!(st.rvc_ready, 1, "synthetic RVC Persona failed to load");
@@ -188,10 +186,8 @@ fn rvc_pure_dsp_offline_skips_rvc_load() {
         ],
         // Even with non-empty paths passed, Pure DSP (rvc_enable=0) must NOT initialize RVC!
         rvc_voice: voice_p.to_string_lossy().into_owned(),
-        rvc_voice2: String::new(),
         rvc_vec: vec_p.to_string_lossy().into_owned(),
-        rvc_fcpe: String::new(),
-        rvc_index: String::new(),
+        ..Default::default()
     };
     let (y, st) = process_offline_f32_ex(&req, &[], false, None).expect("Pure DSP offline failed");
     assert_eq!(st.rvc_ready, 0, "Pure DSP offline unexpectedly initialized RVC");

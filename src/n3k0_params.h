@@ -70,7 +70,7 @@ enum { MODE_FEM = 0, MODE_MASC = 1 };
     X(N3K0_PARAM_DENOISE_MODE,   "denoise_mode",   denoise_mode,   1,   0.0,    0.0,   1.0) \
     X(N3K0_PARAM_HNM,            "hnm",            hnm,            0,   1.0,    0.0,   1.0) \
     X(N3K0_PARAM_SPECTRUM,       "spectrum",       spec_enable,    2,   0.0,    0.0,   1.0) \
-    X(N3K0_PARAM_AUTO_CEP,       "auto_cep",       auto_cep,       2,   0.0,    0.0,   1.0) \
+    X(N3K0_PARAM_AUTO_CEP,       "auto_cep",       auto_cep,       2,   1.0,    0.0,   1.0) \
     X(N3K0_PARAM_RVC_ENABLE,     "rvc_enable",     rvc_enable,     2,   0.0,    0.0,   1.0) \
     X(N3K0_PARAM_RVC_PITCH_ST,   "rvc_pitch_st",   rvc_pitch_st,   0,   0.0,  -24.0,  24.0) \
     X(N3K0_PARAM_RVC_PROTECT,    "rvc_protect",    rvc_protect,    0,   0.33,   0.0,   0.5) \
@@ -80,7 +80,16 @@ enum { MODE_FEM = 0, MODE_MASC = 1 };
     X(N3K0_PARAM_RVC_EP,         "rvc_ep",         rvc_ep,         1,   0.0,    0.0,   2.0) \
     X(N3K0_PARAM_RVC_SID,        "rvc_sid",        rvc_sid,        1,   0.0,    0.0,  63.0) \
     X(N3K0_PARAM_RVC_AUTO_PITCH, "rvc_auto_pitch", rvc_auto_pitch, 2,   0.0,    0.0,   1.0) \
-    X(N3K0_PARAM_RVC_MORPH,      "rvc_morph",      rvc_morph,      0,   0.0,    0.0,   1.0)
+    X(N3K0_PARAM_RVC_MORPH,      "rvc_morph",      rvc_morph,      0,   0.0,    0.0,   1.0) \
+    X(N3K0_PARAM_MEANVC_ENABLE,  "meanvc_enable",  meanvc_enable,  2,   0.0,    0.0,   1.0) \
+    X(N3K0_PARAM_MEANVC_PRESET,  "meanvc_preset",  meanvc_preset,  1,   0.0,    0.0,   1.0) \
+    X(N3K0_PARAM_MEANVC_STEPS,   "meanvc_steps",   meanvc_steps,   1,   2.0,    2.0,   4.0) \
+    X(N3K0_PARAM_MEANVC_MORPH,   "meanvc_morph",   meanvc_morph,   0,   0.0,    0.0,   1.0) \
+    X(N3K0_PARAM_PCNSF_ENABLE,   "pcnsf_enable",   pcnsf_enable,   2,   0.0,    0.0,   1.0) \
+    X(N3K0_PARAM_SEEDVC_ENABLE,  "seedvc_enable",  seedvc_enable,  2,   0.0,    0.0,   1.0) \
+    X(N3K0_PARAM_SEEDVC_STEPS,   "seedvc_steps",   seedvc_steps,   1,   6.0,    4.0,  16.0) \
+    X(N3K0_PARAM_SEEDVC_CFG,     "seedvc_cfg",     seedvc_cfg,     0,   0.7,    0.0,   1.0) \
+    X(N3K0_PARAM_SEEDVC_CHUNK_MS,"seedvc_chunk_ms",seedvc_chunk_ms,1, 320.0,  200.0, 600.0)
 
 typedef enum {
 #define N3K0_X_ENUM(id, key, field, kind, def, lo, hi) id,
@@ -132,6 +141,15 @@ typedef struct {
     int rvc_sid;         /* speaker ID 0..63 */
     int rvc_auto_pitch;  /* 1 = auto-shift toward target_hz */
     double rvc_morph;    /* 0.0..1.0 optional dual-voice Persona morph blend */
+    int meanvc_enable;   /* 1 = use loaded MeanVC2 zero-shot streaming voice conversion */
+    int meanvc_preset;   /* 0 = 120ms quality, 1 = 40ms low-latency */
+    int meanvc_steps;    /* 2..4 mean-flow ODE steps (default 2) */
+    double meanvc_morph; /* 0.0..1.0 instant dual-reference speaker-embedding morph */
+    int pcnsf_enable;    /* 1 = use PC-NSF-HiFiGAN 44.1 kHz neural source-filter in Hybrid mode */
+    int seedvc_enable;   /* 1 = use Seed-VC v2 ultra-natural zero-shot streaming voice conversion */
+    int seedvc_steps;    /* 4..16 cosine-Euler diffusion steps (default 6) */
+    double seedvc_cfg;   /* 0.0..1.0 similarity CFG guidance rate (default 0.7) */
+    int seedvc_chunk_ms; /* 200..600 ms streaming chunk size (default 320) */
 } Params;
 
 static inline double clampd(double v, double lo, double hi) {

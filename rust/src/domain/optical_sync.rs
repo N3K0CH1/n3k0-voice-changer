@@ -89,9 +89,19 @@ pub fn build_runtime_engine_params(
 
     set_or_push(&mut out, "mon_enable", if ov.mon_enable { 1.0 } else { 0.0 });
     set_or_push(&mut out, "mon_gain", ov.mon_gain_db);
-    let eff_rvc = cfg.rvc_enable && !ov.thermal_stepped_down;
-    let eff_np = cfg.neural_polish && !eff_rvc && !ov.bt_sco_active && !ov.thermal_stepped_down;
+    let eff_svc = cfg.seedvc_enable && !ov.thermal_stepped_down;
+    let eff_mvc = cfg.meanvc_enable && !eff_svc && !ov.thermal_stepped_down;
+    let eff_rvc = cfg.rvc_enable && !eff_svc && !eff_mvc && !ov.thermal_stepped_down;
+    let eff_pcnsf = cfg.pcnsf_enable && !eff_svc && !eff_mvc && !eff_rvc && !ov.thermal_stepped_down;
+    let eff_np = cfg.neural_polish
+        && !eff_rvc
+        && !eff_pcnsf
+        && !ov.bt_sco_active
+        && !ov.thermal_stepped_down;
+    set_or_push(&mut out, "seedvc_enable", if eff_svc { 1.0 } else { 0.0 });
+    set_or_push(&mut out, "meanvc_enable", if eff_mvc { 1.0 } else { 0.0 });
     set_or_push(&mut out, "rvc_enable", if eff_rvc { 1.0 } else { 0.0 });
+    set_or_push(&mut out, "pcnsf_enable", if eff_pcnsf { 1.0 } else { 0.0 });
     set_or_push(&mut out, "neural_polish", if eff_np { 1.0 } else { 0.0 });
     if let Some(hz) = ov.force_target_hz {
         set_or_push(&mut out, "target_hz", hz);

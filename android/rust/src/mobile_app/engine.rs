@@ -114,6 +114,10 @@ impl MobileCtrl {
     }
 
     pub(crate) fn set_engine_mode(&mut self, win: &MobileWindow, mode: i32) {
+        let was_rvc = self.cfg.rvc_enable;
+        self.cfg.pcnsf_enable = false;
+        self.cfg.meanvc_enable = false;
+        self.cfg.seedvc_enable = false;
         match mode {
             0 => {
                 self.cfg.neural_polish = false;
@@ -145,6 +149,10 @@ impl MobileCtrl {
         self.push_all_params_to_engine();
         if self.cfg.rvc_enable {
             self.load_rvc_into_transport();
+        } else if was_rvc {
+            if let Some(ref tr) = self.transport {
+                tr.rvc_unload();
+            }
         }
         self.mark_cfg_dirty();
         self.sync_shell(win);
@@ -273,6 +281,7 @@ impl MobileCtrl {
                 rvc_fcpe: String::new(),
                 rvc_index,
                 params,
+                ..Default::default()
             };
             EngineHost::start(&hcfg)
                 .map(|h| Box::new(LocalEngineTransport::new(Arc::new(h))) as Box<dyn EngineTransport>)
@@ -420,7 +429,9 @@ impl MobileCtrl {
         self.mark_charts_dirty();
         win.global::<MobileStudio>().set_weight_text("waiting…".into());
         win.global::<MobileLab>().set_recording(false);
-        win.global::<MobileShell>().set_capture_silenced(false);
+        let sh = win.global::<MobileShell>();
+        sh.set_capture_silenced(false);
+        sh.set_latency_text("Ready".into());
         let opt = win.global::<MobileOptical>();
         opt.set_hero_hz("— Hz".into());
         opt.set_hero_delta("+0.0 st · 1.00×".into());

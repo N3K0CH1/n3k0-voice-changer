@@ -40,8 +40,8 @@
 #define PS_AA_DELAY 12
 #define PS_COFF ((PS_W + 90) / 2) /* exact frame time center at 12 kHz */
 #define PS_TMAX (SAMPLE_RATE / 75.0)
-#define PS_HNM_TAPS 33
-#define PS_HNM_HALF 16 /* exact linear-phase group delay of 33-tap complementary split */
+#define PS_HNM_TAPS 49
+#define PS_HNM_HALF 24 /* exact linear-phase group delay of 49-tap sharp matched-edge HNM split */
 /* path costs as in Praat's pitch analysis (Boersma 1993) */
 #define PS_VTHR 0.55
 #define PS_SIL 0.03
@@ -52,18 +52,25 @@
 
 typedef struct {
     double pos;
-    float T, f0;
+    float T, f0, rf;
     uint8_t voiced;
 } PsMark;
+
+#define PS_META_SHIFT 6
+#define PS_META_N (PS_RING >> PS_META_SHIFT)
+#define PS_META_MASK (PS_META_N - 1)
 
 typedef struct {
     FILE *f0dump;          /* optional offline diagnostics: committed pitch track */
     float x[PS_RING];      /* full-band input (aligned with HNM delay = PS_HNM_HALF) */
-    float x_lo[PS_RING];   /* 0..5.2 kHz harmonic band (for HNM voiced grains) */
-    float x_hi[PS_RING];   /* 5.2..24 kHz exact complementary aperiodic residual */
-    float hnm_hist[PS_HNM_TAPS];
-    float hnm_fir[PS_HNM_TAPS];
-    Biquad aa1, aa2; /* sharp 4th-order Butterworth 1.8 kHz anti-aliasing LPF before 4x decimation */
+    float x_lo[PS_RING];   /* matched-edge harmonic low-band (0..fc_out/F -> 0..fc_out after shift) */
+    float x_hi[PS_RING];   /* matched-edge aperiodic high-band (fc_out..24 kHz: zero overlap/hole) */
+    float hnm_hist[PS_HNM_TAPS * 2]; /* doubled ring eliminates 48k/sec memmove */
+    int hnm_pos;
+    float hnm_fir_lo[PS_HNM_TAPS];
+    float hnm_fir_hi[PS_HNM_TAPS];
+    double hnm_last_F;
+    Biquad aa1, aa2; /* sharp 4th-order Butterworth anti-aliasing LPF before 4x decimation */
     int64_t n_in;
     int ph;
     float d[PS_DRING];
@@ -90,10 +97,15 @@ typedef struct {
     double ts, last_L, first_pos;
     float y[PS_RING];
     float y_hi_w[PS_RING]; /* per-sample voiced HNM blend weight (0 = full-band grain, 1 = HNM split) */
+    float out_f0[PS_META_N];        /* exact output-aligned F0 every 64 samples */
+    float out_vprob[PS_META_N];     /* exact output-aligned Viterbi voicing prob [0..1] */
+    float out_gci_phase[PS_META_N]; /* exact output-aligned glottal phase [0..2pi) */
+    float pull_f0, pull_vprob, pull_gci_phase;
     int64_t n_emit;
     int lat;
     unsigned underflows;
     double contour_sm;
+    double dev_sm; /* ~45 ms macro-prosody pitch deviation smoother (avoids amplifying micro-jitter) */
     double hnm_blend_sm;
     float last_f0, last_rf, last_rms;
     int voiced_streak;
@@ -167,13 +179,26 @@ static void ps_init_fir(float *h, int taps, double fc_norm) {
     for (int k = 0; k < taps; k++) h[k] = (float)(h[k] / sum);
 }
 
+static void ps_update_hnm_filters(Psola *s, double F_cur) {
+    double Fc = clampd(F_cur, 0.65, 1.50);
+    if (fabs(Fc - s->hnm_last_F) < 0.015) return;
+    s->hnm_last_F = Fc;
+    /* Matched-edge complementary HNM split:
+     * x_lo ends at fc_out / Fc so after Fc-times resampling it lands at fc_out (zero Fem overlap
+     * sheen and zero Masc spectral hole, while staying cleanly above the 8 kHz vocal core). */
+    double fc_out = (Fc >= 1.0) ? 9400.0 : 8400.0;
+    double fc_in = clampd(fc_out / Fc, 6500.0, 11800.0);
+    ps_init_fir(s->hnm_fir_lo, PS_HNM_TAPS, fc_in / (double)SAMPLE_RATE);
+    ps_init_fir(s->hnm_fir_hi, PS_HNM_TAPS, fc_out / (double)SAMPLE_RATE);
+}
+
 static void ps_init(Psola *s, int low_latency) {
     memset(s, 0, sizeof(*s));
     init_sinc_table();
     bq_lowpass_sr(&s->aa1, 2200.0, 0.5412, SAMPLE_RATE);
     bq_lowpass_sr(&s->aa2, 2200.0, 1.3066, SAMPLE_RATE);
-    /* 8.0 kHz complementary HNM split (with 49-tap sharper transition so 0..6.5 kHz is 100% untouched!) */
-    ps_init_fir(s->hnm_fir, PS_HNM_TAPS, 8500.0 / (double)SAMPLE_RATE);
+    s->hnm_last_F = -1.0;
+    ps_update_hnm_filters(s, 1.0);
     s->lag = low_latency ? 2 : 5;
     s->gpeak = 1e-4;
     s->rng = 0x2545F491u;
@@ -207,16 +232,25 @@ static inline double ps_interp_arr(const float *arr, double t, int tier) {
 
 static void ps_push(Psola *s, const float *in, int n) {
     for (int i = 0; i < n; i++) {
-        /* 1) Complementary linear-phase HNM split (delay = PS_HNM_HALF = 16 samples) */
-        memmove(s->hnm_hist, s->hnm_hist + 1, sizeof(float) * (PS_HNM_TAPS - 1));
-        s->hnm_hist[PS_HNM_TAPS - 1] = in[i];
-        float lo = 0.0f;
-        for (int k = 0; k < PS_HNM_TAPS; k++) lo += s->hnm_fir[k] * s->hnm_hist[k];
-        float raw_al = s->hnm_hist[PS_HNM_HALF];
+        /* 1) Matched-edge complementary linear-phase HNM split (doubled ring: zero memmove!) */
+        int wp = s->hnm_pos;
+        s->hnm_hist[wp] = in[i];
+        s->hnm_hist[wp + PS_HNM_TAPS] = in[i];
+        wp++;
+        if (wp >= PS_HNM_TAPS) wp = 0;
+        s->hnm_pos = wp;
+        const float *hh = s->hnm_hist + wp;
+        float lo = 0.0f, lo_hi = 0.0f;
+        for (int k = 0; k < PS_HNM_TAPS; k++) {
+            float v = hh[k];
+            lo += s->hnm_fir_lo[k] * v;
+            lo_hi += s->hnm_fir_hi[k] * v;
+        }
+        float raw_al = hh[PS_HNM_HALF];
         int64_t w = s->n_in;
         s->x[w & PS_MASK] = raw_al;
         s->x_lo[w & PS_MASK] = lo;
-        s->x_hi[w & PS_MASK] = raw_al - lo;
+        s->x_hi[w & PS_MASK] = raw_al - lo_hi;
         s->n_in++;
 
         /* 2) Sharp 4th-order Butterworth 1.8 kHz anti-aliasing LPF + 4x decimation to 12 kHz */
@@ -360,11 +394,21 @@ static float ps_f0_at(const Psola *s, double t) {
     return s->f0c[k % PS_FRING];
 }
 
-static void ps_add_mark(Psola *s, double pos, double T, float f0, int voiced) {
+static float ps_rf_at(const Psola *s, double t) {
+    if (s->n_com <= 0) return 0.0f;
+    int64_t k = (int64_t)floor((t - ps_center(0)) / PS_HOP48 + 0.5);
+    if (k > s->n_com - 1) k = s->n_com - 1;
+    if (k < s->n_com - PS_FRING + 1) k = s->n_com - PS_FRING + 1;
+    if (k < 0) k = 0;
+    return s->rfc[k % PS_FRING];
+}
+
+static void ps_add_mark(Psola *s, double pos, double T, float f0, float rf, int voiced) {
     PsMark *mk = &s->m[s->m_n % PS_MARKS];
     mk->pos = pos;
     mk->T = (float)T;
     mk->f0 = f0;
+    mk->rf = rf;
     mk->voiced = (uint8_t)voiced;
     if (!s->started) {
         s->started = 1;
@@ -444,7 +488,7 @@ static void ps_marks(Psola *s) {
                 double sk = clampd((s3 / (half_t + 1)) / rms3, -3.0, 3.0);
                 s->skew_ema = (s->skew_ema == 0.0) ? sk : (0.985 * s->skew_ema + 0.015 * sk);
             }
-            ps_add_mark(s, pos, T, f, 1);
+            ps_add_mark(s, pos, T, f, ps_rf_at(s, pos), 1);
         } else {
             double t = s->next_t;
             if (t > known) break;
@@ -475,10 +519,10 @@ static void ps_marks(Psola *s) {
                         bi = i;
                     }
                 }
-                ps_add_mark(s, (double)bi, T, f, 1);
+                ps_add_mark(s, (double)bi, T, f, ps_rf_at(s, (double)bi), 1);
                 s->prev_voiced = 1;
             } else {
-                ps_add_mark(s, t, PS_UV_T, 0.0f, 0);
+                ps_add_mark(s, t, PS_UV_T, 0.0f, 0.0f, 0);
                 s->rng ^= s->rng << 13;
                 s->rng ^= s->rng >> 17;
                 s->rng ^= s->rng << 5;
@@ -503,7 +547,10 @@ static void ps_synth(Psola *s, const PsCtl *c) {
         if (mk->voiced) {
             double cst = 0.0;
             if (c->inton_on && mk->f0 > 0.0f) {
-                double dev = clampd(12.0 * (log2((double)mk->f0) - c->est_log2), -8.0, 8.0);
+                double dev_raw = clampd(12.0 * (log2((double)mk->f0) - c->est_log2), -8.0, 8.0);
+                /* Smooth phrase-level macro-prosody (~45 ms) so intonation scales melody, not jitter */
+                s->dev_sm += 0.16 * (dev_raw - s->dev_sm);
+                double dev = s->dev_sm;
                 double kk = c->intonation - 1.0;
                 if (c->voice_mode == MODE_MASC && c->intonation < 1.0)
                     cst = clampd(c->iw * (dev > 0.0 ? kk * dev : 0.5 * kk * dev), -4.0, 4.0);
@@ -525,10 +572,14 @@ static void ps_synth(Psola *s, const PsCtl *c) {
             s->last_Tout = mk->T / rho;
         } else {
             s->contour_sm *= 0.9;
+            s->dev_sm *= 0.9;
         }
         const double Tin = mk->T, Tout = Tin / rho;
         const double max_fl = 1.55 * PS_TMAX + 60.0;
-        const double L = fmin(fmax(Tin / F_eff, Tout), max_fl / F_eff);
+        /* Soft single-period source span cap (1.30*Tin) on downward F->M shifts trims ghost
+         * echo tails from adjacent female glottal pulses without creating inter-pulse gaps! */
+        double L_raw = fmin(fmax(Tin / F_eff, Tout), max_fl / F_eff);
+        const double L = (mk->voiced && rho < 0.98) ? fmin(L_raw, 1.30 * Tin / F_eff) : L_raw;
         if (mk->pos + F_eff * L + 9.0 >= (double)s->n_in) break;
 
         /* Bidirectional interpolated TD-PSOLA (rho > 1.02 or rho < 0.98) */
@@ -609,21 +660,65 @@ static void ps_synth(Psola *s, const PsCtl *c) {
                 c_prev = c_cur;
                 c_cur = c_next;
             }
+            /* Stamp exact output-aligned F0, voicing, and GCI phase into 64-sample metadata ring */
+            int64_t m0 = (int64_t)ceil(s->ts - 0.55 * Tout) >> PS_META_SHIFT;
+            int64_t m1 = (int64_t)floor(s->ts + 0.55 * Tout) >> PS_META_SHIFT;
+            if (m0 < (s->n_emit >> PS_META_SHIFT)) m0 = (s->n_emit >> PS_META_SHIFT);
+            for (int64_t ms = m0; ms <= m1; ms++) {
+                int slot = (int)(ms & PS_META_MASK);
+                if (mk->voiced) {
+                    double k_mid = (double)((ms << PS_META_SHIFT) + (1 << (PS_META_SHIFT - 1)));
+                    double ph = fmod(2.0 * M_PI * ((k_mid - s->ts) / Tout), 2.0 * M_PI);
+                    if (ph < 0.0) ph += 2.0 * M_PI;
+                    float vp = (float)clampd(((double)mk->rf - 0.30) / 0.50, 0.40, 1.0);
+                    s->out_f0[slot] = (float)(SAMPLE_RATE / Tout);
+                    s->out_vprob[slot] = vp;
+                    s->out_gci_phase[slot] = (float)ph;
+                } else if (s->out_vprob[slot] <= 0.01f) {
+                    s->out_f0[slot] = 0.0f;
+                    s->out_vprob[slot] = 0.0f;
+                    s->out_gci_phase[slot] = 0.0f;
+                }
+            }
         }
         s->last_L = L;
         s->ts += Tout;
     }
 }
 
-static void ps_run(Psola *s, const PsCtl *c) {
+static void ps_run_ex(Psola *s, const PsCtl *c, int skip_synth) {
     while (s->n_d >= s->n_fr * PS_HOP + PS_W + PS_MAXLAG + 2) ps_frame(s);
     ps_marks(s);
-    ps_synth(s, c);
+    if (skip_synth) {
+        if (s->started) {
+            /* Hold synthesis cursor 512 samples (~10.7 ms) behind emit edge so resuming
+             * synthesizes the preceding overlapping Hann grain cleanly (s->n_emit clips writes). */
+            double target_ts = (double)(s->n_in - (s->lat - PS_HNM_HALF)) - 512.0;
+            if (target_ts < 0.0) target_ts = 0.0;
+            if (target_ts > s->ts) s->ts = target_ts;
+        }
+    } else {
+        ps_update_hnm_filters(s, c->formant);
+        ps_synth(s, c);
+    }
+}
+
+static inline void ps_run(Psola *s, const PsCtl *c) {
+    ps_run_ex(s, c, 0);
 }
 
 /* emit n samples delayed by s->lat, recombining time-exact HNM x_hi residual cleanly */
-static void ps_pull(Psola *s, float *out, int n) {
+static void ps_pull_ex(Psola *s, float *out, int n, int skip_synth) {
     int64_t k = s->n_in - n - (s->lat - PS_HNM_HALF);
+    int64_t k_mid = k + n / 2;
+    if (k_mid >= 0) {
+        int mslot = (int)((k_mid >> PS_META_SHIFT) & PS_META_MASK);
+        s->pull_f0 = s->out_f0[mslot];
+        s->pull_vprob = s->out_vprob[mslot];
+        s->pull_gci_phase = s->out_gci_phase[mslot];
+    } else {
+        s->pull_f0 = s->pull_vprob = s->pull_gci_phase = 0.0f;
+    }
     for (int i = 0; i < n; i++, k++) {
         if (k < 0) {
             out[i] = 0.0f;
@@ -633,14 +728,28 @@ static void ps_pull(Psola *s, float *out, int n) {
         float hw = s->y_hi_w[k & PS_MASK];
         s->y[k & PS_MASK] = 0.0f;
         s->y_hi_w[k & PS_MASK] = 0.0f;
-        if (hw > 0.0f) {
-            if (hw > 1.0f) hw = 1.0f;
-            yv += hw * s->x_hi[k & PS_MASK];
+        if ((k & ((1 << PS_META_SHIFT) - 1)) == ((1 << PS_META_SHIFT) - 1)) {
+            int cslot = (int)((k >> PS_META_SHIFT) & PS_META_MASK);
+            s->out_f0[cslot] = 0.0f;
+            s->out_vprob[cslot] = 0.0f;
+            s->out_gci_phase[cslot] = 0.0f;
         }
-        out[i] = yv;
-        if (s->started && (double)k > s->ts - s->last_L && (double)k > s->first_pos + 4096.0) s->underflows++;
+        if (skip_synth) {
+            out[i] = 0.0f;
+        } else {
+            if (hw > 0.0f) {
+                if (hw > 1.0f) hw = 1.0f;
+                yv += hw * s->x_hi[k & PS_MASK];
+            }
+            out[i] = yv;
+            if (s->started && (double)k > s->ts - s->last_L && (double)k > s->first_pos + 4096.0) s->underflows++;
+        }
         s->n_emit = k + 1;
     }
+}
+
+static inline void ps_pull(Psola *s, float *out, int n) {
+    ps_pull_ex(s, out, n, 0);
 }
 
 #endif /* N3K0_PSOLA_H */

@@ -303,11 +303,7 @@ pub fn run_offline(
         h12_init: None,
         conf_init: 0.0,
         params: params.iter().map(|(k, &v)| (k.clone(), v)).collect(),
-        rvc_voice: String::new(),
-        rvc_voice2: String::new(),
-        rvc_vec: String::new(),
-        rvc_fcpe: String::new(),
-        rvc_index: String::new(),
+        ..Default::default()
     };
     process_offline_f32_ex(&req, sched, false, None).expect("process_offline_f32_ex failed")
 }

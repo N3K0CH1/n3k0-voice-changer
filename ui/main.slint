@@ -104,6 +104,8 @@ export component MainWindow inherits Window {
     out property <length> coach-weight-h: coach-ws.cweight-h;
     out property <length> lab-wave-w: lab-ws.wave-w;
     out property <length> lab-wave-h: lab-ws.wave-h;
+    out property <length> persona-left-w: persona-ws.left-col-w;
+    out property <length> persona-right-w: persona-ws.right-col-w;
     out property <length> dock-mic-w: dock-mic-box.width;
     out property <length> dock-out-w: dock-out-box.width;
     out property <length> cal-meter-w: max(120px, min(580px, root.width - 48px) - 40px);
@@ -319,9 +321,9 @@ export component MainWindow inherits Window {
         if ShellState.active-modal == "wizard" { key-scope.focus(); }
     }
 
-    property <bool> _obs-rvc-enable: PersonaState.rvc-enable;
+    property <bool> _obs-rvc-enable: PersonaState.any-persona-enable || StudioState.pcnsf-enable;
     changed _obs-rvc-enable => {
-        if !PersonaState.rvc-enable && ShellState.active-modal == "" && FocusBus.text-input-count == 0 && FocusBus.focus-owner == "rvc-banner" {
+        if !self._obs-rvc-enable && ShellState.active-modal == "" && FocusBus.text-input-count == 0 && FocusBus.focus-owner == "rvc-banner" {
             key-scope.focus();
         }
     }
@@ -598,6 +600,7 @@ export component MainWindow inherits Window {
                         denoise-mode-changed(m) => { StudioState.denoise-mode-changed(m); }
                         open-persona-clicked => { ShellState.switch-workspace(2); }
                         switch-pure-dsp-clicked => { StudioState.switch-pure-dsp-clicked(); }
+                        pcnsf-download-clicked => { StudioState.pcnsf-download-clicked(); }
                         focus-released => { key-scope.focus(); }
                     }
 
@@ -606,6 +609,7 @@ export component MainWindow inherits Window {
                         height: 100%;
                         visible: ShellState.active-workspace == 2 && !ShellState.compact-mode;
 
+                        persona-engine-selected(i) => { PersonaState.persona-engine-selected(i); }
                         enable-toggled(v) => { PersonaState.rvc-enable-toggled(v); }
                         unload-clicked => { PersonaState.rvc-unload-clicked(); }
                         import-clicked => { PersonaState.rvc-import-clicked(); }
@@ -624,6 +628,20 @@ export component MainWindow inherits Window {
                         compute-ep-changed(e) => { PersonaState.rvc-compute-ep-changed(e); }
                         chunk-changed(c) => { PersonaState.rvc-chunk-changed(c); }
                         speaker-id-changed(s) => { PersonaState.rvc-speaker-id-changed(s); }
+                        meanvc-enable-toggled(v) => { PersonaState.meanvc-enable-toggled(v); }
+                        meanvc-download-clicked => { PersonaState.meanvc-download-clicked(); }
+                        meanvc-browse-ref-clicked(slot) => { PersonaState.meanvc-browse-ref-clicked(slot); }
+                        meanvc-clear-ref-clicked(slot) => { PersonaState.meanvc-clear-ref-clicked(slot); }
+                        meanvc-preset-changed(p) => { PersonaState.meanvc-preset-changed(p); }
+                        meanvc-steps-changed(st) => { PersonaState.meanvc-steps-changed(st); }
+                        seedvc-enable-toggled(v) => { PersonaState.seedvc-enable-toggled(v); }
+                        seedvc-download-clicked => { PersonaState.seedvc-download-clicked(); }
+                        seedvc-browse-ref-clicked => { PersonaState.seedvc-browse-ref-clicked(); }
+                        seedvc-clear-ref-clicked => { PersonaState.seedvc-clear-ref-clicked(); }
+                        seedvc-steps-changed(st) => { PersonaState.seedvc-steps-changed(st); }
+                        seedvc-chunk-changed(c) => { PersonaState.seedvc-chunk-changed(c); }
+                        capture-self-ref-clicked => { PersonaState.capture-self-ref-clicked(); }
+                        flashsr-toggled(v) => { StageState.flag-toggled("neural_polish", v); }
                         focus-released => { key-scope.focus(); }
                     }
 

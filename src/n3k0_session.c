@@ -71,6 +71,12 @@ struct N3k0Session {
     char rvc_vec[1024];
     char rvc_fcpe[1024];
     char rvc_index[1024];
+    char meanvc_dir[1024];
+    char meanvc_ref[1024];
+    char meanvc_ref2[1024];
+    char pcnsf_model[1024];
+    char seedvc_dir[1024];
+    char seedvc_ref[1024];
 
     N3k0SessEventFn on_event;
     N3k0SessMeterFn on_meter;
@@ -414,6 +420,12 @@ N3k0Session *n3k0_session_create(const N3k0SessionConfig *cfg) {
     if (cfg->rvc_vec) snprintf(s->rvc_vec, sizeof(s->rvc_vec), "%s", cfg->rvc_vec);
     if (cfg->rvc_fcpe) snprintf(s->rvc_fcpe, sizeof(s->rvc_fcpe), "%s", cfg->rvc_fcpe);
     if (cfg->rvc_index) snprintf(s->rvc_index, sizeof(s->rvc_index), "%s", cfg->rvc_index);
+    if (cfg->meanvc_dir) snprintf(s->meanvc_dir, sizeof(s->meanvc_dir), "%s", cfg->meanvc_dir);
+    if (cfg->meanvc_ref) snprintf(s->meanvc_ref, sizeof(s->meanvc_ref), "%s", cfg->meanvc_ref);
+    if (cfg->meanvc_ref2) snprintf(s->meanvc_ref2, sizeof(s->meanvc_ref2), "%s", cfg->meanvc_ref2);
+    if (cfg->pcnsf_model) snprintf(s->pcnsf_model, sizeof(s->pcnsf_model), "%s", cfg->pcnsf_model);
+    if (cfg->seedvc_dir) snprintf(s->seedvc_dir, sizeof(s->seedvc_dir), "%s", cfg->seedvc_dir);
+    if (cfg->seedvc_ref) snprintf(s->seedvc_ref, sizeof(s->seedvc_ref), "%s", cfg->seedvc_ref);
     s->on_event = cfg->on_event;
     s->on_meter = cfg->on_meter;
     s->user = cfg->user;
@@ -439,6 +451,13 @@ N3k0Session *n3k0_session_create(const N3k0SessionConfig *cfg) {
     eopts.rvc_vec = s->rvc_vec[0] ? s->rvc_vec : NULL;
     eopts.rvc_fcpe = s->rvc_fcpe[0] ? s->rvc_fcpe : NULL;
     eopts.rvc_index = s->rvc_index[0] ? s->rvc_index : NULL;
+    eopts.meanvc_dir = s->meanvc_dir[0] ? s->meanvc_dir : NULL;
+    eopts.meanvc_ref = s->meanvc_ref[0] ? s->meanvc_ref : NULL;
+    eopts.meanvc_ref2 = s->meanvc_ref2[0] ? s->meanvc_ref2 : NULL;
+    eopts.pcnsf_model = s->pcnsf_model[0] ? s->pcnsf_model : NULL;
+    eopts.load_pcnsf = cfg->initial_params.pcnsf_enable ? 1 : 0;
+    eopts.seedvc_dir = s->seedvc_dir[0] ? s->seedvc_dir : NULL;
+    eopts.seedvc_ref = s->seedvc_ref[0] ? s->seedvc_ref : NULL;
 
     s->eng = n3k0_engine_create(&eopts);
     if (!s->eng) {
@@ -596,6 +615,31 @@ void n3k0_session_rvc_load(N3k0Session *s, const char *voice, const char *voice2
 
 void n3k0_session_rvc_unload(N3k0Session *s) {
     if (s && s->eng) n3k0_engine_rvc_unload_async(s->eng);
+}
+
+void n3k0_session_meanvc_load(N3k0Session *s, const char *dir, const char *ref1,
+                              const char *ref2, int preset) {
+    if (s && s->eng) n3k0_engine_mvc_load_async(s->eng, dir, ref1, ref2, preset);
+}
+
+void n3k0_session_meanvc_unload(N3k0Session *s) {
+    if (s && s->eng) n3k0_engine_mvc_unload_async(s->eng);
+}
+
+void n3k0_session_pcnsf_load(N3k0Session *s, const char *model_path) {
+    if (s && s->eng) n3k0_engine_pcnsf_load_async(s->eng, model_path);
+}
+
+void n3k0_session_pcnsf_unload(N3k0Session *s) {
+    if (s && s->eng) n3k0_engine_pcnsf_unload_async(s->eng);
+}
+
+void n3k0_session_seedvc_load(N3k0Session *s, const char *dir, const char *ref_path) {
+    if (s && s->eng) n3k0_engine_svc_load_async(s->eng, dir, ref_path);
+}
+
+void n3k0_session_seedvc_unload(N3k0Session *s) {
+    if (s && s->eng) n3k0_engine_svc_unload_async(s->eng);
 }
 
 int n3k0_session_run(N3k0Session *s) {

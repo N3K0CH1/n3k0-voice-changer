@@ -111,6 +111,8 @@ pub struct PersonaUndoSnap {
     pub rvc_index_rate: f64,
     pub rvc_rms_mix: f64,
     pub rvc_morph: f64,
+    pub meanvc_morph: f64,
+    pub seedvc_cfg: f64,
 }
 
 impl PersonaUndoSnap {
@@ -123,6 +125,8 @@ impl PersonaUndoSnap {
             rvc_index_rate: cfg.rvc_index_rate,
             rvc_rms_mix: cfg.rvc_rms_mix,
             rvc_morph: cfg.rvc_morph,
+            meanvc_morph: cfg.meanvc_morph,
+            seedvc_cfg: cfg.seedvc_cfg,
         }
     }
 
@@ -152,6 +156,12 @@ impl PersonaUndoSnap {
         if peer.is_none_or(|p| self.rvc_morph != p.rvc_morph) {
             cfg.rvc_morph = self.rvc_morph;
         }
+        if peer.is_none_or(|p| self.meanvc_morph != p.meanvc_morph) {
+            cfg.meanvc_morph = self.meanvc_morph;
+        }
+        if peer.is_none_or(|p| self.seedvc_cfg != p.seedvc_cfg) {
+            cfg.seedvc_cfg = self.seedvc_cfg;
+        }
     }
 }
 
@@ -163,12 +173,16 @@ pub struct ConfigUndoSnap {
     pub auto_formant: bool,
     pub auto_cep: bool,
     pub neural_polish: bool,
+    pub pcnsf_enable: bool,
     pub auto_gate: bool,
     pub auto_level: bool,
     pub denoise: f64,
     pub gate: f64,
     pub denoise_mode: i32,
     pub rvc_enable: bool,
+    pub meanvc_enable: bool,
+    pub seedvc_enable: bool,
+    pub persona_engine: i32,
     pub persona: PersonaUndoSnap,
 }
 
@@ -181,12 +195,16 @@ impl ConfigUndoSnap {
             auto_formant: cfg.auto_formant,
             auto_cep: cfg.auto_cep,
             neural_polish: cfg.neural_polish,
+            pcnsf_enable: cfg.pcnsf_enable,
             auto_gate: cfg.auto_gate,
             auto_level: cfg.auto_level,
             denoise: cfg.denoise,
             gate: cfg.gate,
             denoise_mode: cfg.denoise_mode,
             rvc_enable: cfg.rvc_enable,
+            meanvc_enable: cfg.meanvc_enable,
+            seedvc_enable: cfg.seedvc_enable,
+            persona_engine: cfg.persona_engine,
             persona: PersonaUndoSnap::capture(cfg),
         }
     }
@@ -216,6 +234,9 @@ impl ConfigUndoSnap {
         if peer.is_none_or(|p| self.neural_polish != p.neural_polish) {
             cfg.neural_polish = self.neural_polish;
         }
+        if peer.is_none_or(|p| self.pcnsf_enable != p.pcnsf_enable) {
+            cfg.pcnsf_enable = self.pcnsf_enable;
+        }
         if peer.is_none_or(|p| self.auto_gate != p.auto_gate) {
             cfg.auto_gate = self.auto_gate;
         }
@@ -233,6 +254,15 @@ impl ConfigUndoSnap {
         }
         if peer.is_none_or(|p| self.rvc_enable != p.rvc_enable) {
             cfg.rvc_enable = self.rvc_enable;
+        }
+        if peer.is_none_or(|p| self.meanvc_enable != p.meanvc_enable) {
+            cfg.meanvc_enable = self.meanvc_enable;
+        }
+        if peer.is_none_or(|p| self.seedvc_enable != p.seedvc_enable) {
+            cfg.seedvc_enable = self.seedvc_enable;
+        }
+        if peer.is_none_or(|p| self.persona_engine != p.persona_engine) {
+            cfg.persona_engine = self.persona_engine;
         }
         self.persona.apply_with_peer(peer.map(|p| &p.persona), cfg);
     }
@@ -362,16 +392,25 @@ impl UndoHistory {
         self.pos = 0;
     }
 
-    /// Drops Persona-specific undo entries when switching active Persona voice so Ctrl+Z
+    /// Drops RVC-voice-specific undo entries when switching active RVC voice so Ctrl+Z
     /// can never overwrite Voice B's saved profile with Voice A's slider values.
     pub fn drop_rvc_entries(&mut self) {
         let mut new_entries = Vec::with_capacity(self.entries.len());
         let mut new_pos = 0usize;
         for (i, e) in self.entries.drain(..).enumerate() {
             let is_rvc_scoped = match &e {
-                UndoEntry::RvcParam { .. } => true,
+                UndoEntry::RvcParam { key, .. } => {
+                    !matches!(key.as_str(), "meanvc_morph" | "seedvc_cfg")
+                }
                 UndoEntry::Snapshot { before, after } => {
-                    before.persona != after.persona || before.rvc_enable != after.rvc_enable
+                    let rvc_sliders_changed = before.persona.rvc_pitch_st != after.persona.rvc_pitch_st
+                        || before.persona.rvc_auto_pitch != after.persona.rvc_auto_pitch
+                        || before.persona.rvc_target_hz != after.persona.rvc_target_hz
+                        || before.persona.rvc_protect != after.persona.rvc_protect
+                        || before.persona.rvc_index_rate != after.persona.rvc_index_rate
+                        || before.persona.rvc_rms_mix != after.persona.rvc_rms_mix
+                        || before.persona.rvc_morph != after.persona.rvc_morph;
+                    rvc_sliders_changed || before.rvc_enable != after.rvc_enable
                 }
                 UndoEntry::Param { .. } => false,
             };
@@ -411,7 +450,10 @@ impl UndoHistory {
             }
             UndoEntry::Snapshot { before, after } => {
                 let persona_changed = before.persona != after.persona;
-                let rvc_enable_changed = before.rvc_enable != after.rvc_enable;
+                let rvc_enable_changed = before.rvc_enable != after.rvc_enable
+                    || before.meanvc_enable != after.meanvc_enable
+                    || before.seedvc_enable != after.seedvc_enable
+                    || before.pcnsf_enable != after.pcnsf_enable;
                 before.apply_with_peer(Some(&after), cfg);
                 Some(UndoApplied::FullSnapshot {
                     persona_changed,
@@ -447,7 +489,10 @@ impl UndoHistory {
             }
             UndoEntry::Snapshot { before, after } => {
                 let persona_changed = before.persona != after.persona;
-                let rvc_enable_changed = before.rvc_enable != after.rvc_enable;
+                let rvc_enable_changed = before.rvc_enable != after.rvc_enable
+                    || before.meanvc_enable != after.meanvc_enable
+                    || before.seedvc_enable != after.seedvc_enable
+                    || before.pcnsf_enable != after.pcnsf_enable;
                 after.apply_with_peer(Some(&before), cfg);
                 Some(UndoApplied::FullSnapshot {
                     persona_changed,

@@ -210,6 +210,7 @@ pub enum ControlCommand {
     Monitor(ToggleArg),
     Mute(ToggleArg),
     FlashSr(ToggleArg),
+    PcNsf(ToggleArg),
     Mode(ModeArg),
     Preset(String),
     Persona(ToggleArg),
@@ -278,6 +279,10 @@ impl std::str::FromStr for ControlCommand {
                 reject_extra(1)?;
                 Ok(Self::FlashSr(ToggleArg::parse_opt(arg)?))
             }
+            "pcnsf" => {
+                reject_extra(1)?;
+                Ok(Self::PcNsf(ToggleArg::parse_opt(arg)?))
+            }
             "mode" => {
                 reject_extra(1)?;
                 Ok(Self::Mode(ModeArg::parse_opt(arg)?))
@@ -325,6 +330,7 @@ impl std::fmt::Display for ControlCommand {
             Self::Monitor(t) => write!(f, "monitor {}", t.as_str()),
             Self::Mute(t) => write!(f, "mute {}", t.as_str()),
             Self::FlashSr(t) => write!(f, "flashsr {}", t.as_str()),
+            Self::PcNsf(t) => write!(f, "pcnsf {}", t.as_str()),
             Self::Mode(m) => write!(f, "mode {}", m.as_str()),
             Self::Preset(name) => write!(f, "preset {name}"),
             Self::Persona(t) => write!(f, "persona {}", t.as_str()),
@@ -346,7 +352,9 @@ pub struct StatusSnapshot {
     pub muted: bool,
     pub monitor: bool,
     pub flashsr: bool,
+    pub pcnsf: bool,
     pub persona: bool,
+    pub engine: String,
     pub f0_in: f64,
     pub f0_out: f64,
     pub lat_ms: f64,
@@ -365,7 +373,9 @@ impl StatusSnapshot {
             "muted": self.muted,
             "monitor": self.monitor,
             "flashsr": self.flashsr,
+            "pcnsf": self.pcnsf,
             "persona": self.persona,
+            "engine": self.engine,
             "f0_in": self.f0_in,
             "f0_out": self.f0_out,
             "lat_ms": self.lat_ms,
@@ -1327,6 +1337,9 @@ mod tests {
             ("monitor true", ControlCommand::Monitor(ToggleArg::On)),
             ("mute off", ControlCommand::Mute(ToggleArg::Off)),
             ("flashsr toggle", ControlCommand::FlashSr(ToggleArg::Toggle)),
+            ("pcnsf", ControlCommand::PcNsf(ToggleArg::Toggle)),
+            ("pcnsf on", ControlCommand::PcNsf(ToggleArg::On)),
+            ("pcnsf 0", ControlCommand::PcNsf(ToggleArg::Off)),
             ("mode fem", ControlCommand::Mode(ModeArg::Feminine)),
             ("mode masculine", ControlCommand::Mode(ModeArg::Masculine)),
             ("mode toggle", ControlCommand::Mode(ModeArg::Toggle)),
@@ -1359,6 +1372,7 @@ mod tests {
         assert!(ControlCommand::from_str("stop please").is_err());
         assert!(ControlCommand::from_str("bypass on bogus").is_err());
         assert!(ControlCommand::from_str("mute off extra").is_err());
+        assert!(ControlCommand::from_str("pcnsf on extra").is_err());
         assert!(ControlCommand::from_str("mode fem extra").is_err());
         assert!(ControlCommand::from_str("workspace 2 extra").is_err());
         assert!(ControlCommand::from_str("preset Foo\nstop").is_err());
@@ -1426,7 +1440,9 @@ mod tests {
             muted: false,
             monitor: true,
             flashsr: false,
+            pcnsf: false,
             persona: false,
+            engine: "Pure DSP".into(),
             f0_in: 120.0,
             f0_out: 205.0,
             lat_ms: 84.0,

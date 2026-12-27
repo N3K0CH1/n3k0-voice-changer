@@ -984,6 +984,21 @@ impl MotionEngine {
         springs_settled && self.idle_secs > 3.0
     }
 
+    /// True when ONLY the ambient Vocal Sky is keeping animation alive (stopped, settled, idle > 3s).
+    /// Callers can safely throttle GPU redraws to ~12 Hz for graceful starlight at 1/5th idle power.
+    pub fn is_sky_idle_only(&self) -> bool {
+        self.scene.sky_active
+            && !self.scene.high_contrast
+            && self.scene.effects_tier >= 1
+            && !self.scene.engine_live
+            && !self.scene.calibrating
+            && !self.scene.focus_mode
+            && !self.has_unsettled_springs()
+            && !self.has_active_error_agitation()
+            && !self.has_active_overlay_fx()
+            && self.idle_secs > 3.0
+    }
+
     pub fn step(&mut self, dt: f32) {
         let dt = if dt.is_finite() { dt.clamp(0.0, 0.08) } else { 0.0 };
 

@@ -563,6 +563,29 @@ static int n3k0_ort_has_provider(const OrtApi *api, const char *name) {
     return found;
 }
 
+static int n3k0_ort_check_tensor(const OrtApi *api, const OrtValue *v,
+                                 ONNXTensorElementDataType expect_type,
+                                 size_t min_elems, size_t *out_elems) {
+    if (out_elems) *out_elems = 0;
+    if (!api || !v) return 0;
+    OrtTensorTypeAndShapeInfo *info = NULL;
+    OrtStatus *st = api->GetTensorTypeAndShape(v, &info);
+    if (st || !info) {
+        if (st) api->ReleaseStatus(st);
+        return 0;
+    }
+    ONNXTensorElementDataType et = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+    size_t cnt = 0;
+    OrtStatus *s1 = api->GetTensorElementType(info, &et);
+    OrtStatus *s2 = !s1 ? api->GetTensorShapeElementCount(info, &cnt) : NULL;
+    api->ReleaseTensorTypeAndShapeInfo(info);
+    if (s1) api->ReleaseStatus(s1);
+    if (s2) api->ReleaseStatus(s2);
+    if (s1 || s2 || et != expect_type || cnt < min_elems) return 0;
+    if (out_elems) *out_elems = cnt;
+    return 1;
+}
+
 /* Configure session options + optional GPU EP probing. Returns N3K0_EP_ACTIVE_*. */
 static int n3k0_ort_configure_options(const OrtApi *api, void *lib, OrtSessionOptions *opts, int ep_pref,
                                       int cpu_threads) {
@@ -575,7 +598,12 @@ static int n3k0_ort_configure_options(const OrtApi *api, void *lib, OrtSessionOp
     st = api->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
     if (st) api->ReleaseStatus(st);
     if (api->AddSessionConfigEntry) {
-        st = api->AddSessionConfigEntry(opts, "session.intra_op.allow_spinning", "0");
+        /* Enable spinning on multi-thread neural graphs to eliminate per-op OS futex stalls
+         * (-10 to -120 ms/chunk on CPU!), while keeping 1-thread helper graphs spin-free. */
+        st = api->AddSessionConfigEntry(opts, "session.intra_op.allow_spinning", cpu_threads > 1 ? "1" : "0");
+        if (st) api->ReleaseStatus(st);
+        /* Flush subnormal floats to zero on x86/ARM to avoid 5-10x denormal slowdowns in quiet tails. */
+        st = api->AddSessionConfigEntry(opts, "session.set_denormal_as_zero", "1");
         if (st) api->ReleaseStatus(st);
     }
 

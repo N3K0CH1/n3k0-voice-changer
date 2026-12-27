@@ -214,13 +214,7 @@ impl StudioController {
             } else {
                 "Feminine voice studio"
             }));
-            sh.set_engine_mode(if self.cfg.rvc_enable {
-                2
-            } else if self.cfg.neural_polish {
-                1
-            } else {
-                0
-            });
+            sh.set_engine_mode(self.cfg.engine_mode().as_i32());
             sh.set_monitor_on(self.cfg.mon_enable);
             sh.set_bypassed(self.bypass);
             sh.set_muted(self.muted);
@@ -263,6 +257,7 @@ impl StudioController {
             stu.set_denoise_mode(self.cfg.denoise_mode);
             stu.set_denoise(slider_param_for("denoise", self.cfg.denoise, None));
             stu.set_neural_polish(self.cfg.neural_polish);
+            stu.set_pcnsf_enable(self.cfg.pcnsf_enable);
             stu.set_auto_gate(self.cfg.auto_gate);
             stu.set_gate(slider_param_for("gate", self.cfg.gate, None));
             stu.set_auto_level(self.cfg.auto_level);
@@ -310,9 +305,11 @@ impl StudioController {
             self.sync_pitch_hint(win);
         }
 
-        // Persona params (all 6 continuous sliders pulled from `config::ALL_SLIDER_PARAMS` SSOT!)
+        // Persona & Zero-Shot Neural params (all 8 continuous sliders pulled from `config::ALL_SLIDER_PARAMS` SSOT!)
         if (bits & DirtyFlags::PARAMS_RVC) != 0 {
             let per = win.global::<PersonaState>();
+            per.set_persona_engine(self.cfg.persona_engine);
+            per.set_any_persona_enable(self.cfg.any_persona_enabled());
             per.set_rvc_enable(self.cfg.rvc_enable);
             per.set_auto_pitch(self.cfg.rvc_auto_pitch);
             per.set_pitch_st(slider_param_for("rvc_pitch_st", self.cfg.rvc_pitch_st, None));
@@ -330,6 +327,21 @@ impl StudioController {
             };
             per.set_chunk_idx(cidx);
             per.set_speaker_id(self.cfg.rvc_sid);
+            per.set_meanvc_enable(self.cfg.meanvc_enable);
+            per.set_meanvc_preset(self.cfg.meanvc_preset);
+            per.set_meanvc_steps_idx((self.cfg.meanvc_steps - 2).clamp(0, 2));
+            per.set_meanvc_morph(slider_param_for("meanvc_morph", self.cfg.meanvc_morph, None));
+            per.set_seedvc_enable(self.cfg.seedvc_enable);
+            per.set_seedvc_steps(self.cfg.seedvc_steps);
+            per.set_seedvc_cfg(slider_param_for("seedvc_cfg", self.cfg.seedvc_cfg, Some(0.70)));
+            let scidx = match self.cfg.seedvc_chunk_ms {
+                ..=279 => 0,
+                280..=359 => 1,
+                360..=449 => 2,
+                _ => 3,
+            };
+            per.set_seedvc_chunk_idx(scidx);
+            per.set_ref_rec_active(self.persona_lib.ref_rec_active);
             self.sync_pitch_hint(win);
             self.sync_signal_chain_idle();
         }
@@ -390,8 +402,14 @@ impl StudioController {
     }
 
     pub fn estimated_idle_latency_str(&self) -> String {
-        let base_ms = if self.cfg.rvc_enable {
+        let base_ms = if self.cfg.seedvc_enable {
+            self.cfg.seedvc_chunk_ms + 104
+        } else if self.cfg.meanvc_enable {
+            if self.cfg.meanvc_preset == 1 { 225 } else { 415 }
+        } else if self.cfg.rvc_enable {
             self.cfg.rvc_chunk_ms
+        } else if self.cfg.pcnsf_enable {
+            if self.cfg.low_latency { 87 } else { 110 }
         } else if self.cfg.pitch_mode == PITCH_OFF {
             if self.cfg.low_latency { 16 } else { 24 }
         } else if self.cfg.low_latency {
@@ -399,10 +417,14 @@ impl StudioController {
         } else {
             85
         };
-        let extra = if !self.cfg.rvc_enable && self.cfg.neural_polish { 40 } else { 0 }
-            + if self.cfg.echo_cancel { 10 } else { 0 }
+        let flashsr_allowed = !self.cfg.rvc_enable && !self.cfg.pcnsf_enable;
+        let extra = if flashsr_allowed && self.cfg.neural_polish {
+            30
+        } else {
+            0
+        } + if self.cfg.echo_cancel { 10 } else { 0 }
             + if self.cfg.denoise >= 0.02 {
-                if self.cfg.denoise_mode == DENOISE_GTCRN { 27 } else { 5 }
+                if self.cfg.denoise_mode == DENOISE_GTCRN { 33 } else { 5 }
             } else {
                 0
             };
@@ -410,7 +432,13 @@ impl StudioController {
     }
 
     pub fn sync_pitch_hint(&mut self, win: &MainWindow) {
-        let hint = if self.cfg.rvc_enable {
+        let hint = if self.cfg.seedvc_enable {
+            "Seed-VC v2 Ultra-Natural active — voice & pitch adapt directly to your target reference clip."
+                .to_string()
+        } else if self.cfg.meanvc_enable {
+            "MeanVC2 Zero-Shot active — voice & pitch adapt directly to your target reference clip."
+                .to_string()
+        } else if self.cfg.rvc_enable {
             if self.cfg.rvc_auto_pitch {
                 format!(
                     "Persona Mode active — auto-matching pitch to ≈{:.0} Hz.",
@@ -436,7 +464,9 @@ impl StudioController {
         st.set_pitch_hint(SharedString::from(hint));
 
         // Parity fix: hide target line in Persona manual pitch, show rvc_target_hz in Persona Auto-Pitch!
-        let next_target = if self.cfg.rvc_enable {
+        let next_target = if self.cfg.seedvc_enable || self.cfg.meanvc_enable {
+            None
+        } else if self.cfg.rvc_enable {
             if self.cfg.rvc_auto_pitch {
                 Some(self.cfg.rvc_target_hz)
             } else {
@@ -452,14 +482,20 @@ impl StudioController {
             self.dirty.set(DirtyFlags::CHART_PITCH);
         }
         st.set_pitch_target_visible(next_target.is_some());
-        let next_sing = !self.cfg.rvc_enable && self.cfg.pitch_mode == PITCH_OFF;
+        let next_sing = !self.cfg.any_persona_enabled() && self.cfg.pitch_mode == PITCH_OFF;
         if self.pitch_graph.singing_grid != next_sing {
             self.pitch_graph.singing_grid = next_sing;
             self.dirty.set(DirtyFlags::CHART_PITCH);
         }
         let live = self.engine_state.is_live();
-        let next_badge = if self.cfg.rvc_enable {
+        let next_badge = if self.cfg.seedvc_enable {
+            "Seed-VC v2"
+        } else if self.cfg.meanvc_enable {
+            "MeanVC2"
+        } else if self.cfg.rvc_enable {
             "RVC v2"
+        } else if self.cfg.pcnsf_enable || (live && self.last_tel.np_state == 2) {
+            "PC-NSF 44k"
         } else if self.cfg.pitch_mode == PITCH_OFF || (live && self.last_tel.backend == 0) {
             "TRUE-ENV CEP"
         } else {
@@ -575,7 +611,7 @@ impl StudioController {
 
     pub fn sync_eq_from_cfg(&mut self) {
         let next_gains = [self.cfg.body, self.cfg.eq_pres, self.cfg.eq_sib, self.cfg.eq_air];
-        let next_fsr = self.cfg.neural_polish && !self.cfg.rvc_enable;
+        let next_fsr = self.cfg.neural_polish && !self.cfg.rvc_enable && !self.cfg.pcnsf_enable;
         if self.eq_canvas.gains != next_gains || self.eq_canvas.flashsr_on != next_fsr {
             self.eq_canvas.gains = next_gains;
             self.eq_canvas.flashsr_on = next_fsr;
@@ -587,8 +623,14 @@ impl StudioController {
         let live = self.engine_state.is_live();
         self.signal_chain.bypassed = self.bypass;
         self.signal_chain.muted = self.muted;
-        let lat_est = if self.cfg.rvc_enable {
+        let lat_est = if self.cfg.seedvc_enable {
+            format!("{} ms", self.cfg.seedvc_chunk_ms + 104)
+        } else if self.cfg.meanvc_enable {
+            if self.cfg.meanvc_preset == 1 { "225 ms" } else { "415 ms" }.to_string()
+        } else if self.cfg.rvc_enable {
             format!("{} ms", self.cfg.rvc_chunk_ms)
+        } else if self.cfg.pcnsf_enable {
+            if self.cfg.low_latency { "87 ms" } else { "110 ms" }.to_string()
         } else if self.cfg.pitch_mode == PITCH_OFF {
             if self.cfg.low_latency { "16 ms" } else { "24 ms" }.to_string()
         } else if self.cfg.low_latency {
@@ -616,8 +658,14 @@ impl StudioController {
             };
 
             st[3].active = live;
-            st[3].label = if self.cfg.rvc_enable {
+            st[3].label = if self.cfg.seedvc_enable {
+                "Seed-VC v2".into()
+            } else if self.cfg.meanvc_enable {
+                "MeanVC2".into()
+            } else if self.cfg.rvc_enable {
                 "RVC v2".into()
+            } else if self.cfg.pcnsf_enable || (live && self.last_tel.np_state == 2) {
+                "PC-NSF 44k".into()
             } else if self.cfg.pitch_mode == PITCH_OFF || (live && self.last_tel.backend == 0) {
                 "TRUE-ENV CEP".into()
             } else {
@@ -629,8 +677,9 @@ impl StudioController {
                 lat_est
             };
 
-            st[4].active = live && !self.cfg.rvc_enable;
-            st[4].sub = if self.cfg.rvc_enable { "bypass" } else { "EQ + SF" }.into();
+            let any_persona = self.cfg.any_persona_enabled();
+            st[4].active = live && !any_persona;
+            st[4].sub = if any_persona { "bypass" } else { "EQ + SF" }.into();
 
             st[5].active = live;
             st[5].sub = if !live {
@@ -641,7 +690,7 @@ impl StudioController {
                 "closed".into()
             };
 
-            let np_on = self.cfg.neural_polish && !self.cfg.rvc_enable;
+            let np_on = self.cfg.neural_polish && !self.cfg.rvc_enable && !self.cfg.pcnsf_enable;
             st[6].active = live && np_on;
             st[6].sub = if np_on { "48 kHz" } else { "off" }.into();
 
@@ -687,8 +736,8 @@ impl StudioController {
         };
 
         let st = win.global::<StageState>();
-        let pitch_paused = self.cfg.pitch_mode != PITCH_AUTO
-            && !(self.cfg.rvc_enable && self.cfg.rvc_auto_pitch);
+        let pitch_paused =
+            self.cfg.pitch_mode != PITCH_AUTO && !(self.cfg.rvc_enable && self.cfg.rvc_auto_pitch);
         if pitch_paused {
             st.set_prof_pitch_val(SharedString::from(if f0_est > 0.0 {
                 format!("{f0_est:.0} Hz")
@@ -758,18 +807,26 @@ impl StudioController {
         }
 
         if live && self.last_tel.rvc_state == 1 {
-            let st_val = if self.cfg.rvc_auto_pitch {
-                if self.last_tel.f0_est_hz > 40.0 {
-                    (12.0 * (self.cfg.rvc_target_hz / self.last_tel.f0_est_hz).log2())
-                        .clamp(-24.0, 24.0)
-                } else {
-                    0.0
-                }
+            if self.cfg.seedvc_enable {
+                st.set_prof_applied_val("Zero-Shot".into());
+                st.set_prof_applied_sub("Seed-VC v2 · BigVGAN v2".into());
+            } else if self.cfg.meanvc_enable {
+                st.set_prof_applied_val("Zero-Shot".into());
+                st.set_prof_applied_sub("MeanVC2 · neural timbre".into());
             } else {
-                self.cfg.rvc_pitch_st
-            };
-            st.set_prof_applied_val(SharedString::from(format!("{st_val:+.1} st")));
-            st.set_prof_applied_sub("Persona RVC v2 · neural timbre".into());
+                let st_val = if self.cfg.rvc_auto_pitch {
+                    if self.last_tel.f0_est_hz > 40.0 {
+                        (12.0 * (self.cfg.rvc_target_hz / self.last_tel.f0_est_hz).log2())
+                            .clamp(-24.0, 24.0)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    self.cfg.rvc_pitch_st
+                };
+                st.set_prof_applied_val(SharedString::from(format!("{st_val:+.1} st")));
+                st.set_prof_applied_sub("Persona RVC v2 · neural timbre".into());
+            }
         } else {
             let cur_st = if self.cfg.pitch_mode == PITCH_OFF {
                 0.0
@@ -1020,6 +1077,11 @@ impl StudioController {
             return tel.f0_hz;
         }
         if tel.rvc_state == 1 {
+            // MeanVC2 (16 kHz) and Seed-VC v2 (22.05 kHz) are zero-shot engines — never multiply
+            // input F0 by stale RVC semitone offsets!
+            if tel.rvc_sr == 16000 || tel.rvc_sr == 22050 {
+                return tel.f0_hz;
+            }
             let st = if self.cfg.rvc_auto_pitch {
                 if tel.f0_est_hz > 40.0 {
                     (12.0 * (self.cfg.rvc_target_hz / tel.f0_est_hz).log2()).clamp(-24.0, 24.0)
@@ -1061,6 +1123,20 @@ impl StudioController {
         } else {
             0.0
         };
+        let flashsr = self.cfg.neural_polish && !self.cfg.rvc_enable && !self.cfg.pcnsf_enable;
+        let engine = if self.cfg.seedvc_enable {
+            "Seed-VC v2"
+        } else if self.cfg.meanvc_enable {
+            "MeanVC2"
+        } else if self.cfg.rvc_enable {
+            "RVC v2"
+        } else if self.cfg.pcnsf_enable {
+            "PC-NSF"
+        } else if flashsr {
+            "Hybrid"
+        } else {
+            "Pure DSP"
+        };
         StatusSnapshot {
             version: VERSION.to_string(),
             state: self.engine_state.as_str().to_string(),
@@ -1074,8 +1150,10 @@ impl StudioController {
             bypass: self.bypass,
             muted: self.muted,
             monitor: self.cfg.mon_enable,
-            flashsr: self.cfg.neural_polish && !self.cfg.rvc_enable,
-            persona: self.cfg.rvc_enable,
+            flashsr,
+            pcnsf: self.cfg.pcnsf_enable && !self.cfg.any_persona_enabled(),
+            persona: self.cfg.any_persona_enabled(),
+            engine: engine.to_string(),
             f0_in,
             f0_out,
             lat_ms: if live { self.last_tel.lat_ms } else { 0.0 },
@@ -1120,8 +1198,14 @@ impl StudioController {
         } else {
             "Feminine"
         };
-        let tag = if self.cfg.rvc_enable {
+        let tag = if self.cfg.seedvc_enable {
+            " · Seed-VC v2"
+        } else if self.cfg.meanvc_enable {
+            " · MeanVC2"
+        } else if self.cfg.rvc_enable {
             " · Persona"
+        } else if self.cfg.pcnsf_enable {
+            " · PC-NSF"
         } else if self.cfg.neural_polish {
             " · Hybrid"
         } else {

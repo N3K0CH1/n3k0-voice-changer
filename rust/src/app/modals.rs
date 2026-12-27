@@ -382,8 +382,11 @@ impl StudioController {
         }
         self.cfg = restored;
         host_local.restore_into(&mut self.cfg);
-        // Never auto-arm Persona on cross-host backup import (voice paths are host-local and stripped).
+        // Never auto-arm neural engines on cross-host backup import (model/ref paths are host-local and stripped).
         self.cfg.rvc_enable = false;
+        self.cfg.pcnsf_enable = false;
+        self.cfg.meanvc_enable = false;
+        self.cfg.seedvc_enable = false;
         if self.cfg.simple_mode && (self.cfg.last_workspace == 1 || self.cfg.last_workspace == 3) {
             self.cfg.last_workspace = 0;
         }
@@ -426,10 +429,27 @@ impl StudioController {
         {
             self.restart_engine_if_live(win);
         } else {
-            self.push_all_params_to_engine();
-            if self.cfg.rvc_enable && self.engine_state.is_live() {
-                self.ensure_rvc_loaded_or_disarm(win, true);
+            // Backup imports always disarm neural modes — unload any live ONNX sessions from RAM too!
+            if let Some(ref host) = self.engine {
+                if self.persona_lib.loaded_key.take().is_some() {
+                    host.rvc_unload();
+                }
+                if self.persona_lib.mvc_loaded_key.take().is_some() {
+                    host.meanvc_unload();
+                }
+                if self.persona_lib.svc_loaded_key.take().is_some() {
+                    host.seedvc_unload();
+                }
+                if self.persona_lib.pcnsf_loaded_key.take().is_some() {
+                    host.pcnsf_unload();
+                }
+            } else {
+                self.persona_lib.loaded_key = None;
+                self.persona_lib.mvc_loaded_key = None;
+                self.persona_lib.svc_loaded_key = None;
+                self.persona_lib.pcnsf_loaded_key = None;
             }
+            self.push_all_params_to_engine();
         }
         self.dirty.set(
             DirtyFlags::ALL

@@ -52,17 +52,22 @@
 #define RVC_SR_OUT 48000
 #define RVC_CTX_LEFT_MS 480
 #define RVC_CTX_RIGHT_MS 60
+#define RVC_PAD_RIGHT_MS 40                                                    /* zero-latency mirror pad for clean sola_tail */
+#define RVC_PAD_RIGHT16 ((RVC_PAD_RIGHT_MS * RVC_SR_IN) / 1000)                /* 640 */
+#define RVC_PAD_RIGHT48 ((RVC_PAD_RIGHT_MS * RVC_SR_OUT) / 1000)               /* 1920 */
 #define RVC_MIN_CHUNK_MS 80
 #define RVC_MAX_CHUNK_MS 240
 #define RVC_MAX_WIN_MS (RVC_CTX_LEFT_MS + RVC_MAX_CHUNK_MS + RVC_CTX_RIGHT_MS) /* 780 ms */
 #define RVC_MAX_IN16 ((RVC_MAX_WIN_MS * RVC_SR_IN) / 1000)                     /* 12480 */
-#define RVC_MAX_FRAMES 128                                                     /* >= 78 */
+#define RVC_MAX_PAD_IN16 (RVC_MAX_IN16 + RVC_PAD_RIGHT16)                      /* 13120 */
+#define RVC_MAX_FRAMES 128                                                     /* >= 82 */
 #define RVC_MAX_DIM 768
 #define RVC_MAX_CHUNK48 ((RVC_MAX_CHUNK_MS * RVC_SR_OUT) / 1000)               /* 11520 */
-#define RVC_SOLA_LEN 960                                                       /* 20 ms @ 48 kHz */
+#define RVC_SOLA_LEN 1152                                                      /* 24 ms @ 48 kHz (silky 80 ms seams) */
 #define RVC_SOLA_HALF 576                                                      /* +/- 12 ms search (covers 80 Hz!) */
 #define RVC_SOLA_SEARCH (2 * RVC_SOLA_HALF)                                    /* 1152 */
 #define RVC_SLICE48_CAP (RVC_MAX_CHUNK48 + RVC_SOLA_LEN + RVC_SOLA_SEARCH + 64)
+#define RVC_ACT48_CAP (RVC_MAX_CHUNK48 + RVC_CTX_RIGHT_MS * 48 + 4800)         /* aligned 48k dry for index-free protect */
 #define RVC_FIR_LEN N3K0_AA_FIR_LEN
 #define RVC_OUT_CAP 32768
 #define RVC_OUT_MASK (RVC_OUT_CAP - 1)
@@ -263,6 +268,8 @@ typedef struct {
     float *w_rnd;        /* [512 * RVC_MAX_FRAMES] rolling phase-coherent flow noise */
     int w_rnd_valid;
     float *w_slice48;    /* [RVC_SLICE48_CAP] resampled active slice only */
+    float *w_pad16;      /* [RVC_MAX_PAD_IN16] mirror-padded input for edge-clean ContentVec/RVC */
+    N3k0RFFT *morph_rfft;/* lazy-init 1024-pt Real-FFT for phase-coherent spectral-envelope morphing */
     float sola_tail[RVC_SOLA_LEN];
     int have_sola;
     int sola_drift;      /* cumulative SOLA drift for smooth spring-centering */
@@ -1977,14 +1984,116 @@ static void rvc_apply_index(const RvcEngine *r, float *feats, const float *f0, i
     }
 }
 
-/* Execute one full ContentVec + FCPE/Viterbi + RVC v2 + Polyphase Slice Resample + SOLA step */
-static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterbi_f0, int n16, int chunk_ms,
-                            const RvcCtl *ctl, float *out_chunk48) {
+/* Phase-coherent spectral-envelope dual-voice morphing (1024-pt STFT, hop=256, sqrt-Hann COLA).
+ * Transfers smooth cepstral vocal-tract log-envelope of target voice onto dominant carrier's coherent
+ * harmonic phase — completely eliminates NSF-HiFiGAN waveform-sum chorusing / comb-filtering! */
+static void rvc_morph_spectral_blend_one(RvcEngine *r, const float *car, const float *tgt,
+                                         float *dst, int len, double alpha) {
+    const int N = 1024, HOP = 256, NB = N / 2 + 1, LIFTER = 44;
+    double win[1024], xa[1024], xb[1024];
+    double ra[513], ia[513], rb[513], ib[513];
+    double lma[513], lmb[513], cbuf[1024], cre[513], cim[513], tre[512], tim[512];
+    double lw[1024];
+    for (int n = 0; n < N; n++) {
+        win[n] = sqrt(0.5 - 0.5 * cos(2.0 * M_PI * (double)n / (double)N));
+        int q = (n <= N / 2) ? n : (N - n);
+        if (q < (int)(0.75 * LIFTER)) lw[n] = 1.0;
+        else if (q < LIFTER) lw[n] = 0.5 + 0.5 * cos(M_PI * (q - 0.75 * LIFTER) / (0.25 * LIFTER));
+        else lw[n] = 0.0;
+    }
+
+    float *out = (float *)calloc((size_t)len, sizeof(float));
+    float *wsum = (float *)calloc((size_t)len, sizeof(float));
+    if (!out || !wsum) {
+        free(out);
+        free(wsum);
+        memcpy(dst, car, (size_t)len * sizeof(float));
+        return;
+    }
+
+    for (int pos = 0; pos < len; pos += HOP) {
+        for (int n = 0; n < N; n++) {
+            int idx = pos + n - N / 2;
+            float vc = (idx >= 0 && idx < len) ? car[idx] : 0.0f;
+            float vt = (idx >= 0 && idx < len) ? tgt[idx] : 0.0f;
+            xa[n] = (double)vc * win[n];
+            xb[n] = (double)vt * win[n];
+        }
+        n3k0_rfft_fwd(r->morph_rfft, xa, ra, ia);
+        n3k0_rfft_fwd(r->morph_rfft, xb, rb, ib);
+        for (int k = 0; k < NB; k++) {
+            lma[k] = 0.5 * log(ra[k] * ra[k] + ia[k] * ia[k] + 1e-12);
+            lmb[k] = 0.5 * log(rb[k] * rb[k] + ib[k] * ib[k] + 1e-12);
+        }
+        /* Compute smooth spectral-envelope difference via cepstral liftering on (lmb - lma) directly! */
+        double diff_lm[513];
+        for (int k = 0; k < NB; k++) diff_lm[k] = lmb[k] - lma[k];
+        n3k0_rfft_even_inv(r->morph_rfft, diff_lm, cbuf, tre, tim);
+        for (int n = 0; n < N; n++) cbuf[n] *= lw[n];
+        n3k0_rfft_fwd(r->morph_rfft, cbuf, cre, cim);
+        for (int k = 0; k < NB; k++) {
+            /* Smooth vocal-tract timbre transfer (clamped +/-12 dB) on carrier's exact coherent phase */
+            double g = exp(clampd(alpha * cre[k], -1.38, 1.38));
+            ra[k] *= g;
+            ia[k] *= g;
+        }
+        n3k0_rfft_inv(r->morph_rfft, ra, ia, xa, tre, tim);
+        for (int n = 0; n < N; n++) {
+            int idx = pos + n - N / 2;
+            if (idx >= 0 && idx < len) {
+                out[idx] += (float)(xa[n] * win[n]);
+                wsum[idx] += (float)(win[n] * win[n]);
+            }
+        }
+    }
+    for (int i = 0; i < len; i++) {
+        float v = (wsum[i] > 1e-6f) ? (out[i] / wsum[i]) : car[i];
+        dst[i] = isfinite(v) ? v : car[i];
+    }
+    free(out);
+    free(wsum);
+}
+
+static void rvc_morph_spectral_blend(RvcEngine *r, float *a, const float *b, int len, float m) {
+    if (!r || !a || !b || len < 1024) return;
+    if (!r->morph_rfft) {
+        r->morph_rfft = (N3k0RFFT *)malloc(sizeof(N3k0RFFT));
+        if (!r->morph_rfft) return;
+        n3k0_rfft_init(r->morph_rfft, 1024);
+    }
+    /* Smooth cosine transition across m in [0.45, 0.55] eliminates sudden carrier phase flip at 0.50! */
+    if (m > 0.45f && m < 0.55f) {
+        float *tmp_a = (float *)malloc((size_t)len * sizeof(float));
+        float *tmp_b = (float *)malloc((size_t)len * sizeof(float));
+        if (tmp_a && tmp_b) {
+            rvc_morph_spectral_blend_one(r, a, b, tmp_a, len, (double)m);
+            rvc_morph_spectral_blend_one(r, b, a, tmp_b, len, (double)(1.0f - m));
+            double t = ((double)m - 0.45) / 0.10;
+            float wb = (float)(0.5 - 0.5 * cos(M_PI * t));
+            float wa = 1.0f - wb;
+            for (int i = 0; i < len; i++) a[i] = wa * tmp_a[i] + wb * tmp_b[i];
+            free(tmp_a);
+            free(tmp_b);
+            return;
+        }
+        free(tmp_a);
+        free(tmp_b);
+    }
+    if (m > 0.5f) {
+        rvc_morph_spectral_blend_one(r, b, a, a, len, (double)(1.0f - m));
+    } else {
+        rvc_morph_spectral_blend_one(r, a, b, a, len, (double)m);
+    }
+}
+
+/* Execute one full ContentVec + FCPE/SwiftF0 + RVC v2 + Polyphase Slice Resample + SOLA step */
+static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterbi_f0, int n16,
+                            int chunk_ms, const RvcCtl *ctl, float *out_chunk48) {
     const int chunk48 = (chunk_ms * RVC_SR_OUT) / 1000;
     const int right16 = (RVC_CTX_RIGHT_MS * RVC_SR_IN) / 1000;
     const int chunk16 = (chunk_ms * RVC_SR_IN) / 1000;
 
-    if (!r->w_feats || !r->w_rnd || !r->w_slice48) {
+    if (!r->w_feats || !r->w_rnd || !r->w_slice48 || !r->w_pad16) {
         memset(out_chunk48, 0, (size_t)chunk48 * sizeof(float));
         return;
     }
@@ -2035,11 +2144,23 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
     float *yraw_conv = NULL;
     int ni = 0;
 
-    /* 2. ContentVec forward pass */
-    int64_t vec_sh2[2] = {1, n16};
-    int64_t vec_sh3[3] = {1, 1, n16};
+    /* 2. ContentVec forward pass with zero-latency 40 ms tapered right mirror-pad
+     * (gives sola_tail 68 ms of clean receptive-field context instead of 28 ms at +0.0 ms latency!) */
+    const int pad_n16 = (n16 + RVC_PAD_RIGHT16 <= RVC_MAX_PAD_IN16) ? (n16 + RVC_PAD_RIGHT16) : n16;
+    const int actual_pad16 = pad_n16 - n16;
+    memcpy(r->w_pad16, in16, (size_t)n16 * sizeof(float));
+    for (int i = 0; i < actual_pad16; i++) {
+        int src_i = n16 - 1 - i;
+        if (src_i < 0) src_i = 0;
+        float taper = 0.5f + 0.5f * cosf((float)M_PI * (float)i / (float)actual_pad16);
+        r->w_pad16[n16 + i] = in16[src_i] * taper;
+    }
+    const float *feed16 = r->w_pad16;
+
+    int64_t vec_sh2[2] = {1, pad_n16};
+    int64_t vec_sh3[3] = {1, 1, pad_n16};
     st = api->CreateTensorWithDataAsOrtValue(
-        r->mem, (void *)in16, (size_t)n16 * sizeof(float),
+        r->mem, (void *)feed16, (size_t)pad_n16 * sizeof(float),
         (r->vec_in_rank == 2) ? vec_sh2 : vec_sh3, (size_t)r->vec_in_rank,
         ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &vec_in);
     const char *vin_nm[1] = {r->vec_in_name};
@@ -2066,6 +2187,8 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
         vnd != 3 || vdims[0] != 1 || vdims[1] <= 0 || vdims[1] > 65536 || vdims[2] != r->vec_dim)
         goto run_fail;
 
+    /* RVC v2 TextEncoder is trained on PyTorch F.interpolate(scale_factor=2, mode='nearest'):
+     * matching nearest-neighbor 50->100 Hz upsampling keeps features strictly on-manifold! */
     int T_vec = (int)vdims[1];
     int T = T_vec * 2;
     if (T > RVC_MAX_FRAMES) T = RVC_MAX_FRAMES;
@@ -2092,9 +2215,9 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
     memset(f0_hz, 0, sizeof(f0_hz));
     int got_neural_f0 = 0;
     if (r->has_fcpe && r->fcpe_sess) {
-        int64_t fsh2[2] = {1, n16};
-        int64_t fsh3[3] = {1, n16, 1};
-        st = api->CreateTensorWithDataAsOrtValue(r->mem, (void *)in16, (size_t)n16 * sizeof(float),
+        int64_t fsh2[2] = {1, pad_n16};
+        int64_t fsh3[3] = {1, pad_n16, 1};
+        st = api->CreateTensorWithDataAsOrtValue(r->mem, (void *)feed16, (size_t)pad_n16 * sizeof(float),
                                                  r->fcpe_in_rank == 3 ? fsh3 : fsh2,
                                                  (size_t)(r->fcpe_in_rank == 3 ? 3 : 2),
                                                  ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &fcpe_in);
@@ -2163,12 +2286,12 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
         }
     }
     if (!got_neural_f0 && r->has_swiftf0 && r->swift_sess) {
-        /* Bundled SwiftF0 (hop=256 @ 16 kHz = 16 ms -> linearly interpolated to RVC 10 ms grid!) */
-        int64_t ash[2] = {1, n16};
+        /* Bundled SwiftF0 (hop=256 @ 16 kHz = 16 ms -> aligned +160 samp to ContentVec center & log-interp!) */
+        int64_t ash[2] = {1, pad_n16};
         float fmin_v = 50.0f, fmax_v = 1000.0f;
         OrtValue *s_ins[3] = {NULL, NULL, NULL};
         OrtValue *s_outs[2] = {NULL, NULL};
-        OrtStatus *ss = api->CreateTensorWithDataAsOrtValue(r->mem, (void *)in16, (size_t)n16 * sizeof(float), ash, 2,
+        OrtStatus *ss = api->CreateTensorWithDataAsOrtValue(r->mem, (void *)feed16, (size_t)pad_n16 * sizeof(float), ash, 2,
                                                             ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &s_ins[0]);
         if (!ss) ss = api->CreateTensorWithDataAsOrtValue(r->mem, &fmin_v, sizeof(float), NULL, 0,
                                                           ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &s_ins[1]);
@@ -2210,7 +2333,8 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
                     const double *p_d = p_is_f64 ? (const double *)p_raw : NULL;
                     const float *p_f = p_is_f32 ? (const float *)p_raw : NULL;
                     for (int t = 0; t < T; t++) {
-                        double pos = ((double)t * 160.0) / 256.0; /* 10 ms frame -> 16 ms SwiftF0 frame */
+                        /* Align SwiftF0 (centered 16 ms hop) to ContentVec unpadded CNN center (+160 samp = +10 ms) */
+                        double pos = ((double)t * 160.0 + 160.0) / 256.0;
                         int idx = (int)floor(pos);
                         double fr = pos - (double)idx;
                         if (idx < 0) idx = 0;
@@ -2219,9 +2343,9 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
                         double v1 = p_d ? p_d[idx] : (double)p_f[idx];
                         double v2 = p_d ? p_d[idx2] : (double)p_f[idx2];
                         float c1v = p_conf[idx], c2v = p_conf[idx2];
-                        if (c1v >= 0.45f && c2v >= 0.45f && v1 > 45.0 && v2 > 45.0) {
-                            f0_hz[t] = (float)((1.0 - fr) * v1 + fr * v2);
-                        } else if (c1v >= 0.50f && v1 > 45.0) {
+                        if (c1v >= 0.22f && c2v >= 0.22f && v1 > 45.0 && v2 > 45.0) {
+                            f0_hz[t] = (float)exp((1.0 - fr) * log(v1) + fr * log(v2));
+                        } else if (c1v >= 0.28f && v1 > 45.0) {
                             f0_hz[t] = (float)v1;
                         } else {
                             f0_hz[t] = 0.0f;
@@ -2382,10 +2506,11 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
         yraw = yraw_conv;
     }
 
-    /* 7. Polyphase resample ONLY the active SOLA+chunk slice (~200 ms instead of full ~700 ms) */
+    /* 7. Polyphase resample ONLY the active SOLA+chunk slice (excluding right mirror pad!) */
     int n48 = (int)floor((double)out_n * (double)RVC_SR_OUT / (double)r->rvc_sr);
+    const int pad48 = actual_pad16 * 3;
     const int right48 = (RVC_CTX_RIGHT_MS * RVC_SR_OUT) / 1000;
-    int start0 = n48 - right48 - chunk48;
+    int start0 = n48 - pad48 - right48 - chunk48;
     if (start0 < RVC_SOLA_HALF) start0 = RVC_SOLA_HALF;
     if (start0 + RVC_SOLA_HALF + chunk48 + RVC_SOLA_LEN > n48) {
         start0 = n48 - chunk48 - RVC_SOLA_LEN - RVC_SOLA_HALF;
@@ -2472,10 +2597,10 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
                     if (!isfinite(g2)) g2 = 1.0f;
                     else if (g2 < 0.35f) g2 = 0.35f;
                     else if (g2 > 2.80f) g2 = 2.80f;
-                    float mf = (float)m, imf = 1.0f - mf;
-                    for (int i = 0; i < slice_len; i++) {
-                        r->w_slice48[i] = imf * r->w_slice48[i] + mf * (r->w_slice48_b[i] * g2);
-                    }
+                    float mf = (float)m;
+                    for (int i = 0; i < slice_len; i++) r->w_slice48_b[i] *= g2;
+                    /* Phase-coherent spectral-envelope morphing (eliminates dual-generator chorusing!) */
+                    rvc_morph_spectral_blend(r, r->w_slice48, r->w_slice48_b, slice_len, mf);
                 }
                 free(y2_conv);
             } else {
@@ -2494,41 +2619,50 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
         if (out2) api->ReleaseValue(out2);
     }
 
-    /* 8. SOLA cross-correlation phase lock inside the resampled slice */
+    /* 8. SOLA cross-correlation phase lock inside the resampled slice (float SIMD + stride-2 Pass 0) */
     int local_start0 = start0 - slice_origin;
     int best_off = 0;
-    if (r->have_sola && local_start0 >= RVC_SOLA_HALF && local_start0 + RVC_SOLA_HALF + RVC_SOLA_LEN <= slice_len) {
-        double tail_e = 0.0;
-        for (int i = 0; i < RVC_SOLA_LEN; i++) tail_e += (double)r->sola_tail[i] * (double)r->sola_tail[i];
-        if (tail_e > 1e-10) {
-            double best_cc = -2.0;
+    int was_have_sola = r->have_sola;
+    if (was_have_sola && local_start0 >= RVC_SOLA_HALF && local_start0 + RVC_SOLA_HALF + RVC_SOLA_LEN <= slice_len) {
+        float tail_e = 0.0f;
+        for (int i = 0; i < RVC_SOLA_LEN; i++) tail_e += r->sola_tail[i] * r->sola_tail[i];
+        if (tail_e > 1e-10f) {
+            float tail_e2 = 0.0f;
+            for (int i = 0; i < RVC_SOLA_LEN; i += 2) tail_e2 += r->sola_tail[i] * r->sola_tail[i];
+            float best_cc = -2.0f;
             for (int pass = 0; pass < 2; pass++) {
                 int lo = pass ? (best_off - 1) : -RVC_SOLA_HALF;
                 int hi = pass ? (best_off + 1) : RVC_SOLA_HALF;
                 int step = pass ? 1 : 2;
+                int istr = pass ? 1 : 2;
+                float te_u = pass ? tail_e : tail_e2;
                 if (lo < -RVC_SOLA_HALF) lo = -RVC_SOLA_HALF;
                 if (hi > RVC_SOLA_HALF) hi = RVC_SOLA_HALF;
                 for (int d = lo; d <= hi; d += step) {
                     const float *cand = r->w_slice48 + local_start0 + d;
-                    double dot = 0.0, ce = 0.0;
-                    for (int i = 0; i < RVC_SOLA_LEN; i++) {
-                        double c = (double)cand[i];
-                        dot += (double)r->sola_tail[i] * c;
+                    float dot = 0.0f, ce = 0.0f;
+                    for (int i = 0; i < RVC_SOLA_LEN; i += istr) {
+                        float c = cand[i];
+                        dot += r->sola_tail[i] * c;
                         ce += c * c;
                     }
-                    double cc = dot / sqrt(tail_e * ce + 1e-12);
-                    if (cc > best_cc) {
-                        best_cc = cc;
+                    float cc = dot / sqrtf(te_u * ce + 1e-12f);
+                    /* Gentle spring-centering bias keeps SOLA from pinning against +/-RVC_SOLA_HALF walls */
+                    float dn = (float)d / (float)RVC_SOLA_HALF;
+                    float score = cc - 0.035f * dn * dn;
+                    if (score > best_cc) {
+                        best_cc = score;
                         best_off = d;
                     }
                 }
             }
+            if (best_cc < 0.20f) best_off = 0;
         }
     }
 
     int sidx = local_start0 + best_off;
     if (sidx < 0) sidx = 0;
-    r->sola_drift += best_off;
+    r->sola_drift = best_off;
     for (int i = 0; i < chunk48; i++) {
         float v = (sidx + i < slice_len) ? r->w_slice48[sidx + i] : 0.0f;
         out_chunk48[i] = isfinite(v) ? v : 0.0f;
@@ -2571,10 +2705,17 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
     }
 
     /* Raised-cosine SOLA crossfade with previous chunk's tail BEFORE saving the new tail */
-    if (r->have_sola) {
+    if (was_have_sola) {
         for (int i = 0; i < RVC_SOLA_LEN && i < chunk48; i++) {
             float a = 0.5f - 0.5f * cosf((float)M_PI * (float)i / (float)(RVC_SOLA_LEN - 1));
             out_chunk48[i] = r->sola_tail[i] * (1.0f - a) + out_chunk48[i] * a;
+        }
+    } else {
+        /* Soft 2 ms onset fade-in after silence bypass eliminates wake-up click */
+        const int f_on = (96 < chunk48) ? 96 : chunk48;
+        for (int i = 0; i < f_on; i++) {
+            float a = 0.5f - 0.5f * cosf((float)M_PI * (float)i / (float)(f_on > 1 ? (f_on - 1) : 1));
+            out_chunk48[i] *= a;
         }
     }
     for (int i = 0; i < RVC_SOLA_LEN; i++) {
@@ -2639,6 +2780,8 @@ static void *rvc_worker_loop(void *arg) {
             RvcCtl ctl = r->job_ctl;
             if (n16 > RVC_MAX_IN16) n16 = RVC_MAX_IN16;
             if (n16 < 0) n16 = 0;
+            int chunk48 = (chunk_ms * RVC_SR_OUT) / 1000;
+            if (chunk48 > RVC_MAX_CHUNK48) chunk48 = RVC_MAX_CHUNK48;
             memcpy(local_in, r->job_in16, (size_t)n16 * sizeof(float));
             memcpy(local_f0, r->job_f0, sizeof(local_f0));
             __atomic_store_n(&r->job_consumed_seq, jseq, __ATOMIC_RELEASE);
@@ -2652,7 +2795,6 @@ static void *rvc_worker_loop(void *arg) {
                 r->worker_gen = my_gen;
             }
 
-            int chunk48 = (chunk_ms * RVC_SR_OUT) / 1000;
             rvc_infer_chunk(r, local_in, local_f0, n16, chunk_ms, &ctl, local_out);
 
             if (my_gen == __atomic_load_n(&r->reset_gen, __ATOMIC_ACQUIRE) &&
@@ -2778,6 +2920,7 @@ static void rvc_ensure_buffers(RvcEngine *r) {
     if (!r->w_rnd) r->w_rnd = (float *)calloc((size_t)512 * RVC_MAX_FRAMES, sizeof(float));
     if (!r->w_slice48) r->w_slice48 = (float *)calloc(RVC_SLICE48_CAP, sizeof(float));
     if (!r->w_slice48_b) r->w_slice48_b = (float *)calloc(RVC_SLICE48_CAP, sizeof(float));
+    if (!r->w_pad16) r->w_pad16 = (float *)calloc(RVC_MAX_PAD_IN16, sizeof(float));
 }
 
 static void rvc_ensure_workers(RvcEngine *r) {
@@ -2920,6 +3063,8 @@ static void rvc_free(RvcEngine *r) {
     free(r->w_rnd);       r->w_rnd = NULL;
     free(r->w_slice48);   r->w_slice48 = NULL;
     free(r->w_slice48_b); r->w_slice48_b = NULL;
+    free(r->w_pad16);     r->w_pad16 = NULL;
+    free(r->morph_rfft);  r->morph_rfft = NULL;
     pthread_cond_destroy(&r->ctrl_cv);
     pthread_mutex_destroy(&r->ctrl_lock);
     pthread_mutex_destroy(&r->state_lock);
@@ -2954,13 +3099,21 @@ static void rvc_reset_stream(RvcEngine *r) {
     }
 }
 
+static int rvc_async_prime_wait48(const RvcEngine *r, int chunk48) {
+    int ep = __atomic_load_n(&r->ep_active_pub, __ATOMIC_ACQUIRE);
+    /* On GPU (T_infer ~8-15 ms), 50 ms prime margin (2400 samp) saves up to -110 ms live latency! */
+    if (ep != N3K0_EP_ACTIVE_CPU && chunk48 > 2400) return 2400;
+    return chunk48;
+}
+
 /* Compute exact streaming latency in 48 kHz samples (including ContentVec unpadded CNN offset) */
 static int rvc_calc_latency_samples(const RvcEngine *r, int chunk_ms) {
     int qms = rvc_quantize_chunk_ms(chunk_ms);
     int chunk48 = (qms * RVC_SR_OUT) / 1000;
     int right48 = (RVC_CTX_RIGHT_MS * RVC_SR_OUT) / 1000;
     int fir_half = (RVC_FIR_LEN - 1) / 2; /* 15 samples @ 48 kHz */
-    return (r->use_async ? 2 * chunk48 : chunk48) + right48 + fir_half + RVC_CVEC_OFFSET48;
+    int extra = r->use_async ? rvc_async_prime_wait48(r, chunk48) : 0;
+    return chunk48 + extra + right48 + fir_half + RVC_CVEC_OFFSET48;
 }
 
 /* Process one 48 kHz mono block (n == 256).
@@ -2983,10 +3136,11 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
     }
     int active = (ctl->enable && ready);
     int qms = rvc_quantize_chunk_ms(ctl->chunk_ms);
-    r->latency_samples = rvc_calc_latency_samples(r, r->active_chunk_ms);
+    __atomic_store_n(&r->latency_samples, rvc_calc_latency_samples(r, r->active_chunk_ms), __ATOMIC_RELEASE);
 
     if (!active && r->mix <= 1e-6) {
-        if (r->mix != 0.0 || r->primed || r->hop_fill16 > 0 || r->pending_chunk_ms != 0) {
+        if (r->mix != 0.0 || r->primed || r->prime_started || r->prime_wait48 > 0 ||
+            r->out_count > 0 || r->hop_fill16 > 0 || r->pending_chunk_ms != 0) {
             r->mix = 0.0;
             r->pending_chunk_ms = 0;
             rvc_reset_stream(r);
@@ -3021,7 +3175,7 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
         if (r->mix <= 1e-6) {
             r->active_chunk_ms = qms;
             r->pending_chunk_ms = 0;
-            r->latency_samples = rvc_calc_latency_samples(r, qms);
+            __atomic_store_n(&r->latency_samples, rvc_calc_latency_samples(r, qms), __ATOMIC_RELEASE);
             rvc_reset_stream(r);
         } else {
             r->pending_chunk_ms = qms;
@@ -3099,10 +3253,9 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
                             uint32_t nseq = jseq + 1u;
                             if (nseq == 0u) nseq = 1u;
                             if (!r->prime_started) {
-                                /* Hold 1 full chunk margin before draining out_ring so latency is exact
-                                 * 2 * chunk48 + right48 and silence->speech onset never underruns. */
+                                /* Hold exact prime margin before draining out_ring (tightened to 50 ms on GPU!). */
                                 r->prime_started = 1;
-                                r->prime_wait48 = chunk48;
+                                r->prime_wait48 = rvc_async_prime_wait48(r, chunk48);
                             }
                             __atomic_store_n(&r->job_seq, nseq, __ATOMIC_RELEASE);
                             rvc_wake_worker(r);
@@ -3180,7 +3333,8 @@ static int rvc_process(RvcEngine *r, const float *in48, float *out48, float *mix
 
         /* Keep Pure DSP live until the first async RVC chunk is primed, and hold RVC at 1.0 during exit pre-roll */
         double tgt = (ctl->dsp_preroll_hold ||
-                      (active && r->primed && r->pending_chunk_ms == 0 && !hotswap_pending))
+                      (active && (r->primed || (!r->use_async && r->mix > 0.5)) &&
+                       r->pending_chunk_ms == 0 && !hotswap_pending))
                          ? 1.0
                          : 0.0;
         r->mix += 0.0025 * (tgt - r->mix);

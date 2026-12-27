@@ -83,8 +83,11 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
                     "neural_polish" => {
                         s.cfg.neural_polish = b;
                         if b && s.cfg.rvc_enable {
-                            // Enforce FlashSR <-> Persona mutual exclusion!
+                            // Enforce FlashSR <-> Persona mutual exclusion and free RVC ONNX RAM!
                             s.cfg.rvc_enable = false;
+                            if let Some(ref tr) = s.transport {
+                                tr.rvc_unload();
+                            }
                             s.send_param(ParamId::RvcEnable, 0.0);
                             s.send_param(ParamId::TargetHz, s.cfg.effective_engine_target_hz());
                         }
@@ -219,8 +222,11 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
                     );
                     return;
                 }
-                // Enforce FlashSR <-> Persona mutual exclusion
+                // Enforce FlashSR <-> Persona mutual exclusion & clear desktop-only neural flags
                 s.cfg.neural_polish = false;
+                s.cfg.pcnsf_enable = false;
+                s.cfg.meanvc_enable = false;
+                s.cfg.seedvc_enable = false;
                 s.cfg.rvc_enable = true;
                 s.sync_pitch_chart_target();
                 if let Some(ref tr) = s.transport {

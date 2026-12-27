@@ -255,7 +255,13 @@ pub fn decode_audio_to_48k_mono(path: &Path) -> Result<Vec<f32>, String> {
     }
 
     #[allow(unused_mut)]
-    let mut canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let mut canon = path.canonicalize().unwrap_or_else(|_| {
+        if path.is_relative() && path.to_string_lossy().starts_with('-') {
+            Path::new(".").join(path)
+        } else {
+            path.to_path_buf()
+        }
+    });
     #[cfg(windows)]
     {
         if let Some(s) = canon.to_str() {

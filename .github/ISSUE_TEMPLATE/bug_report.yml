@@ -23,7 +23,7 @@ body:
     id: version
     attributes:
       label: App Version
-      placeholder: "e.g., v5.2.0 (shown in bottom-right dock)"
+      placeholder: "e.g., v6.0.0 (shown in bottom-right dock)"
     validations:
       required: true
   - type: dropdown
@@ -33,6 +33,10 @@ body:
       options:
         - Pure DSP (HNM-PSOLA v2)
         - Hybrid (Pure DSP + FlashSR)
+        - Hybrid Neural (PC-NSF-HiFiGAN 44.1 kHz)
+        - Persona — MeanVC2 Zero-Shot
+        - Persona — Seed-VC v2 Ultra-Natural
+        - Persona — RVC v2 ONNX
         - Pure DSP + GTCRN Neural Denoiser
         - Singing / Cepstral (Off · singing)
         - Persona / Neural Mode (RVC v2 ONNX)

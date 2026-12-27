@@ -12,7 +12,7 @@ use n3k0_studio::audio_sys::{EchoCancel, VirtualMic};
 use n3k0_studio::config::{AppConfig, AppPaths};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::WindowEvent;
-use slint::PhysicalSize;
+use slint::{ComponentHandle, PhysicalSize};
 
 struct TestPlatform {
     window: Rc<MinimalSoftwareWindow>,
@@ -146,6 +146,52 @@ fn chart_containers_do_not_jump_across_hidpi_renders() {
                     "dpr={dpr} {name} crushed left/right ratio: left_w={:.1} right_w={:.1}",
                     base.0, base.2
                 ));
+            }
+        }
+
+        // Verify Persona Workspace (ws=2) stays unclipped and stable across all 3 neural tabs at minimum 1120x680!
+        let min_pw = (1120.0 * dpr).round() as u32;
+        let min_ph = (680.0 * dpr).round() as u32;
+        sw_win.set_size(PhysicalSize::new(min_pw, min_ph));
+        let mut min_buf = vec![slint::Rgb8Pixel::new(0, 0, 0); (min_pw * min_ph) as usize];
+        {
+            let mut s = ctrl.borrow_mut();
+            s.switch_workspace(&win, 2);
+        }
+        for tab in 0..=2 {
+            {
+                let mut s = ctrl.borrow_mut();
+                s.cfg.persona_engine = tab;
+                win.global::<n3k0_studio::app::PersonaState>().set_persona_engine(tab);
+                s.refresh_rvc_models(&win);
+            }
+            let mut tab_hist: Vec<(f32, f32)> = Vec::new();
+            for tick in 0..4 {
+                slint::platform::update_timers_and_animations();
+                sw_win.request_redraw();
+                sw_win.draw_if_needed(|renderer| {
+                    renderer.render(&mut min_buf, min_pw as usize);
+                });
+                if tick >= 1 {
+                    tab_hist.push((win.get_persona_left_w(), win.get_persona_right_w()));
+                }
+            }
+            let b = tab_hist[0];
+            if b.0 < 360.0 || b.1 < 360.0 {
+                failures.push(format!(
+                    "dpr={dpr} Persona tab={tab} collapsed at 1120x680: left_w={:.1} right_w={:.1}",
+                    b.0, b.1
+                ));
+            }
+            for (i, &cur) in tab_hist.iter().enumerate().skip(1) {
+                let diff = (cur.0 - b.0).abs().max((cur.1 - b.1).abs());
+                if diff > 0.5 {
+                    failures.push(format!(
+                        "dpr={dpr} Persona tab={tab} tick {} jumped by {diff:.1}px: base={b:?} cur={cur:?}",
+                        i + 1
+                    ));
+                    break;
+                }
             }
         }
     }

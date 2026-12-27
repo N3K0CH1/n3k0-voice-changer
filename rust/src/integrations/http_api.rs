@@ -30,7 +30,8 @@ background:rgba(15,17,28,0.86);border:1px solid rgba(255,255,255,0.14);backdrop-
 async function poll(){try{const r=await fetch('/status');if(!r.ok)throw new Error();const j=await r.json();
 const d=document.getElementById('d');const st=j.state||'stopped';
 d.className='dot '+(j.muted?'mute':(st==='error'?'err':(j.bypass||st==='reconnecting'||st==='starting'?'byp':(j.live?'':'off'))));
-const tag=j.persona?' · Persona':(j.flashsr?' · Hybrid':'');
+const eng=j.engine||(j.persona?'Persona':(j.pcnsf?'PC-NSF':(j.flashsr?'Hybrid':'Pure DSP')));
+const tag=eng!=='Pure DSP'?' · '+eng:'';
 document.getElementById('t').textContent=(j.mode||'Feminine')+' · '+(j.preset||'Medium')+tag;
 let sub='Stopped';
 if(j.muted)sub='Muted';

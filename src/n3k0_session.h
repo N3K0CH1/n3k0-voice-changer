@@ -43,6 +43,12 @@ typedef struct {
     const char *rvc_vec;
     const char *rvc_fcpe;
     const char *rvc_index;
+    const char *meanvc_dir;
+    const char *meanvc_ref;
+    const char *meanvc_ref2;
+    const char *pcnsf_model;
+    const char *seedvc_dir;
+    const char *seedvc_ref;
     N3k0SessEventFn on_event;
     N3k0SessMeterFn on_meter;
     void *user;
@@ -67,6 +73,13 @@ void n3k0_session_record_stop(N3k0Session *s);
 void n3k0_session_rvc_load(N3k0Session *s, const char *voice, const char *voice2,
                            const char *vec, const char *fcpe, const char *idx_path);
 void n3k0_session_rvc_unload(N3k0Session *s);
+void n3k0_session_meanvc_load(N3k0Session *s, const char *dir, const char *ref1,
+                              const char *ref2, int preset);
+void n3k0_session_meanvc_unload(N3k0Session *s);
+void n3k0_session_pcnsf_load(N3k0Session *s, const char *model_path);
+void n3k0_session_pcnsf_unload(N3k0Session *s);
+void n3k0_session_seedvc_load(N3k0Session *s, const char *dir, const char *ref_path);
+void n3k0_session_seedvc_unload(N3k0Session *s);
 int n3k0_session_is_running(const N3k0Session *s);
 
 #ifdef __cplusplus

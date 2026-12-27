@@ -188,6 +188,7 @@ pub(crate) struct MobileCtrl {
     pub(crate) toast_until: Option<Instant>,
     pub(crate) paused: bool,
     pub(crate) last_motion_at: Instant,
+    pub(crate) last_sw_draw_at: Instant,
     pub(crate) timer_rate: TimerRate,
 }
 
@@ -386,6 +387,7 @@ impl MobileCtrl {
             toast_until: None,
             paused: false,
             last_motion_at: Instant::now(),
+            last_sw_draw_at: Instant::now() - Duration::from_secs(1),
             timer_rate: TimerRate::Stopped,
         }
     }

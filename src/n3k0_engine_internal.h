@@ -35,6 +35,13 @@ typedef struct {
     const char *rvc_vec;
     const char *rvc_fcpe;
     const char *rvc_index;
+    const char *meanvc_dir;
+    const char *meanvc_ref;
+    const char *meanvc_ref2;
+    const char *pcnsf_model;
+    int load_pcnsf;      /* 1 = load PC-NSF (bundled fallback if pcnsf_model is empty) */
+    const char *seedvc_dir;
+    const char *seedvc_ref;
 } N3k0EngineInitOpts;
 
 /* UTF-8 safe fopen (Windows _wfopen, POSIX fopen) */
@@ -62,10 +69,17 @@ int n3k0_engine_set_param_key_rt(N3k0Engine *e, const char *key, double value);
 int n3k0_engine_rt_mon_enable(const N3k0Engine *e);
 float n3k0_engine_rt_mon_gain(const N3k0Engine *e);
 
-/* RVC async load/unload control (thread-safe control -> non-blocking RT handoff) */
+/* RVC, MeanVC2, PC-NSF, and Seed-VC v2 async load/unload control */
 void n3k0_engine_rvc_load_async(N3k0Engine *e, const char *voice, const char *voice2,
                                 const char *vec, const char *fcpe, const char *idx_path);
 void n3k0_engine_rvc_unload_async(N3k0Engine *e);
+void n3k0_engine_mvc_load_async(N3k0Engine *e, const char *dir, const char *ref1,
+                                const char *ref2, int preset);
+void n3k0_engine_mvc_unload_async(N3k0Engine *e);
+void n3k0_engine_pcnsf_load_async(N3k0Engine *e, const char *model_path);
+void n3k0_engine_pcnsf_unload_async(N3k0Engine *e);
+void n3k0_engine_svc_load_async(N3k0Engine *e, const char *dir, const char *ref_path);
+void n3k0_engine_svc_unload_async(N3k0Engine *e);
 
 /* Single source of truth for latency, I/O metadata, telemetry, and offline stats */
 unsigned n3k0_engine_calc_dsp_latency(const N3k0Engine *e);

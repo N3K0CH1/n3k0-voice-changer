@@ -25,6 +25,11 @@ pub fn effective_output_f0(
         return tel.f0_hz;
     }
     if RvcState::from(tel.rvc_state) == RvcState::Active {
+        // Zero-shot engines (MeanVC2 @ 16 kHz, Seed-VC v2 @ 22.05 kHz) synthesize target pitch
+        // natively from the reference speaker — never multiply by stale RVC semitone offsets!
+        if tel.rvc_sr == 16000 || tel.rvc_sr == 22050 {
+            return tel.f0_hz;
+        }
         let st = if cfg.rvc_auto_pitch {
             let base = if tel.f0_est_hz > 50.0 {
                 tel.f0_est_hz

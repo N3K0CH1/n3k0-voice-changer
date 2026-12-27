@@ -352,7 +352,8 @@ object N3k0PlatformBridge {
                 }
                 val activeConn = conn ?: throw java.io.IOException("Too many HTTP redirects")
                 try {
-                    val contentLen = activeConn.contentLengthLong
+                    val hasContentEncoding = !activeConn.contentEncoding.isNullOrBlank()
+                    val contentLen = if (hasContentEncoding) -1L else activeConn.contentLengthLong
                     if (contentLen > maxBytes) {
                         throw java.io.IOException("ContentVec response exceeds 512 MiB safety cap")
                     }

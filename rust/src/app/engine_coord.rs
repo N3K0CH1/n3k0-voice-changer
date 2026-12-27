@@ -282,14 +282,18 @@ impl StudioController {
         self.np_warned = false;
         self.aec_bad_mon_warned = false;
         win.global::<StudioState>().set_neural_polish_sub(
-            "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into(),
+            "Hybrid DSP + neural 48 kHz upper air (+24–30 ms latency).".into(),
         );
 
         if is_restart && self.lab.recording_active {
             self.cancel_recording(win);
         }
+        if is_restart && self.persona_lib.ref_rec_active {
+            self.cancel_self_ref_capture(win);
+        }
         let existing_host = if is_restart { self.engine.take() } else { None };
         let spec_enable = self.cfg.last_workspace == 1;
+        let initial_models = self.build_initial_neural_models();
         let spec = StartSpec {
             gen: self.engine_gen,
             paths: self.paths.clone(),
@@ -303,6 +307,7 @@ impl StudioController {
             timbre_init: self.cfg.timbre_est,
             h12_init: self.cfg.h12_est,
             conf_init: self.cfg.profile_conf,
+            initial_models,
             params: self.cfg.engine_param_pairs(self.bypass, self.muted, spec_enable),
             is_reconnect,
             existing_host,
@@ -409,6 +414,9 @@ impl StudioController {
         if self.lab.recording_active {
             self.cancel_recording(win);
         }
+        if self.persona_lib.ref_rec_active {
+            self.cancel_self_ref_capture(win);
+        }
         if self.coach.active {
             self.finish_coach_session(win);
         }
@@ -501,8 +509,15 @@ impl StudioController {
         sh.set_dock_badge_danger(false);
         sh.set_dock_stats_text("ready".into());
         self.persona_lib.loaded_key = None;
+        self.persona_lib.pcnsf_loaded_key = None;
+        self.persona_lib.mvc_loaded_key = None;
+        self.persona_lib.svc_loaded_key = None;
         self.persona_lib.load_req_at = None;
         self.persona_lib.last_state = 0;
+        self.last_dock_badge = "";
+        self.last_dock_stats.clear();
+        self.last_dock_lat_ms = -1;
+        self.reset_pcnsf_sub(win);
 
         self.sync_pitch_hint(win);
         self.sync_signal_chain_idle();
@@ -549,6 +564,9 @@ impl StudioController {
         if self.lab.recording_active {
             self.cancel_recording(win);
         }
+        if self.persona_lib.ref_rec_active {
+            self.cancel_self_ref_capture(win);
+        }
         if let Some(dead_host) = self.engine.take() {
             if let Some(ref w) = self.worker {
                 w.send(WorkerJob::DisposeHost {
@@ -562,9 +580,16 @@ impl StudioController {
         }
         self.engine_busy = false;
         self.persona_lib.loaded_key = None;
+        self.persona_lib.pcnsf_loaded_key = None;
+        self.persona_lib.mvc_loaded_key = None;
+        self.persona_lib.svc_loaded_key = None;
         self.persona_lib.load_req_at = None;
         self.persona_lib.last_state = 0;
         self.last_tel.rvc_state = 0;
+        self.last_dock_badge = "";
+        self.last_dock_stats.clear();
+        self.last_dock_lat_ms = -1;
+        self.reset_pcnsf_sub(win);
         self.mic_meter.reset();
         self.out_meter.reset();
         self.last_level_hint.clear();
@@ -805,6 +830,7 @@ impl StudioController {
                 used_fallback_mic,
                 aec_warn,
                 is_reconnect,
+                preloaded,
             } => {
                 if gen != self.engine_gen || self.quitting {
                     if let Ok(stale_host) = res {
@@ -836,12 +862,41 @@ impl StudioController {
                 self.engine_busy = false;
                 match res {
                     Ok(host) => {
+                        // Reconcile preloaded neural engines against any toggle changes made while starting
+                        if preloaded.rvc_key.is_some() && !self.cfg.rvc_enable {
+                            host.rvc_unload();
+                            self.persona_lib.loaded_key = None;
+                        } else {
+                            self.persona_lib.loaded_key = preloaded.rvc_key;
+                        }
+                        if preloaded.pcnsf_key.is_some() && !self.cfg.pcnsf_enable {
+                            host.pcnsf_unload();
+                            self.persona_lib.pcnsf_loaded_key = None;
+                        } else {
+                            self.persona_lib.pcnsf_loaded_key = preloaded.pcnsf_key;
+                        }
+                        if preloaded.mvc_key.is_some() && !self.cfg.meanvc_enable {
+                            host.meanvc_unload();
+                            self.persona_lib.mvc_loaded_key = None;
+                        } else {
+                            self.persona_lib.mvc_loaded_key = preloaded.mvc_key;
+                        }
+                        if preloaded.svc_key.is_some() && !self.cfg.seedvc_enable {
+                            host.seedvc_unload();
+                            self.persona_lib.svc_loaded_key = None;
+                        } else {
+                            self.persona_lib.svc_loaded_key = preloaded.svc_key;
+                        }
+                        let had_preload = self.persona_lib.loaded_key.is_some()
+                            || self.persona_lib.mvc_loaded_key.is_some()
+                            || self.persona_lib.svc_loaded_key.is_some();
                         self.engine = Some(host);
                         self.push_all_params_to_engine();
                         self.last_tel.seq = 0;
                         self.last_spk_sw = 0;
-                        self.persona_lib.loaded_key = None;
+                        self.persona_lib.load_req_at = had_preload.then(Instant::now);
                         self.persona_lib.last_state = 0;
+                        self.last_pcnsf_sub_state = -128;
                         self.pitch_graph.live = true;
                         if is_reconnect {
                             self.engine_state = EngineState::Reconnecting;
@@ -856,6 +911,7 @@ impl StudioController {
                                 | DirtyFlags::TRAY,
                         );
                         self.sync_dirty(win);
+                        self.last_status_snap = Instant::now();
                         self.refresh_status_snapshot();
                     }
                     Err(err) => {
@@ -1006,19 +1062,20 @@ impl StudioController {
     }
 
     /// Single SSOT helper for toggling FlashSR Neural Polish across all UI/IPC/chain triggers.
-    /// Enforces FlashSR ↔ Persona mutual exclusion cleanly in one place.
+    /// Mutually exclusive with RVC v2 and PC-NSF-HiFiGAN, while compatible with Pure DSP, MeanVC2, and Seed-VC v2.
     pub fn set_neural_polish(&mut self, win: &MainWindow, on: bool, record_undo: bool) {
         let before = record_undo.then(|| ConfigUndoSnap::capture(&self.cfg));
         self.cfg.neural_polish = on;
         if on {
-            if self.cfg.rvc_enable {
-                self.cfg.rvc_enable = false;
-                self.send_param("rvc_enable", 0.0);
+            let had_rvc = self.cfg.rvc_enable;
+            self.disarm_other_neural_engines(true, false, false, true, false);
+            self.reset_pcnsf_sub(win);
+            if had_rvc {
                 self.send_param("target_hz", self.cfg.effective_engine_target_hz());
             }
             self.np_warned = false;
             win.global::<StudioState>().set_neural_polish_sub(
-                "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).".into(),
+                "Hybrid DSP + neural 48 kHz upper air (+24–30 ms latency).".into(),
             );
         }
         if let Some(b) = before {
@@ -1129,6 +1186,7 @@ impl StudioController {
         self.apply_theme(win);
         self.dirty.set(DirtyFlags::ALL);
         self.sync_dirty(win);
+        self.last_status_snap = Instant::now();
         self.refresh_status_snapshot();
         self.mark_dirty();
     }
@@ -1153,12 +1211,14 @@ impl StudioController {
                 self.send_param(&key, engine_val);
             }
             UndoApplied::RvcParam {
+                key,
                 engine_key,
                 engine_val,
-                ..
             } => {
                 self.send_param(engine_key, engine_val);
-                self.save_current_persona_profile();
+                if key.starts_with("rvc_") {
+                    self.save_current_persona_profile();
+                }
             }
             UndoApplied::FullSnapshot {
                 persona_changed,
@@ -1168,9 +1228,43 @@ impl StudioController {
                 if persona_changed {
                     self.save_current_persona_profile();
                 }
-                if rvc_enable_changed && self.cfg.rvc_enable {
+                if rvc_enable_changed {
                     self.persona_lib.load_error = false;
-                    self.ensure_rvc_loaded_or_disarm(win, false);
+                    if !self.cfg.rvc_enable && self.persona_lib.loaded_key.take().is_some() {
+                        if let Some(ref host) = self.engine {
+                            host.rvc_unload();
+                        }
+                    }
+                    if !self.cfg.meanvc_enable && self.persona_lib.mvc_loaded_key.take().is_some() {
+                        if let Some(ref host) = self.engine {
+                            host.meanvc_unload();
+                        }
+                    }
+                    if !self.cfg.seedvc_enable && self.persona_lib.svc_loaded_key.take().is_some() {
+                        if let Some(ref host) = self.engine {
+                            host.seedvc_unload();
+                        }
+                    }
+                    if !self.cfg.pcnsf_enable && self.persona_lib.pcnsf_loaded_key.take().is_some() {
+                        if let Some(ref host) = self.engine {
+                            host.pcnsf_unload();
+                        }
+                    }
+                    if !self.cfg.pcnsf_enable {
+                        self.reset_pcnsf_sub(win);
+                    }
+                    if self.cfg.rvc_enable {
+                        self.ensure_rvc_loaded_or_disarm(win, false);
+                    }
+                    if self.cfg.meanvc_enable {
+                        self.ensure_meanvc_loaded_or_disarm(win, false);
+                    }
+                    if self.cfg.seedvc_enable {
+                        self.ensure_seedvc_loaded_or_disarm(win, false);
+                    }
+                    if self.cfg.pcnsf_enable {
+                        self.ensure_pcnsf_loaded_or_disarm(win, false);
+                    }
                 }
             }
         }
@@ -1243,6 +1337,17 @@ impl StudioController {
                     let rem = end.saturating_duration_since(now).as_secs() + 1;
                     win.global::<LabState>()
                         .set_rec_btn_text(SharedString::from(format!("Stop ({rem} s)")));
+                }
+            }
+        }
+        if self.persona_lib.ref_rec_active {
+            if let Some(end) = self.persona_lib.ref_rec_end {
+                if now >= end {
+                    self.finish_self_ref_capture(win);
+                } else {
+                    let rem = end.saturating_duration_since(now).as_secs() + 1;
+                    win.global::<PersonaState>()
+                        .set_ref_rec_btn_text(SharedString::from(format!("Stop & Save ({rem} s)")));
                 }
             }
         }
@@ -1419,10 +1524,20 @@ impl StudioController {
                     if self.cfg.rvc_enable {
                         self.ensure_rvc_loaded_or_disarm(win, false);
                     }
+                    if self.cfg.meanvc_enable {
+                        self.ensure_meanvc_loaded_or_disarm(win, false);
+                    }
+                    if self.cfg.seedvc_enable {
+                        self.ensure_seedvc_loaded_or_disarm(win, false);
+                    }
+                    if self.cfg.pcnsf_enable {
+                        self.ensure_pcnsf_loaded_or_disarm(win, false);
+                    }
                     if self.pending_wizard_calib {
                         self.pending_wizard_calib = false;
                         self.open_calibration(win);
                     }
+                    self.last_status_snap = Instant::now();
                     self.refresh_status_snapshot();
                 }
                 EngineEvent::Error(msg) => {
@@ -1436,6 +1551,7 @@ impl StudioController {
                                 | DirtyFlags::HUD
                                 | DirtyFlags::TRAY,
                         );
+                        self.last_status_snap = Instant::now();
                         self.refresh_status_snapshot();
                     }
                 }
@@ -1629,8 +1745,47 @@ impl StudioController {
             }
         }
 
-        // FlashSR availability warning
-        if tel.np_state == -1 && self.cfg.neural_polish && !self.np_warned {
+        // FlashSR / PC-NSF availability & loading status (cached to avoid 60 Hz Slint string updates)
+        if tel.np_state == 3 && self.cfg.pcnsf_enable {
+            if self.last_pcnsf_sub_state != 3 {
+                self.last_pcnsf_sub_state = 3;
+                win.global::<StudioState>().set_pcnsf_sub(
+                    "Loading PC-NSF-HiFiGAN 44.1 kHz ONNX session…".into(),
+                );
+            }
+        } else if tel.np_state == 2 && self.cfg.pcnsf_enable {
+            if self.last_pcnsf_sub_state != 2 {
+                self.last_pcnsf_sub_state = 2;
+                win.global::<StudioState>().set_pcnsf_sub(
+                    "44.1 kHz neural source-filter LIVE — zero TD-PSOLA buzz while keeping your own voice.".into(),
+                );
+            }
+        } else if tel.np_state == -1 && self.cfg.pcnsf_enable {
+            self.cfg.pcnsf_enable = false;
+            self.persona_lib.pcnsf_loaded_key = None;
+            self.last_pcnsf_sub_state = -1;
+            if let Some(ref host) = self.engine {
+                host.pcnsf_unload();
+            }
+            self.send_param("pcnsf_enable", 0.0);
+            let stu = win.global::<StudioState>();
+            stu.set_pcnsf_enable(false);
+            stu.set_pcnsf_sub(
+                "PC-NSF-HiFiGAN load failed — check ONNX Runtime / re-verify 55 MB model.".into(),
+            );
+            win.global::<ShellState>()
+                .set_engine_mode(self.cfg.engine_mode().as_i32());
+            self.log_warn(
+                "PC-NSF-HiFiGAN 44.1 kHz failed to initialize — reverted to Pure DSP".into(),
+            );
+            self.push_toast(
+                win,
+                "PC-NSF-HiFiGAN failed to load — reverted to Pure DSP",
+                ToastTone::Amber,
+                4200,
+            );
+            self.dirty.set(DirtyFlags::PARAMS | DirtyFlags::OPTICAL_SCENE | DirtyFlags::CONFIG_SAVE);
+        } else if tel.np_state == -1 && self.cfg.neural_polish && !self.np_warned {
             self.np_warned = true;
             self.log_warn(
                 "Neural Polish (FlashSR) failed to initialize — check ONNX Runtime / model file"
@@ -1650,7 +1805,15 @@ impl StudioController {
         let f_in = tel.f0_hz;
         let f_out = self.effective_output_f0(&tel);
         self.pitch_graph.backend_badge = if tel.rvc_state == 1 {
-            "RVC v2".into()
+            if tel.rvc_sr == 22050 {
+                "Seed-VC v2".into()
+            } else if tel.rvc_sr == 16000 {
+                "MeanVC2".into()
+            } else {
+                "RVC v2".into()
+            }
+        } else if tel.np_state == 2 {
+            "PC-NSF 44k".into()
         } else if tel.backend == 0 {
             "TRUE-ENV CEP".into()
         } else {
@@ -1662,6 +1825,7 @@ impl StudioController {
             self.eq_canvas.pre_spec = tel.spec_pre;
             self.eq_canvas.post_spec = tel.spec_post;
         }
+        let mut vowel_added = false;
         if tel.f1_hz > 100.0 && tel.f2_hz > 400.0 {
             let changed = (tel.f1_hz - self.last_vowel_f1).abs() > 0.5
                 || (tel.f2_hz - self.last_vowel_f2).abs() > 0.5;
@@ -1670,6 +1834,7 @@ impl StudioController {
                 self.last_vowel_f2 = tel.f2_hz;
                 self.vowel_space.add(tel.f1_hz, tel.f2_hz);
                 self.coach_vowel_space.add(tel.f1_hz, tel.f2_hz);
+                vowel_added = true;
             }
         }
 
@@ -1736,7 +1901,7 @@ impl StudioController {
             self.dirty.set(DirtyFlags::CHART_CALIB);
         }
 
-        // Auto-disarm Persona on load failure (-1)
+        // Auto-disarm Persona / Zero-Shot engine on load failure (-1)
         let state_changed = tel.rvc_state != self.persona_lib.last_state;
         if state_changed {
             self.persona_lib.last_state = tel.rvc_state;
@@ -1744,23 +1909,40 @@ impl StudioController {
         if matches!(tel.rvc_state, 1..=3) {
             self.persona_lib.load_req_at = None;
         }
+        let any_p = self.cfg.any_persona_enabled();
         let repeated_fast_fail = tel.rvc_state == -1
-            && self.cfg.rvc_enable
+            && any_p
             && self
-                .persona_lib.load_req_at
+                .persona_lib
+                .load_req_at
                 .is_some_and(|t| t.elapsed() >= Duration::from_millis(250));
-        if (state_changed && tel.rvc_state == -1 && self.cfg.rvc_enable) || repeated_fast_fail {
+        if (state_changed && tel.rvc_state == -1 && any_p) || repeated_fast_fail {
             self.persona_lib.load_error = true;
             self.persona_lib.load_req_at = None;
             self.cfg.rvc_enable = false;
-            win.global::<PersonaState>().set_rvc_enable(false);
+            self.cfg.meanvc_enable = false;
+            self.cfg.seedvc_enable = false;
+            let per = win.global::<PersonaState>();
+            per.set_rvc_enable(false);
+            per.set_meanvc_enable(false);
+            per.set_seedvc_enable(false);
+            per.set_any_persona_enable(false);
             self.persona_lib.loaded_key = None;
+            self.persona_lib.mvc_loaded_key = None;
+            self.persona_lib.svc_loaded_key = None;
+            if let Some(ref host) = self.engine {
+                host.rvc_unload();
+                host.meanvc_unload();
+                host.seedvc_unload();
+            }
             self.send_param("rvc_enable", 0.0);
+            self.send_param("meanvc_enable", 0.0);
+            self.send_param("seedvc_enable", 0.0);
             self.send_param("target_hz", self.cfg.effective_engine_target_hz());
             self.mark_dirty();
             self.push_toast(
                 win,
-                "Persona model failed to load — automatically reverted to Pure DSP",
+                "Neural Persona model failed to load — automatically reverted to Pure DSP",
                 ToastTone::Red,
                 4500,
             );
@@ -1781,7 +1963,7 @@ impl StudioController {
             self.dirty.set(DirtyFlags::RVC);
         }
 
-        // Dock badge + Gain Advisor (`level_hint`) + hide inactive `GR`!
+        // Dock badge + Gain Advisor (`level_hint`) + hide inactive `GR` (cached to avoid 60 Hz Slint churn!)
         let (badge_txt, b_live, b_amb, b_red) = if self.muted {
             ("● muted", false, false, true)
         } else if self.bypass {
@@ -1792,10 +1974,13 @@ impl StudioController {
             ("○ silence", false, false, false)
         };
         let sh = win.global::<ShellState>();
-        sh.set_dock_badge_text(badge_txt.into());
-        sh.set_dock_badge_live(b_live);
-        sh.set_dock_badge_amber(b_amb);
-        sh.set_dock_badge_danger(b_red);
+        if badge_txt != self.last_dock_badge {
+            self.last_dock_badge = badge_txt;
+            sh.set_dock_badge_text(badge_txt.into());
+            sh.set_dock_badge_live(b_live);
+            sh.set_dock_badge_amber(b_amb);
+            sh.set_dock_badge_danger(b_red);
+        }
 
         let hint = if !self.muted && (tel.in_pk_db > -0.8 || tel.comp_gr_db < -8.0) {
             "Hitting limiter – lower Mic gain"
@@ -1817,17 +2002,61 @@ impl StudioController {
         } else {
             format!("noise {:.0} dB · lvl {:+.1} dB", tel.noise_db, tel.lvl_gain_db)
         };
-        sh.set_dock_stats_text(SharedString::from(stats_str));
-        sh.set_dock_lat_text(SharedString::from(format!("≈ {:.0} ms", tel.lat_ms)));
+        if stats_str != self.last_dock_stats {
+            self.last_dock_stats = stats_str;
+            sh.set_dock_stats_text(SharedString::from(self.last_dock_stats.as_str()));
+        }
+        let lat_ms_i = tel.lat_ms.round() as i32;
+        if lat_ms_i != self.last_dock_lat_ms {
+            self.last_dock_lat_ms = lat_ms_i;
+            sh.set_dock_lat_text(SharedString::from(format!("≈ {lat_ms_i} ms")));
+        }
 
         self.sync_signal_chain_idle();
-        self.dirty.set(DirtyFlags::PROFILE | DirtyFlags::CHART_DOCK | DirtyFlags::HUD);
+        self.dirty.set(DirtyFlags::CHART_DOCK | DirtyFlags::HUD);
         match self.cfg.last_workspace {
-            0 => self.dirty.set(DirtyFlags::CHART_PITCH),
-            1 => self.dirty.set(DirtyFlags::CHART_STUDIO),
-            3 => self.dirty.set(DirtyFlags::CHART_COACH),
+            0 => self.dirty.set(DirtyFlags::PROFILE | DirtyFlags::CHART_PITCH),
+            1 => {
+                if tel.spec_valid != 0 {
+                    self.dirty.set(DirtyFlags::CHART_STUDIO_EQ);
+                }
+                let trail_tick = !self.vowel_space.trail.is_empty()
+                    && self.last_vowel_dirty_at.elapsed() >= Duration::from_millis(50);
+                if vowel_added || trail_tick {
+                    self.last_vowel_dirty_at = Instant::now();
+                    self.dirty.set(DirtyFlags::CHART_STUDIO_VOWEL);
+                }
+                let w_active = tel.h12_ema.is_finite() && tel.h12_ema != 0.0;
+                let w_sig = ((tel.h12_ema * 20.0).round() as i32 as u32 as u64)
+                    | (((tel.h1_boost_db * 20.0).round() as i32 as u32 as u64) << 32)
+                    ^ (w_active as u64);
+                if w_sig != self.last_studio_weight_sig {
+                    self.last_studio_weight_sig = w_sig;
+                    self.dirty.set(DirtyFlags::CHART_STUDIO_WEIGHT);
+                }
+            }
+            3 => {
+                self.dirty.set(DirtyFlags::CHART_COACH_PITCH);
+                let trail_tick = !self.coach_vowel_space.trail.is_empty()
+                    && self.last_vowel_dirty_at.elapsed() >= Duration::from_millis(50);
+                if vowel_added || trail_tick {
+                    self.last_vowel_dirty_at = Instant::now();
+                    self.dirty.set(DirtyFlags::CHART_COACH_VOWEL);
+                }
+                let w_active = tel.h12_ema.is_finite() && tel.h12_ema != 0.0;
+                let w_sig =
+                    ((tel.h12_ema * 20.0).round() as i32 as u32 as u64) ^ ((w_active as u64) << 40);
+                if w_sig != self.last_coach_weight_sig {
+                    self.last_coach_weight_sig = w_sig;
+                    self.dirty.set(DirtyFlags::CHART_COACH_WEIGHT);
+                }
+            }
             _ => {}
         }
-        self.refresh_status_snapshot();
+        // Throttle 60 Hz JSON status snapshot allocation to 10 Hz for WS/IPC clients
+        if self.last_status_snap.elapsed() >= Duration::from_millis(100) {
+            self.last_status_snap = Instant::now();
+            self.refresh_status_snapshot();
+        }
     }
 }

@@ -63,12 +63,16 @@ pub fn download_and_verify_vbcable(
         .call()
         .map_err(|e| format!("Could not download VB-Cable from vb-audio.com: {e}"))?;
 
-    let content_len: u64 = resp
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
+    let has_encoding = resp.headers().get("content-encoding").is_some();
+    let content_len: u64 = if has_encoding {
+        0
+    } else {
+        resp.headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
     if content_len > VBCABLE_MAX_ZIP_BYTES {
         return Err(format!(
             "Remote VB-Cable package exceeds safety limit ({content_len} bytes)"

@@ -18,7 +18,7 @@ use crate::config::{
     MIN_WINDOW_HEIGHT, MODE_FEM, MODE_MASC, VERSION,
 };
 use crate::integrations::{
-    GlobalHotkeyManager, HotkeyAction, LocalApiServer, LocalIpcServer, OscArg,
+    GlobalHotkeyManager, HotkeyAction, LocalApiServer, LocalIpcServer, ModelPackKind, OscArg,
     SystemTrayController, TrayAction, TrayState, VrchatOscListener,
 };
 use crate::vbcable::VbCableOutcomeKind;
@@ -352,6 +352,15 @@ impl StudioController {
                 self.commit(win);
                 (true, String::new())
             }
+            ControlCommand::PcNsf(arg) => {
+                let want = arg.apply(self.cfg.pcnsf_enable);
+                let ok = self.set_pcnsf_enabled(win, want, true);
+                if ok || !want {
+                    (true, String::new())
+                } else {
+                    (false, "pc-nsf model not installed".into())
+                }
+            }
             ControlCommand::Mode(arg) => {
                 let target = match arg {
                     ModeArg::Feminine => MODE_FEM,
@@ -401,8 +410,8 @@ impl StudioController {
                 None => (false, format!("unknown preset: {pname}")),
             },
             ControlCommand::Persona(arg) => {
-                let want = arg.apply(self.cfg.rvc_enable);
-                let ok = self.set_rvc_enabled(win, want, true);
+                let want = arg.apply(self.cfg.any_persona_enabled());
+                let ok = self.set_active_persona_enabled(win, want, true);
                 if ok || !want {
                     (true, String::new())
                 } else {
@@ -459,13 +468,19 @@ impl StudioController {
             "/n3k0/persona" => {
                 let _ = self.handle_control_cmd(
                     win,
-                    &format!("persona {}", bool_arg(!self.cfg.rvc_enable)),
+                    &format!("persona {}", bool_arg(!self.cfg.any_persona_enabled())),
                 );
             }
             "/n3k0/flashsr" => {
                 let _ = self.handle_control_cmd(
                     win,
                     &format!("flashsr {}", bool_arg(!self.cfg.neural_polish)),
+                );
+            }
+            "/n3k0/pcnsf" => {
+                let _ = self.handle_control_cmd(
+                    win,
+                    &format!("pcnsf {}", bool_arg(!self.cfg.pcnsf_enable)),
                 );
             }
             "/n3k0/hud" => {
@@ -626,8 +641,8 @@ impl StudioController {
                     self.set_mute(win, n);
                 }
                 HotkeyAction::TogglePersona => {
-                    let n = !self.cfg.rvc_enable;
-                    let _ = self.set_rvc_enabled(win, n, true);
+                    let n = !self.cfg.any_persona_enabled();
+                    let _ = self.set_active_persona_enabled(win, n, true);
                 }
                 HotkeyAction::ToggleFlashSr => {
                     let _ = self.handle_control_cmd(win, "flashsr toggle");
@@ -646,6 +661,7 @@ impl StudioController {
             UiEvent::RvcDlDone { dl_gen, ok, msg } => {
                 if self.persona_lib.dl_gen == dl_gen {
                     self.persona_lib.downloader = None;
+                    self.persona_lib.dl_pack = None;
                     self.refresh_rvc_models(win);
                     self.push_toast(
                         win,
@@ -654,6 +670,115 @@ impl StudioController {
                         3800,
                     );
                 }
+            }
+            UiEvent::ModelPackDlProgress {
+                dl_gen,
+                pack,
+                pct,
+                msg,
+            } => {
+                if self.persona_lib.dl_gen == dl_gen {
+                    let frac = pct as f32 / 100.0;
+                    match pack {
+                        ModelPackKind::RvcBase => {
+                            let per = win.global::<PersonaState>();
+                            per.set_dl_progress(frac);
+                            per.set_base_text(SharedString::from(msg));
+                        }
+                        ModelPackKind::PcNsf => {
+                            let stu = win.global::<StudioState>();
+                            stu.set_pcnsf_dl_progress(frac);
+                            stu.set_pcnsf_sub(SharedString::from(msg));
+                        }
+                        ModelPackKind::MeanVc2 => {
+                            let per = win.global::<PersonaState>();
+                            per.set_dl_progress(frac);
+                            per.set_meanvc_pack_text(SharedString::from(msg));
+                        }
+                        ModelPackKind::SeedVc2 => {
+                            let per = win.global::<PersonaState>();
+                            per.set_dl_progress(frac);
+                            per.set_seedvc_pack_text(SharedString::from(msg));
+                        }
+                    }
+                }
+            }
+            UiEvent::ModelPackDlDone {
+                dl_gen,
+                pack,
+                ok,
+                msg,
+            } => {
+                if self.persona_lib.dl_gen == dl_gen {
+                    self.persona_lib.downloader = None;
+                    self.persona_lib.dl_pack = None;
+                    if ok && pack == ModelPackKind::PcNsf {
+                        self.cfg.pcnsf_model_path = self
+                            .paths
+                            .rvc_models_dir
+                            .join(crate::config::PCNSF_FILENAME)
+                            .to_string_lossy()
+                            .into_owned();
+                        self.mark_dirty();
+                    }
+                    self.refresh_rvc_models(win);
+                    self.push_toast(
+                        win,
+                        &msg,
+                        if ok { ToastTone::Green } else { ToastTone::Amber },
+                        4000,
+                    );
+                }
+            }
+            UiEvent::AsyncPickMeanVcRef { slot, path } => {
+                let ps = path.to_string_lossy().into_owned();
+                let ext_ok = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("f32"));
+                if !path.is_file() || !ext_ok || ps.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+                    self.push_toast(
+                        win,
+                        "Please select a valid .wav reference audio file",
+                        ToastTone::Amber,
+                        3000,
+                    );
+                    return;
+                }
+                self.persona_lib.load_error = false;
+                if slot == 1 {
+                    self.cfg.meanvc_ref2_path = ps;
+                } else {
+                    self.cfg.meanvc_ref_path = ps;
+                }
+                self.refresh_rvc_models(win);
+                if self.cfg.meanvc_enable && self.engine_state.is_live() {
+                    self.ensure_meanvc_loaded_or_disarm(win, true);
+                }
+                self.dirty.set(DirtyFlags::PARAMS | DirtyFlags::RVC | DirtyFlags::CONFIG_SAVE);
+            }
+            UiEvent::AsyncPickSeedVcRef(path) => {
+                let ps = path.to_string_lossy().into_owned();
+                let ext_ok = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("f32"));
+                if !path.is_file() || !ext_ok || ps.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+                    self.push_toast(
+                        win,
+                        "Please select a valid .wav reference audio file",
+                        ToastTone::Amber,
+                        3000,
+                    );
+                    return;
+                }
+                self.persona_lib.load_error = false;
+                self.cfg.seedvc_ref_path = ps;
+                self.refresh_rvc_models(win);
+                if self.cfg.seedvc_enable && self.engine_state.is_live() {
+                    self.ensure_seedvc_loaded_or_disarm(win, true);
+                }
+                self.dirty.set(DirtyFlags::PARAMS | DirtyFlags::RVC | DirtyFlags::CONFIG_SAVE);
             }
             UiEvent::VbCableSetupProgress {
                 setup_gen,
@@ -817,7 +942,7 @@ impl StudioController {
                 if self.lab.recording_active {
                     return;
                 }
-                if err == "cancelled" || err == "Offline DSP cancelled" {
+                if err.eq_ignore_ascii_case("cancelled") || err == "Offline DSP cancelled" {
                     lab.set_status_text("".into());
                 } else {
                     lab.set_status_text(SharedString::from(format!(
@@ -833,7 +958,22 @@ impl StudioController {
             }
             UiEvent::AsyncImportRvc(files) => self.enqueue_rvc_file_import(win, files),
             UiEvent::AsyncPickIndex(p) => {
-                self.cfg.rvc_index_path = p.to_string_lossy().into_owned();
+                let ps = p.to_string_lossy().into_owned();
+                let ext_ok = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("index") || e.eq_ignore_ascii_case("npy"));
+                if !p.is_file() || !ext_ok || ps.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+                    self.push_toast(
+                        win,
+                        "Please select a valid .index or .npy feature file",
+                        ToastTone::Amber,
+                        3000,
+                    );
+                    return;
+                }
+                self.persona_lib.load_error = false;
+                self.cfg.rvc_index_path = ps;
                 self.save_current_persona_profile();
                 self.refresh_rvc_models(win);
                 if self.cfg.rvc_enable && self.engine_state.is_live() {
@@ -1197,6 +1337,9 @@ impl StudioController {
         self.cancel_reconnect(win, false);
         if self.lab.recording_active {
             self.cancel_recording(win);
+        }
+        if self.persona_lib.ref_rec_active {
+            self.cancel_self_ref_capture(win);
         }
         if self.coach.active {
             self.finish_coach_session(win);

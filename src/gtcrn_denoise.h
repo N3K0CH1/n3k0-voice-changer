@@ -34,8 +34,8 @@
 #define GT_FIR_HALF 12
 /* Exact latency: 2*256 (3-block frame fill) + 768 (16ms STFT OLA) + 24 (dec+int FIR) = 1304 */
 #define GT_LAT 1304
-/* Pipelined live worker adds exactly 1 hop (768 samples = 16 ms) -> 2072 samples (43.17 ms) */
-#define GT_LAT_PIPE (GT_LAT + GT_HOP48)
+/* 1-block (+5.33 ms = 16x margin over 0.32 ms GTCRN) pipelined live harvest -> 1560 samples (32.50 ms, -10.67 ms!) */
+#define GT_LAT_PIPE (GT_LAT + 256)
 #define GT_CONV_LEN (2 * 1 * 16 * 16 * 33) /* 16896 */
 #define GT_TRA_LEN (2 * 3 * 1 * 1 * 16)    /* 96 */
 #define GT_INTER_LEN (2 * 1 * 33 * 16)     /* 1056 */
@@ -69,10 +69,10 @@ typedef struct {
     uint32_t reset_gen;       /* atomic: RT increments on reset */
     uint32_t worker_reset_gen;/* worker-owned */
     int job_is_prime;         /* RT writes before job_seq++ */
+    int harvest_pending;      /* RT-owned: 1 when worker job is in flight (harvested 1 block = 5.33 ms later!) */
     float job_in[GT_HOP48];
     float prime_ring[4096];
     uint64_t prime_ring_pos;
-    float done_prime_prev[GT_HOP48]; /* frame f=1 [p0-2328..p0-1561] for 3-frame prime */
     float done_out[GT_HOP48];        /* normal hop output OR prime frame f=2 [p0-1560..p0-793] */
     uint32_t done_att_bits;   /* atomic IEEE-754 float */
     int prime_pending;        /* RT-owned: async prime in flight */
@@ -83,9 +83,13 @@ typedef struct {
     double win[GT_N];
     float fir[GT_FIR_TAPS];
 
-    /* 48 kHz -> 16 kHz decimator & full-band delay for HF residual preservation */
-    float dec_hist[GT_FIR_TAPS];
-    float int_hist[GT_FIR_TAPS];
+    /* 48 kHz -> 16 kHz decimator & 3x polyphase interpolator (doubled rings: zero memmove!) */
+    float dec_hist[GT_FIR_TAPS * 2];
+    int dec_pos;
+    float int_hist[16 * 2]; /* 16-sample 16 kHz ring (covers 9 non-zero taps per phase!) */
+    int int_pos;
+    float fir_up3[3][9];    /* pre-scaled 3-phase polyphase upsampler taps (3x faster than zero-stuffed FIR!) */
+    int fir_up3_len[3];
     float in48_buf[GT_HOP48];
     int in48_fill;
     float out48_buf[GT_HOP48];
@@ -135,7 +139,9 @@ static inline void gtcrn_wake_worker(GtcrnDenoiser *g) {
 
 static void gtcrn_reset_worker_state(GtcrnDenoiser *g) {
     memset(g->dec_hist, 0, sizeof(g->dec_hist));
+    g->dec_pos = 0;
     memset(g->int_hist, 0, sizeof(g->int_hist));
+    g->int_pos = 0;
     memset(g->raw_delay, 0, sizeof(g->raw_delay));
     memset(g->lp_delay, 0, sizeof(g->lp_delay));
     memset(g->stft_hist, 0, sizeof(g->stft_hist));
@@ -158,6 +164,7 @@ static void gtcrn_reset(GtcrnDenoiser *g) {
     g->rt_dry_pos = 0;
     g->miss_fade = 1.0;
     g->expected_seq = 0;
+    g->harvest_pending = 0;
     g->skip_warmup_hops = 0;
     g->prime_pending = 0;
     g->prime_retries = 0;
@@ -189,6 +196,19 @@ static void gtcrn_init_tables(GtcrnDenoiser *g) {
         sum += g->fir[k];
     }
     for (int k = 0; k < GT_FIR_TAPS; k++) g->fir[k] = (float)(g->fir[k] / sum);
+    /* Pre-split symmetric 25-tap FIR into 3 polyphase branches (k = ph + 3*j) for 3x faster 16->48k upsampling!
+     * Exact match to zero-stuffed convolution with z[i] = (i%3==0) ? 3*out16[i/3] : 0, delay = 12 samples @ 48 kHz:
+     *   At 48k output index i = 3*m + ph (ph in 0,1,2), the newest 16k sample pushed into int_hist at index m
+     *   aligns with tap index (GT_FIR_TAPS - 1 - ph) = 24 - ph, descending in steps of 3! */
+    memset(g->fir_up3, 0, sizeof(g->fir_up3));
+    for (int ph = 0; ph < 3; ph++) {
+        int ntap = (GT_FIR_TAPS - 1 - ph) / 3 + 1; /* ph=0: 9 taps (0,3..24), ph=1: 8 (2,5..23), ph=2: 8 (1,4..22) */
+        g->fir_up3_len[ph] = ntap;
+        int k0 = (GT_FIR_TAPS - 1 - ph) - 3 * (ntap - 1);
+        for (int j = 0; j < ntap; j++) {
+            g->fir_up3[ph][j] = 3.0f * g->fir[k0 + 3 * j];
+        }
+    }
 }
 
 static int gtcrn_validate_tensor_f32(const OrtApi *api, const OrtValue *val, size_t expect_elems) {
@@ -231,15 +251,16 @@ static void *gtcrn_worker_loop(void *arg) {
                 gtcrn_reset_worker_state(g);
                 const uint64_t rpos = g->prime_ring_pos;
                 /* Prime 3 frames [-3, -2, -1] ending at p0 = rpos:
-                 *   f=0: [p0-2304..p0-1537] warms recurrent caches & STFT OLA
-                 *   f=1: [p0-1536..p0-769]  -> done_prime_prev [p0-2328..p0-1561]
-                 *   f=2: [p0-768..p0-1]     -> done_out        [p0-1560..p0-793]
-                 * Supports exact sample-continuous alignment for delta = 0, 256, OR 512 (up to 10.67 ms)! */
+                 *   f=0,1 warm recurrent caches & STFT OLA;
+                 *   f=2: [p0-768..p0-1] -> done_out [p0-1560..p0-793], exact for delta in {0, 256, 512}! */
                 const uint64_t hist_need = (uint64_t)(3 * GT_HOP48);
                 for (int k = 0; k < GT_FIR_TAPS; k++) {
                     uint64_t back = hist_need + (uint64_t)(GT_FIR_TAPS - k);
-                    g->dec_hist[k] = (back <= rpos) ? g->prime_ring[(rpos - back) & 4095u] : 0.0f;
+                    float v = (back <= rpos) ? g->prime_ring[(rpos - back) & 4095u] : 0.0f;
+                    g->dec_hist[k] = v;
+                    g->dec_hist[k + GT_FIR_TAPS] = v;
                 }
+                g->dec_pos = 0;
                 float chunk[GT_HOP48];
                 float discard[GT_HOP48];
                 for (int f = 0; f < 3; f++) {
@@ -248,7 +269,7 @@ static void *gtcrn_worker_loop(void *arg) {
                         uint64_t back = start_back - (uint64_t)i;
                         chunk[i] = (back <= rpos) ? g->prime_ring[(rpos - back) & 4095u] : 0.0f;
                     }
-                    float *dst = (f == 0) ? discard : (f == 1 ? g->done_prime_prev : g->done_out);
+                    float *dst = (f < 2) ? discard : g->done_out;
                     gtcrn_run_frame(g, chunk, dst);
                 }
             } else {
@@ -476,18 +497,21 @@ static void gtcrn_free(GtcrnDenoiser *g) {
 }
 
 static void gtcrn_run_frame(GtcrnDenoiser *g, const float *in48, float *out48) {
-    /* 1) 48 kHz -> 16 kHz linear-phase FIR decimation (768 -> 256 samples)
-     *    Also save delayed raw and LP-filtered 48 kHz samples so HF residual (x - lp)
-     *    can be cleanly recombined after GTCRN enhances 0..8 kHz. */
+    /* 1) 48 kHz -> 16 kHz linear-phase FIR decimation (doubled ring: zero memmove!) */
     double in16[GT_HOP16];
     for (int i = 0; i < GT_HOP48; i++) {
         float x = isfinite(in48[i]) ? in48[i] : 0.0f;
-        memmove(g->dec_hist, g->dec_hist + 1, sizeof(float) * (GT_FIR_TAPS - 1));
-        g->dec_hist[GT_FIR_TAPS - 1] = x;
+        int dp = g->dec_pos;
+        g->dec_hist[dp] = x;
+        g->dec_hist[dp + GT_FIR_TAPS] = x;
+        dp++;
+        if (dp >= GT_FIR_TAPS) dp = 0;
+        g->dec_pos = dp;
+        const float *dh = g->dec_hist + dp;
         float lp = 0.0f;
-        for (int k = 0; k < GT_FIR_TAPS; k++) lp += g->fir[k] * g->dec_hist[k];
-        /* dec_hist[GT_FIR_HALF] is in48 aligned with lp (exact 12-sample FIR delay) */
-        g->raw_delay[g->raw_pos & 4095] = g->dec_hist[GT_FIR_HALF];
+        for (int k = 0; k < GT_FIR_TAPS; k++) lp += g->fir[k] * dh[k];
+        /* dh[GT_FIR_HALF] is in48 aligned with lp (exact 12-sample FIR delay) */
+        g->raw_delay[g->raw_pos & 4095] = dh[GT_FIR_HALF];
         g->lp_delay[g->lp_pos & 4095] = lp;
         g->raw_pos++;
         g->lp_pos++;
@@ -590,19 +614,26 @@ static void gtcrn_run_frame(GtcrnDenoiser *g, const float *in48, float *out48) {
     g->hf_gain_sm += hf_a * (hf_ratio - g->hf_gain_sm);
     g->worker_att_db = 20.0 * log10(g->hf_gain_sm + 1e-6);
 
-    /* 5) 16 kHz -> 48 kHz 3x symmetric zero-stuffed polyphase FIR interpolation + HF residual */
-    /* Aligned delay of (raw - lp) relative to current g->raw_pos is GT_HOP48 (STFT OLA) + GT_FIR_HALF (interp FIR)
-     * plus GT_HOP48 since raw_pos just advanced by GT_HOP48 for the current chunk -> offset = 2*GT_HOP48 + GT_FIR_HALF - i */
-    for (int i = 0; i < GT_HOP48; i++) {
-        float z = ((i % 3) == 0) ? (float)(3.0 * out16[i / 3]) : 0.0f;
-        memmove(g->int_hist, g->int_hist + 1, sizeof(float) * (GT_FIR_TAPS - 1));
-        g->int_hist[GT_FIR_TAPS - 1] = z;
-        float lo48 = 0.0f;
-        for (int k = 0; k < GT_FIR_TAPS; k++) lo48 += g->fir[k] * g->int_hist[k];
-
-        unsigned idx = (g->raw_pos - (unsigned)(2 * GT_HOP48 - i) - (unsigned)GT_FIR_HALF) & 4095;
-        float hf48 = g->raw_delay[idx] - g->lp_delay[idx];
-        out48[i] = lo48 + (float)(g->hf_gain_sm * (double)hf48);
+    /* 5) 16 kHz -> 48 kHz 3-phase polyphase FIR interpolation (zero memmove, 3x fewer MACs!) + HF residual */
+    for (int m = 0; m < GT_HOP16; m++) {
+        float s16 = (float)out16[m];
+        int ip = g->int_pos;
+        g->int_hist[ip] = s16;
+        g->int_hist[ip + 16] = s16;
+        ip = (ip + 1) & 15;
+        g->int_pos = ip;
+        const float *ih = g->int_hist + ip; /* chronological [oldest..newest] of length 16; newest at ih[15] */
+        for (int ph = 0; ph < 3; ph++) {
+            int i = 3 * m + ph;
+            int ntap = g->fir_up3_len[ph];
+            const float *taps = g->fir_up3[ph];
+            const float *src = ih + (16 - ntap);
+            float lo48 = 0.0f;
+            for (int j = 0; j < ntap; j++) lo48 += taps[j] * src[j];
+            unsigned idx = (g->raw_pos - (unsigned)(2 * GT_HOP48 - i) - (unsigned)GT_FIR_HALF) & 4095;
+            float hf48 = g->raw_delay[idx] - g->lp_delay[idx];
+            out48[i] = lo48 + (float)(g->hf_gain_sm * (double)hf48);
+        }
     }
 }
 
@@ -614,8 +645,11 @@ static void gtcrn_prime(GtcrnDenoiser *g, const float *ring4096, uint64_t ring_p
     const uint64_t hist_need = (uint64_t)(2 * GT_HOP48);
     for (int k = 0; k < GT_FIR_TAPS; k++) {
         uint64_t back = hist_need + (uint64_t)(GT_FIR_TAPS - k);
-        g->dec_hist[k] = (back <= ring_pos) ? ring4096[(ring_pos - back) & 4095u] : 0.0f;
+        float v = (back <= ring_pos) ? ring4096[(ring_pos - back) & 4095u] : 0.0f;
+        g->dec_hist[k] = v;
+        g->dec_hist[k + GT_FIR_TAPS] = v;
     }
+    g->dec_pos = 0;
     float chunk[GT_HOP48];
     for (int f = 0; f < 2; f++) {
         uint64_t start_back = (uint64_t)((2 - f) * GT_HOP48);
@@ -666,17 +700,10 @@ static int gtcrn_prime_async_poll(GtcrnDenoiser *g, const float *ring4096, uint6
     if (dseq != g->expected_seq) {
         return 0; /* worker still priming; keep playing outgoing Bark/dry smoothly */
     }
-    /* Exact 3-frame timestamp alignment (covers delta = 0, 256, or 512 samples = up to 10.67 ms):
-     * Worker primed frames [-3, -2, -1] ending at p0 = g->prime_ring_pos:
-     *   - done_prime_prev[0..767] covers [p0 - 2328 .. p0 - 1561]
-     *   - done_out[0..767]        covers [p0 - 1560 .. p0 - 793]
-     * At current block start Q = ring_pos = p0 + delta (delta in {0, 256, 512}):
-     *   - delta == 0:   out48_buf = done_prime_prev, out48_pos = 256, in48_fill = 0
-     *   - delta == 256: out48_buf = done_prime_prev, out48_pos = 512, in48_fill = 256 ([p0..p0+255])
-     *   - delta == 512: in48_fill = 512 ([p0..p0+511]), out48_pos = 0 (first gtcrn_process immediately
-     *                   harvests done_out [p0-1560..p0-793] and submits [p0..p0+767]!)
-     * expected_seq stays == dseq so when in48_fill reaches 768, gtcrn_process harvests done_out
-     * with ZERO skipped samples and ZERO extra worker wakeup! */
+    /* Exact 1-block-pipelined alignment (covers delta = 0, 256, or 512 samples = up to 10.67 ms):
+     * Worker primed frames [-3, -2, -1] ending at p0 = g->prime_ring_pos, leaving done_out[0..767]
+     * covering [p0 - 1560 .. p0 - 793], which matches current block start [p0+delta-1560..p0+delta-1305]
+     * directly at out48_pos = delta for ALL delta in {0, 256, 512}! */
     uint64_t p0 = g->prime_ring_pos;
     if (ring_pos < p0 || (ring_pos - p0) > 512u) {
         g->prime_pending = 0;
@@ -693,13 +720,12 @@ static int gtcrn_prime_async_poll(GtcrnDenoiser *g, const float *ring4096, uint6
     for (uint32_t i = 0; i < delta; i++) {
         g->in48_buf[i] = ring4096[(p0 + (uint64_t)i) & 4095u];
     }
+    /* Exact 1-block-pipelined alignment (GT_LAT_PIPE = 1560): done_out[0..767] covers [p0-1560..p0-793],
+     * matching [p0+delta-1560 .. p0+delta-1305] at out48_pos = delta for ALL delta in {0, 256, 512}! */
+    memcpy(g->out48_buf, g->done_out, sizeof(g->out48_buf));
     g->in48_fill = (int)delta;
-    if (delta < 512u) {
-        memcpy(g->out48_buf, g->done_prime_prev, sizeof(g->out48_buf));
-        g->out48_pos = 256 + (int)delta;
-    } else {
-        g->out48_pos = 0;
-    }
+    g->out48_pos = (int)delta;
+    g->harvest_pending = 0;
     g->out48_ready = 1;
     g->miss_fade = 1.0;
     g->skip_warmup_hops = 0;
@@ -719,7 +745,7 @@ static int gtcrn_prime_async_poll(GtcrnDenoiser *g, const float *ring4096, uint6
 }
 
 /* Process one 256-sample block in place.
- * Exact latency = GT_LAT (1304 samples = 27.17 ms) in sync mode, or GT_LAT_PIPE (2072 = 43.17 ms) in pipelined mode.
+ * Exact latency = GT_LAT (1304 samples = 27.17 ms) in sync mode, or GT_LAT_PIPE (1560 = 32.50 ms) in pipelined mode.
  * Dry/wet strength blends GTCRN output with exact time-aligned raw input! */
 static void gtcrn_process(GtcrnDenoiser *g, float *buf, int n, double strength) {
     if (!__atomic_load_n(&g->available, __ATOMIC_ACQUIRE) || n != 256) return;
@@ -733,6 +759,31 @@ static void gtcrn_process(GtcrnDenoiser *g, float *buf, int n, double strength) 
 
     const int piped = (g->use_pipe && __atomic_load_n(&g->work_started, __ATOMIC_ACQUIRE));
 
+    /* 1-block (+5.33 ms) piped harvest BEFORE playing this block (16x headroom over 0.32 ms GTCRN!) */
+    if (piped && g->harvest_pending) {
+        g->harvest_pending = 0;
+        uint32_t dseq = __atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE);
+        if (g->expected_seq != 0u && dseq == g->expected_seq) {
+            memcpy(g->out48_buf, g->done_out, sizeof(g->out48_buf));
+            uint32_t ab = __atomic_load_n(&g->done_att_bits, __ATOMIC_ACQUIRE);
+            float att_f = 0.0f;
+            memcpy(&att_f, &ab, sizeof(att_f));
+            g->last_att_db = (double)att_f;
+            if (g->skip_warmup_hops > 0) {
+                g->skip_warmup_hops--;
+                g->out48_ready = 0;
+            } else {
+                g->out48_ready = 1;
+            }
+        } else {
+            int was_missed = (g->expected_seq != 0u);
+            g->out48_ready = 0;
+            g->expected_seq = 0u;
+            if (was_missed) g->skip_warmup_hops = 1;
+        }
+        g->out48_pos = 0;
+    }
+
     /* Copy incoming 256 samples into 3-block accumulation buffer (+ RT dry ring if piped) */
     memcpy(g->in48_buf + g->in48_fill, buf, sizeof(float) * 256);
     g->in48_fill += 256;
@@ -743,29 +794,24 @@ static void gtcrn_process(GtcrnDenoiser *g, float *buf, int n, double strength) 
         }
     }
 
-    if (g->in48_fill >= GT_HOP48) {
-        if (piped) {
-            /* Wait-free SPSC harvest + submit (<0.01 ms on RT audio thread, zero mutex!) */
+    if (piped) {
+        double mf_tgt = g->out48_ready ? 1.0 : 0.0;
+        for (int i = 0; i < 256; i++) {
+            uint64_t sample_pos = g->rt_dry_pos - 256u + (uint64_t)i;
+            float raw_al = (sample_pos >= (uint64_t)GT_LAT_PIPE)
+                               ? g->rt_dry_ring[(sample_pos - (uint64_t)GT_LAT_PIPE) & 4095u]
+                               : 0.0f;
+            float enh = (g->out48_ready && g->out48_pos + i < GT_HOP48) ? g->out48_buf[g->out48_pos + i] : raw_al;
+            g->miss_fade += 0.03 * (mf_tgt - g->miss_fade);
+            double e_blend = g->miss_fade * (double)enh + (1.0 - g->miss_fade) * (double)raw_al;
+            buf[i] = (float)(strength * e_blend + (1.0 - strength) * (double)raw_al);
+        }
+        g->out48_pos += 256;
+        if (g->out48_pos >= GT_HOP48) g->out48_pos = 0;
+
+        /* Submit full 768-sample hop at end of Block 2 -> harvested 1 block (5.33 ms) later! */
+        if (g->in48_fill >= GT_HOP48) {
             uint32_t dseq = __atomic_load_n(&g->done_seq, __ATOMIC_ACQUIRE);
-            if (g->expected_seq != 0u && dseq == g->expected_seq) {
-                memcpy(g->out48_buf, g->done_out, sizeof(g->out48_buf));
-                uint32_t ab = __atomic_load_n(&g->done_att_bits, __ATOMIC_ACQUIRE);
-                float att_f = 0.0f;
-                memcpy(&att_f, &ab, sizeof(att_f));
-                g->last_att_db = (double)att_f;
-                if (g->skip_warmup_hops > 0) {
-                    g->skip_warmup_hops--;
-                    g->out48_ready = 0;
-                } else {
-                    g->out48_ready = 1;
-                }
-            } else {
-                /* Worker late -> smoothly fade to time-aligned dry; only require 1 warmup hop after a real miss */
-                int was_missed = (g->expected_seq != 0u);
-                g->out48_ready = 0;
-                g->expected_seq = 0u;
-                if (was_missed) g->skip_warmup_hops = 1;
-            }
             if (dseq == __atomic_load_n(&g->job_seq, __ATOMIC_RELAXED)) {
                 memcpy(g->job_in, g->in48_buf, sizeof(g->job_in));
                 g->job_is_prime = 0;
@@ -774,45 +820,36 @@ static void gtcrn_process(GtcrnDenoiser *g, float *buf, int n, double strength) 
                 g->expected_seq = seq;
                 __atomic_store_n(&g->job_seq, seq, __ATOMIC_RELEASE);
                 gtcrn_wake_worker(g);
+            } else {
+                g->expected_seq = 0u;
             }
-        } else {
+            g->harvest_pending = 1;
+            g->in48_fill = 0;
+        }
+    } else {
+        if (g->in48_fill >= GT_HOP48) {
             gtcrn_run_frame(g, g->in48_buf, g->out48_buf);
             g->last_att_db = g->worker_att_db;
             g->out48_ready = 1;
+            g->in48_fill = 0;
+            g->out48_pos = 0;
         }
-        g->in48_fill = 0;
-        g->out48_pos = 0;
-    }
-
-    if (piped) {
-        double mf_tgt = g->out48_ready ? 1.0 : 0.0;
-        for (int i = 0; i < 256; i++) {
-            uint64_t sample_pos = g->rt_dry_pos - 256u + (uint64_t)i;
-            float raw_al = (sample_pos >= (uint64_t)GT_LAT_PIPE)
-                               ? g->rt_dry_ring[(sample_pos - (uint64_t)GT_LAT_PIPE) & 4095u]
-                               : 0.0f;
-            float enh = g->out48_ready ? g->out48_buf[g->out48_pos + i] : raw_al;
-            g->miss_fade += 0.03 * (mf_tgt - g->miss_fade);
-            double e_blend = g->miss_fade * (double)enh + (1.0 - g->miss_fade) * (double)raw_al;
-            buf[i] = (float)(strength * e_blend + (1.0 - strength) * (double)raw_al);
+        if (g->out48_ready) {
+            /* Blend enhanced audio with exact delay-aligned raw input for smooth strength control */
+            for (int i = 0; i < 256; i++) {
+                float enh = g->out48_buf[g->out48_pos + i];
+                /* Raw sample delayed by GT_LAT relative to current block end */
+                unsigned ridx = (g->raw_pos - (unsigned)(GT_HOP48 + GT_FIR_HALF) -
+                                 (unsigned)(GT_HOP48 - g->out48_pos) + (unsigned)i) &
+                                4095u;
+                float raw_al = g->raw_delay[ridx];
+                buf[i] = (float)(strength * (double)enh + (1.0 - strength) * (double)raw_al);
+            }
+            g->out48_pos += 256;
+            if (g->out48_pos >= GT_HOP48) g->out48_pos = 0;
+        } else {
+            memset(buf, 0, sizeof(float) * 256);
         }
-        g->out48_pos += 256;
-        if (g->out48_pos >= GT_HOP48) g->out48_pos = 0;
-    } else if (g->out48_ready) {
-        /* Blend enhanced audio with exact delay-aligned raw input for smooth strength control */
-        for (int i = 0; i < 256; i++) {
-            float enh = g->out48_buf[g->out48_pos + i];
-            /* Raw sample delayed by GT_LAT relative to current block end */
-            unsigned ridx = (g->raw_pos - (unsigned)(GT_HOP48 + GT_FIR_HALF) - (unsigned)(GT_HOP48 - g->out48_pos) +
-                             (unsigned)i) &
-                            4095u;
-            float raw_al = g->raw_delay[ridx];
-            buf[i] = (float)(strength * (double)enh + (1.0 - strength) * (double)raw_al);
-        }
-        g->out48_pos += 256;
-        if (g->out48_pos >= GT_HOP48) g->out48_pos = 0;
-    } else {
-        memset(buf, 0, sizeof(float) * 256);
     }
 }
 

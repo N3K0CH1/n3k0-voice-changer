@@ -159,6 +159,12 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
     scfg.rvc_vec = cfg->rvc_vec;
     scfg.rvc_fcpe = cfg->rvc_fcpe;
     scfg.rvc_index = cfg->rvc_index;
+    scfg.meanvc_dir = cfg->meanvc_dir;
+    scfg.meanvc_ref = cfg->meanvc_ref;
+    scfg.meanvc_ref2 = cfg->meanvc_ref2;
+    scfg.pcnsf_model = cfg->pcnsf_model;
+    scfg.seedvc_dir = cfg->seedvc_dir;
+    scfg.seedvc_ref = cfg->seedvc_ref;
     scfg.on_event = host_sess_event;
     scfg.on_meter = host_publish_telemetry;
     scfg.user = h;
@@ -283,6 +289,31 @@ void n3k0_host_rvc_load(N3k0Host *h, const char *voice, const char *voice2,
 
 void n3k0_host_rvc_unload(N3k0Host *h) {
     if (h && h->sess) n3k0_session_rvc_unload(h->sess);
+}
+
+void n3k0_host_meanvc_load(N3k0Host *h, const char *dir, const char *ref1,
+                           const char *ref2, int preset) {
+    if (h && h->sess) n3k0_session_meanvc_load(h->sess, dir, ref1, ref2, preset);
+}
+
+void n3k0_host_meanvc_unload(N3k0Host *h) {
+    if (h && h->sess) n3k0_session_meanvc_unload(h->sess);
+}
+
+void n3k0_host_pcnsf_load(N3k0Host *h, const char *model_path) {
+    if (h && h->sess) n3k0_session_pcnsf_load(h->sess, model_path);
+}
+
+void n3k0_host_pcnsf_unload(N3k0Host *h) {
+    if (h && h->sess) n3k0_session_pcnsf_unload(h->sess);
+}
+
+void n3k0_host_seedvc_load(N3k0Host *h, const char *dir, const char *ref_path) {
+    if (h && h->sess) n3k0_session_seedvc_load(h->sess, dir, ref_path);
+}
+
+void n3k0_host_seedvc_unload(N3k0Host *h) {
+    if (h && h->sess) n3k0_session_seedvc_unload(h->sess);
 }
 
 int n3k0_host_poll_telemetry(N3k0Host *h, N3k0FullTelemetry *out) {
@@ -438,13 +469,21 @@ static void record_latency_seen(N3k0OfflineStats *st, uint32_t lat) {
     }
 }
 
-int n3k0_host_process_offline_ex(
+static int sched_enables_key(const N3k0ScheduledParam *sched, int sched_count, const char *key) {
+    if (!sched || sched_count <= 0 || !key) return 0;
+    int n_sc = sched_count > 64 ? 64 : sched_count;
+    for (int k = 0; k < n_sc; k++) {
+        if (sched[k].key && strcmp(sched[k].key, key) == 0 && sched[k].val > 0.5) return 1;
+    }
+    return 0;
+}
+
+int n3k0_host_process_offline_v2(
     const float *in_f32, float *out_f32, size_t n_samples,
     int low_latency, double f0_init, double timbre_init, double h12_init, double conf_init,
     const char *const *param_keys, const double *param_vals, int param_count,
     const N3k0ScheduledParam *sched, int sched_count,
-    const char *rvc_voice, const char *rvc_voice2, const char *rvc_vec,
-    const char *rvc_fcpe, const char *rvc_index,
+    const N3k0OfflineModels *models,
     int trim_latency, const volatile int *cancel_flag,
     N3k0OfflineStats *out_stats) {
     if (!in_f32 || !out_f32 || n_samples == 0 ||
@@ -468,22 +507,29 @@ int n3k0_host_process_offline_ex(
     opts.timbre_init = timbre_init;
     opts.h12_init = h12_init;
     opts.conf_init = conf_init;
-    int want_rvc = p.rvc_enable ? 1 : 0;
-    if (!want_rvc && sched && sched_count > 0) {
-        int n_sc = sched_count > 64 ? 64 : sched_count;
-        for (int k = 0; k < n_sc; k++) {
-            if (sched[k].key && strcmp(sched[k].key, "rvc_enable") == 0 && sched[k].val > 0.5) {
-                want_rvc = 1;
-                break;
-            }
+    if (models) {
+        if (p.rvc_enable || sched_enables_key(sched, sched_count, "rvc_enable")) {
+            opts.rvc_voice = models->rvc_voice;
+            opts.rvc_voice2 = models->rvc_voice2;
+            opts.rvc_vec = models->rvc_vec;
+            opts.rvc_fcpe = models->rvc_fcpe;
+            opts.rvc_index = models->rvc_index;
         }
-    }
-    if (want_rvc) {
-        opts.rvc_voice = rvc_voice;
-        opts.rvc_voice2 = rvc_voice2;
-        opts.rvc_vec = rvc_vec;
-        opts.rvc_fcpe = rvc_fcpe;
-        opts.rvc_index = rvc_index;
+        if (p.meanvc_enable || sched_enables_key(sched, sched_count, "meanvc_enable")) {
+            opts.meanvc_dir = models->meanvc_dir;
+            opts.meanvc_ref = models->meanvc_ref;
+            opts.meanvc_ref2 = models->meanvc_ref2;
+        }
+        if (p.pcnsf_enable || sched_enables_key(sched, sched_count, "pcnsf_enable")) {
+            opts.pcnsf_model = models->pcnsf_model;
+            opts.load_pcnsf = 1;
+        }
+        if (p.seedvc_enable || sched_enables_key(sched, sched_count, "seedvc_enable")) {
+            opts.seedvc_dir = models->seedvc_dir;
+            opts.seedvc_ref = models->seedvc_ref;
+        }
+    } else if (p.pcnsf_enable || sched_enables_key(sched, sched_count, "pcnsf_enable")) {
+        opts.load_pcnsf = 1;
     }
 
     n3k0_log_set_thread_suppress(1);
@@ -553,6 +599,28 @@ int n3k0_host_process_offline_ex(
     n3k0_engine_destroy(e);
     n3k0_log_set_thread_suppress(0);
     return cancelled ? -4 : 0;
+}
+
+int n3k0_host_process_offline_ex(
+    const float *in_f32, float *out_f32, size_t n_samples,
+    int low_latency, double f0_init, double timbre_init, double h12_init, double conf_init,
+    const char *const *param_keys, const double *param_vals, int param_count,
+    const N3k0ScheduledParam *sched, int sched_count,
+    const char *rvc_voice, const char *rvc_voice2, const char *rvc_vec,
+    const char *rvc_fcpe, const char *rvc_index,
+    int trim_latency, const volatile int *cancel_flag,
+    N3k0OfflineStats *out_stats) {
+    N3k0OfflineModels m;
+    memset(&m, 0, sizeof(m));
+    m.rvc_voice = rvc_voice;
+    m.rvc_voice2 = rvc_voice2;
+    m.rvc_vec = rvc_vec;
+    m.rvc_fcpe = rvc_fcpe;
+    m.rvc_index = rvc_index;
+    return n3k0_host_process_offline_v2(
+        in_f32, out_f32, n_samples, low_latency, f0_init, timbre_init, h12_init, conf_init,
+        param_keys, param_vals, param_count, sched, sched_count, &m,
+        trim_latency, cancel_flag, out_stats);
 }
 
 /* Cross-platform in-process GTCRN async-load mid-stream transition regression test.

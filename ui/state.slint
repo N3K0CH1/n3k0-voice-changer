@@ -277,13 +277,19 @@ export global StudioState {
     in-out property <SliderParam> breath: { value: 0.30, text: "30%", default-val: 0.30, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: true };
     in-out property <SliderParam> fric: { value: 1.00, text: "1.00×", default-val: 1.00, minimum: 0.80, maximum: 1.20, step: 0.01, has-origin: true, origin: 1.0, has-default-mark: true };
     in-out property <SliderParam> max-st: { value: 8.0, text: "8.0 st", default-val: 8.0, minimum: 0.0, maximum: 12.0, step: 0.5, has-origin: false, origin: 0.0, has-default-mark: true };
-    in-out property <bool> auto-cep: false;
+    in-out property <bool> auto-cep: true;
     in-out property <SliderParam> hnm: { value: 1.0, text: "100%", default-val: 1.0, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
 
     in-out property <int> denoise-mode: 0;
     in-out property <SliderParam> denoise: { value: 0.0, text: "0%", default-val: 0.0, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
     in-out property <bool> neural-polish: false;
-    in-out property <string> neural-polish-sub: "Hybrid DSP + neural 48 kHz upper air (+40 ms latency).";
+    in-out property <string> neural-polish-sub: "Hybrid DSP + neural 48 kHz upper air (+24–30 ms latency).";
+    in-out property <bool> pcnsf-enable: false;
+    in-out property <bool> pcnsf-installed: false;
+    in-out property <string> pcnsf-sub: "44.1 kHz neural source-filter — eliminates TD-PSOLA buzz while keeping your own voice (~87–110 ms).";
+    in-out property <bool> pcnsf-dl-running: false;
+    in-out property <float> pcnsf-dl-progress: 0.0;
+    in-out property <string> pcnsf-dl-btn-text: "Download 55 MB";
     in-out property <bool> auto-gate: true;
     in-out property <SliderParam> gate: { value: -55.0, text: "-55 dB", default-val: -55.0, minimum: -80.0, maximum: -25.0, step: 1.0, has-origin: false, origin: 0.0, has-default-mark: false };
     in-out property <bool> auto-level: true;
@@ -302,10 +308,13 @@ export global StudioState {
     callback reset-to-preset();
     callback denoise-mode-changed(int);
     callback switch-pure-dsp-clicked();
+    callback pcnsf-download-clicked();
 }
 
-// Workspace 3 — Persona / RVC v2 State
+// Workspace 3 — Persona / Neural Engines State (RVC v2 + MeanVC2 + Seed-VC v2)
 export global PersonaState {
+    in-out property <int> persona-engine: 0; // 0=RVC v2, 1=MeanVC2, 2=Seed-VC v2
+    in-out property <bool> any-persona-enable: false;
     in-out property <bool> rvc-enable: false;
     in-out property <string> status-text: "Status: inactive (using Pure DSP)";
     in-out property <color> status-color: Theme.text-muted;
@@ -314,6 +323,7 @@ export global PersonaState {
     in-out property <color> base-color: Theme.accent-amber;
     in-out property <string> dl-btn-text: "Download ContentVec";
     in-out property <bool> dl-running: false;
+    in-out property <int> dl-pack: -1; // -1=none, 0=rvc, 1=meanvc2, 2=seedvc2
     in-out property <float> dl-progress: 0.0;
     in-out property <[string]> voice-names: [];
     in-out property <[PersonaCardRow]> voice-card-rows: [];
@@ -335,7 +345,36 @@ export global PersonaState {
     in-out property <int> chunk-idx: 2;
     in-out property <int> speaker-id: 0;
 
-    // Persona / RVC v2 Callbacks
+    // MeanVC2 Zero-Shot Streaming state
+    in-out property <bool> meanvc-enable: false;
+    in-out property <bool> meanvc-ready-pack: false;
+    in-out property <string> meanvc-pack-text: "MeanVC2 int8 ONNX pack (~280 MB) required once for CPU/GPU zero-shot voice cloning";
+    in-out property <color> meanvc-pack-color: Theme.accent-amber;
+    in-out property <string> meanvc-dl-btn-text: "Download Pack";
+    in-out property <string> meanvc-ref-label: "No target reference WAV selected";
+    in-out property <bool> meanvc-has-ref1: false;
+    in-out property <string> meanvc-ref2-label: "None (optional Morph Voice B)";
+    in-out property <bool> meanvc-has-ref2: false;
+    in-out property <int> meanvc-preset: 0; // 0=120ms quality, 1=40ms low-latency
+    in-out property <int> meanvc-steps-idx: 0; // 0=2, 1=3, 2=4
+    in-out property <SliderParam> meanvc-morph: { value: 0.0, text: "0%", default-val: 0.0, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: false };
+
+    // Seed-VC v2 Ultra-Natural Zero-Shot Streaming state
+    in-out property <bool> seedvc-enable: false;
+    in-out property <bool> seedvc-ready-pack: false;
+    in-out property <string> seedvc-pack-text: "Seed-VC v2 int8 ONNX pack (~686 MB) required once for ultra-natural BigVGAN v2 streaming";
+    in-out property <color> seedvc-pack-color: Theme.accent-amber;
+    in-out property <string> seedvc-dl-btn-text: "Download Pack";
+    in-out property <string> seedvc-ref-label: "No target reference WAV selected";
+    in-out property <bool> seedvc-has-ref: false;
+    in-out property <int> seedvc-steps: 6;
+    in-out property <SliderParam> seedvc-cfg: { value: 0.70, text: "70%", default-val: 0.70, minimum: 0.0, maximum: 1.0, step: 0.05, has-origin: false, origin: 0.0, has-default-mark: true };
+    in-out property <int> seedvc-chunk-idx: 1; // 0=240ms, 1=320ms, 2=400ms, 3=500ms
+    in-out property <bool> ref-rec-active: false;
+    in-out property <string> ref-rec-btn-text: "Record 6 s Self";
+
+    // Persona / Neural Engine Callbacks
+    callback persona-engine-selected(int);
     callback rvc-enable-toggled(bool);
     callback rvc-unload-clicked();
     callback rvc-import-clicked();
@@ -354,6 +393,19 @@ export global PersonaState {
     callback rvc-compute-ep-changed(int);
     callback rvc-chunk-changed(int);
     callback rvc-speaker-id-changed(int);
+    callback meanvc-enable-toggled(bool);
+    callback meanvc-download-clicked();
+    callback meanvc-browse-ref-clicked(int);
+    callback meanvc-clear-ref-clicked(int);
+    callback meanvc-preset-changed(int);
+    callback meanvc-steps-changed(int);
+    callback seedvc-enable-toggled(bool);
+    callback seedvc-download-clicked();
+    callback seedvc-browse-ref-clicked();
+    callback seedvc-clear-ref-clicked();
+    callback seedvc-steps-changed(int);
+    callback seedvc-chunk-changed(int);
+    callback capture-self-ref-clicked();
 }
 
 // Workspace 4 — Voice Coach State

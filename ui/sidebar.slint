@@ -294,7 +294,7 @@ export component Sidebar inherits GlassSurface {
             shortcut-hint: "Ctrl+3";
             icon-commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z M19 16v4 M17 18h4";
             active: ShellState.active-workspace == 2;
-            badge-dot: PersonaState.rvc-enable;
+            badge-dot: PersonaState.any-persona-enable;
             badge-tone: "cyan";
             clicked => { root.switch-workspace(2); }
         }

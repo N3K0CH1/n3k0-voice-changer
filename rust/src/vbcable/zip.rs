@@ -128,9 +128,15 @@ fn extract_zip_safe_inner(
         }
     }
     let eocd = eocd_pos.ok_or_else(|| "Invalid ZIP archive (missing EOCD)".to_string())?;
-    let entry_count = read_u16_le(zip_bytes, eocd + 10).unwrap_or(0) as usize;
-    let cd_size = read_u32_le(zip_bytes, eocd + 12).unwrap_or(0) as usize;
-    let cd_offset = read_u32_le(zip_bytes, eocd + 16).unwrap_or(0) as usize;
+    let entry_count_u16 = read_u16_le(zip_bytes, eocd + 10).unwrap_or(0);
+    let cd_size_u32 = read_u32_le(zip_bytes, eocd + 12).unwrap_or(0);
+    let cd_offset_u32 = read_u32_le(zip_bytes, eocd + 16).unwrap_or(0);
+    if entry_count_u16 == u16::MAX || cd_size_u32 == u32::MAX || cd_offset_u32 == u32::MAX {
+        return Err("Unsupported ZIP64 archive".into());
+    }
+    let entry_count = entry_count_u16 as usize;
+    let cd_size = cd_size_u32 as usize;
+    let cd_offset = cd_offset_u32 as usize;
 
     if entry_count == 0 || entry_count > VBCABLE_MAX_FILES {
         return Err(format!("Unexpected ZIP entry count ({entry_count})"));
@@ -158,16 +164,25 @@ fn extract_zip_safe_inner(
         let flags = read_u16_le(zip_bytes, pos + 8).unwrap_or(0);
         let method = read_u16_le(zip_bytes, pos + 10).unwrap_or(u16::MAX);
         let expected_crc = read_u32_le(zip_bytes, pos + 16).unwrap_or(0);
-        let comp_size = read_u32_le(zip_bytes, pos + 20).unwrap_or(0) as usize;
-        let uncomp_size = read_u32_le(zip_bytes, pos + 24).unwrap_or(0) as u64;
+        let comp_u32 = read_u32_le(zip_bytes, pos + 20).unwrap_or(0);
+        let uncomp_u32 = read_u32_le(zip_bytes, pos + 24).unwrap_or(0);
         let name_len = read_u16_le(zip_bytes, pos + 28).unwrap_or(0) as usize;
         let extra_len = read_u16_le(zip_bytes, pos + 30).unwrap_or(0) as usize;
         let comment_len = read_u16_le(zip_bytes, pos + 32).unwrap_or(0) as usize;
         let ext_attr = read_u32_le(zip_bytes, pos + 38).unwrap_or(0);
-        let local_hdr_off = read_u32_le(zip_bytes, pos + 42).unwrap_or(0) as usize;
+        let local_hdr_u32 = read_u32_le(zip_bytes, pos + 42).unwrap_or(0);
+        if comp_u32 == u32::MAX || uncomp_u32 == u32::MAX || local_hdr_u32 == u32::MAX {
+            return Err("Unsupported ZIP64 entry".into());
+        }
+        let comp_size = comp_u32 as usize;
+        let uncomp_size = uncomp_u32 as u64;
+        let local_hdr_off = local_hdr_u32 as usize;
 
         if (flags & 1) != 0 {
             return Err("Encrypted ZIP entries are not supported".into());
+        }
+        if (flags & 0x0008) != 0 {
+            return Err("Streaming data-descriptor ZIP entries are not supported".into());
         }
         if ((ext_attr >> 16) & 0o170000) == 0o120000 {
             return Err("Symlink entries in ZIP archive are disallowed".into());
@@ -213,9 +228,18 @@ fn extract_zip_safe_inner(
         {
             return Err(format!("Corrupt local header for {raw_name}"));
         }
+        let lfh_gp = read_u16_le(zip_bytes, local_hdr_off + 6).unwrap_or(u16::MAX);
         let lfh_method = read_u16_le(zip_bytes, local_hdr_off + 8).unwrap_or(u16::MAX);
-        if lfh_method != method {
-            return Err(format!("ZIP local header method mismatch for {raw_name}"));
+        let lfh_crc = read_u32_le(zip_bytes, local_hdr_off + 14).unwrap_or(0);
+        let lfh_comp = read_u32_le(zip_bytes, local_hdr_off + 18).unwrap_or(0);
+        let lfh_uncomp = read_u32_le(zip_bytes, local_hdr_off + 22).unwrap_or(0);
+        if lfh_method != method
+            || (lfh_gp & 0x0009) != (flags & 0x0009)
+            || lfh_crc != expected_crc
+            || lfh_comp != comp_u32
+            || lfh_uncomp != uncomp_u32
+        {
+            return Err(format!("ZIP local header metadata mismatch for {raw_name}"));
         }
         let lfh_name_len = read_u16_le(zip_bytes, local_hdr_off + 26).unwrap_or(0) as usize;
         let lfh_extra_len = read_u16_le(zip_bytes, local_hdr_off + 28).unwrap_or(0) as usize;

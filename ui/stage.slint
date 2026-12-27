@@ -139,6 +139,11 @@ export component StageWorkspace inherits Rectangle {
         || StageState.status-title == "Bypassed";
     property <bool> error-alert: (!Theme.high-contrast && Theme.error-blend > 0.08)
         || StageState.status-title == "Audio Error";
+    property <float> horizon-expand: OpticalState.horizon-compact ? 0.0 : 1.0;
+    animate horizon-expand {
+        duration: Theme.motion-enabled ? 220ms : 0ms;
+        easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+    }
 
     public function commit-inputs() {
         p-formant.commit();
@@ -173,7 +178,7 @@ export component StageWorkspace inherits Rectangle {
             visible: !ShellState.compact-mode;
             min-width: 0px;
             preferred-width: 0px;
-            height: ShellState.compact-mode ? 0px : (OpticalState.horizon-compact ? 58px : clamp(root.height * 0.21, 112px, 144px));
+            height: ShellState.compact-mode ? 0px : (58px + (clamp(root.height * 0.21, 112px, 144px) - 58px) * root.horizon-expand);
             corner-radius: Theme.radius-lg;
             // CRITICAL: ALWAYS `clip-content: false` so FemtoVG never freezes live BorrowedOpenGLTexture FBOs!
             clip-content: false;
@@ -191,11 +196,6 @@ export component StageWorkspace inherits Rectangle {
                 : (OpticalState.live-streak-gold ? Theme.glow-gold
                     : (root.error-alert ? Theme.accent-rose.with-alpha(Theme.dark-mode ? 0.34 : 0.16)
                         : (Theme.dark-mode ? rgba(0, 0, 0, 0.42) : rgba(20, 22, 34, 0.08))));
-
-            animate height {
-                duration: Theme.motion-enabled ? 220ms : 0ms;
-                easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
-            }
 
             // Live GPU / Software Glowing Pitch Ribbon sweeping seamlessly behind the right half
             if !OpticalState.horizon-compact: Image {
@@ -643,11 +643,15 @@ export component StageWorkspace inherits Rectangle {
                     icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2";
                     icon-color: Theme.accent-b;
                     vertical-stretch: 1;
-                    pad: Theme.compact-density ? 8px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 10px : 12px);
-                    body-spacing: Theme.compact-density ? 4px : ((SystemState.vbcable-missing && PersonaState.rvc-enable) ? 4px : ((SystemState.vbcable-missing || PersonaState.rvc-enable) ? 5px : 7px));
+                    pad: Theme.compact-density ? 8px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 10px : 12px);
+                    body-spacing: Theme.compact-density ? 4px : ((SystemState.vbcable-missing && PersonaState.any-persona-enable) ? 4px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 5px : 7px));
 
-                    if PersonaState.rvc-enable: NoticeBanner {
-                        text: "Persona Mode (RVC v2) active — Pure DSP pitch & timbre sliders paused.";
+                    if PersonaState.any-persona-enable: NoticeBanner {
+                        text: PersonaState.seedvc-enable
+                            ? "Seed-VC v2 Ultra-Natural active — Pure DSP pitch & timbre sliders paused."
+                            : (PersonaState.meanvc-enable
+                                ? "MeanVC2 Zero-Shot active — Pure DSP pitch & timbre sliders paused."
+                                : "Persona Mode (RVC v2) active — Pure DSP pitch & timbre sliders paused.");
                         font-size: 10.4px;
                         h-pad: 9px;
                         v-pad: 5px;
@@ -663,8 +667,8 @@ export component StageWorkspace inherits Rectangle {
                             horizontal-stretch: 1;
                             min-width: 0px;
                             preferred-width: 0px;
-                            compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
-                            card-min-h: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 64px : 82px;
+                            compact: SystemState.vbcable-missing && PersonaState.any-persona-enable;
+                            card-min-h: (SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px;
                             name: "Light";
                             desc: StageState.light-desc;
                             dots: 1;
@@ -677,8 +681,8 @@ export component StageWorkspace inherits Rectangle {
                             horizontal-stretch: 1;
                             min-width: 0px;
                             preferred-width: 0px;
-                            compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
-                            card-min-h: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 64px : 82px;
+                            compact: SystemState.vbcable-missing && PersonaState.any-persona-enable;
+                            card-min-h: (SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px;
                             name: "Medium";
                             desc: StageState.medium-desc;
                             dots: 2;
@@ -691,8 +695,8 @@ export component StageWorkspace inherits Rectangle {
                             horizontal-stretch: 1;
                             min-width: 0px;
                             preferred-width: 0px;
-                            compact: SystemState.vbcable-missing && PersonaState.rvc-enable;
-                            card-min-h: (SystemState.vbcable-missing || PersonaState.rvc-enable) ? 64px : 82px;
+                            compact: SystemState.vbcable-missing && PersonaState.any-persona-enable;
+                            card-min-h: (SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px;
                             name: "Strong";
                             desc: StageState.strong-desc;
                             dots: 3;

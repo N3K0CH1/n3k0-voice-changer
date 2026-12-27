@@ -234,6 +234,7 @@ struct N3k0Engine {
     SvfFilter contour, body, pres, air;
     SvfFilter comp_sc_hpf;
     DeEsser deess;
+    DeEsser rvc_deess; /* dedicated gentle sibilance polish for RVC Persona output */
     KWeight kw;
     PeakLimiter lim;
     N3k0Spec spec;
@@ -283,6 +284,15 @@ struct N3k0Engine {
     CepStage cep;
     double dl_dry[CEP_MAX_LAT], dl_gate[CEP_MAX_LAT];
     int dl_pos, dl_len;
+    /* Exact 2-block SFStage window-center alignment FIFO for Psola metadata */
+    float sf_f0_q[4], sf_vp_q[4], sf_ph_q[4];
+    int sf_q_pos;
+    /* Delay-aligned TimbreTracker formant ring (eliminates 35-57 ms future-phoneme skew!) */
+    struct {
+        int64_t pos;
+        double f1, b1, f2, b2;
+    } tt_ring[16];
+    int tt_ring_w, tt_ring_n;
 
     double m_in_sq, m_in_peak, m_out_sq, m_peak;
     int m_blocks;
@@ -313,11 +323,29 @@ struct N3k0Engine {
     int rvc_active_last;
     int rvc_dsp_skipped;
     int rvc_dsp_preroll;
+    int mvc_active_last;
+    int mvc_dsp_skipped;
+    int pcnsf_active_last;
+    int pcnsf_dsp_skipped;
+    int svc_active_last;
+    int svc_dsp_skipped;
     int np_dry_pos;
     float w_rvcout[BLOCK_SIZE];
     float w_rvcmix[BLOCK_SIZE];
     float w_yrvc[BLOCK_SIZE];
     float w_rvc_dry[BLOCK_SIZE];
+    float w_mvcout[BLOCK_SIZE];
+    float w_mvcmix[BLOCK_SIZE];
+    float w_ymvc[BLOCK_SIZE];
+    float w_mvc_dry[BLOCK_SIZE];
+    float w_pcout[BLOCK_SIZE];
+    float w_pcmix[BLOCK_SIZE];
+    float w_ypc[BLOCK_SIZE];
+    float w_pc_dry[BLOCK_SIZE];
+    float w_svcout[BLOCK_SIZE];
+    float w_svcmix[BLOCK_SIZE];
+    float w_ysvc[BLOCK_SIZE];
+    float w_svc_dry[BLOCK_SIZE];
 #endif
 
     /* Reentrant per-instance work buffers */
@@ -348,6 +376,9 @@ struct N3k0Engine {
     int rt_dn_mode;
     int rt_spec_en;
     int rt_rvc_en;
+    int rt_mvc_en;
+    int rt_svc_en;
+    int rt_pcnsf_en;
 
     /* Audio-thread-owned working state */
     Params audio_p;
@@ -365,6 +396,9 @@ static void engine_sync_rt_mirrors(N3k0Engine *e, const Params *p) {
     __atomic_store_n(&e->rt_dn_mode, p->denoise_mode, __ATOMIC_RELEASE);
     __atomic_store_n(&e->rt_spec_en, p->spec_enable ? 1 : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&e->rt_rvc_en, p->rvc_enable ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&e->rt_mvc_en, p->meanvc_enable ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&e->rt_svc_en, p->seedvc_enable ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&e->rt_pcnsf_en, p->pcnsf_enable ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 static void engine_publish_params_locked(N3k0Engine *e, int bump_relearn) {
@@ -389,7 +423,11 @@ static void engine_maybe_trigger_neural_loads(N3k0Engine *e, const Params *p) {
             n3k0_neural_gtcrn_start_load_async(e->neural);
         }
     }
-    if (p->neural_polish && !p->rvc_enable) {
+    int svc_w = p->seedvc_enable;
+    int mvc_w = p->meanvc_enable && !svc_w;
+    int rvc_w = p->rvc_enable && !svc_w && !mvc_w;
+    int pc_w = p->pcnsf_enable && !svc_w && !mvc_w && !rvc_w;
+    if (p->neural_polish && !rvc_w && !pc_w) {
         if (!n3k0_neural_np_init_tried(e->neural)) {
             n3k0_neural_np_start_load_async(e->neural);
         }
@@ -420,6 +458,7 @@ static double target_shift_st(const N3k0Engine *e, const Params *p) {
 static double formant_target(const N3k0Engine *e, const Params *p) {
     if (!p->auto_formant || !e->tt.ready) return p->formant;
     double w = e->tt.conf;
+    double est_gm = pow(2.0, e->tt.est_log2);
     if (p->voice_mode == MODE_MASC) {
         double mult = pow(2.0, w * (log2(REF_FEMALE_GM) - e->tt.est_log2));
         double max_mult = 1.25;
@@ -430,7 +469,9 @@ static double formant_target(const N3k0Engine *e, const Params *p) {
         }
         mult = clampd(mult, 0.85, max_mult);
         double f = p->formant * mult;
-        if (p->formant <= 1.0) f = clampd(f, fmin(0.79, p->formant), 1.0);
+        /* VTL-targeted floor allows soprano-VTL females (est_gm > 1450) full adult male depth */
+        double vtl_floor = clampd(1155.0 / fmax(est_gm, 900.0), 0.76, 0.79);
+        if (p->formant <= 1.0) f = clampd(f, fmin(vtl_floor, p->formant), 1.0);
         return clampd(f, 0.7, 1.5);
     }
     double mult = pow(2.0, w * (log2(REF_MALE_GM) - e->tt.est_log2));
@@ -440,9 +481,12 @@ static double formant_target(const N3k0Engine *e, const Params *p) {
         double male_p = clampd((182.0 - f0_e) / 32.0, 0.0, 1.0);
         min_mult = 0.80 + 0.16 * male_p;
     }
-    mult = clampd(mult, min_mult, 1.15);
+    mult = clampd(mult, min_mult, 1.17);
     double f = p->formant * mult;
-    if (p->formant >= 1.0) f = clampd(f, 1.0, fmax(1.25, p->formant));
+    /* VTL-targeted ceiling (output GM <= 1515 Hz): gives deep bass voices full feminine resonance
+     * (up to ~1.29x) while preventing chipmunk/childlike over-shifting on tenors! */
+    double vtl_ceil = clampd(1515.0 / fmax(est_gm, 900.0), 1.25, 1.29);
+    if (p->formant >= 1.0) f = clampd(f, 1.0, fmax(vtl_ceil, p->formant));
     return clampd(f, 0.7, 1.5);
 }
 
@@ -529,6 +573,7 @@ N3k0Engine *n3k0_engine_create(const N3k0EngineInitOpts *opts) {
     sf_init(&e->sf);
     cep_init(&e->cep, low_latency);
     deesser_init(&e->deess, SAMPLE_RATE);
+    deesser_init(&e->rvc_deess, SAMPLE_RATE);
     kw_init(&e->kw, SAMPLE_RATE);
     lim_init(&e->lim);
     n3k0_spec_init(&e->spec);
@@ -594,6 +639,9 @@ N3k0Engine *n3k0_engine_create(const N3k0EngineInitOpts *opts) {
 
 #ifndef N3K0_DSP_PURE_ONLY
     int offline_rvc_active = 0;
+    int offline_pcnsf_active = 0;
+    int offline_mvc_active = 0;
+    int offline_svc_active = 0;
     if (e->neural && opts && opts->rvc_voice && opts->rvc_voice[0]) {
         if (!opts->rvc_vec || !opts->rvc_vec[0]) {
             n3k0_logf(N3K0_LOG_WARN, "--rvc-voice requires --rvc-vec (skipping RVC Persona load)");
@@ -613,7 +661,46 @@ N3k0Engine *n3k0_engine_create(const N3k0EngineInitOpts *opts) {
                                                p.rvc_ep);
         }
     }
-    if (e->neural && p.neural_polish && !offline_rvc_active && n3k0_neural_np_load_sync(e->neural)) {
+    if (e->neural && opts && opts->meanvc_dir && opts->meanvc_dir[0] &&
+        opts->meanvc_ref && opts->meanvc_ref[0]) {
+        if (is_offline) {
+            if (n3k0_neural_mvc_load_sync(e->neural, opts->meanvc_dir, opts->meanvc_ref,
+                                          opts->meanvc_ref2 ? opts->meanvc_ref2 : "",
+                                          p.meanvc_preset, p.rvc_ep, p.meanvc_enable)) {
+                if (p.meanvc_enable) offline_mvc_active = 1;
+            }
+        } else {
+            n3k0_neural_mvc_request_load_async(e->neural, opts->meanvc_dir, opts->meanvc_ref,
+                                               opts->meanvc_ref2 ? opts->meanvc_ref2 : "",
+                                               p.meanvc_preset, p.rvc_ep);
+        }
+    }
+    if (e->neural && opts &&
+        ((opts->pcnsf_model && opts->pcnsf_model[0]) || opts->load_pcnsf || (is_offline && p.pcnsf_enable))) {
+        const char *pm = (opts->pcnsf_model && opts->pcnsf_model[0]) ? opts->pcnsf_model : "";
+        if (is_offline) {
+            if (n3k0_neural_pcnsf_load_sync(e->neural, pm, p.rvc_ep, low_latency, p.pcnsf_enable)) {
+                if (p.pcnsf_enable) offline_pcnsf_active = 1;
+            }
+        } else {
+            n3k0_neural_pcnsf_request_load_async(e->neural, pm, p.rvc_ep, low_latency);
+        }
+    }
+    if (e->neural && opts && opts->seedvc_dir && opts->seedvc_dir[0] &&
+        opts->seedvc_ref && opts->seedvc_ref[0]) {
+        if (is_offline) {
+            if (n3k0_neural_svc_load_sync(e->neural, opts->seedvc_dir, opts->seedvc_ref,
+                                          p.rvc_ep, p.seedvc_chunk_ms, p.seedvc_enable)) {
+                if (p.seedvc_enable) offline_svc_active = 1;
+            }
+        } else {
+            n3k0_neural_svc_request_load_async(e->neural, opts->seedvc_dir, opts->seedvc_ref,
+                                               p.rvc_ep, p.seedvc_chunk_ms);
+        }
+    }
+    int np_blocked_offline = !offline_svc_active && !offline_mvc_active && (offline_rvc_active || offline_pcnsf_active);
+    if (e->neural && p.neural_polish && !np_blocked_offline &&
+        n3k0_neural_np_load_sync(e->neural)) {
         n3k0_neural_np_set_initial_active(e->neural);
     }
 #endif
@@ -693,11 +780,20 @@ void n3k0_engine_reset_dsp(N3k0Engine *e) {
         if (gtcrn_ok) n3k0_neural_gtcrn_reset(e->neural);
         n3k0_neural_rvc_reset_stream(e->neural);
         float *rvc_dry = n3k0_neural_rvc_dry_ring_buf(e->neural);
-        if (rvc_dry) memset(rvc_dry, 0, sizeof(float) * N3K0_RVC_OUT_CAP);
+        if (rvc_dry) memset(rvc_dry, 0, sizeof(float) * N3K0_NEURAL_DRY_CAP);
         e->rvc_dry_pos = 0;
         e->rvc_active_last = 0;
         e->rvc_dsp_skipped = 0;
         e->rvc_dsp_preroll = 0;
+        n3k0_neural_mvc_reset_stream(e->neural);
+        e->mvc_active_last = 0;
+        e->mvc_dsp_skipped = 0;
+        n3k0_neural_pcnsf_reset_stream(e->neural);
+        e->pcnsf_active_last = 0;
+        e->pcnsf_dsp_skipped = 0;
+        n3k0_neural_svc_reset_stream(e->neural);
+        e->svc_active_last = 0;
+        e->svc_dsp_skipped = 0;
         n3k0_neural_np_reset_state(e->neural);
         float *np_del = n3k0_neural_np_dry_delay_buf(e->neural);
         if (np_del) memset(np_del, 0, sizeof(float) * N3K0_NP_LAT_PIPE);
@@ -711,6 +807,7 @@ void n3k0_engine_reset_dsp(N3k0Engine *e) {
     sf_init(&e->sf);
     cep_init(&e->cep, e->low_latency);
     deesser_init(&e->deess, SAMPLE_RATE);
+    deesser_init(&e->rvc_deess, SAMPLE_RATE);
     kw_init(&e->kw, SAMPLE_RATE);
     lim_init(&e->lim);
     n3k0_spec_init(&e->spec);
@@ -738,6 +835,13 @@ void n3k0_engine_reset_dsp(N3k0Engine *e) {
     e->dl_pos = 0;
     memset(e->dl_dry, 0, sizeof(e->dl_dry));
     memset(e->dl_gate, 0, sizeof(e->dl_gate));
+    memset(e->sf_f0_q, 0, sizeof(e->sf_f0_q));
+    memset(e->sf_vp_q, 0, sizeof(e->sf_vp_q));
+    memset(e->sf_ph_q, 0, sizeof(e->sf_ph_q));
+    e->sf_q_pos = 0;
+    memset(e->tt_ring, 0, sizeof(e->tt_ring));
+    e->tt_ring_w = 0;
+    e->tt_ring_n = 0;
     memset(e->dn_dry_ring, 0, sizeof(e->dn_dry_ring));
     e->dn_dry_pos = 0;
 #ifndef N3K0_DSP_PURE_ONLY
@@ -867,6 +971,72 @@ void n3k0_engine_rvc_unload_async(N3k0Engine *e) {
 #endif
 }
 
+void n3k0_engine_mvc_load_async(N3k0Engine *e, const char *dir, const char *ref1,
+                                const char *ref2, int preset) {
+#ifndef N3K0_DSP_PURE_ONLY
+    if (!e || !e->neural) return;
+    pthread_mutex_lock(&e->param_lock);
+    int ep = e->ctrl_p.rvc_ep;
+    pthread_mutex_unlock(&e->param_lock);
+    n3k0_neural_mvc_request_load_async(e->neural, dir ? dir : "", ref1 ? ref1 : "",
+                                       ref2 ? ref2 : "", preset ? 1 : 0, ep);
+#else
+    (void)e; (void)dir; (void)ref1; (void)ref2; (void)preset;
+#endif
+}
+
+void n3k0_engine_mvc_unload_async(N3k0Engine *e) {
+#ifndef N3K0_DSP_PURE_ONLY
+    if (!e || !e->neural) return;
+    n3k0_neural_mvc_unload_async(e->neural);
+#else
+    (void)e;
+#endif
+}
+
+void n3k0_engine_pcnsf_load_async(N3k0Engine *e, const char *model_path) {
+#ifndef N3K0_DSP_PURE_ONLY
+    if (!e || !e->neural) return;
+    pthread_mutex_lock(&e->param_lock);
+    int ep = e->ctrl_p.rvc_ep;
+    pthread_mutex_unlock(&e->param_lock);
+    n3k0_neural_pcnsf_request_load_async(e->neural, model_path ? model_path : "", ep, e->low_latency);
+#else
+    (void)e; (void)model_path;
+#endif
+}
+
+void n3k0_engine_pcnsf_unload_async(N3k0Engine *e) {
+#ifndef N3K0_DSP_PURE_ONLY
+    if (!e || !e->neural) return;
+    n3k0_neural_pcnsf_unload_async(e->neural);
+#else
+    (void)e;
+#endif
+}
+
+void n3k0_engine_svc_load_async(N3k0Engine *e, const char *dir, const char *ref_path) {
+#ifndef N3K0_DSP_PURE_ONLY
+    if (!e || !e->neural) return;
+    pthread_mutex_lock(&e->param_lock);
+    int ep = e->ctrl_p.rvc_ep;
+    int cms = e->ctrl_p.seedvc_chunk_ms;
+    pthread_mutex_unlock(&e->param_lock);
+    n3k0_neural_svc_request_load_async(e->neural, dir ? dir : "", ref_path ? ref_path : "", ep, cms);
+#else
+    (void)e; (void)dir; (void)ref_path;
+#endif
+}
+
+void n3k0_engine_svc_unload_async(N3k0Engine *e) {
+#ifndef N3K0_DSP_PURE_ONLY
+    if (!e || !e->neural) return;
+    n3k0_neural_svc_unload_async(e->neural);
+#else
+    (void)e;
+#endif
+}
+
 /* ------------------------------------------------------------------ */
 /* Core Real-Time Block Processing (mono 48 kHz, BLOCK_SIZE = 256)    */
 /* ------------------------------------------------------------------ */
@@ -928,6 +1098,7 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         e->cep_auto_active = 0;
         e->cep_auto_cnt = 0;
     } else if (p.auto_cep && fabs(e->formant_cur - 1.0) > 0.015) {
+        int is_quiet = (!e->det_open || e->gate_gain < 0.15 || e->det_env < 2.5e-5);
         int can_enter = (p.pitch_mode == PITCH_FIXED)
                             ? (fabs(p.pitch_st) < 0.05)
                             : (e->pt.ready && e->pt.n_eff >= 60.0 && fabs(tgt_peek) < 0.30);
@@ -935,12 +1106,12 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
                             ? (fabs(p.pitch_st) >= 0.05)
                             : (!e->pt.ready || fabs(tgt_peek) > 0.55);
         if (e->cep_auto_active) {
-            if (must_exit) {
+            if (must_exit && (is_quiet || p.pitch_mode == PITCH_FIXED || fabs(tgt_peek) > 1.25)) {
                 e->cep_auto_active = 0;
                 e->cep_auto_cnt = 0;
             }
-        } else if (can_enter) {
-            if (++e->cep_auto_cnt >= 16 || e->gate_gain < 0.12) {
+        } else if (can_enter && is_quiet) {
+            if (++e->cep_auto_cnt >= 4 || e->gate_gain < 0.12) {
                 e->cep_auto_active = 1;
                 e->cep_auto_cnt = 0;
             }
@@ -955,7 +1126,8 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     if (e->sw_phase == 0 && want != e->backend) {
         e->sw_phase = 1;
 #ifndef N3K0_DSP_PURE_ONLY
-        if (e->rvc_dsp_skipped) e->sw_gain = 0.0;
+        if (e->rvc_dsp_skipped || e->mvc_dsp_skipped || e->svc_dsp_skipped || e->pcnsf_dsp_skipped)
+            e->sw_gain = 0.0;
 #endif
     } else if (e->sw_phase == 1 && e->sw_gain <= 1e-9) {
         if (want != e->backend) {
@@ -1252,7 +1424,7 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         fifo_push(&e->dry, raw_al);
 #ifndef N3K0_DSP_PURE_ONLY
         if (rvc_dry_ring) {
-            rvc_dry_ring[e->rvc_dry_pos & N3K0_RVC_OUT_MASK] = raw_al;
+            rvc_dry_ring[e->rvc_dry_pos & N3K0_NEURAL_DRY_MASK] = raw_al;
             e->rvc_dry_pos++;
         }
 #endif
@@ -1309,8 +1481,66 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         .inton_on = p.pitch_mode == PITCH_AUTO && e->pt.ready && fabs(p.intonation - 1.0) > 1e-3 && iw > 0.0,
         .voice_mode = p.voice_mode,
     };
-    ps_run(&e->ps, &pc);
-    ps_pull(&e->ps, psout, BLOCK_SIZE);
+#ifndef N3K0_DSP_PURE_ONLY
+    int svc_want = p.seedvc_enable;
+    int mvc_want = p.meanvc_enable && !svc_want;
+    int rvc_want = p.rvc_enable && !svc_want && !mvc_want;
+    int pcnsf_want = p.pcnsf_enable && !svc_want && !mvc_want && !rvc_want;
+    int dsp_preroll_hold = 0;
+    if (e->neural) {
+        int rvc_ready_now = n3k0_neural_rvc_is_ready(e->neural);
+        int mvc_ready_now = n3k0_neural_mvc_is_ready(e->neural);
+        int svc_ready_now = n3k0_neural_svc_is_ready(e->neural);
+        int pc_ready_now  = n3k0_neural_pcnsf_is_ready(e->neural);
+
+        int rvc_qms_now = n3k0_quantize_rvc_chunk_ms(p.rvc_chunk_ms);
+        int rvc_exiting = (e->rvc_dsp_skipped &&
+                           (!rvc_want || !rvc_ready_now ||
+                            n3k0_neural_rvc_pending_chunk_ms(e->neural) != 0 ||
+                            n3k0_neural_rvc_pending_hotswap(e->neural) != 0 ||
+                            (n3k0_neural_rvc_active_chunk_ms(e->neural) != rvc_qms_now &&
+                             n3k0_neural_rvc_mix(e->neural) > 1e-6)));
+        int mvc_exiting = (e->mvc_dsp_skipped &&
+                           (!mvc_want || !mvc_ready_now ||
+                            n3k0_neural_mvc_pending_hotswap(e->neural) != 0));
+        int svc_cms_now = p.seedvc_chunk_ms < 200 ? 200 : (p.seedvc_chunk_ms > 600 ? 600 : p.seedvc_chunk_ms);
+        int svc_exiting = (e->svc_dsp_skipped &&
+                           (!svc_want || !svc_ready_now ||
+                            n3k0_neural_svc_pending_chunk_ms(e->neural) != 0 ||
+                            n3k0_neural_svc_pending_hotswap(e->neural) != 0 ||
+                            (n3k0_neural_svc_active_chunk_ms(e->neural) != svc_cms_now &&
+                             n3k0_neural_svc_mix(e->neural) > 1e-6)));
+        int pc_cf_now = e->low_latency ? 4 : 6;
+        int pc_exiting = (e->pcnsf_dsp_skipped &&
+                          (!pcnsf_want || !pc_ready_now ||
+                           n3k0_neural_pcnsf_pending_chunk_f(e->neural) != 0 ||
+                           n3k0_neural_pcnsf_pending_hotswap(e->neural) != 0 ||
+                           (n3k0_neural_pcnsf_active_chunk_f(e->neural) != pc_cf_now &&
+                            n3k0_neural_pcnsf_mix(e->neural) > 1e-6)));
+        int any_neural_exiting = rvc_exiting || mvc_exiting || svc_exiting || pc_exiting;
+        int any_dsp_skipped = e->rvc_dsp_skipped || e->mvc_dsp_skipped || e->svc_dsp_skipped || e->pcnsf_dsp_skipped;
+        /* Arm Pure-DSP OLA pre-roll BEFORE ps_run_ex so Block 0 of neural->DSP exit
+         * already synthesizes live PSOLA audio instead of feeding 256 zeros into SFStage! */
+        if (any_dsp_skipped && any_neural_exiting && e->rvc_dsp_preroll <= 0) {
+            e->rvc_dsp_preroll = e->dl_len + 2 * BLOCK_SIZE;
+        } else if (!any_neural_exiting) {
+            if (e->rvc_dsp_preroll > 0) {
+                e->rvc_dsp_skipped = 0;
+                e->mvc_dsp_skipped = 0;
+                e->svc_dsp_skipped = 0;
+                e->pcnsf_dsp_skipped = 0;
+            }
+            e->rvc_dsp_preroll = 0;
+        }
+        dsp_preroll_hold = (e->rvc_dsp_preroll > 0);
+    }
+    int skip_ps_synth = (e->rvc_dsp_skipped || e->mvc_dsp_skipped || e->svc_dsp_skipped || e->pcnsf_dsp_skipped) &&
+                        (e->rvc_dsp_preroll <= 0);
+#else
+    int skip_ps_synth = 0;
+#endif
+    ps_run_ex(&e->ps, &pc, skip_ps_synth);
+    ps_pull_ex(&e->ps, psout, BLOCK_SIZE, skip_ps_synth);
 
     /* ---- Adaptation pipeline fed by Psola's committed Viterbi frames ---- */
     const double snr_min_rms = (e->nf_n >= 94)
@@ -1347,7 +1577,16 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         int delay = (int)clampd((double)e->ps.n_in - center - TT_N * TT_DECIM * 0.5, 0.0,
                                 (double)(TT_BUF - TT_N - 4) * TT_DECIM);
         int tt_freeze = (!p.auto_formant || e->spk_xfade > 0);
-        tt_analyze(&e->tt, block_f0, delay, tt_freeze);
+        if (tt_analyze(&e->tt, block_f0, delay, tt_freeze) && e->tt.last_f1 > 0.0) {
+            int rw = e->tt_ring_w & 15;
+            e->tt_ring[rw].pos = (int64_t)llround(center);
+            e->tt_ring[rw].f1 = e->tt.last_f1;
+            e->tt_ring[rw].b1 = e->tt.last_b1;
+            e->tt_ring[rw].f2 = e->tt.last_f2;
+            e->tt_ring[rw].b2 = e->tt.last_b2;
+            e->tt_ring_w++;
+            if (e->tt_ring_n < 16) e->tt_ring_n++;
+        }
     }
     if (block_qok && (!pt_freeze || p.auto_formant) && e->spk_xfade == 0) {
         int pt_ready_probe = !pt_freeze && e->pt.ready && e->pt.probe_n >= 40.0;
@@ -1452,28 +1691,31 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
 
     int rvc_running = 0;
     int full_rvc = 0;
+    int mvc_running = 0;
+    int full_mvc = 0;
+    int pcnsf_running = 0;
+    int full_pcnsf = 0;
+    int svc_running = 0;
+    int full_svc = 0;
 #ifndef N3K0_DSP_PURE_ONLY
     float *rvcout = e->w_rvcout;
     float *rvcmix = e->w_rvcmix;
+    float *mvcout = e->w_mvcout;
+    float *mvcmix = e->w_mvcmix;
+    float *pcout = e->w_pcout;
+    float *pcmix = e->w_pcmix;
+    float *svcout = e->w_svcout;
+    float *svcmix = e->w_svcmix;
     if (e->neural) {
-        double rvc_sil = (e->nf_n >= 94) ? fmax(pow(10.0, (e->noise_db + 8.0) / 20.0), 0.0008) : 0.0008;
-        if (!p.auto_gate && gate_on) rvc_sil = fmax(rvc_sil, open_thr * 0.5);
-        int rvc_ready_now = n3k0_neural_rvc_is_ready(e->neural);
-        int rvc_qms_now = n3k0_quantize_rvc_chunk_ms(p.rvc_chunk_ms);
-        int rvc_exiting = (!p.rvc_enable || !rvc_ready_now ||
-                           n3k0_neural_rvc_pending_chunk_ms(e->neural) != 0 ||
-                           n3k0_neural_rvc_pending_hotswap(e->neural) != 0 ||
-                           (n3k0_neural_rvc_active_chunk_ms(e->neural) != rvc_qms_now &&
-                            n3k0_neural_rvc_mix(e->neural) > 1e-6));
-        if (e->rvc_dsp_skipped && rvc_exiting && e->rvc_dsp_preroll <= 0) {
-            e->rvc_dsp_preroll = e->dl_len + BLOCK_SIZE;
-        } else if (!rvc_exiting) {
-            if (e->rvc_dsp_preroll > 0) e->rvc_dsp_skipped = 0;
-            e->rvc_dsp_preroll = 0;
+        double rvc_sil = 0.0005;
+        if (p.auto_gate && e->nf_n >= 94) {
+            double capped_nf = e->noise_db < -46.0 ? e->noise_db : -46.0;
+            rvc_sil = fmax(pow(10.0, (capped_nf + 8.0) / 20.0), 0.0008);
+        } else if (!p.auto_gate && gate_on) {
+            rvc_sil = fmax(open_thr * 0.5, 0.0005);
         }
-        int dsp_preroll_hold = (e->rvc_dsp_preroll > 0);
         N3k0RvcCtl rctl = {
-            .enable = p.rvc_enable,
+            .enable = rvc_want,
             .pitch_st = p.rvc_pitch_st,
             .protect = p.rvc_protect,
             .index_rate = p.rvc_index_rate,
@@ -1487,40 +1729,114 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
             .low_latency = e->low_latency,
             .silence_thr = rvc_sil,
             .morph = p.rvc_morph,
-            .dsp_preroll_hold = dsp_preroll_hold,
+            .dsp_preroll_hold = (dsp_preroll_hold && e->rvc_dsp_skipped) ? 1 : 0,
         };
         rvc_running = n3k0_neural_rvc_process(e->neural, mono, rvcout, rvcmix, BLOCK_SIZE, e->ps.last_f0, &rctl);
         e->rvc_active_last = rvc_running;
-        full_rvc = rvc_running && !dsp_preroll_hold && (rvcmix[0] >= 0.999f) && (rvcmix[BLOCK_SIZE - 1] >= 0.999f);
+
+        N3k0MeanVcCtl mctl = {
+            .enable = mvc_want,
+            .preset = p.meanvc_preset,
+            .steps = p.meanvc_steps,
+            .morph = p.meanvc_morph,
+            .silence_thr = rvc_sil,
+            .dsp_preroll_hold = (dsp_preroll_hold && e->mvc_dsp_skipped) ? 1 : 0,
+        };
+        mvc_running = n3k0_neural_mvc_process(e->neural, mono, mvcout, mvcmix, BLOCK_SIZE, &mctl);
+        e->mvc_active_last = mvc_running;
+
+        N3k0SeedVcCtl sctl = {
+            .enable = svc_want,
+            .steps = p.seedvc_steps,
+            .cfg = p.seedvc_cfg,
+            .chunk_ms = p.seedvc_chunk_ms,
+            .ep_pref = p.rvc_ep,
+            .silence_thr = rvc_sil,
+            .dsp_preroll_hold = (dsp_preroll_hold && e->svc_dsp_skipped) ? 1 : 0,
+        };
+        svc_running = n3k0_neural_svc_process(e->neural, mono, svcout, svcmix, BLOCK_SIZE, &sctl);
+        e->svc_active_last = svc_running;
+
+        N3k0PcNsfCtl pctl = {
+            .enable = pcnsf_want,
+            .voice_mode = p.voice_mode,
+            .shift_st = (p.pitch_mode == PITCH_OFF) ? 0.0 : e->cur_st,
+            .formant = e->formant_cur,
+            .target_hz = p.target_hz,
+            .speaker_f0 = e->pt.ready ? pow(2.0, e->pt.est_log2) : 0.0,
+            .intonation = (p.pitch_mode == PITCH_AUTO) ? p.intonation : 1.0,
+            .light = p.light,
+            .low_latency = e->low_latency,
+            .silence_thr = rvc_sil,
+            .dsp_preroll_hold = (dsp_preroll_hold && e->pcnsf_dsp_skipped) ? 1 : 0,
+        };
+        pcnsf_running = n3k0_neural_pcnsf_process(e->neural, mono, pcout, pcmix, BLOCK_SIZE, e->ps.last_f0, &pctl);
+        e->pcnsf_active_last = pcnsf_running;
+
+        /* All 4 full_* predicates strictly require all 3 other neural engines to have finished fading out,
+         * preventing any 1-sample hard cut during direct neural-to-neural switching! */
+        full_rvc = rvc_running && !dsp_preroll_hold && !mvc_running && !svc_running && !pcnsf_running &&
+                   (rvcmix[0] >= 0.999f) && (rvcmix[BLOCK_SIZE - 1] >= 0.999f);
+        full_mvc = mvc_running && !dsp_preroll_hold && !rvc_running && !svc_running && !pcnsf_running &&
+                   (mvcmix[0] >= 0.999f) && (mvcmix[BLOCK_SIZE - 1] >= 0.999f);
+        full_svc = svc_running && !dsp_preroll_hold && !rvc_running && !mvc_running && !pcnsf_running &&
+                   (svcmix[0] >= 0.999f) && (svcmix[BLOCK_SIZE - 1] >= 0.999f);
+        full_pcnsf = pcnsf_running && !dsp_preroll_hold && !rvc_running && !mvc_running && !svc_running &&
+                     (pcmix[0] >= 0.999f) && (pcmix[BLOCK_SIZE - 1] >= 0.999f);
     }
 #endif
 
-    double gci_step = (e->backend == BK_PSOLA && e->ps.last_Tout > 20.0) ? (2.0 * M_PI / e->ps.last_Tout) : 0.0;
-    double gci_phase = 0.0;
-    if (gci_step > 0.0) {
-        double off = (double)e->ps.n_emit - (double)(BLOCK_SIZE + SF_LAT) - e->ps.last_gci_t;
-        gci_phase = fmod(off * gci_step, 2.0 * M_PI);
-        if (gci_phase < 0.0) gci_phase += 2.0 * M_PI;
+    /* Push Psola's output-aligned metadata into 2-block SFStage window-center queue */
+    int qcur = e->sf_q_pos & 3;
+    e->sf_f0_q[qcur] = e->ps.pull_f0;
+    e->sf_vp_q[qcur] = e->ps.pull_vprob;
+    e->sf_ph_q[qcur] = e->ps.pull_gci_phase;
+    int qmid = (e->sf_q_pos - 2) & 3; /* center of SFStage's 1024-sample window */
+    e->sf_q_pos++;
+    double sf_ps_f0 = (double)e->sf_f0_q[qmid];
+    double sf_ps_vp = (double)e->sf_vp_q[qmid];
+    double gci_step = (e->backend == BK_PSOLA && sf_ps_f0 > 40.0) ? (2.0 * M_PI * sf_ps_f0 / (double)SAMPLE_RATE) : 0.0;
+    double gci_phase = (e->backend == BK_PSOLA && gci_step > 0.0) ? (double)e->sf_ph_q[qmid] : 0.0;
+
+    /* Look up temporally aligned (F1, B1, F2, B2) matching the exact phoneme inside SFStage */
+    double al_f1 = e->tt.last_f1, al_b1 = e->tt.last_b1, al_f2 = e->tt.last_f2, al_b2 = e->tt.last_b2;
+    if (e->backend == BK_PSOLA && e->tt_ring_n > 0) {
+        int64_t tgt_pos = e->ps.n_in - (int64_t)e->ps.lat - 512;
+        int64_t best_d = 1LL << 60;
+        int best_i = -1;
+        for (int ri = 0; ri < e->tt_ring_n; ri++) {
+            int64_t d = llabs(e->tt_ring[ri].pos - tgt_pos);
+            if (d < best_d) { best_d = d; best_i = ri; }
+        }
+        if (best_i >= 0 && best_d < 4800) {
+            al_f1 = e->tt_ring[best_i].f1;
+            al_b1 = e->tt_ring[best_i].b1;
+            al_f2 = e->tt_ring[best_i].f2;
+            al_b2 = e->tt_ring[best_i].b2;
+        }
     }
-    double tilt = (p.voice_mode == MODE_MASC) ? (1.0 * p.light) : (-2.0 * p.light);
+    double tilt = (p.voice_mode == MODE_MASC) ? (1.2 * p.light) : (-2.0 * p.light);
     SFCtl sc = {
         .formant = e->formant_cur,
         .warp = p.warp,
         .light = p.light,
-        .h1_target = (p.voice_mode == MODE_MASC) ? 2.0 : 12.0,
+        .h1_target = (p.voice_mode == MODE_MASC) ? 2.0 : 13.5,
         .breath = p.breath,
         .fric = p.fric,
         .min_rms = 0.5 * open_thr,
         .adapt_light = p.auto_formant,
         .voice_mode = p.voice_mode,
-        .f1 = e->tt.last_f1,
-        .b1 = e->tt.last_b1,
-        .f2 = e->tt.last_f2,
-        .b2 = e->tt.last_b2,
+        .f1 = al_f1,
+        .b1 = al_b1,
+        .f2 = al_f2,
+        .b2 = al_b2,
         .vtl_scale = e->tt.ready ? (pow(2.0, e->tt.est_log2) / REF_MALE_GM) : 1.0,
         .gci_phase = gci_phase,
         .gci_step = gci_step,
         .use_gci_sync = (e->backend == BK_PSOLA && gci_step > 0.0),
+        .ps_f0 = sf_ps_f0,
+        .ps_vprob = sf_ps_vp,
+        .use_ps_voicing = (e->backend == BK_PSOLA),
         .use_minph = 1,
         .tilt_db_oct = tilt,
         .track_voicing = p.auto_level,
@@ -1528,11 +1844,13 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     };
 
 #ifndef N3K0_DSP_PURE_ONLY
-    if (full_rvc) {
-        if (!e->rvc_dsp_skipped) {
+    int skip_dsp = full_rvc || full_mvc || full_svc || full_pcnsf;
+    if (skip_dsp) {
+        int was_any_skipped = e->rvc_dsp_skipped || e->mvc_dsp_skipped || e->svc_dsp_skipped || e->pcnsf_dsp_skipped;
+        int was_np_skipped = e->rvc_dsp_skipped || e->pcnsf_dsp_skipped;
+        if (!was_any_skipped) {
             sf_reset(&e->sf);
             cep_reset(&e->cep);
-            if (e->neural) n3k0_neural_np_reset_state(e->neural);
             svf_reset(&e->contour);
             svf_reset(&e->body);
             svf_reset(&e->pres);
@@ -1541,8 +1859,14 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
             deesser_reset(&e->deess);
             e->comp_env = 0.0;
             e->comp_gr_db = 0.0;
-            e->rvc_dsp_skipped = 1;
         }
+        if ((full_rvc || full_pcnsf) && !was_np_skipped && e->neural) {
+            n3k0_neural_np_reset_state(e->neural);
+        }
+        e->rvc_dsp_skipped = full_rvc ? 1 : 0;
+        e->mvc_dsp_skipped = full_mvc ? 1 : 0;
+        e->svc_dsp_skipped = full_svc ? 1 : 0;
+        e->pcnsf_dsp_skipped = full_pcnsf ? 1 : 0;
         if (p.spec_enable) {
             for (int b = 0; b < N3K0_SPEC_BANDS; b++) {
                 e->spec.pre_db[b] = e->spec.pre_db[b] * 0.90f - 9.0f;
@@ -1561,9 +1885,15 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
             if (e->rvc_dsp_preroll <= 0) {
                 e->rvc_dsp_preroll = 0;
                 e->rvc_dsp_skipped = 0;
+                e->mvc_dsp_skipped = 0;
+                e->pcnsf_dsp_skipped = 0;
+                e->svc_dsp_skipped = 0;
             }
         } else {
             e->rvc_dsp_skipped = 0;
+            e->mvc_dsp_skipped = 0;
+            e->pcnsf_dsp_skipped = 0;
+            e->svc_dsp_skipped = 0;
         }
 #endif
         if (e->backend == BK_CEP) {
@@ -1575,7 +1905,7 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         }
     }
 
-    if (!full_rvc) {
+    if (!(full_rvc || full_mvc || full_svc || full_pcnsf)) {
         for (int i = 0; i < BLOCK_SIZE; i++) {
             double v = vsf[i];
             v = svf_run(&e->contour, v);
@@ -1588,11 +1918,36 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     }
 
 #ifndef N3K0_DSP_PURE_ONLY
-    unsigned rvc_dlat = 1u;
+    unsigned rvc_dlat = 1u, mvc_dlat = 1u, pc_dlat = 1u, svc_dlat = 1u;
     if (e->neural) {
         int rl = n3k0_neural_rvc_latency_samples(e->neural);
         rvc_dlat = (unsigned)(rl > 0 ? rl : 1);
-        if (rvc_dlat >= N3K0_RVC_OUT_CAP - BLOCK_SIZE) rvc_dlat = N3K0_RVC_OUT_CAP - BLOCK_SIZE - 1;
+        if (rvc_dlat >= N3K0_NEURAL_DRY_CAP - BLOCK_SIZE) rvc_dlat = N3K0_NEURAL_DRY_CAP - BLOCK_SIZE - 1;
+        int ml = n3k0_neural_mvc_latency_samples(e->neural);
+        mvc_dlat = (unsigned)(ml > 0 ? ml : 1);
+        if (mvc_dlat >= N3K0_NEURAL_DRY_CAP - BLOCK_SIZE) mvc_dlat = N3K0_NEURAL_DRY_CAP - BLOCK_SIZE - 1;
+        int pl = n3k0_neural_pcnsf_latency_samples(e->neural);
+        pc_dlat = (unsigned)(pl > 0 ? pl : 1);
+        if (pc_dlat >= N3K0_NEURAL_DRY_CAP - BLOCK_SIZE) pc_dlat = N3K0_NEURAL_DRY_CAP - BLOCK_SIZE - 1;
+        int sl = n3k0_neural_svc_latency_samples(e->neural);
+        svc_dlat = (unsigned)(sl > 0 ? sl : 1);
+        if (svc_dlat >= N3K0_NEURAL_DRY_CAP - BLOCK_SIZE) svc_dlat = N3K0_NEURAL_DRY_CAP - BLOCK_SIZE - 1;
+    }
+    /* Optional neural post-polish: apply shared de-esser ONLY to the single dominant neural bus
+     * (never run e->rvc_deess twice on two overlapping crossfade buses -> avoids biquad state corruption!) */
+    if (p.sib_db < -1.0) {
+        float *deess_target = NULL;
+        float best_mix = 0.0f;
+        if (svc_running && svcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = svcmix[BLOCK_SIZE - 1]; deess_target = svcout; }
+        if (mvc_running && mvcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = mvcmix[BLOCK_SIZE - 1]; deess_target = mvcout; }
+        if (rvc_running && rvcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = rvcmix[BLOCK_SIZE - 1]; deess_target = rvcout; }
+        if (pcnsf_running && pcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = pcmix[BLOCK_SIZE - 1]; deess_target = pcout; }
+        if (deess_target) {
+            double nbuf[BLOCK_SIZE];
+            for (int i = 0; i < BLOCK_SIZE; i++) nbuf[i] = (double)deess_target[i];
+            deesser_block(&e->rvc_deess, nbuf, BLOCK_SIZE, p.sib_db, 1.0, p.voice_mode, SAMPLE_RATE);
+            for (int i = 0; i < BLOCK_SIZE; i++) deess_target[i] = (float)nbuf[i];
+        }
     }
 #endif
 
@@ -1608,15 +1963,36 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
 
 #ifndef N3K0_DSP_PURE_ONLY
         if (rvc_running && rvc_dry_ring) {
-            unsigned ridx = (e->rvc_dry_pos - (unsigned)(BLOCK_SIZE - i) - rvc_dlat) & N3K0_RVC_OUT_MASK;
+            unsigned ridx = (e->rvc_dry_pos - (unsigned)(BLOCK_SIZE - i) - rvc_dlat) & N3K0_NEURAL_DRY_MASK;
             double rdry = (double)rvc_dry_ring[ridx];
             double rv = (double)rvcout[i] * e->sm_makeup;
             e->w_yrvc[i] = (float)(e->sm_wet * rv + (1.0 - e->sm_wet) * rdry);
             e->w_rvc_dry[i] = (float)rdry;
         }
+        if (mvc_running && rvc_dry_ring) {
+            unsigned midx = (e->rvc_dry_pos - (unsigned)(BLOCK_SIZE - i) - mvc_dlat) & N3K0_NEURAL_DRY_MASK;
+            double mdry = (double)rvc_dry_ring[midx];
+            double mv = (double)mvcout[i] * e->sm_makeup;
+            e->w_ymvc[i] = (float)(e->sm_wet * mv + (1.0 - e->sm_wet) * mdry);
+            e->w_mvc_dry[i] = (float)mdry;
+        }
+        if (svc_running && rvc_dry_ring) {
+            unsigned sidx = (e->rvc_dry_pos - (unsigned)(BLOCK_SIZE - i) - svc_dlat) & N3K0_NEURAL_DRY_MASK;
+            double sdry = (double)rvc_dry_ring[sidx];
+            double sv = (double)svcout[i] * e->sm_makeup;
+            e->w_ysvc[i] = (float)(e->sm_wet * sv + (1.0 - e->sm_wet) * sdry);
+            e->w_svc_dry[i] = (float)sdry;
+        }
+        if (pcnsf_running && rvc_dry_ring) {
+            unsigned pidx = (e->rvc_dry_pos - (unsigned)(BLOCK_SIZE - i) - pc_dlat) & N3K0_NEURAL_DRY_MASK;
+            double pdry = (double)rvc_dry_ring[pidx];
+            double pv = (double)pcout[i] * e->sm_makeup;
+            e->w_ypc[i] = (float)(e->sm_wet * pv + (1.0 - e->sm_wet) * pdry);
+            e->w_pc_dry[i] = (float)pdry;
+        }
 #endif
 
-        if (full_rvc) {
+        if (full_rvc || full_mvc || full_svc || full_pcnsf) {
             e->w_ydsp[i] = 0.0f;
             e->w_dsp_dry[i] = 0.0f;
             if (e->sw_phase == 1) {
@@ -1682,9 +2058,39 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     e->comp_gr_db = 0.70 * e->comp_gr_db + 0.30 * blk_gr_min;
 
 #ifndef N3K0_DSP_PURE_ONLY
+    /* Blend MeanVC2 (16k) and Seed-VC v2 (22.05k) into the pre-FlashSR signal so FlashSR v2
+     * seamlessly restores studio air (8.0-24 kHz for MeanVC2, 10.2-24 kHz for Seed-VC v2)
+     * when neural_polish=1 (zero click on live crossfade!). */
+    if (mvc_running && !full_rvc && !full_pcnsf) {
+        if (full_mvc) {
+            memcpy(e->w_ydsp, e->w_ymvc, sizeof(float) * BLOCK_SIZE);
+            memcpy(e->w_dsp_dry, e->w_mvc_dry, sizeof(float) * BLOCK_SIZE);
+        } else {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                double m = (double)mvcmix[i];
+                e->w_ydsp[i] = (float)((1.0 - m) * (double)e->w_ydsp[i] + m * (double)e->w_ymvc[i]);
+                e->w_dsp_dry[i] = (float)((1.0 - m) * (double)e->w_dsp_dry[i] + m * (double)e->w_mvc_dry[i]);
+            }
+        }
+    }
+    if (svc_running && !full_rvc && !full_mvc && !full_pcnsf) {
+        if (full_svc) {
+            memcpy(e->w_ydsp, e->w_ysvc, sizeof(float) * BLOCK_SIZE);
+            memcpy(e->w_dsp_dry, e->w_svc_dry, sizeof(float) * BLOCK_SIZE);
+        } else {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                double m = (double)svcmix[i];
+                e->w_ydsp[i] = (float)((1.0 - m) * (double)e->w_ydsp[i] + m * (double)e->w_ysvc[i]);
+                e->w_dsp_dry[i] = (float)((1.0 - m) * (double)e->w_dsp_dry[i] + m * (double)e->w_svc_dry[i]);
+            }
+        }
+    }
     double np_mix_0 = e->neural ? n3k0_neural_np_mix(e->neural) : 0.0;
-    if (!full_rvc && e->neural) {
-        n3k0_neural_np_process(e->neural, e->w_ydsp, BLOCK_SIZE, p.neural_polish, p.voice_mode);
+    if (!(full_rvc || full_pcnsf) && e->neural) {
+        int np_vmode = (full_mvc || (mvc_running && mvcmix[BLOCK_SIZE - 1] > 0.5f))
+                           ? 2
+                           : ((full_svc || (svc_running && svcmix[BLOCK_SIZE - 1] > 0.5f)) ? 0 : p.voice_mode);
+        n3k0_neural_np_process(e->neural, e->w_ydsp, BLOCK_SIZE, p.neural_polish, np_vmode);
     }
     double np_mix_1 = e->neural ? n3k0_neural_np_mix(e->neural) : 0.0;
     int np_dlen = e->neural ? n3k0_neural_np_active_lat(e->neural) : 1;
@@ -1694,7 +2100,7 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     float *np_dry_delay = e->neural ? n3k0_neural_np_dry_delay_buf(e->neural) : NULL;
 
     for (int i = 0; i < BLOCK_SIZE; i++) {
-        float d_in = full_rvc ? 0.0f : e->w_dsp_dry[i];
+        float d_in = (full_rvc || full_pcnsf) ? 0.0f : e->w_dsp_dry[i];
         float d_del = d_in;
         if (np_dry_delay) {
             d_del = np_dry_delay[e->np_dry_pos];
@@ -1702,7 +2108,7 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
             if (++e->np_dry_pos >= np_dlen) e->np_dry_pos = 0;
         }
         float d_dsp = d_in;
-        if (!full_rvc && np_avail_now) {
+        if (!(full_rvc || full_pcnsf) && np_avail_now) {
             double m_np = np_mix_0 + (np_mix_1 - np_mix_0) * ((double)(i + 1) / (double)BLOCK_SIZE);
             if (m_np >= 1.0 - 1e-6) {
                 d_dsp = d_del;
@@ -1712,17 +2118,24 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
                 d_dsp = (float)(g_hyb * (double)d_del + g_dry * (double)d_in);
             }
         }
-        double y_sig, d_al;
+        double y_sig = (double)e->w_ydsp[i];
+        double d_al = (double)d_dsp;
+        /* Blend PC-NSF first, then RVC on top, so RVC <-> PC-NSF crossfades smoothly with zero hard cut! */
+        if (full_pcnsf) {
+            y_sig = (double)e->w_ypc[i];
+            d_al = (double)e->w_pc_dry[i];
+        } else if (pcnsf_running) {
+            double mp = (double)pcmix[i];
+            y_sig = (1.0 - mp) * y_sig + mp * (double)e->w_ypc[i];
+            d_al = (1.0 - mp) * d_al + mp * (double)e->w_pc_dry[i];
+        }
         if (full_rvc) {
             y_sig = (double)e->w_yrvc[i];
             d_al = (double)e->w_rvc_dry[i];
         } else if (rvc_running) {
-            double m = (double)rvcmix[i];
-            y_sig = (1.0 - m) * (double)e->w_ydsp[i] + m * (double)e->w_yrvc[i];
-            d_al = (1.0 - m) * (double)d_dsp + m * (double)e->w_rvc_dry[i];
-        } else {
-            y_sig = (double)e->w_ydsp[i];
-            d_al = (double)d_dsp;
+            double mr = (double)rvcmix[i];
+            y_sig = (1.0 - mr) * y_sig + mr * (double)e->w_yrvc[i];
+            d_al = (1.0 - mr) * d_al + mr * (double)e->w_rvc_dry[i];
         }
         e->dry_aligned[i] = (float)d_al;
         double b = byp_arr[i];
@@ -1732,6 +2145,12 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     }
 #else
     (void)rvc_running;
+    (void)mvc_running;
+    (void)full_mvc;
+    (void)pcnsf_running;
+    (void)full_pcnsf;
+    (void)svc_running;
+    (void)full_svc;
     for (int i = 0; i < BLOCK_SIZE; i++) {
         double y_sig = (double)e->w_ydsp[i];
         double d_al = (double)e->w_dsp_dry[i];
@@ -1788,12 +2207,27 @@ unsigned n3k0_engine_calc_dsp_latency(const N3k0Engine *e) {
     }
 
 #ifndef N3K0_DSP_PURE_ONLY
-    if (e->neural && e->rvc_active_last && n3k0_neural_rvc_mix(e->neural) > 0.5 &&
-        n3k0_neural_rvc_latency_samples(e->neural) > 0) {
-        return (unsigned)n3k0_neural_rvc_latency_samples(e->neural) + dn_lat;
+    /* Priority matches n3k0_engine_process & initial_offline_latency: svc > mvc > rvc > pcnsf */
+    int neural_bypass_np = 0;
+    unsigned base_lat = e->latency;
+    if (e->neural && e->svc_active_last && n3k0_neural_svc_mix(e->neural) > 0.5 &&
+        n3k0_neural_svc_latency_samples(e->neural) > 0) {
+        base_lat = (unsigned)n3k0_neural_svc_latency_samples(e->neural);
+    } else if (e->neural && e->mvc_active_last && n3k0_neural_mvc_mix(e->neural) > 0.5 &&
+               n3k0_neural_mvc_latency_samples(e->neural) > 0) {
+        base_lat = (unsigned)n3k0_neural_mvc_latency_samples(e->neural);
+    } else if (e->neural && e->rvc_active_last && n3k0_neural_rvc_mix(e->neural) > 0.5 &&
+               n3k0_neural_rvc_latency_samples(e->neural) > 0) {
+        base_lat = (unsigned)n3k0_neural_rvc_latency_samples(e->neural);
+        neural_bypass_np = 1;
+    } else if (e->neural && e->pcnsf_active_last && n3k0_neural_pcnsf_mix(e->neural) > 0.5 &&
+               n3k0_neural_pcnsf_latency_samples(e->neural) > 0) {
+        base_lat = (unsigned)n3k0_neural_pcnsf_latency_samples(e->neural);
+        neural_bypass_np = 1;
     }
-    unsigned lat = e->latency + dn_lat;
-    if (e->neural && n3k0_neural_np_is_available(e->neural) && n3k0_neural_np_mix(e->neural) > 0.5) {
+    unsigned lat = base_lat + dn_lat;
+    if (!neural_bypass_np && e->neural && n3k0_neural_np_is_available(e->neural) &&
+        n3k0_neural_np_mix(e->neural) > 0.5) {
         int npl = n3k0_neural_np_active_lat(e->neural);
         if (npl > 0) lat += (unsigned)npl;
     }
@@ -1818,9 +2252,17 @@ unsigned n3k0_engine_calc_initial_offline_latency(const N3k0Engine *e) {
         }
     }
 #ifndef N3K0_DSP_PURE_ONLY
-    int rvc_off_on = (e->neural && p->rvc_enable && n3k0_neural_rvc_is_ready(e->neural));
-    unsigned base_lat = rvc_off_on ? (unsigned)n3k0_neural_rvc_latency_samples(e->neural) : e->latency;
-    unsigned np_lat = (!rvc_off_on && e->neural && n3k0_neural_np_is_available(e->neural) && p->neural_polish)
+    int svc_off_on = (e->neural && p->seedvc_enable && n3k0_neural_svc_is_ready(e->neural));
+    int mvc_off_on = (!svc_off_on && e->neural && p->meanvc_enable && n3k0_neural_mvc_is_ready(e->neural));
+    int rvc_off_on = (!svc_off_on && !mvc_off_on && e->neural && p->rvc_enable && n3k0_neural_rvc_is_ready(e->neural));
+    int pc_off_on  = (!svc_off_on && !mvc_off_on && !rvc_off_on && e->neural && p->pcnsf_enable &&
+                      n3k0_neural_pcnsf_is_ready(e->neural));
+    unsigned base_lat = svc_off_on ? (unsigned)n3k0_neural_svc_latency_samples(e->neural)
+                      : mvc_off_on ? (unsigned)n3k0_neural_mvc_latency_samples(e->neural)
+                      : rvc_off_on ? (unsigned)n3k0_neural_rvc_latency_samples(e->neural)
+                      : pc_off_on  ? (unsigned)n3k0_neural_pcnsf_latency_samples(e->neural)
+                                   : e->latency;
+    unsigned np_lat = (!(rvc_off_on || pc_off_on) && e->neural && n3k0_neural_np_is_available(e->neural) && p->neural_polish)
                           ? (unsigned)n3k0_neural_np_active_lat(e->neural)
                           : 0u;
     return base_lat + dn_lat + np_lat;
@@ -1836,9 +2278,32 @@ double n3k0_engine_estimate_ready_lat_ms(const N3k0Engine *e, double io_samples)
     int dn_mode_init = __atomic_load_n(&e->rt_dn_mode, __ATOMIC_ACQUIRE);
     double np_ready_ms = 0.0;
     double dn_ready_ms = 0.0;
+    double base_samples = (double)e->latency;
 #ifndef N3K0_DSP_PURE_ONLY
-    if (e->neural && n3k0_neural_np_is_available(e->neural) && np_init_en) {
-        np_ready_ms = 1000.0 * (double)n3k0_neural_np_active_lat(e->neural) / (double)SAMPLE_RATE;
+    int neural_bypass_np = 0;
+    if (e->neural) {
+        int svc_en = __atomic_load_n(&e->rt_svc_en, __ATOMIC_ACQUIRE);
+        int mvc_en = __atomic_load_n(&e->rt_mvc_en, __ATOMIC_ACQUIRE);
+        int rvc_en = __atomic_load_n(&e->rt_rvc_en, __ATOMIC_ACQUIRE);
+        int pc_en  = __atomic_load_n(&e->rt_pcnsf_en, __ATOMIC_ACQUIRE);
+        if (svc_en && n3k0_neural_svc_is_ready(e->neural) &&
+            n3k0_neural_svc_latency_samples(e->neural) > 0) {
+            base_samples = (double)n3k0_neural_svc_latency_samples(e->neural);
+        } else if (mvc_en && n3k0_neural_mvc_is_ready(e->neural) &&
+                   n3k0_neural_mvc_latency_samples(e->neural) > 0) {
+            base_samples = (double)n3k0_neural_mvc_latency_samples(e->neural);
+        } else if (rvc_en && n3k0_neural_rvc_is_ready(e->neural) &&
+                   n3k0_neural_rvc_latency_samples(e->neural) > 0) {
+            base_samples = (double)n3k0_neural_rvc_latency_samples(e->neural);
+            neural_bypass_np = 1;
+        } else if (pc_en && n3k0_neural_pcnsf_is_ready(e->neural) &&
+                   n3k0_neural_pcnsf_latency_samples(e->neural) > 0) {
+            base_samples = (double)n3k0_neural_pcnsf_latency_samples(e->neural);
+            neural_bypass_np = 1;
+        }
+        if (!neural_bypass_np && n3k0_neural_np_is_available(e->neural) && np_init_en) {
+            np_ready_ms = 1000.0 * (double)n3k0_neural_np_active_lat(e->neural) / (double)SAMPLE_RATE;
+        }
     }
     if (dn_init > 0.001) {
         dn_ready_ms = (dn_mode_init == 1 && e->neural && n3k0_neural_gtcrn_is_available(e->neural))
@@ -1849,7 +2314,7 @@ double n3k0_engine_estimate_ready_lat_ms(const N3k0Engine *e, double io_samples)
     (void)np_init_en; (void)dn_mode_init;
     if (dn_init > 0.001) dn_ready_ms = 1000.0 * (double)DN_HOP / (double)SAMPLE_RATE;
 #endif
-    return 1000.0 * ((double)e->latency + io_samples) / (double)SAMPLE_RATE + e->extra_lat_ms + np_ready_ms +
+    return 1000.0 * (base_samples + io_samples) / (double)SAMPLE_RATE + e->extra_lat_ms + np_ready_ms +
            dn_ready_ms;
 }
 
@@ -1928,14 +2393,66 @@ int n3k0_engine_snapshot_telemetry(N3k0Engine *e, uint64_t seq, int force, N3k0F
         int rvc_ready = n3k0_neural_rvc_is_ready(e->neural);
         int rvc_loading = n3k0_neural_rvc_is_loading(e->neural);
         int rvc_failed = n3k0_neural_rvc_is_failed(e->neural);
-        if (rvc_loading) rvc_st = 3;
-        else if (rvc_ready && rvc_en && n3k0_neural_rvc_mix(e->neural) > 0.5) rvc_st = 1;
-        else if (rvc_ready) rvc_st = 2;
-        else if (rvc_failed) rvc_st = -1;
-        rvc_ms = n3k0_neural_rvc_last_ms(e->neural);
-        rvc_ep = n3k0_neural_rvc_ep_active(e->neural);
-        rvc_sr = n3k0_neural_rvc_sr(e->neural);
-        rvc_lat_samples = n3k0_neural_rvc_latency_samples(e->neural);
+        int mvc_en = e->audio_p.meanvc_enable ? 1 : 0;
+        int mvc_ready = n3k0_neural_mvc_is_ready(e->neural);
+        int mvc_loading = n3k0_neural_mvc_is_loading(e->neural);
+        int mvc_failed = n3k0_neural_mvc_is_failed(e->neural);
+        int mvc_active = (mvc_ready && mvc_en && n3k0_neural_mvc_mix(e->neural) > 0.5);
+        int svc_en = e->audio_p.seedvc_enable ? 1 : 0;
+        int svc_ready = n3k0_neural_svc_is_ready(e->neural);
+        int svc_loading = n3k0_neural_svc_is_loading(e->neural);
+        int svc_failed = n3k0_neural_svc_is_failed(e->neural);
+        int svc_active = (svc_ready && svc_en && n3k0_neural_svc_mix(e->neural) > 0.5);
+        int rvc_active = (rvc_ready && rvc_en && n3k0_neural_rvc_mix(e->neural) > 0.5);
+        int pc_en = e->audio_p.pcnsf_enable ? 1 : 0;
+        int pc_ready = n3k0_neural_pcnsf_is_ready(e->neural);
+        int pc_loading = n3k0_neural_pcnsf_is_loading(e->neural);
+        int pc_failed = n3k0_neural_pcnsf_is_failed(e->neural);
+        int pc_active = (pc_ready && pc_en && n3k0_neural_pcnsf_mix(e->neural) > 0.5 &&
+                         !svc_active && !mvc_active && !rvc_active);
+
+        if (pc_active) {
+            np_state = 2;
+            np_lat_ms = 0.0;
+        } else if (pc_en && !svc_active && !mvc_active && !rvc_active && pc_loading) {
+            np_state = 3;
+        } else if (pc_en && !svc_active && !mvc_active && !rvc_active && pc_failed) {
+            np_state = -1;
+        }
+
+        if (svc_active || (svc_en && (svc_loading || svc_failed || svc_ready))) {
+            if (svc_loading) rvc_st = 3;
+            else if (svc_active) rvc_st = 1;
+            else if (svc_ready) rvc_st = 2;
+            else if (svc_failed) rvc_st = -1;
+            rvc_ms = n3k0_neural_svc_last_ms(e->neural);
+            rvc_ep = n3k0_neural_svc_ep_active(e->neural);
+            rvc_sr = 22050;
+            rvc_lat_samples = n3k0_neural_svc_latency_samples(e->neural);
+        } else if (mvc_active || (mvc_en && (mvc_loading || mvc_failed || mvc_ready))) {
+            if (mvc_loading) rvc_st = 3;
+            else if (mvc_active) rvc_st = 1;
+            else if (mvc_ready) rvc_st = 2;
+            else if (mvc_failed) rvc_st = -1;
+            rvc_ms = n3k0_neural_mvc_last_ms(e->neural);
+            rvc_ep = n3k0_neural_mvc_ep_active(e->neural);
+            rvc_sr = 16000;
+            rvc_lat_samples = n3k0_neural_mvc_latency_samples(e->neural);
+        } else if (pc_active) {
+            rvc_ms = n3k0_neural_pcnsf_last_ms(e->neural);
+            rvc_ep = n3k0_neural_pcnsf_ep_active(e->neural);
+            rvc_sr = 44100;
+            rvc_lat_samples = n3k0_neural_pcnsf_latency_samples(e->neural);
+        } else {
+            if (rvc_loading) rvc_st = 3;
+            else if (rvc_ready && rvc_en && n3k0_neural_rvc_mix(e->neural) > 0.5) rvc_st = 1;
+            else if (rvc_ready) rvc_st = 2;
+            else if (rvc_failed) rvc_st = -1;
+            rvc_ms = n3k0_neural_rvc_last_ms(e->neural);
+            rvc_ep = n3k0_neural_rvc_ep_active(e->neural);
+            rvc_sr = n3k0_neural_rvc_sr(e->neural);
+            rvc_lat_samples = n3k0_neural_rvc_latency_samples(e->neural);
+        }
     } else
 #endif
     {
@@ -1957,9 +2474,12 @@ int n3k0_engine_snapshot_telemetry(N3k0Engine *e, uint64_t seq, int force, N3k0F
                                   * (double)BLOCK_SIZE);
     double total_lat_ms = (rvc_st == 1 && rvc_lat_samples > 0)
                               ? (1000.0 * ((double)rvc_lat_samples + io_samples) / (double)SAMPLE_RATE +
-                                 e->extra_lat_ms + dn_lat_ms)
-                              : (1000.0 * ((double)e->latency + io_samples) / (double)SAMPLE_RATE +
-                                 e->extra_lat_ms + np_lat_ms + dn_lat_ms);
+                                 e->extra_lat_ms + ((rvc_sr == 16000 || rvc_sr == 22050) ? np_lat_ms : 0.0) + dn_lat_ms)
+                              : ((np_state == 2 && rvc_lat_samples > 0)
+                                     ? (1000.0 * ((double)rvc_lat_samples + io_samples) / (double)SAMPLE_RATE +
+                                        e->extra_lat_ms + dn_lat_ms)
+                                     : (1000.0 * ((double)e->latency + io_samples) / (double)SAMPLE_RATE +
+                                        e->extra_lat_ms + np_lat_ms + dn_lat_ms));
 
     memset(out, 0, sizeof(*out));
     out->seq = seq;
@@ -2035,9 +2555,12 @@ int n3k0_engine_snapshot_dsp_telemetry(N3k0Engine *e, N3k0Telemetry *out) {
 
 void n3k0_engine_fill_offline_stats(const N3k0Engine *e, N3k0OfflineStats *out) {
     if (!e || !out) return;
-    int rvc_fin = 0;
+    int rvc_fin = 0, mvc_fin = 0, svc_fin = 0, pc_fin = 0;
 #ifndef N3K0_DSP_PURE_ONLY
     rvc_fin = (e->neural && e->rvc_active_last && n3k0_neural_rvc_mix(e->neural) > 0.5) ? 1 : 0;
+    mvc_fin = (e->neural && e->mvc_active_last && n3k0_neural_mvc_mix(e->neural) > 0.5) ? 1 : 0;
+    svc_fin = (e->neural && e->svc_active_last && n3k0_neural_svc_mix(e->neural) > 0.5) ? 1 : 0;
+    pc_fin  = (e->neural && e->pcnsf_active_last && n3k0_neural_pcnsf_mix(e->neural) > 0.5) ? 1 : 0;
 #endif
     unsigned fin_lat = n3k0_engine_calc_dsp_latency(e);
     out->f0_est = e->pt.ready ? pow(2.0, e->pt.est_log2) : 0.0;
@@ -2059,17 +2582,23 @@ void n3k0_engine_fill_offline_stats(const N3k0Engine *e, N3k0OfflineStats *out) 
     out->underflows_dry = e->dry.underflows;
     out->ps_underflows = e->ps.underflows;
     out->final_latency_samples = fin_lat;
-    out->backend = rvc_fin ? 2 : (e->backend == BK_PSOLA ? 1 : 0);
+    out->backend = svc_fin ? 4 : (mvc_fin ? 3 : (rvc_fin ? 2 : (pc_fin ? 5 : (e->backend == BK_PSOLA ? 1 : 0))));
     out->ps_lat = e->ps.lat;
     out->vbins = e->tt.n_vbins;
     out->spk_sw = e->spk_sw_count;
 #ifndef N3K0_DSP_PURE_ONLY
     if (e->neural) {
-        out->rvc_ms = n3k0_neural_rvc_last_ms(e->neural);
+        out->rvc_ms = svc_fin ? n3k0_neural_svc_last_ms(e->neural)
+                    : mvc_fin ? n3k0_neural_mvc_last_ms(e->neural)
+                    : pc_fin  ? n3k0_neural_pcnsf_last_ms(e->neural)
+                              : n3k0_neural_rvc_last_ms(e->neural);
         out->np_ready = n3k0_neural_np_is_available(e->neural) ? 1 : 0;
         out->gtcrn_ready = n3k0_neural_gtcrn_is_available(e->neural) ? 1 : 0;
-        out->rvc_ready = n3k0_neural_rvc_is_ready(e->neural) ? 1 : 0;
-        out->rvc_sr = n3k0_neural_rvc_sr(e->neural);
+        out->rvc_ready = svc_fin ? n3k0_neural_svc_is_ready(e->neural)
+                       : mvc_fin ? n3k0_neural_mvc_is_ready(e->neural)
+                       : pc_fin  ? n3k0_neural_pcnsf_is_ready(e->neural)
+                                 : n3k0_neural_rvc_is_ready(e->neural);
+        out->rvc_sr = svc_fin ? 22050 : (mvc_fin ? 16000 : (pc_fin ? 44100 : n3k0_neural_rvc_sr(e->neural)));
     }
 #endif
 }

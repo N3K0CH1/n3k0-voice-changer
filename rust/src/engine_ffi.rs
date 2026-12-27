@@ -29,6 +29,12 @@ struct N3k0HostConfigRaw {
     rvc_vec: *const c_char,
     rvc_fcpe: *const c_char,
     rvc_index: *const c_char,
+    meanvc_dir: *const c_char,
+    meanvc_ref: *const c_char,
+    meanvc_ref2: *const c_char,
+    pcnsf_model: *const c_char,
+    seedvc_dir: *const c_char,
+    seedvc_ref: *const c_char,
     param_keys: *const *const c_char,
     param_vals: *const c_double,
     param_count: c_int,
@@ -129,6 +135,21 @@ impl Default for FullTelemetry {
 }
 
 #[repr(C)]
+struct N3k0OfflineModelsRaw {
+    rvc_voice: *const c_char,
+    rvc_voice2: *const c_char,
+    rvc_vec: *const c_char,
+    rvc_fcpe: *const c_char,
+    rvc_index: *const c_char,
+    meanvc_dir: *const c_char,
+    meanvc_ref: *const c_char,
+    meanvc_ref2: *const c_char,
+    pcnsf_model: *const c_char,
+    seedvc_dir: *const c_char,
+    seedvc_ref: *const c_char,
+}
+
+#[repr(C)]
 struct N3k0ScheduledParamRaw {
     at_sec: c_double,
     key: *const c_char,
@@ -222,11 +243,20 @@ pub enum ParamId {
     RvcSid,
     RvcAutoPitch,
     RvcMorph,
+    MeanvcEnable,
+    MeanvcPreset,
+    MeanvcSteps,
+    MeanvcMorph,
+    PcnsfEnable,
+    SeedvcEnable,
+    SeedvcSteps,
+    SeedvcCfg,
+    SeedvcChunkMs,
     Relearn,
 }
 
 impl ParamId {
-    pub const COUNT: usize = 44;
+    pub const COUNT: usize = 53;
 
     pub const ALL: &'static [(&'static str, Self)] = &[
         ("voice_mode", Self::VoiceMode),
@@ -272,6 +302,15 @@ impl ParamId {
         ("rvc_sid", Self::RvcSid),
         ("rvc_auto_pitch", Self::RvcAutoPitch),
         ("rvc_morph", Self::RvcMorph),
+        ("meanvc_enable", Self::MeanvcEnable),
+        ("meanvc_preset", Self::MeanvcPreset),
+        ("meanvc_steps", Self::MeanvcSteps),
+        ("meanvc_morph", Self::MeanvcMorph),
+        ("pcnsf_enable", Self::PcnsfEnable),
+        ("seedvc_enable", Self::SeedvcEnable),
+        ("seedvc_steps", Self::SeedvcSteps),
+        ("seedvc_cfg", Self::SeedvcCfg),
+        ("seedvc_chunk_ms", Self::SeedvcChunkMs),
         ("relearn", Self::Relearn),
     ];
 
@@ -320,6 +359,15 @@ impl ParamId {
             "rvc_sid" => Self::RvcSid,
             "rvc_auto_pitch" => Self::RvcAutoPitch,
             "rvc_morph" => Self::RvcMorph,
+            "meanvc_enable" => Self::MeanvcEnable,
+            "meanvc_preset" => Self::MeanvcPreset,
+            "meanvc_steps" => Self::MeanvcSteps,
+            "meanvc_morph" => Self::MeanvcMorph,
+            "pcnsf_enable" => Self::PcnsfEnable,
+            "seedvc_enable" => Self::SeedvcEnable,
+            "seedvc_steps" => Self::SeedvcSteps,
+            "seedvc_cfg" => Self::SeedvcCfg,
+            "seedvc_chunk_ms" => Self::SeedvcChunkMs,
             "relearn" => Self::Relearn,
             _ => return None,
         })
@@ -374,6 +422,22 @@ extern "C" {
         index: *const c_char,
     );
     fn n3k0_host_rvc_unload(h: *mut N3k0HostOpaque);
+    fn n3k0_host_meanvc_load(
+        h: *mut N3k0HostOpaque,
+        dir: *const c_char,
+        ref1: *const c_char,
+        ref2: *const c_char,
+        preset: c_int,
+    );
+    fn n3k0_host_meanvc_unload(h: *mut N3k0HostOpaque);
+    fn n3k0_host_pcnsf_load(h: *mut N3k0HostOpaque, model_path: *const c_char);
+    fn n3k0_host_pcnsf_unload(h: *mut N3k0HostOpaque);
+    fn n3k0_host_seedvc_load(
+        h: *mut N3k0HostOpaque,
+        dir: *const c_char,
+        ref_path: *const c_char,
+    );
+    fn n3k0_host_seedvc_unload(h: *mut N3k0HostOpaque);
     fn n3k0_host_poll_telemetry(h: *mut N3k0HostOpaque, out: *mut FullTelemetry) -> c_int;
     fn n3k0_host_list_linux_devices(json_buf: *mut c_char, buf_cap: usize) -> c_int;
     fn n3k0_linux_graph_snapshot(json_buf: *mut c_char, buf_cap: usize) -> c_int;
@@ -392,9 +456,9 @@ extern "C" {
     fn n3k0_sample_stop();
     fn n3k0_sample_is_playing() -> c_int;
     fn n3k0_sample_progress_frac() -> c_double;
-    fn n3k0_host_process_offline_ex(
-        in_f32: *const f32,
-        out_f32: *mut f32,
+    fn n3k0_host_process_offline_v2(
+        in_f32: *const c_float,
+        out_f32: *mut c_float,
         n_samples: usize,
         low_latency: c_int,
         f0_init: c_double,
@@ -406,11 +470,7 @@ extern "C" {
         param_count: c_int,
         sched: *const N3k0ScheduledParamRaw,
         sched_count: c_int,
-        rvc_voice: *const c_char,
-        rvc_voice2: *const c_char,
-        rvc_vec: *const c_char,
-        rvc_fcpe: *const c_char,
-        rvc_index: *const c_char,
+        models: *const N3k0OfflineModelsRaw,
         trim_latency: c_int,
         cancel_flag: *const c_int,
         out_stats: *mut OfflineStats,
@@ -456,7 +516,7 @@ extern "C" fn event_trampoline(kind: c_int, msg: *const c_char, user: *mut c_voi
     }));
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct HostStartConfig {
     pub in_dev: String,
     pub out_dev: String,
@@ -472,6 +532,12 @@ pub struct HostStartConfig {
     pub rvc_vec: String,
     pub rvc_fcpe: String,
     pub rvc_index: String,
+    pub meanvc_dir: String,
+    pub meanvc_ref: String,
+    pub meanvc_ref2: String,
+    pub pcnsf_model: String,
+    pub seedvc_dir: String,
+    pub seedvc_ref: String,
     pub params: Vec<(String, f64)>,
 }
 
@@ -505,6 +571,12 @@ impl EngineHost {
         let c_vec = to_cstring(&cfg.rvc_vec);
         let c_fcpe = to_cstring(&cfg.rvc_fcpe);
         let c_idx = to_cstring(&cfg.rvc_index);
+        let c_mvc_dir = to_cstring(&cfg.meanvc_dir);
+        let c_mvc_r1 = to_cstring(&cfg.meanvc_ref);
+        let c_mvc_r2 = to_cstring(&cfg.meanvc_ref2);
+        let c_pcnsf = to_cstring(&cfg.pcnsf_model);
+        let c_svc_dir = to_cstring(&cfg.seedvc_dir);
+        let c_svc_ref = to_cstring(&cfg.seedvc_ref);
 
         let c_keys: Vec<CString> = cfg.params.iter().map(|(k, _)| to_cstring(k)).collect();
         let key_ptrs: Vec<*const c_char> = c_keys.iter().map(|s| s.as_ptr()).collect();
@@ -555,6 +627,36 @@ impl EngineHost {
                 std::ptr::null()
             } else {
                 c_idx.as_ptr()
+            },
+            meanvc_dir: if cfg.meanvc_dir.is_empty() {
+                std::ptr::null()
+            } else {
+                c_mvc_dir.as_ptr()
+            },
+            meanvc_ref: if cfg.meanvc_ref.is_empty() {
+                std::ptr::null()
+            } else {
+                c_mvc_r1.as_ptr()
+            },
+            meanvc_ref2: if cfg.meanvc_ref2.is_empty() {
+                std::ptr::null()
+            } else {
+                c_mvc_r2.as_ptr()
+            },
+            pcnsf_model: if cfg.pcnsf_model.is_empty() {
+                std::ptr::null()
+            } else {
+                c_pcnsf.as_ptr()
+            },
+            seedvc_dir: if cfg.seedvc_dir.is_empty() {
+                std::ptr::null()
+            } else {
+                c_svc_dir.as_ptr()
+            },
+            seedvc_ref: if cfg.seedvc_ref.is_empty() {
+                std::ptr::null()
+            } else {
+                c_svc_ref.as_ptr()
             },
             param_keys: if key_ptrs.is_empty() {
                 std::ptr::null()
@@ -722,6 +824,75 @@ impl EngineHost {
         }
     }
 
+    pub fn meanvc_load(&self, dir: &str, ref1: &str, ref2: &str, preset: i32) {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if g.raw.is_null() {
+            return;
+        }
+        let cd = to_cstring(dir);
+        let cr1 = to_cstring(ref1);
+        let cr2 = to_cstring(ref2);
+        unsafe {
+            n3k0_host_meanvc_load(
+                g.raw,
+                cd.as_ptr(),
+                cr1.as_ptr(),
+                cr2.as_ptr(),
+                preset as c_int,
+            );
+        }
+    }
+
+    pub fn meanvc_unload(&self) {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if !g.raw.is_null() {
+            unsafe {
+                n3k0_host_meanvc_unload(g.raw);
+            }
+        }
+    }
+
+    pub fn pcnsf_load(&self, model_path: &str) {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if g.raw.is_null() {
+            return;
+        }
+        let cp = to_cstring(model_path);
+        unsafe {
+            n3k0_host_pcnsf_load(g.raw, cp.as_ptr());
+        }
+    }
+
+    pub fn pcnsf_unload(&self) {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if !g.raw.is_null() {
+            unsafe {
+                n3k0_host_pcnsf_unload(g.raw);
+            }
+        }
+    }
+
+    pub fn seedvc_load(&self, dir: &str, ref_path: &str) {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if g.raw.is_null() {
+            return;
+        }
+        let cd = to_cstring(dir);
+        let cr = to_cstring(ref_path);
+        unsafe {
+            n3k0_host_seedvc_load(g.raw, cd.as_ptr(), cr.as_ptr());
+        }
+    }
+
+    pub fn seedvc_unload(&self) {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if !g.raw.is_null() {
+            unsafe {
+                n3k0_host_seedvc_unload(g.raw);
+            }
+        }
+    }
+
     pub fn poll_telemetry(&self, tel: &mut FullTelemetry) -> bool {
         let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
         if g.raw.is_null() {
@@ -884,6 +1055,7 @@ pub struct ScheduledParam {
     pub val: f64,
 }
 
+#[derive(Default)]
 pub struct OfflineProcessRequest {
     pub input_f32: Vec<f32>,
     pub low_latency: bool,
@@ -897,6 +1069,12 @@ pub struct OfflineProcessRequest {
     pub rvc_vec: String,
     pub rvc_fcpe: String,
     pub rvc_index: String,
+    pub meanvc_dir: String,
+    pub meanvc_ref: String,
+    pub meanvc_ref2: String,
+    pub pcnsf_model: String,
+    pub seedvc_dir: String,
+    pub seedvc_ref: String,
 }
 
 pub fn process_offline_f32_ex(
@@ -928,6 +1106,28 @@ pub fn process_offline_f32_ex(
     let c_vec = to_cstring(&req.rvc_vec);
     let c_fcpe = to_cstring(&req.rvc_fcpe);
     let c_idx = to_cstring(&req.rvc_index);
+    let c_mdir = to_cstring(&req.meanvc_dir);
+    let c_mref = to_cstring(&req.meanvc_ref);
+    let c_mref2 = to_cstring(&req.meanvc_ref2);
+    let c_pcnsf = to_cstring(&req.pcnsf_model);
+    let c_sdir = to_cstring(&req.seedvc_dir);
+    let c_sref = to_cstring(&req.seedvc_ref);
+    let opt_ptr = |s: &str, cs: &CString| -> *const c_char {
+        if s.is_empty() { std::ptr::null() } else { cs.as_ptr() }
+    };
+    let models = N3k0OfflineModelsRaw {
+        rvc_voice: opt_ptr(&req.rvc_voice, &c_rv),
+        rvc_voice2: opt_ptr(&req.rvc_voice2, &c_rv2),
+        rvc_vec: opt_ptr(&req.rvc_vec, &c_vec),
+        rvc_fcpe: opt_ptr(&req.rvc_fcpe, &c_fcpe),
+        rvc_index: opt_ptr(&req.rvc_index, &c_idx),
+        meanvc_dir: opt_ptr(&req.meanvc_dir, &c_mdir),
+        meanvc_ref: opt_ptr(&req.meanvc_ref, &c_mref),
+        meanvc_ref2: opt_ptr(&req.meanvc_ref2, &c_mref2),
+        pcnsf_model: opt_ptr(&req.pcnsf_model, &c_pcnsf),
+        seedvc_dir: opt_ptr(&req.seedvc_dir, &c_sdir),
+        seedvc_ref: opt_ptr(&req.seedvc_ref, &c_sref),
+    };
     let mut stats = OfflineStats::default();
     let cancel_ptr: *const c_int = match cancel_flag {
         Some(cf) => {
@@ -938,7 +1138,7 @@ pub fn process_offline_f32_ex(
     };
 
     let rc = unsafe {
-        n3k0_host_process_offline_ex(
+        n3k0_host_process_offline_v2(
             req.input_f32.as_ptr(),
             out.as_mut_ptr(),
             req.input_f32.len(),
@@ -968,31 +1168,7 @@ pub fn process_offline_f32_ex(
                 s_raw.as_ptr()
             },
             s_raw.len() as c_int,
-            if req.rvc_voice.is_empty() {
-                std::ptr::null()
-            } else {
-                c_rv.as_ptr()
-            },
-            if req.rvc_voice2.is_empty() {
-                std::ptr::null()
-            } else {
-                c_rv2.as_ptr()
-            },
-            if req.rvc_vec.is_empty() {
-                std::ptr::null()
-            } else {
-                c_vec.as_ptr()
-            },
-            if req.rvc_fcpe.is_empty() {
-                std::ptr::null()
-            } else {
-                c_fcpe.as_ptr()
-            },
-            if req.rvc_index.is_empty() {
-                std::ptr::null()
-            } else {
-                c_idx.as_ptr()
-            },
+            &models as *const N3k0OfflineModelsRaw,
             if trim_latency { 1 } else { 0 },
             cancel_ptr,
             &mut stats as *mut OfflineStats,

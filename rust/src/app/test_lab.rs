@@ -31,9 +31,9 @@ impl StudioController {
         let mut show_start = false;
         match self.engine_state {
             EngineState::Live => {
-                if self.cfg.rvc_enable {
+                if self.cfg.any_persona_enabled() {
                     msgs.push(
-                        "Persona mode is active — enable Auto A/B bypass to hear your natural voice."
+                        "Persona neural mode is active — enable Auto A/B bypass to hear your natural voice."
                             .to_string(),
                     );
                 }
@@ -304,6 +304,15 @@ impl StudioController {
             self.finish_recording(win);
             return;
         }
+        if self.persona_lib.ref_rec_active {
+            self.push_toast(
+                win,
+                "Wait for the 6 s Persona reference recording to finish first",
+                ToastTone::Amber,
+                3000,
+            );
+            return;
+        }
         if self.lab.busy {
             self.push_toast(
                 win,
@@ -423,6 +432,41 @@ impl StudioController {
                 rvc_index = self.cfg.rvc_index_path.clone();
             }
         }
+        let mut meanvc_dir = String::new();
+        let mut meanvc_ref = String::new();
+        let mut meanvc_ref2 = String::new();
+        if self.cfg.meanvc_enable && !self.cfg.meanvc_ref_path.is_empty() {
+            let dir = self.meanvc_dir_path();
+            if crate::integrations::valid_meanvc2_dir(&dir)
+                && Path::new(&self.cfg.meanvc_ref_path).is_file()
+            {
+                meanvc_dir = dir.to_string_lossy().into_owned();
+                meanvc_ref = self.cfg.meanvc_ref_path.clone();
+                if !self.cfg.meanvc_ref2_path.is_empty()
+                    && Path::new(&self.cfg.meanvc_ref2_path).is_file()
+                {
+                    meanvc_ref2 = self.cfg.meanvc_ref2_path.clone();
+                }
+            }
+        }
+        let mut pcnsf_model = String::new();
+        if self.cfg.pcnsf_enable {
+            let mp = self.pcnsf_model_path();
+            if crate::integrations::valid_pcnsf_model(&mp) {
+                pcnsf_model = mp.to_string_lossy().into_owned();
+            }
+        }
+        let mut seedvc_dir = String::new();
+        let mut seedvc_ref = String::new();
+        if self.cfg.seedvc_enable && !self.cfg.seedvc_ref_path.is_empty() {
+            let dir = self.seedvc_dir_path();
+            if crate::integrations::valid_seedvc2_dir(&dir)
+                && Path::new(&self.cfg.seedvc_ref_path).is_file()
+            {
+                seedvc_dir = dir.to_string_lossy().into_owned();
+                seedvc_ref = self.cfg.seedvc_ref_path.clone();
+            }
+        }
         OfflineProcessRequest {
             input_f32: samples,
             low_latency: self.cfg.low_latency,
@@ -436,6 +480,12 @@ impl StudioController {
             rvc_vec,
             rvc_fcpe,
             rvc_index,
+            meanvc_dir,
+            meanvc_ref,
+            meanvc_ref2,
+            pcnsf_model,
+            seedvc_dir,
+            seedvc_ref,
         }
     }
 
@@ -474,13 +524,13 @@ impl StudioController {
             let job = (|| -> Result<PathBuf, String> {
                 let samples = decode_audio_to_48k_mono(&dry_path)?;
                 if cancel.load(Ordering::Acquire) != 0 {
-                    return Err("Cancelled".into());
+                    return Err("Offline DSP cancelled".into());
                 }
                 let mut req = req_template;
                 req.input_f32 = samples;
                 let (out, _) = process_offline_f32_cancellable(&req, &cancel)?;
                 if cancel.load(Ordering::Acquire) != 0 {
-                    return Err("Cancelled".into());
+                    return Err("Offline DSP cancelled".into());
                 }
                 let stem = dry_path
                     .file_stem()
@@ -545,13 +595,13 @@ impl StudioController {
                 let _ = fs::create_dir_all(&rec_dir);
                 let samples = decode_audio_to_48k_mono(&src_path)?;
                 if cancel.load(Ordering::Acquire) != 0 {
-                    return Err("Cancelled".into());
+                    return Err("Offline DSP cancelled".into());
                 }
                 let mut req = req_template;
                 req.input_f32 = samples.clone();
                 let (out, _) = process_offline_f32_cancellable(&req, &cancel)?;
                 if cancel.load(Ordering::Acquire) != 0 {
-                    return Err("Cancelled".into());
+                    return Err("Offline DSP cancelled".into());
                 }
                 let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
                 let dry_out = rec_dir.join(format!("clip-{stamp}-original.wav"));
@@ -596,6 +646,53 @@ impl StudioController {
                 self.enqueue_rvc_file_import(win, vec![path]);
             }
             "wav" | "mp3" | "flac" | "ogg" | "oga" | "m4a" | "aac" => {
+                // Dropping a WAV onto Persona Workspace while on MeanVC2 or Seed-VC v2 assigns it as Target Reference!
+                if ext == "wav" && self.cfg.last_workspace == 2 && (self.cfg.persona_engine == 1 || self.cfg.persona_engine == 2) {
+                    let ps = path.to_string_lossy().into_owned();
+                    if ps.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+                        self.push_toast(
+                            win,
+                            "Reference WAV path contains unsupported control characters",
+                            ToastTone::Amber,
+                            3000,
+                        );
+                        return;
+                    }
+                    let fname = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("reference.wav")
+                        .to_string();
+                    self.persona_lib.load_error = false;
+                    if self.cfg.persona_engine == 1 {
+                        self.cfg.meanvc_ref_path = ps;
+                        self.refresh_rvc_models(win);
+                        if self.cfg.meanvc_enable && self.engine_state.is_live() {
+                            self.ensure_meanvc_loaded_or_disarm(win, true);
+                        }
+                        self.push_toast(
+                            win,
+                            &format!("Assigned {fname} as MeanVC2 target reference"),
+                            ToastTone::Green,
+                            3000,
+                        );
+                    } else {
+                        self.cfg.seedvc_ref_path = ps;
+                        self.refresh_rvc_models(win);
+                        if self.cfg.seedvc_enable && self.engine_state.is_live() {
+                            self.ensure_seedvc_loaded_or_disarm(win, true);
+                        }
+                        self.push_toast(
+                            win,
+                            &format!("Assigned {fname} as Seed-VC v2 target reference"),
+                            ToastTone::Green,
+                            3000,
+                        );
+                    }
+                    self.dirty.set(DirtyFlags::PARAMS | DirtyFlags::RVC | DirtyFlags::CONFIG_SAVE);
+                    self.commit(win);
+                    return;
+                }
                 if self.cfg.last_workspace != 4 {
                     self.switch_workspace(win, 4);
                 }

@@ -81,7 +81,7 @@ fn spawn_ffmpeg_writer(w: u32, h: u32, out_mp4: &Path) -> Child {
 }
 
 fn sync_gpu_bindings(ctrl: &mut StudioController, win: &MainWindow) {
-    let _ = ctrl.sync_gpu_bindings(win, false);
+    let _ = ctrl.sync_gpu_bindings(win, false, true);
 }
 
 fn reset_base_demo_state(ctrl: &mut StudioController, win: &MainWindow) {

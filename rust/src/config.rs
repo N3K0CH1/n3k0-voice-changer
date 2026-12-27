@@ -272,6 +272,13 @@ impl ModeProfile {
 
 pub const RVC_VEC_FILENAME: &str = "vec-768-layer-12.onnx";
 pub const RVC_FCPE_FILENAME: &str = "fcpe.onnx";
+pub const PCNSF_FILENAME: &str = "pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.onnx";
+pub const PCNSF_ARCHIVE_URL: &str =
+    "https://github.com/openvpi/vocoders/releases/download/pc-nsf-hifigan-44.1k-hop512-128bin-2025.02/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.oudep";
+pub const PCNSF_ARCHIVE_SHA256: &str =
+    "ba7d43142d41f6900c8264b5662ca7125a50feb8760bb8b9615c61a8f5e6902e";
+pub const PCNSF_ONNX_SHA256: &str =
+    "b297c0c790dbcfe6b2123d87cc20bf8718969f91ffa3170a198c8fb53686155d";
 
 pub struct RvcBaseDownload {
     pub filename: &'static str,
@@ -295,6 +302,89 @@ pub const RVC_BASE_DOWNLOADS: &[RvcBaseDownload] = &[
         desc: "Optional FCPE pitch extractor (~48 MB, MIT — SwiftF0 is already bundled!)",
         sha256: "1a36aeb24b8695dce42fb18c432deb2ca9cd46567afb1a12e0e16301d524b925",
         min_bytes: 10_000_000,
+    },
+];
+
+pub const MEANVC2_DOWNLOADS: &[RvcBaseDownload] = &[
+    RvcBaseDownload {
+        filename: "content_160ms.onnx",
+        url: "https://huggingface.co/moonbox-dev/MeanVC2-ONNX/resolve/efb0d9bcca3c96511e7a120d2f0f10d73d479610/int8/content_160ms.onnx",
+        desc: "MeanVC2 120ms quality content encoder (int8)",
+        sha256: "b0fbc32e871eb5fc8d2d5919ca0e53f7ee2840065e0990316bcc181e27203af4",
+        min_bytes: 5_000_000,
+    },
+    RvcBaseDownload {
+        filename: "content_80ms.onnx",
+        url: "https://huggingface.co/moonbox-dev/MeanVC2-ONNX/resolve/efb0d9bcca3c96511e7a120d2f0f10d73d479610/int8/content_80ms.onnx",
+        desc: "MeanVC2 40ms low-latency content encoder (int8)",
+        sha256: "74466705219e625223b0584b5aced1fd0bdf1188149c4c09b5a9b1a029d9ff3c",
+        min_bytes: 5_000_000,
+    },
+    RvcBaseDownload {
+        filename: "dit_120ms.onnx",
+        url: "https://huggingface.co/moonbox-dev/MeanVC2-ONNX/resolve/efb0d9bcca3c96511e7a120d2f0f10d73d479610/int8/dit_120ms.onnx",
+        desc: "MeanVC2 120ms causal MeanFlow DiT (int8)",
+        sha256: "1d2bb292220ac718efba40cf4fdf8175d330efd6273970774038b46a35682dea",
+        min_bytes: 10_000_000,
+    },
+    RvcBaseDownload {
+        filename: "dit_40ms.onnx",
+        url: "https://huggingface.co/moonbox-dev/MeanVC2-ONNX/resolve/efb0d9bcca3c96511e7a120d2f0f10d73d479610/int8/dit_40ms.onnx",
+        desc: "MeanVC2 40ms causal MeanFlow DiT (int8)",
+        sha256: "ae5ecb1c244f2e667385a139860dfeea4b87c1abc17c3599b5cfd3b8ad8022fe",
+        min_bytes: 10_000_000,
+    },
+    RvcBaseDownload {
+        filename: "speaker.onnx",
+        url: "https://huggingface.co/moonbox-dev/MeanVC2-ONNX/resolve/efb0d9bcca3c96511e7a120d2f0f10d73d479610/int8/speaker.onnx",
+        desc: "MeanVC2 WavLM+ECAPA speaker encoder (int8)",
+        sha256: "24764e4095c917db72078cf8490947a0d623a61e078b72dbfb8efbc8d76f2b46",
+        min_bytes: 20_000_000,
+    },
+    RvcBaseDownload {
+        filename: "vocoder.onnx",
+        url: "https://huggingface.co/moonbox-dev/MeanVC2-ONNX/resolve/efb0d9bcca3c96511e7a120d2f0f10d73d479610/int8/vocoder.onnx",
+        desc: "MeanVC2 Vocos neural vocoder (int8)",
+        sha256: "8f1153cee321abc3e684744390f0f1c41848c9fa0038af34fc9be2ef0f4fc0f2",
+        min_bytes: 2_000_000,
+    },
+];
+
+pub const SEEDVC2_DOWNLOADS: &[RvcBaseDownload] = &[
+    RvcBaseDownload {
+        filename: "campplus.onnx",
+        url: "https://huggingface.co/moonbox-dev/Seed-VC-v2-ONNX/resolve/dc7f5b75ad555dfa5a9428e62f995bbef926aa08/int8/campplus.onnx",
+        desc: "Seed-VC v2 CAM++ speaker style encoder (~8 MB)",
+        sha256: "19f695c405140882ec516e4f3a6622f5fbff0ef2431bb25979a33df4cbb1b3f5",
+        min_bytes: 3_000_000,
+    },
+    RvcBaseDownload {
+        filename: "regulator.onnx",
+        url: "https://huggingface.co/moonbox-dev/Seed-VC-v2-ONNX/resolve/dc7f5b75ad555dfa5a9428e62f995bbef926aa08/int8/regulator.onnx",
+        desc: "Seed-VC v2 length regulator (~7 MB)",
+        sha256: "d506570ca0b376d57734786c967de44b9cc5c02795790a783c9e41dcfa275db8",
+        min_bytes: 2_000_000,
+    },
+    RvcBaseDownload {
+        filename: "estimator.onnx",
+        url: "https://huggingface.co/moonbox-dev/Seed-VC-v2-ONNX/resolve/dc7f5b75ad555dfa5a9428e62f995bbef926aa08/int8/estimator.onnx",
+        desc: "Seed-VC v2 DiT flow-matching estimator (~66 MB)",
+        sha256: "6eaebaf7e153a1a9bfb89a266d7fb9629e44ba57277800f281753b369a43c4f2",
+        min_bytes: 30_000_000,
+    },
+    RvcBaseDownload {
+        filename: "vocoder.onnx",
+        url: "https://huggingface.co/moonbox-dev/Seed-VC-v2-ONNX/resolve/dc7f5b75ad555dfa5a9428e62f995bbef926aa08/int8/vocoder.onnx",
+        desc: "Seed-VC v2 BigVGAN v2 22.05 kHz vocoder (~109 MB)",
+        sha256: "8e53e1b761fa52c648a2e8338d572febd1a6fb340922acb010b1a987870fc467",
+        min_bytes: 50_000_000,
+    },
+    RvcBaseDownload {
+        filename: "content.onnx",
+        url: "https://huggingface.co/moonbox-dev/Seed-VC-v2-ONNX/resolve/dc7f5b75ad555dfa5a9428e62f995bbef926aa08/int8/content.onnx",
+        desc: "Seed-VC v2 ASTRAL content encoder (~496 MB)",
+        sha256: "3d97f097f695161888b0c94f3b6a5d73f14a022912a9d5099131585572eefead",
+        min_bytes: 200_000_000,
     },
 ];
 
@@ -636,7 +726,7 @@ macro_rules! define_slider_params {
             PARAMS.iter().find(|p| p.key == key)
         }
 
-        /// Looks up metadata for any of the 27 continuous sliders (21 DSP + 6 Persona/RVC).
+        /// Looks up metadata for any of the 29 continuous sliders (21 DSP + 8 Persona/Zero-Shot).
         pub fn slider_meta(key: &str) -> Option<&'static ParamMeta> {
             ALL_SLIDER_PARAMS.iter().find(|p| p.key == key)
         }
@@ -716,6 +806,8 @@ define_slider_params! {
         ("rvc_index_rate", rvc_index_rate, "Feature index rate",   0.35,  0.0,   1.0, 0.05, "%",  None,      ParamFmt::Pct0),
         ("rvc_rms_mix",    rvc_rms_mix,    "Volume envelope mix",  0.25,  0.0,   1.0, 0.05, "%",  None,      ParamFmt::Pct0),
         ("rvc_morph",      rvc_morph,      "Voice morph blend",    0.0,   0.0,   1.0, 0.05, "%",  None,      ParamFmt::Pct0),
+        ("meanvc_morph",   meanvc_morph,   "MeanVC2 voice morph",  0.0,   0.0,   1.0, 0.05, "%",  None,      ParamFmt::Pct0),
+        ("seedvc_cfg",     seedvc_cfg,     "Similarity CFG",       0.70,  0.0,   1.0, 0.05, "%",  None,      ParamFmt::Pct0),
     ]
 }
 
@@ -799,9 +891,9 @@ pub const MASC_PRESETS: &[PresetDef] = &[
         desc: "Warm and androgynous",
         intensity: 1,
         values: [
-            ("formant", 0.88), ("target_hz", 130.0), ("pitch_st", -4.0), ("max_st", 7.0),
-            ("body", 2.0), ("eq_pres", 0.5), ("eq_sib", -1.0), ("eq_air", -1.0),
-            ("comp", 0.28), ("intonation", 0.88), ("warp", 0.50), ("light", 0.25),
+            ("formant", 0.86), ("target_hz", 122.0), ("pitch_st", -5.0), ("max_st", 8.0),
+            ("body", 2.5), ("eq_pres", 0.5), ("eq_sib", -1.0), ("eq_air", -1.0),
+            ("comp", 0.28), ("intonation", 0.88), ("warp", 0.50), ("light", 0.30),
             ("breath", 0.00), ("fric", 0.95),
         ],
     },
@@ -959,6 +1051,38 @@ pub struct AppConfig {
     pub rvc_chunk_ms: i32,
     pub rvc_ep: i32,
     pub rvc_sid: i32,
+    #[serde(default)]
+    pub meanvc_enable: bool,
+    #[serde(default)]
+    pub meanvc_preset: i32,
+    #[serde(default = "default_meanvc_steps")]
+    pub meanvc_steps: i32,
+    #[serde(default)]
+    pub meanvc_morph: f64,
+    #[serde(default)]
+    pub meanvc_dir: String,
+    #[serde(default)]
+    pub meanvc_ref_path: String,
+    #[serde(default)]
+    pub meanvc_ref2_path: String,
+    #[serde(default)]
+    pub pcnsf_enable: bool,
+    #[serde(default)]
+    pub pcnsf_model_path: String,
+    #[serde(default)]
+    pub persona_engine: i32,
+    #[serde(default)]
+    pub seedvc_enable: bool,
+    #[serde(default)]
+    pub seedvc_dir: String,
+    #[serde(default)]
+    pub seedvc_ref_path: String,
+    #[serde(default = "default_seedvc_steps")]
+    pub seedvc_steps: i32,
+    #[serde(default = "default_seedvc_cfg")]
+    pub seedvc_cfg: f64,
+    #[serde(default = "default_seedvc_chunk_ms")]
+    pub seedvc_chunk_ms: i32,
     pub f0_est: f64,
     pub timbre_est: f64,
     pub h12_est: Option<f64>,
@@ -1008,7 +1132,7 @@ impl Default for AppConfig {
             persona_profiles: BTreeMap::new(),
             pitch_mode: PITCH_AUTO,
             auto_formant: true,
-            auto_cep: false,
+            auto_cep: true,
             neural_polish: false,
             auto_gate: true,
             auto_level: true,
@@ -1076,6 +1200,22 @@ impl Default for AppConfig {
             rvc_chunk_ms: 160,
             rvc_ep: 0,
             rvc_sid: 0,
+            meanvc_enable: false,
+            meanvc_preset: 0,
+            meanvc_steps: 2,
+            meanvc_morph: 0.0,
+            meanvc_dir: String::new(),
+            meanvc_ref_path: String::new(),
+            meanvc_ref2_path: String::new(),
+            pcnsf_enable: false,
+            pcnsf_model_path: String::new(),
+            persona_engine: 0,
+            seedvc_enable: false,
+            seedvc_dir: String::new(),
+            seedvc_ref_path: String::new(),
+            seedvc_steps: 6,
+            seedvc_cfg: 0.70,
+            seedvc_chunk_ms: 320,
             f0_est: 0.0,
             timbre_est: 0.0,
             h12_est: None,
@@ -1136,13 +1276,17 @@ impl AppConfig {
     }
 
     pub fn engine_mode(&self) -> EngineMode {
-        if self.rvc_enable {
+        if self.rvc_enable || self.meanvc_enable || self.seedvc_enable {
             EngineMode::Persona
-        } else if self.neural_polish {
+        } else if self.neural_polish || self.pcnsf_enable {
             EngineMode::Hybrid
         } else {
             EngineMode::PureDsp
         }
+    }
+
+    pub fn any_persona_enabled(&self) -> bool {
+        self.rvc_enable || self.meanvc_enable || self.seedvc_enable
     }
 
     pub fn workspace(&self) -> Workspace {
@@ -1193,6 +1337,15 @@ impl AppConfig {
             ("rvc_ep".into(), self.rvc_ep as f64),
             ("rvc_sid".into(), self.rvc_sid as f64),
             ("rvc_auto_pitch".into(), if self.rvc_auto_pitch { 1.0 } else { 0.0 }),
+            ("meanvc_enable".into(), if self.meanvc_enable { 1.0 } else { 0.0 }),
+            ("meanvc_preset".into(), self.meanvc_preset as f64),
+            ("meanvc_steps".into(), self.meanvc_steps as f64),
+            ("meanvc_morph".into(), self.meanvc_morph),
+            ("pcnsf_enable".into(), if self.pcnsf_enable { 1.0 } else { 0.0 }),
+            ("seedvc_enable".into(), if self.seedvc_enable { 1.0 } else { 0.0 }),
+            ("seedvc_steps".into(), self.seedvc_steps as f64),
+            ("seedvc_cfg".into(), self.seedvc_cfg),
+            ("seedvc_chunk_ms".into(), self.seedvc_chunk_ms as f64),
             ("formant".into(), self.formant),
             ("target_hz".into(), self.effective_engine_target_hz()),
             ("pitch_st".into(), self.pitch_st),
@@ -1232,6 +1385,22 @@ fn default_glow_intensity() -> String {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_meanvc_steps() -> i32 {
+    2
+}
+
+fn default_seedvc_steps() -> i32 {
+    6
+}
+
+fn default_seedvc_cfg() -> f64 {
+    0.70
+}
+
+fn default_seedvc_chunk_ms() -> i32 {
+    320
 }
 
 fn finite_f64(v: &Value) -> Option<f64> {
@@ -1301,6 +1470,9 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
         ("ws_enable", &mut cfg.ws_enable),
         ("rvc_enable", &mut cfg.rvc_enable),
         ("rvc_auto_pitch", &mut cfg.rvc_auto_pitch),
+        ("meanvc_enable", &mut cfg.meanvc_enable),
+        ("pcnsf_enable", &mut cfg.pcnsf_enable),
+        ("seedvc_enable", &mut cfg.seedvc_enable),
     ] {
         if let Some(b) = obj.get(k).and_then(|v| v.as_bool()) {
             *dst = b;
@@ -1320,9 +1492,16 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
         ("rvc_voice_path", &mut cfg.rvc_voice_path),
         ("rvc_voice2_path", &mut cfg.rvc_voice2_path),
         ("rvc_index_path", &mut cfg.rvc_index_path),
+        ("meanvc_dir", &mut cfg.meanvc_dir),
+        ("meanvc_ref_path", &mut cfg.meanvc_ref_path),
+        ("meanvc_ref2_path", &mut cfg.meanvc_ref2_path),
+        ("pcnsf_model_path", &mut cfg.pcnsf_model_path),
+        ("seedvc_dir", &mut cfg.seedvc_dir),
+        ("seedvc_ref_path", &mut cfg.seedvc_ref_path),
     ] {
         if let Some(s) = obj.get(k).and_then(|v| v.as_str()) {
-            *dst = s.to_string();
+            let clean: String = s.chars().filter(|&c| c != '\0' && c != '\r' && c != '\n').collect();
+            *dst = clean;
         }
     }
     for p in ALL_SLIDER_PARAMS {
@@ -1360,6 +1539,35 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
     }
     if let Some(v) = obj.get("rvc_sid").and_then(int_val) {
         cfg.rvc_sid = v.clamp(0, 63) as i32;
+    }
+    if let Some(v) = obj.get("meanvc_preset").and_then(int_val) {
+        cfg.meanvc_preset = if v == 1 { 1 } else { 0 };
+    }
+    if let Some(v) = obj.get("meanvc_steps").and_then(int_val) {
+        cfg.meanvc_steps = v.clamp(2, 4) as i32;
+    }
+    if let Some(v) = obj.get("persona_engine").and_then(int_val) {
+        cfg.persona_engine = v.clamp(0, 2) as i32;
+    }
+    if let Some(v) = obj.get("seedvc_steps").and_then(int_val) {
+        cfg.seedvc_steps = v.clamp(4, 16) as i32;
+    }
+    if let Some(v) = obj.get("seedvc_chunk_ms").and_then(int_val) {
+        cfg.seedvc_chunk_ms = v.clamp(200, 600) as i32;
+    }
+    // Enforce strict neural engine priority mutual exclusion matching C11 (seedvc > meanvc > rvc > pcnsf)
+    if cfg.seedvc_enable {
+        cfg.meanvc_enable = false;
+        cfg.rvc_enable = false;
+        cfg.pcnsf_enable = false;
+    } else if cfg.meanvc_enable {
+        cfg.rvc_enable = false;
+        cfg.pcnsf_enable = false;
+    } else if cfg.rvc_enable {
+        cfg.pcnsf_enable = false;
+        cfg.neural_polish = false;
+    } else if cfg.pcnsf_enable {
+        cfg.neural_polish = false;
     }
     if let Some(v) = obj.get("full_width").and_then(int_val) {
         cfg.full_width = v.clamp(MIN_FULL_WIDTH as i64, MAX_WINDOW_WIDTH as i64) as i32;
@@ -1612,7 +1820,12 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
                     any = true;
                 }
                 if let Some(s) = ent.get("rvc_index_path").and_then(|v| v.as_str()) {
-                    p.rvc_index_path = Some(s.to_string());
+                    let clean: String = s
+                        .chars()
+                        .filter(|&c| c != '\0' && c != '\r' && c != '\n')
+                        .take(1024)
+                        .collect();
+                    p.rvc_index_path = Some(clean);
                     any = true;
                 }
                 if let Some(v) = ent.get("rvc_sid").and_then(int_val) {
@@ -1796,6 +2009,16 @@ pub const HOST_LOCAL_STRIP_KEYS: &[&str] = &[
     "rvc_voice_path",
     "rvc_voice2_path",
     "rvc_index_path",
+    "persona_engine",
+    "pcnsf_enable",
+    "pcnsf_model_path",
+    "meanvc_enable",
+    "meanvc_dir",
+    "meanvc_ref_path",
+    "meanvc_ref2_path",
+    "seedvc_enable",
+    "seedvc_dir",
+    "seedvc_ref_path",
     "app_profiles",
     "last_workspace",
     "compact_mode",
@@ -1834,6 +2057,16 @@ pub struct HostLocalConfig {
     pub rvc_voice_path: String,
     pub rvc_voice2_path: String,
     pub rvc_index_path: String,
+    pub persona_engine: i32,
+    pub pcnsf_enable: bool,
+    pub pcnsf_model_path: String,
+    pub meanvc_enable: bool,
+    pub meanvc_dir: String,
+    pub meanvc_ref_path: String,
+    pub meanvc_ref2_path: String,
+    pub seedvc_enable: bool,
+    pub seedvc_dir: String,
+    pub seedvc_ref_path: String,
     pub app_profiles: BTreeMap<String, String>,
     pub last_workspace: i32,
     pub compact_mode: bool,
@@ -1871,6 +2104,16 @@ impl HostLocalConfig {
             rvc_voice_path: cfg.rvc_voice_path.clone(),
             rvc_voice2_path: cfg.rvc_voice2_path.clone(),
             rvc_index_path: cfg.rvc_index_path.clone(),
+            persona_engine: cfg.persona_engine,
+            pcnsf_enable: cfg.pcnsf_enable,
+            pcnsf_model_path: cfg.pcnsf_model_path.clone(),
+            meanvc_enable: cfg.meanvc_enable,
+            meanvc_dir: cfg.meanvc_dir.clone(),
+            meanvc_ref_path: cfg.meanvc_ref_path.clone(),
+            meanvc_ref2_path: cfg.meanvc_ref2_path.clone(),
+            seedvc_enable: cfg.seedvc_enable,
+            seedvc_dir: cfg.seedvc_dir.clone(),
+            seedvc_ref_path: cfg.seedvc_ref_path.clone(),
             app_profiles: cfg.app_profiles.clone(),
             last_workspace: cfg.last_workspace,
             compact_mode: cfg.compact_mode,
@@ -1907,6 +2150,16 @@ impl HostLocalConfig {
         cfg.rvc_voice_path = self.rvc_voice_path;
         cfg.rvc_voice2_path = self.rvc_voice2_path;
         cfg.rvc_index_path = self.rvc_index_path;
+        cfg.persona_engine = self.persona_engine;
+        cfg.pcnsf_enable = self.pcnsf_enable;
+        cfg.pcnsf_model_path = self.pcnsf_model_path;
+        cfg.meanvc_enable = self.meanvc_enable;
+        cfg.meanvc_dir = self.meanvc_dir;
+        cfg.meanvc_ref_path = self.meanvc_ref_path;
+        cfg.meanvc_ref2_path = self.meanvc_ref2_path;
+        cfg.seedvc_enable = self.seedvc_enable;
+        cfg.seedvc_dir = self.seedvc_dir;
+        cfg.seedvc_ref_path = self.seedvc_ref_path;
         cfg.app_profiles = self.app_profiles;
         cfg.last_workspace = self.last_workspace;
         cfg.compact_mode = self.compact_mode;

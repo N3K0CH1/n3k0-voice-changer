@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn test_full_profile_backup_roundtrip() {
-        assert_eq!(crate::config::ALL_SLIDER_PARAMS.len(), 27);
+        assert_eq!(crate::config::ALL_SLIDER_PARAMS.len(), 29);
         let cfg = AppConfig {
             preset: "Strong".into(),
             formant: 1.21,
@@ -449,11 +449,7 @@ mod tests {
             h12_init: None,
             conf_init: 0.0,
             params,
-            rvc_voice: String::new(),
-            rvc_voice2: String::new(),
-            rvc_vec: String::new(),
-            rvc_fcpe: String::new(),
-            rvc_index: String::new(),
+            ..Default::default()
         };
 
         let (out, lat_samples) = process_offline_f32(&req).expect("offline DSP failed");
@@ -1263,5 +1259,199 @@ mod tests {
                 meta.key
             );
         }
+    }
+
+    #[test]
+    fn test_round1_neural_sanitize_telemetry_and_zip_hardening() {
+        use std::sync::atomic::AtomicBool;
+        use flate2::write::DeflateEncoder;
+        use flate2::{Compression, Crc};
+        use std::io::Write;
+
+        // 1. config::sanitize strict neural mutual exclusion & control-char stripping
+        let raw = serde_json::json!({
+            "seedvc_enable": true,
+            "meanvc_enable": true,
+            "rvc_enable": true,
+            "pcnsf_enable": true,
+            "neural_polish": true,
+            "meanvc_ref_path": "/tmp/a\0b\rc\n.wav"
+        });
+        let cfg = sanitize(Some(&raw));
+        assert!(cfg.seedvc_enable);
+        assert!(!cfg.meanvc_enable && !cfg.rvc_enable && !cfg.pcnsf_enable);
+        assert!(cfg.neural_polish, "Seed-VC v2 allows FlashSR air");
+        assert_eq!(cfg.meanvc_ref_path, "/tmp/abc.wav");
+
+        let raw_pc = serde_json::json!({
+            "pcnsf_enable": true,
+            "neural_polish": true
+        });
+        let cfg_pc = sanitize(Some(&raw_pc));
+        assert!(cfg_pc.pcnsf_enable);
+        assert!(!cfg_pc.neural_polish, "PC-NSF must clear FlashSR neural_polish");
+
+        // 2. effective_output_f0 must NOT apply stale rvc_pitch_st to MeanVC2 / Seed-VC v2
+        let mut cfg_zs = AppConfig::default();
+        cfg_zs.rvc_pitch_st = 12.0;
+        cfg_zs.rvc_auto_pitch = false;
+        let mut tel = crate::engine_ffi::FullTelemetry::default();
+        tel.f0_hz = 130.0;
+        tel.gate_gain = 1.0;
+        tel.rvc_state = 1;
+        tel.rvc_sr = 16000; // MeanVC2
+        let f_mvc = crate::domain::telemetry::effective_output_f0(&cfg_zs, &tel, false, false);
+        assert!((f_mvc - 130.0).abs() < 1e-6, "MeanVC2 should not apply RVC shift: {f_mvc}");
+        tel.rvc_sr = 22050; // Seed-VC v2
+        let f_svc = crate::domain::telemetry::effective_output_f0(&cfg_zs, &tel, false, false);
+        assert!((f_svc - 130.0).abs() < 1e-6, "Seed-VC v2 should not apply RVC shift: {f_svc}");
+        tel.rvc_sr = 40000; // RVC v2
+        let f_rvc = crate::domain::telemetry::effective_output_f0(&cfg_zs, &tel, false, false);
+        assert!((f_rvc - 260.0).abs() < 1e-3, "RVC v2 +12 st should double F0: {f_rvc}");
+
+        // 3. Hardened ZIP extractor (valid deflate + reject bad CRC, encrypted, symlink, trailing EOCD)
+        let build_zip = |name: &[u8], payload: &[u8], method: u16, gp: u16, ver_made: u16, ext_attr: u32, bad_crc: bool, trail: &[u8]| -> Vec<u8> {
+            let mut crc = Crc::new();
+            crc.update(payload);
+            let crc_val = if bad_crc { crc.sum() ^ 0xDEAD_BEEF } else { crc.sum() };
+            let comp: Vec<u8> = if method == 8 {
+                let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+                enc.write_all(payload).unwrap();
+                enc.finish().unwrap()
+            } else {
+                payload.to_vec()
+            };
+            let mut z = Vec::new();
+            // LFH
+            z.extend_from_slice(b"PK\x03\x04");
+            z.extend_from_slice(&20u16.to_le_bytes());
+            z.extend_from_slice(&gp.to_le_bytes());
+            z.extend_from_slice(&method.to_le_bytes());
+            z.extend_from_slice(&0u32.to_le_bytes()); // time/date
+            z.extend_from_slice(&crc_val.to_le_bytes());
+            z.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            z.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            z.extend_from_slice(&0u16.to_le_bytes());
+            z.extend_from_slice(name);
+            z.extend_from_slice(&comp);
+            let cd_off = z.len() as u32;
+            // CDH
+            z.extend_from_slice(b"PK\x01\x02");
+            z.extend_from_slice(&ver_made.to_le_bytes());
+            z.extend_from_slice(&20u16.to_le_bytes());
+            z.extend_from_slice(&gp.to_le_bytes());
+            z.extend_from_slice(&method.to_le_bytes());
+            z.extend_from_slice(&0u32.to_le_bytes());
+            z.extend_from_slice(&crc_val.to_le_bytes());
+            z.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            z.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            z.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            z.extend_from_slice(&0u16.to_le_bytes());
+            z.extend_from_slice(&0u16.to_le_bytes());
+            z.extend_from_slice(&0u16.to_le_bytes());
+            z.extend_from_slice(&0u16.to_le_bytes());
+            z.extend_from_slice(&ext_attr.to_le_bytes());
+            z.extend_from_slice(&0u32.to_le_bytes()); // lfh_off
+            z.extend_from_slice(name);
+            let cd_sz = (z.len() as u32) - cd_off;
+            // EOCD
+            z.extend_from_slice(b"PK\x05\x06");
+            z.extend_from_slice(&0u32.to_le_bytes());
+            z.extend_from_slice(&1u16.to_le_bytes());
+            z.extend_from_slice(&1u16.to_le_bytes());
+            z.extend_from_slice(&cd_sz.to_le_bytes());
+            z.extend_from_slice(&cd_off.to_le_bytes());
+            z.extend_from_slice(&0u16.to_le_bytes()); // comment len = 0
+            z.extend_from_slice(trail);
+            z
+        };
+        let dir = std::env::temp_dir().join(format!("n3k0-zip-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zp = dir.join("test.zip");
+        let outp = dir.join("out.onnx");
+        let cancel = AtomicBool::new(false);
+        let body = b"N3K0-VALID-MODEL-BYTES-0123456789";
+
+        // Valid deflate passes
+        std::fs::write(&zp, build_zip(b"sub/m.onnx", body, 8, 0, 0x0314, 0o100644 << 16, false, b"")).unwrap();
+        crate::integrations::updater::extract_zip_entry_checked(&zp, "m.onnx", &outp, 1024, "", &cancel)
+            .expect("valid deflate zip should pass");
+        assert_eq!(std::fs::read(&outp).unwrap(), body);
+
+        // Bad CRC rejected
+        let _ = std::fs::remove_file(&outp);
+        std::fs::write(&zp, build_zip(b"m.onnx", body, 8, 0, 0x0314, 0o100644 << 16, true, b"")).unwrap();
+        assert!(crate::integrations::updater::extract_zip_entry_checked(&zp, "m.onnx", &outp, 1024, "", &cancel).is_err());
+
+        // Encrypted GP bit 0 rejected
+        let _ = std::fs::remove_file(&outp);
+        std::fs::write(&zp, build_zip(b"m.onnx", body, 0, 0x0001, 0x0314, 0o100644 << 16, false, b"")).unwrap();
+        assert!(crate::integrations::updater::extract_zip_entry_checked(&zp, "m.onnx", &outp, 1024, "", &cancel).is_err());
+
+        // Unix symlink rejected
+        let _ = std::fs::remove_file(&outp);
+        std::fs::write(&zp, build_zip(b"m.onnx", body, 0, 0, 0x0314, 0o120777 << 16, false, b"")).unwrap();
+        assert!(crate::integrations::updater::extract_zip_entry_checked(&zp, "m.onnx", &outp, 1024, "", &cancel).is_err());
+
+        // Trailing bytes after EOCD rejected
+        let _ = std::fs::remove_file(&outp);
+        std::fs::write(&zp, build_zip(b"m.onnx", body, 0, 0, 0x0314, 0o100644 << 16, false, b"JUNK")).unwrap();
+        assert!(crate::integrations::updater::extract_zip_entry_checked(&zp, "m.onnx", &outp, 1024, "", &cancel).is_err());
+
+        // Path traversal ("../m.onnx") rejected
+        let _ = std::fs::remove_file(&outp);
+        std::fs::write(&zp, build_zip(b"../m.onnx", body, 0, 0, 0x0314, 0o100644 << 16, false, b"")).unwrap();
+        assert!(crate::integrations::updater::extract_zip_entry_checked(&zp, "m.onnx", &outp, 1024, "", &cancel).is_err());
+
+        // Existing destination file rejected (create_new symlink/TOCTOU protection)
+        std::fs::write(&outp, b"preexisting").unwrap();
+        std::fs::write(&zp, build_zip(b"sub/m.onnx", body, 8, 0, 0x0314, 0o100644 << 16, false, b"")).unwrap();
+        assert!(crate::integrations::updater::extract_zip_entry_checked(&zp, "m.onnx", &outp, 1024, "", &cancel).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_round2_undo_persona_engine_and_seedvc_pinning() {
+        use crate::app::core::{ConfigUndoSnap, UndoHistory};
+        use crate::config::{AppConfig, SEEDVC2_DOWNLOADS};
+
+        // 1. All Seed-VC v2 download URLs must be pinned to an immutable commit SHA (never /resolve/main/)
+        for item in SEEDVC2_DOWNLOADS {
+            assert!(
+                !item.url.contains("/resolve/main/"),
+                "SEEDVC2 download {} must be commit-pinned: {}",
+                item.filename,
+                item.url
+            );
+            assert_eq!(item.sha256.len(), 64, "SHA-256 must be 64 hex chars");
+        }
+
+        // 2. ConfigUndoSnap captures & restores persona_engine across undo/redo, and drop_rvc_entries preserves MeanVC2/Seed-VC toggles
+        let mut cfg = AppConfig::default();
+        let mut hist = UndoHistory::default();
+        let b1 = ConfigUndoSnap::capture(&cfg);
+        cfg.meanvc_enable = true;
+        cfg.persona_engine = 1;
+        let a1 = ConfigUndoSnap::capture(&cfg);
+        hist.push_snapshot(b1, a1);
+
+        let b2 = ConfigUndoSnap::capture(&cfg);
+        cfg.meanvc_enable = false;
+        cfg.seedvc_enable = true;
+        cfg.persona_engine = 2;
+        let a2 = ConfigUndoSnap::capture(&cfg);
+        hist.push_snapshot(b2, a2);
+
+        // Switching an RVC voice must NOT wipe MeanVC2/Seed-VC undo history
+        hist.drop_rvc_entries();
+        assert_eq!(hist.len(), 2, "drop_rvc_entries must preserve non-RVC neural snapshots");
+
+        assert!(hist.undo(&mut cfg).is_some());
+        assert!(cfg.meanvc_enable && !cfg.seedvc_enable && cfg.persona_engine == 1);
+        assert!(hist.redo(&mut cfg).is_some());
+        assert!(!cfg.meanvc_enable && cfg.seedvc_enable && cfg.persona_engine == 2);
     }
 }

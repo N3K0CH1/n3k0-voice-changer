@@ -111,6 +111,45 @@ static void handle_line(N3k0Session *s, char *line) {
         n3k0_session_rvc_unload(s);
         return;
     }
+    if (!strcmp(line, "meanvc_unload")) {
+        n3k0_session_meanvc_unload(s);
+        return;
+    }
+    if (!strcmp(line, "pcnsf_unload")) {
+        n3k0_session_pcnsf_unload(s);
+        return;
+    }
+    if (!strncmp(line, "pcnsf_load ", 11) && line[11] != '\0') {
+        n3k0_session_pcnsf_load(s, line + 11);
+        return;
+    }
+    if (!strcmp(line, "seedvc_unload")) {
+        n3k0_session_seedvc_unload(s);
+        return;
+    }
+    if (!strncmp(line, "seedvc_load ", 12) && line[12] != '\0') {
+        char *bar = strchr(line + 12, '|');
+        if (bar) {
+            *bar = '\0';
+            n3k0_session_seedvc_load(s, line + 12, bar + 1);
+        }
+        return;
+    }
+    if (!strncmp(line, "meanvc_load ", 12) && line[12] != '\0') {
+        char *parts[4] = {NULL, NULL, NULL, NULL};
+        char *cur = line + 12;
+        for (int i = 0; i < 4; i++) {
+            parts[i] = cur;
+            char *bar = strchr(cur, '|');
+            if (!bar) break;
+            *bar = '\0';
+            cur = bar + 1;
+        }
+        int preset = (parts[3] && parts[3][0]) ? atoi(parts[3]) : 0;
+        n3k0_session_meanvc_load(s, parts[0] ? parts[0] : "", parts[1] ? parts[1] : "",
+                                 parts[2] ? parts[2] : "", preset);
+        return;
+    }
     if (!strncmp(line, "rvc_load ", 9) && line[9] != '\0') {
         char *parts[5] = {NULL, NULL, NULL, NULL, NULL};
         char *cur = line + 9;
@@ -376,7 +415,12 @@ static int run_offline(const char *inp, const char *outp, const N3k0EngineInitOp
             "rvc_ms=%.1f rvc_sr=%d\n",
             st.underflows_dry, st.f0_est, st.shift_st, st.timbre, st.formant, st.noise_db, st.gthr_db,
             st.lvl_gain_db, st.sf_voiced, st.sf_fric, st.h12_ema, st.h1_boost_db, st.ps_underflows,
-            st.ps_voiced, st.backend == 2 ? "rvc" : (st.backend == 1 ? "psola" : "cepstral"),
+            st.ps_voiced,
+            st.backend == 5 ? "pcnsf"
+            : (st.backend == 4 ? "seedvc2"
+            : (st.backend == 3 ? "meanvc2"
+            : (st.backend == 2 ? "rvc"
+            : (st.backend == 1 ? "psola" : "cepstral")))),
             st.ps_lat, st.final_latency_samples, st.vbins, st.spk_sw, st.rvc_ms, st.rvc_sr);
     return 0;
 }
@@ -400,6 +444,8 @@ int main(int argc, char **argv) {
 #endif
     const char *in_dev = NULL, *out_dev = NULL, *mon_dev = NULL, *off_in = NULL, *off_out = NULL;
     const char *rvc_voice = NULL, *rvc_voice2 = NULL, *rvc_vec = NULL, *rvc_fcpe = NULL, *rvc_index = NULL;
+    const char *meanvc_dir = NULL, *meanvc_ref = NULL, *meanvc_ref2 = NULL;
+    const char *pcnsf_model = NULL, *seedvc_dir = NULL, *seedvc_ref = NULL;
     int low_latency = 0, list_devs = 0, echo_cancel = 0, force_np_pipe = 0;
     double f0_init = 0.0, timbre_init = 0.0, h12_init = NAN, conf_init = NAN;
     FILE *f0dump = NULL;
@@ -426,6 +472,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--rvc-vec") && i + 1 < argc) rvc_vec = argv[++i];
         else if (!strcmp(argv[i], "--rvc-fcpe") && i + 1 < argc) rvc_fcpe = argv[++i];
         else if (!strcmp(argv[i], "--rvc-index") && i + 1 < argc) rvc_index = argv[++i];
+        else if (!strcmp(argv[i], "--meanvc-dir") && i + 1 < argc) meanvc_dir = argv[++i];
+        else if (!strcmp(argv[i], "--meanvc-ref") && i + 1 < argc) meanvc_ref = argv[++i];
+        else if (!strcmp(argv[i], "--meanvc-ref2") && i + 1 < argc) meanvc_ref2 = argv[++i];
+        else if (!strcmp(argv[i], "--pcnsf-model") && i + 1 < argc) pcnsf_model = argv[++i];
+        else if (!strcmp(argv[i], "--seedvc-dir") && i + 1 < argc) seedvc_dir = argv[++i];
+        else if (!strcmp(argv[i], "--seedvc-ref") && i + 1 < argc) seedvc_ref = argv[++i];
         else if (!strcmp(argv[i], "--set") && i + 1 < argc) {
             const char *kv = argv[++i];
             int id = -1;
@@ -478,6 +530,19 @@ int main(int argc, char **argv) {
         opts.rvc_vec = rvc_vec;
         opts.rvc_fcpe = rvc_fcpe;
         opts.rvc_index = rvc_index;
+        opts.meanvc_dir = meanvc_dir;
+        opts.meanvc_ref = meanvc_ref;
+        opts.meanvc_ref2 = meanvc_ref2;
+        opts.pcnsf_model = pcnsf_model;
+        opts.load_pcnsf = init_p.pcnsf_enable ? 1 : 0;
+        for (int k = 0; k < n_sched; k++) {
+            int sid = -1;
+            double sval = 0.0;
+            if (parse_kv(sched[k].kv, &sid, &sval) == 0 && sid == N3K0_PARAM_PCNSF_ENABLE && sval > 0.5)
+                opts.load_pcnsf = 1;
+        }
+        opts.seedvc_dir = seedvc_dir;
+        opts.seedvc_ref = seedvc_ref;
         int rc = run_offline(off_in, off_out, &opts, f0dump, sched, n_sched);
         if (f0dump) fclose(f0dump);
         return rc;
@@ -572,6 +637,12 @@ int main(int argc, char **argv) {
     scfg.rvc_vec = rvc_vec;
     scfg.rvc_fcpe = rvc_fcpe;
     scfg.rvc_index = rvc_index;
+    scfg.meanvc_dir = meanvc_dir;
+    scfg.meanvc_ref = meanvc_ref;
+    scfg.meanvc_ref2 = meanvc_ref2;
+    scfg.pcnsf_model = pcnsf_model;
+    scfg.seedvc_dir = seedvc_dir;
+    scfg.seedvc_ref = seedvc_ref;
     scfg.on_event = cli_session_event;
     scfg.on_meter = cli_session_meter;
 

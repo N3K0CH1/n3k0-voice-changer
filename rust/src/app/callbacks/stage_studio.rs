@@ -235,7 +235,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         ToastTone::Text
                     };
                     let msg = if s.cfg.denoise_mode == DENOISE_GTCRN {
-                        "GTCRN Neural Studio Denoiser (27 ms)"
+                        "GTCRN Neural Studio Denoiser (27–33 ms)"
                     } else {
                         "Bark Pure-DSP Denoiser (5 ms)"
                     };
@@ -258,7 +258,12 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 run_ctrl(&win, &c, EditPolicy::Commit, |s| {
                     let before_dsp = matches!(
                         key.as_str(),
-                        "auto_formant" | "auto_cep" | "neural_polish" | "auto_gate" | "auto_level"
+                        "auto_formant"
+                            | "auto_cep"
+                            | "neural_polish"
+                            | "pcnsf_enable"
+                            | "auto_gate"
+                            | "auto_level"
                     )
                     .then(|| ConfigUndoSnap::capture(&s.cfg));
                     match key.as_str() {
@@ -277,6 +282,9 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         }
                         "neural_polish" => {
                             s.set_neural_polish(&win, on, false);
+                        }
+                        "pcnsf_enable" => {
+                            let _ = s.set_pcnsf_enabled(&win, on, false);
                         }
                         "auto_gate" => {
                             s.cfg.auto_gate = on;
@@ -483,7 +491,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                         | DirtyFlags::CONFIG_SAVE,
                                 );
                             }
-                        } else if !s.cfg.rvc_enable && s.cfg.pitch_mode == PITCH_AUTO {
+                        } else if !s.cfg.any_persona_enabled() && s.cfg.pitch_mode == PITCH_AUTO {
                             let hz = s.pitch_graph.y_to_hz(y, hh).clamp(85.0, 260.0).round();
                             s.on_param_changed(&win, "target_hz", hz, true);
                         }
@@ -609,10 +617,10 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                 s.switch_workspace(&win, 5);
                             }
                             "polish" => {
-                                if s.cfg.rvc_enable {
+                                if s.cfg.rvc_enable || s.cfg.pcnsf_enable {
                                     s.push_toast(
                                         &win,
-                                        "FlashSR is bypassed while Persona Mode is active — switch to Hybrid or Pure DSP to use it",
+                                        "FlashSR is bypassed in RVC v2 / PC-NSF mode — available in Pure DSP, MeanVC2, and Seed-VC v2",
                                         ToastTone::Amber,
                                         3000,
                                     );
@@ -635,7 +643,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                                 s.switch_workspace(&win, 1);
                             }
                             "engine" => {
-                                if s.cfg.rvc_enable {
+                                if s.cfg.any_persona_enabled() {
                                     s.switch_workspace(&win, 2);
                                 } else {
                                     s.switch_workspace(&win, 1);
@@ -813,8 +821,11 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 run_ctrl(&win, &c, EditPolicy::Commit, |s| {
                     let before = ConfigUndoSnap::capture(&s.cfg);
-                    if s.cfg.rvc_enable {
-                        let _ = s.set_rvc_enabled(&win, false, false);
+                    if s.cfg.any_persona_enabled() {
+                        let _ = s.set_active_persona_enabled(&win, false, false);
+                    }
+                    if s.cfg.pcnsf_enable {
+                        let _ = s.set_pcnsf_enabled(&win, false, false);
                     }
                     if s.cfg.neural_polish {
                         s.set_neural_polish(&win, false, false);
@@ -823,6 +834,17 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     s.push_undo_snapshot(before, after, &win);
                     s.push_toast(&win, "Switched to Pure DSP mode", ToastTone::Green, 2200);
                     s.pending_win.queue_focus(FocusOp::FocusShortcuts);
+                });
+            }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let w = win.as_weak();
+        stu.on_pcnsf_download_clicked(move || {
+            if let Some(win) = w.upgrade() {
+                run_ctrl(&win, &c, EditPolicy::Commit, |s| {
+                    s.start_model_pack_download(&win, crate::integrations::ModelPackKind::PcNsf);
                 });
             }
         });

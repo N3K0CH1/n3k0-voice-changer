@@ -7,8 +7,8 @@
 /* v1.8.0 upgrades:                                                    */
 /*   - hop=256 (16 ms), pad=128 (8 ms): exact NP_LAT = 1164 (24.25 ms) */
 /*     vs v1.7.1's 48.25 ms, +2.2 dB HF-SNR, smoother 1.25x boundaries */
-/*   - Double-buffered worker thread in realtime mode (1-hop pipeline: */
-/*     40.25 ms total, <0.05 ms audio-thread cost instead of 5-10 ms)  */
+/*   - Double-buffered worker thread in realtime mode (1-block pipeline:*/
+/*     29.58 ms total, <0.05 ms audio-thread cost instead of 5-10 ms)  */
 /*   - Mode-aware LR4 crossover (9.2 kHz Fem keeps real sibilants      */
 /*     untouched; 8.2 kHz Masc keeps 0-8 kHz flat + full >8 kHz air)   */
 /*   - Peak anchor seg[0] = gpeak inside discarded left pad            */
@@ -52,7 +52,8 @@
 #define NP_FIR_HALF N3K0_AA_FIR_HALF      /* exact 15-sample group delay @ 48 kHz */
 #define NP_BASE_LAT (3 * (NP_HOP16 + NP_PAD16 - 1)) /* 1149 exact streaming delay w/o AA */
 #define NP_LAT (NP_BASE_LAT + NP_FIR_HALF)/* 1164 samples = 24.25 ms (sync / offline) */
-#define NP_LAT_PIPE (NP_LAT + NP_HOP48)   /* 1932 samples = 40.25 ms (async pipelined live) */
+/* 1-block (+5.33 ms = 3.5x margin over ~1.5 ms FlashSR) live harvest -> 1420 samples (29.58 ms, -10.67 ms!) */
+#define NP_LAT_PIPE (NP_LAT + 256)
 
 typedef struct {
     void *lib;
@@ -85,6 +86,7 @@ typedef struct {
     uint32_t job_seq;      /* atomic: RT increments after filling work_in */
     uint32_t done_seq;     /* atomic: worker writes == job_seq after filling work_out */
     uint32_t expected_seq; /* RT-owned */
+    int harvest_in;        /* RT-owned: 256-sample (+5.33 ms) countdown until worker harvest */
     int out48_valid;
     int work_ok;           /* worker-written before done_seq RELEASE, RT-read after done_seq ACQUIRE */
     float work_in[NP_WIN16];
@@ -95,11 +97,13 @@ typedef struct {
     int aa_pos;
     int dec_phase;
 
-    /* Mode-aware Linkwitz-Riley 4th-order crossover */
+    /* Mode-aware Linkwitz-Riley 4th-order crossover (matched on both d and fsr for adaptive HF-deficit blend) */
     double lp1_b0, lp1_b1, lp1_b2, lp1_a1, lp1_a2, lp1_z1, lp1_z2;
     double lp2_b0, lp2_b1, lp2_b2, lp2_a1, lp2_a2, lp2_z1, lp2_z2;
     double hp1_b0, hp1_b1, hp1_b2, hp1_a1, hp1_a2, hp1_z1, hp1_z2;
     double hp2_b0, hp2_b1, hp2_b2, hp2_a1, hp2_a2, hp2_z1, hp2_z2;
+    double dhp1_z1, dhp1_z2, dhp2_z1, dhp2_z2; /* matching LR4 HPF on delayed DSP d for adaptive air blend */
+    double d_lo_env, d_hi_env, fsr_hi_env;     /* smooth HF-deficit tracker (no comb-notching on 48k Fem /s/!) */
 
     /* Streaming buffers */
     float in16[NP_WIN16];
@@ -333,8 +337,8 @@ static int np_load(NeuralPolish *np) {
     np->ort_held = 1;
     st = np->api->CreateSessionOptions(&np->opts);
     if (st) goto fail;
-    /* FlashSR is tiny (487 KB, 256-sample hops): CPU is lower-overhead than GPU dispatch */
-    n3k0_ort_configure_options(np->api, np->lib, np->opts, N3K0_EP_CPU, 4);
+    /* FlashSR is tiny (487 KB, 512-sample windows): 1 ORT thread avoids multi-thread spin-wait overhead (5-10x faster!) */
+    n3k0_ort_configure_options(np->api, np->lib, np->opts, N3K0_EP_CPU, 1);
     st = n3k0_ort_create_session_utf8(np->api, np->env, model_path, np->opts, &np->sess);
     if (st) goto fail;
 
@@ -427,10 +431,13 @@ static void np_reset_state(NeuralPolish *np) {
     memset(np->out48, 0, sizeof(np->out48));
     np->out48_pos = 0;
     np->out48_valid = 0;
+    np->harvest_in = 0;
     memset(np->dsp_delay, 0, sizeof(np->dsp_delay));
     np->delay_pos = 0;
     np->lp1_z1 = np->lp1_z2 = np->lp2_z1 = np->lp2_z2 = 0.0;
     np->hp1_z1 = np->hp1_z2 = np->hp2_z1 = np->hp2_z2 = 0.0;
+    np->dhp1_z1 = np->dhp1_z2 = np->dhp2_z1 = np->dhp2_z2 = 0.0;
+    np->d_lo_env = np->d_hi_env = np->fsr_hi_env = 0.0;
     if (np->use_pipe) {
         if (__atomic_load_n(&np->worker_started, __ATOMIC_ACQUIRE)) {
             np->expected_seq = 0u;
@@ -509,9 +516,13 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
         }
         return;
     }
-    /* Keep 0-8 kHz 100% pure DSP (zero dip inside 16 kHz band!); Fem keeps slightly more real sibilance. */
+    /* Hybrid v2 crossover:
+     *  - voice_mode == 0 (Pure DSP Fem / Seed-VC v2): 10.2 kHz (zero bleed into real 48 kHz sibilants)
+     *  - voice_mode == 1 (Pure DSP Masc):              8.6 kHz (restores >8.6 kHz air on downward shifts)
+     *  - voice_mode == 2 (MeanVC2 16 kHz):             7.3 kHz (smoothly bridges MeanVC2's 7.5-8 kHz Nyquist rolloff!) */
     np->dirty_state = 1;
-    np_set_xover(np, voice_mode == 1 ? 8200.0 : 9200.0);
+    double target_fc = (voice_mode == 2) ? 7300.0 : (voice_mode == 1 ? 8600.0 : 10200.0);
+    np_set_xover(np, target_fc);
     const int dlen = __atomic_load_n(&np->active_lat, __ATOMIC_ACQUIRE);
     if (active && np->mix == 0.0 && np->prime_left == 0) {
         np->prime_left = dlen;
@@ -525,6 +536,23 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
             np->mix += 0.0025 * (tgt - np->mix);
             if (np->mix < 1e-6 && !active) np->mix = 0.0;
             if (np->mix > 1.0 - 1e-6 && active) np->mix = 1.0;
+        }
+
+        /* 1-block (+5.33 ms) piped harvest BEFORE reading fsr_raw on this sample! */
+        if (np->use_pipe && np->harvest_in > 0 && --np->harvest_in == 0) {
+            if (__atomic_load_n(&np->worker_started, __ATOMIC_ACQUIRE)) {
+                uint32_t dseq = __atomic_load_n(&np->done_seq, __ATOMIC_ACQUIRE);
+                if (np->expected_seq != 0u && dseq == np->expected_seq && np->work_ok) {
+                    memcpy(np->out48, np->work_out, sizeof(np->out48));
+                    np->out48_valid = 1;
+                } else {
+                    np->out48_valid = 0;
+                    np->expected_seq = 0u;
+                }
+            } else {
+                np->out48_valid = 0;
+            }
+            np->out48_pos = 0;
         }
 
         /* Feed 48 -> 16 kHz linear-phase FIR anti-aliased stream */
@@ -541,15 +569,8 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
             if (np->in16_fill >= NP_HOP16) {
                 if (np->use_pipe) {
                     if (__atomic_load_n(&np->worker_started, __ATOMIC_ACQUIRE)) {
-                        /* Wait-free SPSC harvest + submit (zero mutex locks on RT audio thread) */
+                        /* Wait-free SPSC submit -> harvested 256 samples (+5.33 ms) later! */
                         uint32_t dseq = __atomic_load_n(&np->done_seq, __ATOMIC_ACQUIRE);
-                        if (np->expected_seq != 0u && dseq == np->expected_seq && np->work_ok) {
-                            memcpy(np->out48, np->work_out, sizeof(np->out48));
-                            np->out48_valid = 1;
-                        } else {
-                            np->out48_valid = 0; /* fall back smoothly to delayed DSP d (no HF click/desync) */
-                            np->expected_seq = 0u;
-                        }
                         if (dseq == __atomic_load_n(&np->job_seq, __ATOMIC_RELAXED)) {
                             memcpy(np->work_in, np->in16, sizeof(np->work_in));
                             uint32_t seq = __atomic_load_n(&np->job_seq, __ATOMIC_RELAXED) + 1u;
@@ -557,16 +578,20 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
                             np->expected_seq = seq;
                             __atomic_store_n(&np->job_seq, seq, __ATOMIC_RELEASE);
                             np_wake_worker(np);
+                        } else {
+                            np->expected_seq = 0u;
                         }
+                        np->harvest_in = 256;
                     } else {
                         np->out48_valid = 0;
+                        np->out48_pos = 0;
                     }
                 } else {
                     np->out48_valid = np_infer_into(np, np->in16, np->out48, 0);
+                    np->out48_pos = 0;
                 }
                 memmove(np->in16, np->in16 + NP_HOP16, sizeof(float) * (NP_WIN16 - NP_HOP16));
                 np->in16_fill = 0;
-                np->out48_pos = 0;
             }
         }
         if (++np->aa_pos >= NP_FIR_LEN) np->aa_pos = 0;
@@ -583,9 +608,35 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
         double lo = np_bq_step((double)d, np->lp1_b0, np->lp1_b1, np->lp1_b2, np->lp1_a1, np->lp1_a2,
                                &np->lp1_z1, &np->lp1_z2);
         lo = np_bq_step(lo, np->lp2_b0, np->lp2_b1, np->lp2_b2, np->lp2_a1, np->lp2_a2, &np->lp2_z1, &np->lp2_z2);
-        double hi = np_bq_step((double)fsr, np->hp1_b0, np->hp1_b1, np->hp1_b2, np->hp1_a1, np->hp1_a2,
-                               &np->hp1_z1, &np->hp1_z2);
-        hi = np_bq_step(hi, np->hp2_b0, np->hp2_b1, np->hp2_b2, np->hp2_a1, np->hp2_a2, &np->hp2_z1, &np->hp2_z2);
+        double hi_fsr = np_bq_step((double)fsr, np->hp1_b0, np->hp1_b1, np->hp1_b2, np->hp1_a1, np->hp1_a2,
+                                   &np->hp1_z1, &np->hp1_z2);
+        hi_fsr = np_bq_step(hi_fsr, np->hp2_b0, np->hp2_b1, np->hp2_b2, np->hp2_a1, np->hp2_a2,
+                            &np->hp2_z1, &np->hp2_z2);
+        double hi_dsp = np_bq_step((double)d, np->hp1_b0, np->hp1_b1, np->hp1_b2, np->hp1_a1, np->hp1_a2,
+                                   &np->dhp1_z1, &np->dhp1_z2);
+        hi_dsp = np_bq_step(hi_dsp, np->hp2_b0, np->hp2_b1, np->hp2_b2, np->hp2_a1, np->hp2_a2,
+                            &np->dhp2_z1, &np->dhp2_z2);
+
+        /* Adaptive HF-deficit blending:
+         *  - When delayed DSP already carries strong real wideband >10 kHz sibilants/air, keep real
+         *    high-band phase dominant (zero comb-notch!) and add only subtle FlashSR air sheen.
+         *  - When DSP has an HF deficit (Masc downward shift, 16 kHz mics, or 16 kHz MeanVC2!),
+         *    seamlessly blend up to 100% FlashSR neural studio air! */
+        np->d_lo_env += 0.002 * (lo * lo - np->d_lo_env);
+        np->d_hi_env += 0.002 * (hi_dsp * hi_dsp - np->d_hi_env);
+        np->fsr_hi_env += 0.002 * (hi_fsr * hi_fsr - np->fsr_hi_env);
+        double deficit = 1.0;
+        if (np->fsr_hi_env > 1e-10) {
+            double cov = sqrt(np->d_hi_env / (np->fsr_hi_env + 1e-12));
+            /* cov >= 0.70 (full 48 kHz wideband signal) -> 0.25 gentle air sheen;
+             * cov <= 0.25 (narrowband / Masc shifted)   -> 1.00 full neural air restoration */
+            double t = (cov - 0.25) / 0.45;
+            if (t < 0.0) t = 0.0;
+            if (t > 1.0) t = 1.0;
+            deficit = 1.0 - 0.75 * t;
+        }
+        /* Constant-power crossfade preserves flat HF energy when combining phase-uncorrelated hi_fsr + hi_dsp */
+        double hi = sqrt(deficit) * hi_fsr + sqrt(1.0 - deficit) * hi_dsp;
         double hyb = lo + hi;
         if (!isfinite(hyb)) hyb = (double)d;
         if (np->mix >= 1.0) {

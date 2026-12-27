@@ -11,17 +11,17 @@
 </p>
 
 <p align="center">
-  <b>A native Rust + Slint real-time voice feminization &amp; masculinization studio for Linux, Windows, and Android — powered by a zero-mutex C11 DSP engine engineered to sound unmistakably human.</b><br>
-  Works in Discord, VRChat, OBS, phone/VoIP apps, DAWs, games, and browsers via virtual microphone (including <b>zero-root Android AudioPolicy routing</b>) or native <b>CLAP 1.2 plugin</b> — ultra-clean <b>Pure DSP (HNM-PSOLA v2)</b> by default (~1.5% CPU, keeps your own voice identity), bundled <b>GTCRN Neural Denoiser</b> &amp; <b>FlashSR</b> air polish, plus optional <b>Persona / Neural Mode (RVC v2 ONNX)</b> with bundled <b>SwiftF0</b>, native <b>FAISS `.index`</b>, and live <b>Dual-Voice Morphing</b>.
+  <b>A native Rust + Slint real-time voice feminization &amp; masculinization studio for Linux, Windows, and Android — powered by a zero-mutex C11 DSP &amp; pure-C ONNX neural engine engineered to sound unmistakably human.</b><br>
+  Works in Discord, VRChat, OBS, phone/VoIP apps, DAWs, games, and browsers via virtual microphone (including <b>zero-root Android AudioPolicy routing</b>) or native <b>CLAP 1.2 plugin</b> — choose between ultra-low-latency <b>Pure DSP (HNM-PSOLA v2)</b>, buzz-free <b>PC-NSF-HiFiGAN 44.1 kHz Hybrid Neural</b> (keeps your own voice with zero reference clip), real-time CPU/GPU <b>MeanVC2 Zero-Shot</b>, studio-human <b>Seed-VC v2 Ultra-Natural</b> (BigVGAN v2), or <b>RVC v2 Persona</b> with bundled <b>GTCRN</b>, <b>FlashSR 48 kHz Air</b>, and <b>SwiftF0</b>.
 </p>
 
 <p align="center">
-  <a href="#-download--quick-start"><b>Download v5.2.0</b></a> ·
+  <a href="#-download--quick-start"><b>Download v6.0.0</b></a> ·
   <a href="#-android-zero-root-virtual-mic-for-discord--calls">Android</a> ·
   <a href="#-choose-your-processing-mode">Modes</a> ·
   <a href="#-studio-workspaces--themes">Screenshots</a> ·
   <a href="#-key-features">Features</a> ·
-  <a href="#-whats-new-in-v520">What's New</a> ·
+  <a href="#-whats-new-in-v600">What's New</a> ·
   <a href="#-how-it-works">How It Works</a> ·
   <a href="#-benchmarks--presets">Benchmarks</a> ·
   <a href="#-integrations-cli--clap-12-plugin">CLI / OBS / OSC / CLAP</a> ·
@@ -43,16 +43,16 @@
 
 | Platform | Package | What's Included |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [**`n3k0-voice-changer-5.2.0-windows-x64-setup.exe`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Per-user installer (no admin required) with **1-Click VB-Cable Setup** inside the wizard. Bundles `N3K0VoiceChanger.exe`, `n3k0vc-ctl.exe`, `N3K0VoiceChanger.clap`, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, and `SwiftF0`. |
-| **Windows Portable (x64)** | [**`n3k0-voice-changer-5.2.0-windows-x64.zip`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` — same complete bundle and 1-Click Setup Wizard. |
+| **Windows 10 / 11 (x64)** | [**`n3k0-voice-changer-6.0.0-windows-x64-setup.exe`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Per-user installer (no admin required) with **1-Click VB-Cable Setup** inside the wizard. Bundles `N3K0VoiceChanger.exe`, `n3k0vc-ctl.exe`, `N3K0VoiceChanger.clap`, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, and `SwiftF0`. |
+| **Windows Portable (x64)** | [**`n3k0-voice-changer-6.0.0-windows-x64.zip`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` — same complete bundle and 1-Click Setup Wizard. |
 | **Linux Prebuilt (x86_64)** | [**`n3k0-voice-changer-linux.tar.gz`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent latest URL — zero Python, zero Qt, zero GLib required. Bundles `n3k0-voice-changer`, `n3k0vc-ctl`, `N3K0VoiceChanger.clap`, `GTCRN`, `FlashSR`, `SwiftF0`, and ONNX Runtime `v1.32.0`. |
-| **Android 10–16 (`arm64-v8a`)** | [**`n3k0-voice-changer-5.2.0-android-arm64.apk`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | **Single full APK** (16 KB ELF page-aligned for Android 15/16 & Samsung Galaxy S25 Ultra). Bundles Slint 1.19 GLES 3.0 UI, C11 `HNM-PSOLA v2`, ONNX Runtime (`QNN`/`NNAPI`/`XNNPACK`), `GTCRN`, `FlashSR`, `SwiftF0`, **Zero-Root Virtual Mic** (Shizuku + Built-in Wireless ADB), and **Experimental Cellular Call Mode**. |
+| **Android 10–16 (`arm64-v8a`)** | [**`n3k0-voice-changer-6.0.0-android-arm64.apk`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | **Single full APK** (16 KB ELF page-aligned for Android 15/16 & Samsung Galaxy S25 Ultra). Bundles Slint 1.19 GLES 3.0 UI, C11 `HNM-PSOLA v2`, ONNX Runtime (`QNN`/`NNAPI`/`XNNPACK`), `GTCRN`, `FlashSR`, `SwiftF0`, **Zero-Root Virtual Mic** (Shizuku + Built-in Wireless ADB), and **Experimental Cellular Call Mode**. |
 
 <sub>All releases publish verifiable SHA-256 digests in [`SHA256SUMS.txt`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/SHA256SUMS.txt). Packaging manifests for **Scoop**, **WinGet**, **AUR**, **AppImage**, and **Flatpak** live under [`packaging/`](packaging/README.md).</sub>
 
 ### Windows 10 / 11 (x64)
 
-1. Run **`n3k0-voice-changer-5.2.0-windows-x64-setup.exe`** (upgrades cleanly over `v3.x` / `v4.x` / `v5.x` installs).
+1. Run **`n3k0-voice-changer-6.0.0-windows-x64-setup.exe`** (upgrades cleanly over `v3.x` / `v4.x` / `v5.x` installs).
    - Because releases are unsigned community builds, Windows SmartScreen may show *"Windows protected your PC"* → click **More info → Run anyway**.
 2. Launch **N3K0 Voice Changer** — if no virtual audio cable is detected, click **Install VB-Cable (1-Click)** in the Setup Wizard (or on Live Stage). N3K0 downloads the verified official driver from [vb-cable.com](https://vb-cable.com/) (donationware by VB-Audio Software) and **automatically restores your original speakers/headphones** if Windows switches default playback to `CABLE Input`. *(Also compatible with [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver).)*
 3. Press the power button (or `Space`) and pick **`CABLE Output (VB-Audio Virtual Cable)`** in Discord / VRChat / OBS — or enable **System → Make it the system default mic while live** for automatic routing.
@@ -94,7 +94,7 @@ cd n3k0-voice-changer
 
 ### 📱 Android (Zero-Root Virtual Mic for Discord & Calls)
 
-Install **`n3k0-voice-changer-5.2.0-android-arm64.apk`** on Android 10–16 (`arm64-v8a`, full 16 KB ELF page-size compliance for **Android 15/16** and **Samsung Galaxy S25 Ultra / One UI 7–8**):
+Install **`n3k0-voice-changer-6.0.0-android-arm64.apk`** on Android 10–16 (`arm64-v8a`, full 16 KB ELF page-size compliance for **Android 15/16** and **Samsung Galaxy S25 Ultra / One UI 7–8**):
 
 | Routing Tier | Setup Required | What It Enables |
 |---|---|---|
@@ -110,15 +110,18 @@ Install **`n3k0-voice-changer-5.2.0-android-arm64.apk`** on Android 10–16 (`ar
 
 ## 🔊 Choose Your Processing Mode
 
-Switch cleanly between all three processing engines from the top command bar — no restarts required:
+Switch cleanly between Pure DSP, Hybrid Neural, and 3 Persona/Zero-Shot neural engines — no restarts required:
 
-| Mode | Voice Identity | Typical CPU | Latency | Extra Downloads | Best For |
+| Mode | Voice Identity | Typical Compute | Latency | Extra Downloads | Best For |
 |---|---|---:|---:|---|---|
-| **Pure DSP** *(default)* | **Keeps your own voice** | **~1.5%** | **≈85 ms** *(37 ms singing)* | None | Daily Discord, calls, gaming, natural feminization/masculinization |
-| **Hybrid (+ FlashSR)** | **Your own voice + crisp studio air** | **~2.5%** | **≈125 ms** | None *(bundled 487 KB)* | Restoring sparkly `8.2–24 kHz` high-frequency clarity on upward shifts |
-| **Persona (RVC v2 ONNX)** | **Replaces voice with model identity** | **GPU** *(or CPU)* | **80–240 ms chunks** | 1-click ContentVec + your `.onnx` | Character voices, streaming personas, live **Voice A ↔ B morphing** |
+| **Pure DSP** *(default)* | **Keeps your own voice** | **~1.5% CPU** | **≈85 ms** *(16–37 ms singing)* | None | Daily Discord, calls, gaming, lowest CPU footprint |
+| **Hybrid (+ FlashSR 48k)** | **Your own voice + crisp studio air** | **~2.5% CPU** | **≈115 ms** *(+24–30 ms)* | None *(bundled 487 KB)* | Restoring sparkly `8.2–24 kHz` high-frequency clarity on upward shifts |
+| **PC-NSF-HiFiGAN 44.1 kHz** *(new in v6)* | **Your own voice — zero PSOLA buzz!** | **CPU (`RTF 0.22`)** or GPU | **87–110 ms** | 1-click 55 MB OpenVPI model | Replacing TD-PSOLA with a 44.1 kHz neural source-filter vocoder (no reference clip needed!) |
+| **MeanVC2 Zero-Shot** *(new in v6)* | **Any 3–8 s WAV reference (+ A↔B morph)** | **CPU (`RTF 0.80`)** or GPU | **225–415 ms** *(+30 ms FlashSR)* | 1-click int8 ONNX pack | Ultra-convincing real-time zero-shot cloning (`P(tgt) 0.98–0.99`, `UTMOS 3.15–3.80`) on pure CPU |
+| **Seed-VC v2 Ultra-Natural** *(new in v6)* | **Any 2.5 s WAV reference (BigVGAN v2)** | **GPU recommended** *(CPU offline)* | **≈418–443 ms** *(320 ms chunk)* | 1-click int8 ONNX pack | Studio-human naturalness (`UTMOS 3.31–3.66`, `P(tgt) 0.98–0.997`), zero processed/pitched character |
+| **Persona (RVC v2 ONNX)** | **Custom `.onnx` model (+ A↔B morph)** | **GPU** *(or CPU)* | **80–240 ms chunks** | 1-click ContentVec + `.onnx` | Character voices, streaming personas, FAISS `.index` retrieval |
 
-<sub>Pair Pure DSP or Hybrid with either the **Bark DSP pre-denoiser (`5 ms`, `<0.3%` CPU)** for fan hum or the bundled **GTCRN Neural Studio Denoiser (`27 ms`, `524 KB`)** to remove loud mechanical keyboards, mouse clicks, and room echo before pitch tracking.</sub>
+<sub>Pair Pure DSP, MeanVC2, or Seed-VC v2 with **FlashSR 48 kHz Air (`+24–30 ms`)**, and pre-denoise with either **Bark DSP (`5 ms`, `<0.3%` CPU)** or the bundled **GTCRN Neural Studio Denoiser (`27–33 ms`, `524 KB`)** — both upgraded in `v6.0.0` with 1-block pipelined harvest (**−21.3 ms** combined live latency!).</sub>
 
 ---
 
@@ -192,16 +195,20 @@ Six purpose-built workspaces, **Acoustic Aquarium Focus Mode (`F`)**, **`Ctrl+K`
 
 ---
 
-## 🌟 What's New in v5.2.0
+## 🌟 What's New in v6.0.0
 
-- **Full Native Android Studio (`arm64-v8a` Single APK, Zero-Root Virtual Mic & Experimental Cellular Call Mode):** Ships the complete **Slint 1.19 + Skia GLES 3.0 + C11 HNM-PSOLA v2 + ONNX Runtime (`GTCRN`, `FlashSR`, `SwiftF0`, `RVC v2`)** studio on Android 10–16 with strict **16 KB ELF page alignment** (Samsung Galaxy S25 Ultra / One UI 7–8 ready). Features 3-tier zero-root routing (Standalone `AAudio`, built-in SPAKE2/TLS 1.3 Wireless Debugging ADB bridge with silent boot auto-reconnect, and automatic Shizuku detection), per-app Smart Scope (Discord, Telegram, WhatsApp, games) + Global Mode, Floating Vocal Prism Mini-Orb, Quick Settings Tile, Focus Aquarium + Teleprompter, Experimental Cellular Call Mode with unconditional fail-closed emergency bypass, and 100% `.n3k0profile` / `n3k0://` Desktop sync.
-- **Shared Cross-Platform Domain SSOT & Tactile Optical UI Elevation:** Extracted shared platform-neutral domain logic (`rust/src/domain/`: RVC state, output F0, pitch ribbon resampling, `n3k0://` share codes, Voice Coach Vocal Sky projection, and runtime parameter builders) shared 1:1 between Desktop and Android; added a global TitleBar Power Pill & unified split Monitor/Route Shield; removed all GPU `BorrowedOpenGLTexture` rounded-clip pitfalls (hoisting Appearance live preview above scroll); aligned all `SegmentedControl` tracks & Focus/Compact/Coach/Test Lab/Modal controls; and sealed **WCAG AAA High Contrast Dark & Light** across every Slint component, HiDPI chart, Dock meter, software canvas, and OpenGL/GLES shader.
-- **Three-Loop Full-Codebase QC & 98+ Automated Cross-Platform Tests:** Completed three full adversarial audit-fix-verify loops across C11/ONNX/RVC, Linux PipeWire, Windows WASAPI, CLAP 1.2, Android Kotlin/Rust/AAudio, IPC/CLI/HTTP/OSC, and CI release pipelines — eliminating compressor toggle clicks, RVC hot-swap lock-order races, A2DP resampled monitor underruns, Slint 1.19 Android 15/16 Back/Insets collisions, and detached shutdown workers, backed by expanded Desktop, Android Rust, and Kotlin regression suites.
+- **Three Pure-C11 Neural Voice Engines — Zero Python, Zero Processed/Pitched Character (`src/{pcnsf,meanvc2,seedvc}_engine.h`):**
+  - **PC-NSF-HiFiGAN 44.1 kHz Hybrid Neural:** Replaces TD-PSOLA with OpenVPI's 44.1 kHz neural source-filter vocoder driven by bundled `SwiftF0` (0 ms frame sync + 3-frame median F0), C1-continuous Fant formant warping with sub-F0 chest-leak trimming, and replicated edge frames — eliminating metallic buzz while keeping your own voice at **87–110 ms** latency and **RTF 0.22–0.30** on pure CPU (**UTMOS 3.09–3.70**).
+  - **MeanVC2 Zero-Shot Streaming + FlashSR 48 kHz Air:** Clone any target voice from a 3–8 s WAV clip (or record a **6 s Self-Voice** clip right inside the Persona tab) with instant zero-cost **Ref A ↔ B morphing**, 120 ms Quality / 40 ms Low-Latency presets, `KV_CAP = 96` + partial-range Vocos iSTFT, and real-time pure-CPU execution (**UTMOS 3.15–3.80**, **P(tgt) 0.98–0.992**, **P808 4.09–4.26**).
+  - **Seed-VC v2 Ultra-Natural Zero-Shot Streaming (BigVGAN v2):** 1.6 s rolling ASTRAL content encoder + DiT cosine-scheduled Euler flow-matching Mel-Inpainting + active-slice BigVGAN v2 22.05 kHz (+ FlashSR 48 kHz Air) — achieving studio-human naturalness (**UTMOS 3.31–3.66**, **P(tgt) 0.975–0.997**) that preserves natural sighs, breath, and accent with zero pitch-shifter artifacts.
+- **−21.3 ms Live Latency Reduction & Pure-DSP / Cepstral Naturalness Upgrades:** Cut GTCRN (`GT_LAT_PIPE 2072 → 1560`, **32.5 ms**) and FlashSR (`NP_LAT_PIPE 1932 → 1420`, **29.6 ms**) live pipelined harvests from 3 blocks to **1 block (−10.67 ms each)**; enabled `auto_cep = true` by default with continuous soft voicing weight (`v_w`) in `cepstral.h`; added constant-power HF deficit blending in FlashSR; fixed neural-to-Pure-DSP exit OLA preroll ordering (`n3k0_dsp_core.c` + `psola.h`); and added dynamic WASAPI quantum tracking parity (`n3k0_win_audio.c`) alongside PipeWire `low_latency` `qmin` tuning.
+- **Unified 3-Tab Persona Studio, SHA-256 1-Click Downloaders & Four-Round Deep Convergence Audit:** Added a sleek 3-tab Persona switcher (*RVC v2 Persona* · *MeanVC2 Zero-Shot* · *Seed-VC v2 Ultra-Natural*), Studio PC-NSF toggle + Compute EP selector + 1-click SHA-256 verified ZIP/ONNX downloaders, full `n3k0vc-ctl pcnsf` / OSC `/n3k0/pcnsf` / OBS `/overlay` / Test Lab offline audition parity, and completed **4 full audit-and-fix convergence rounds** across C11 DSP/ONNX, Desktop Rust/Slint, Security (ZIP64/LFH/CD/SHA-256/CSRF/command guards), App Performance (idle/live GPU & chart throttling on Desktop + Android), and direct human-ear listening sign-off — passing all **86/86** workspace tests + Android check with **0 warnings**.
 
 <details>
-<summary><b>Earlier highlights (v5.1.0, v5.0.0, v4.3.0, v4.2.3, v4.2, v4.1) — see full <a href="CHANGELOG.md">CHANGELOG.md</a></b></summary>
+<summary><b>Earlier highlights (v5.2.0, v5.1.0, v5.0.0, v4.3.0, v4.2.3, v4.2, v4.1) — see full <a href="CHANGELOG.md">CHANGELOG.md</a></b></summary>
 <br>
 <ul>
+  <li><b>v5.2.0:</b> Shipped the full native Android 10–16 Studio (<code>arm64-v8a</code> single APK, 16 KB ELF aligned for Samsung Galaxy S25 Ultra) with 3-tier zero-root Virtual Mic (Standalone, Built-in Wireless ADB, Shizuku), Experimental Cellular Call Mode with fail-closed emergency bypass, shared <code>rust/src/domain/</code> SSOT, tactile Optical UI elevation, and WCAG AAA perfection.</li>
   <li><b>v5.1.0:</b> Extracted <code>n3k0-engine-sys</code> with thin LTO, upgraded FAISS <code>IndexIVFFlat</code> to coarse Voronoi probing, expanded CLAP 1.2 to all 16 parameters with keyed v2 state, unified <code>tokens.toml</code> codegen &amp; modular OpenGL shaders, moved 145 callbacks onto 9 typed globals with <code>DirtyFlags::commit()</code>, and added <code>naga</code> shader validation + ASAN/TSAN CI.</li>
   <li><b>v5.0.0:</b> Introduced the <b>Vocal Prism — Optical Kinetic Studio</b> redesign: 3-layer OpenGL 3.3 / ES 3.0 optical canvas (with <code>tiny-skia</code> software fallback), raymarched Vocal Core &amp; orbiting DSP satellites, Acoustic Aquarium Focus Mode (<code>F</code>), 1:1 Voice Coach Vocal Sky Observatory, Spotlight Command Palette (<code>Ctrl+K</code>), orthogonal Surfaces × 7 Energy Spectra × WCAG AAA themes, embedded SIL OFL fonts, and redesigned Vocal Prism icon.</li>
   <li><b>v4.3.0:</b> Modularized C11 engine with SSOT parameters, wait-free SPSC neural workers (GTCRN/FlashSR/RVC), 0 Hz reactive Rust event loop, serialized atomic config saves, field-diff Undo/Redo, complete AccessKit support, and hardened HTTP/OSC/installer security.</li>

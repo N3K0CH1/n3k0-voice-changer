@@ -15,11 +15,13 @@ extern "C" {
 #endif
 
 #define N3K0_GT_LAT 1304
-#define N3K0_GT_LAT_PIPE 2072
+#define N3K0_GT_LAT_PIPE 1560
 #define N3K0_NP_LAT 1164
-#define N3K0_NP_LAT_PIPE 1932
+#define N3K0_NP_LAT_PIPE 1420
 #define N3K0_RVC_OUT_CAP 32768
 #define N3K0_RVC_OUT_MASK (N3K0_RVC_OUT_CAP - 1)
+#define N3K0_NEURAL_DRY_CAP 131072
+#define N3K0_NEURAL_DRY_MASK (N3K0_NEURAL_DRY_CAP - 1)
 
 typedef struct N3k0NeuralCtx N3k0NeuralCtx;
 
@@ -40,6 +42,39 @@ typedef struct {
     double morph;
     int dsp_preroll_hold;
 } N3k0RvcCtl;
+
+typedef struct {
+    int enable;
+    int preset;
+    int steps;
+    double morph;
+    double silence_thr;
+    int dsp_preroll_hold;
+} N3k0MeanVcCtl;
+
+typedef struct {
+    int enable;
+    int voice_mode;
+    double shift_st;
+    double formant;
+    double target_hz;
+    double speaker_f0;
+    double intonation;
+    double light;
+    int low_latency;
+    double silence_thr;
+    int dsp_preroll_hold;
+} N3k0PcNsfCtl;
+
+typedef struct {
+    int enable;
+    int steps;
+    double cfg;
+    int chunk_ms;
+    int ep_pref;
+    double silence_thr;
+    int dsp_preroll_hold;
+} N3k0SeedVcCtl;
 
 void n3k0_ort_set_lib_hint(const char *path);
 void n3k0_ort_set_asset_dir(const char *dir);
@@ -96,6 +131,64 @@ int n3k0_neural_rvc_sr(const N3k0NeuralCtx *ctx);
 int n3k0_neural_rvc_process(N3k0NeuralCtx *ctx, const float *in48, float *out48, float *mix_out,
                             int n, float cur_viterbi_f0, const N3k0RvcCtl *ctl);
 float *n3k0_neural_rvc_dry_ring_buf(N3k0NeuralCtx *ctx);
+
+/* MeanVC2 Zero-Shot Streaming Voice Conversion */
+int n3k0_neural_mvc_load_sync(N3k0NeuralCtx *ctx, const char *dir, const char *ref1,
+                              const char *ref2, int preset, int ep_pref, int enable_immediately);
+void n3k0_neural_mvc_request_load_async(N3k0NeuralCtx *ctx, const char *dir, const char *ref1,
+                                        const char *ref2, int preset, int ep_pref);
+void n3k0_neural_mvc_unload_async(N3k0NeuralCtx *ctx);
+void n3k0_neural_mvc_reset_stream(N3k0NeuralCtx *ctx);
+int n3k0_neural_mvc_is_ready(const N3k0NeuralCtx *ctx);
+int n3k0_neural_mvc_is_loading(const N3k0NeuralCtx *ctx);
+int n3k0_neural_mvc_is_failed(const N3k0NeuralCtx *ctx);
+double n3k0_neural_mvc_mix(const N3k0NeuralCtx *ctx);
+int n3k0_neural_mvc_pending_hotswap(const N3k0NeuralCtx *ctx);
+int n3k0_neural_mvc_latency_samples(const N3k0NeuralCtx *ctx);
+double n3k0_neural_mvc_last_ms(const N3k0NeuralCtx *ctx);
+int n3k0_neural_mvc_ep_active(const N3k0NeuralCtx *ctx);
+int n3k0_neural_mvc_process(N3k0NeuralCtx *ctx, const float *in48, float *out48, float *mix_out,
+                            int n, const N3k0MeanVcCtl *ctl);
+
+/* PC-NSF-HiFiGAN 44.1 kHz Hybrid Neural Source-Filter */
+int n3k0_neural_pcnsf_load_sync(N3k0NeuralCtx *ctx, const char *model_path, int ep_pref,
+                                int low_latency, int enable_immediately);
+void n3k0_neural_pcnsf_request_load_async(N3k0NeuralCtx *ctx, const char *model_path,
+                                          int ep_pref, int low_latency);
+void n3k0_neural_pcnsf_unload_async(N3k0NeuralCtx *ctx);
+void n3k0_neural_pcnsf_reset_stream(N3k0NeuralCtx *ctx);
+int n3k0_neural_pcnsf_is_ready(const N3k0NeuralCtx *ctx);
+int n3k0_neural_pcnsf_is_loading(const N3k0NeuralCtx *ctx);
+int n3k0_neural_pcnsf_is_failed(const N3k0NeuralCtx *ctx);
+double n3k0_neural_pcnsf_mix(const N3k0NeuralCtx *ctx);
+int n3k0_neural_pcnsf_pending_hotswap(const N3k0NeuralCtx *ctx);
+int n3k0_neural_pcnsf_active_chunk_f(const N3k0NeuralCtx *ctx);
+int n3k0_neural_pcnsf_pending_chunk_f(const N3k0NeuralCtx *ctx);
+int n3k0_neural_pcnsf_latency_samples(const N3k0NeuralCtx *ctx);
+double n3k0_neural_pcnsf_last_ms(const N3k0NeuralCtx *ctx);
+int n3k0_neural_pcnsf_ep_active(const N3k0NeuralCtx *ctx);
+int n3k0_neural_pcnsf_process(N3k0NeuralCtx *ctx, const float *in48, float *out48, float *mix_out,
+                              int n, float cur_viterbi_f0, const N3k0PcNsfCtl *ctl);
+
+/* Seed-VC v2 Ultra-Natural Zero-Shot Streaming */
+int n3k0_neural_svc_load_sync(N3k0NeuralCtx *ctx, const char *dir, const char *ref_path,
+                              int ep_pref, int chunk_ms, int enable_immediately);
+void n3k0_neural_svc_request_load_async(N3k0NeuralCtx *ctx, const char *dir, const char *ref_path,
+                                        int ep_pref, int chunk_ms);
+void n3k0_neural_svc_unload_async(N3k0NeuralCtx *ctx);
+void n3k0_neural_svc_reset_stream(N3k0NeuralCtx *ctx);
+int n3k0_neural_svc_is_ready(const N3k0NeuralCtx *ctx);
+int n3k0_neural_svc_is_loading(const N3k0NeuralCtx *ctx);
+int n3k0_neural_svc_is_failed(const N3k0NeuralCtx *ctx);
+double n3k0_neural_svc_mix(const N3k0NeuralCtx *ctx);
+int n3k0_neural_svc_pending_hotswap(const N3k0NeuralCtx *ctx);
+int n3k0_neural_svc_active_chunk_ms(const N3k0NeuralCtx *ctx);
+int n3k0_neural_svc_pending_chunk_ms(const N3k0NeuralCtx *ctx);
+int n3k0_neural_svc_latency_samples(const N3k0NeuralCtx *ctx);
+double n3k0_neural_svc_last_ms(const N3k0NeuralCtx *ctx);
+int n3k0_neural_svc_ep_active(const N3k0NeuralCtx *ctx);
+int n3k0_neural_svc_process(N3k0NeuralCtx *ctx, const float *in48, float *out48, float *mix_out,
+                            int n, const N3k0SeedVcCtl *ctl);
 
 #ifdef __cplusplus
 }

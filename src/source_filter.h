@@ -39,6 +39,9 @@ typedef struct {
     double gci_phase;
     double gci_step;
     int use_gci_sync;
+    double ps_f0;      /* delay-aligned output F0 from Psola (0 if unvoiced) */
+    double ps_vprob;   /* delay-aligned continuous Viterbi voicing prob [0..1] */
+    int use_ps_voicing;
     int use_minph;
     double tilt_db_oct;
     int track_voicing;
@@ -56,6 +59,8 @@ typedef struct {
     double rtab[SF_NB], ftab[SF_NB];
     double tab_formant, tab_warp, tab_fric, tab_vtl;
     double h12_ema;
+    int h12_n;
+    double vprob_sm;
     double phase, mod_f0, mod_amp;
     double prev_rms;
     int prev_voiced;
@@ -72,8 +77,10 @@ typedef struct {
     double pre_pow[SF_NB], post_pow[SF_NB], shp[SF_NB];
 } SFStage;
 
+/* Fant (1966) / Hillenbrand (1995) F/M formant ratio profile — holds F4 (~3.5-5 kHz)
+ * at ~1.13-1.15 instead of collapsing to 1.04 (which previously undid PSOLA's F4 shift!). */
 static const double PB_F[] = {0, 200, 500, 800, 1100, 1400, 1800, 2300, 2700, 3200, 4000, 5000, 6000};
-static const double PB_R[] = {1.14, 1.14, 1.14, 1.15, 1.115, 1.17, 1.23, 1.22, 1.18, 1.15, 1.10, 1.06, 1.04};
+static const double PB_R[] = {1.14, 1.14, 1.14, 1.16, 1.12, 1.17, 1.22, 1.21, 1.18, 1.16, 1.15, 1.13, 1.10};
 #define PB_N (int)(sizeof(PB_F) / sizeof(PB_F[0]))
 #define PB_MEAN 1.16
 
@@ -110,6 +117,8 @@ static void sf_init(SFStage *s) {
         s->win[n] = sqrt(0.5 - 0.5 * cos(2.0 * M_PI * n / SF_WIN)); /* periodic sqrt-Hann */
     s->rng = 0x9E3779B9u;
     s->h12_ema = 10.0;
+    s->h12_n = 0;
+    s->vprob_sm = 0.0;
     s->tab_formant = s->tab_warp = s->tab_fric = s->tab_vtl = -1.0;
     for (int k = 0; k < SF_NB; k++) s->rtab[k] = s->ftab[k] = (double)k;
 }
@@ -123,6 +132,7 @@ static void sf_reset(SFStage *s) {
     s->fill = 0;
     s->prev_rms = 0.0;
     s->prev_voiced = 0;
+    s->vprob_sm = 0.0;
     s->phase = 0.0;
     s->mod_f0 = 0.0;
     s->h1_boost_db = 0.0;
@@ -133,10 +143,12 @@ static void sf_tables(SFStage *s, const SFCtl *c) {
     if (fabs(c->formant - s->tab_formant) < 1e-4 && fabs(c->warp - s->tab_warp) < 1e-4 &&
         fabs(c->fric - s->tab_fric) < 1e-4 && fabs(vtl - s->tab_vtl) < 5e-3)
         return;
-    const double Fu = c->formant;
+    const double Fu = clampd(c->formant, 0.5, 2.0);
     for (int k = 0; k < SF_NB; k++) {
         double f = (double)k * SAMPLE_RATE / SF_N;
-        double f_ref = f / vtl;
+        /* SFStage runs POST-PSOLA: frequencies are already uniformly scaled by Fu, so undo Fu
+         * before looking up the pre-shift male-reference Fant ratio curve! */
+        double f_ref = f / (vtl * Fu);
         double w;
         if (Fu >= 1.0) {
             double shape = (pb_ratio(f_ref) - 1.0) / (PB_MEAN - 1.0);
@@ -146,8 +158,8 @@ static void sf_tables(SFStage *s, const SFCtl *c) {
             w = exp(log(Fu) * (1.0 + c->warp * (shape_log - 1.0)));
         }
         double r = w / Fu;
-        /* Residual warp below 5.5 kHz; above 5.4 kHz (HNM aperiodic band) gently apply uniform formant/fric */
-        r = 1.0 + (r - 1.0) * (1.0 - smoothstep(4500.0, 5500.0, f));
+        /* Residual warp below 6.0 kHz; gently taper above to avoid distorting HF air/sibilants */
+        r = 1.0 + (r - 1.0) * (1.0 - smoothstep(5000.0, 6200.0, f));
         s->rtab[k] = (f / r) * SF_N / SAMPLE_RATE;
         double sr = 1.0 + (c->fric - 1.0) * smoothstep(1500.0, 2500.0, f);
         s->ftab[k] = (f / sr) * SF_N / SAMPLE_RATE;
@@ -210,26 +222,37 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
         if (fabs(den) > 1e-12) qf = qb + clampd(0.5 * (a - cc) / den, -0.5, 0.5);
     }
     int active = rms > c->min_rms;
-    s->voiced = active && vpk > SF_VTHR;
+    /* Continuous soft cepstral voicing eliminates hard SF_VTHR snapping mid-vowel
+     * while preserving crisp unvoiced/fricative consonant edges (unlike Viterbi holdover!). */
+    double cep_v = smoothstep(0.68 * SF_VTHR, 1.38 * SF_VTHR, vpk);
+    double v_raw = active ? cep_v : 0.0;
+    double v_alpha = (v_raw > s->vprob_sm) ? 0.72 : 0.55;
+    s->vprob_sm += v_alpha * (v_raw - s->vprob_sm);
+    double v_w = active ? clampd(s->vprob_sm, 0.0, 1.0) : 0.0;
+    s->voiced = (v_w > 0.35);
     s->voicing = vpk;
-    s->f0 = s->voiced ? SAMPLE_RATE / qf : 0.0;
-    if (s->voiced && c->use_gci_sync && c->gci_step > 0.0) {
-        double ps_f0 = c->gci_step * SAMPLE_RATE / (2.0 * M_PI);
-        if (ps_f0 >= 55.0 && ps_f0 <= 700.0 && (ps_f0 < 98.0 || fabs(log2(s->f0 / ps_f0)) > 0.35)) {
-            s->f0 = ps_f0;
-            qf = SAMPLE_RATE / ps_f0;
+    if (s->voiced) {
+        s->f0 = SAMPLE_RATE / qf;
+        /* Use Psola's delay-aligned Viterbi F0 strictly as an octave/low-F0 guard on voiced frames */
+        if (c->use_ps_voicing && c->ps_f0 >= 48.0 && c->ps_f0 <= 700.0 &&
+            (c->ps_f0 < 98.0 || fabs(log2(s->f0 / c->ps_f0)) > 0.35)) {
+            s->f0 = c->ps_f0;
+            qf = SAMPLE_RATE / c->ps_f0;
         }
+    } else {
+        s->f0 = 0.0;
     }
     double hf_ratio = e_hf / e_tot;
-    double fric_prob = active ? (smoothstep(0.32, 0.52, hf_ratio) * (1.0 - smoothstep(0.7 * SF_VTHR, 1.15 * SF_VTHR, vpk)))
+    double fric_prob = active ? (smoothstep(0.32, 0.52, hf_ratio) * (1.0 - smoothstep(0.25, 0.70, v_w)))
                               : 0.0;
     s->fricative = (fric_prob > 0.5);
     s->frames++;
     if (s->voiced) s->voiced_frames++;
     if (s->fricative) s->fric_frames++;
 
-    /* Smooth liftered cepstral spectral envelope (fast single-pass on packed Real-FFT) */
-    int L = s->voiced ? (int)clampd(0.58 * qf, 32.0, 128.0) : 44;
+    /* Accelerated Iterative True-Envelope (5-8 iters, lambda=1.25): recovers crisp formant
+     * peaks on high-F0 shifted voices without fitting individual harmonic ripples. */
+    int L = s->voiced ? (int)clampd(0.60 * qf, 32.0, 128.0) : 44;
     double l_cut = 0.75 * L;
     double l_span = fmax((double)L - l_cut, 1e-6);
     for (int n = 0; n < SF_N; n++) {
@@ -237,27 +260,81 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
         double w = 0.0;
         if (q < l_cut) w = 1.0;
         else if (q < L) w = 0.5 + 0.5 * cos(M_PI * (q - l_cut) / l_span);
+        s->lw[n] = w;
         s->cbuf[n] = s->cep[n] * w;
     }
     n3k0_rfft_fwd(&s->rfft, s->cbuf, s->cre, s->cim);
     for (int k = 0; k < SF_NB; k++) s->env[k] = s->cre[k];
 
+    const int need_env = active && ((fabs(c->formant - 1.0) > 1e-3 && c->warp > 1e-3) ||
+                                    c->light > 1e-4 || c->breath > 1e-4 || fabs(c->fric - 1.0) > 1e-3);
+    if (need_env && s->voiced) {
+        int n_it = (s->f0 > 180.0) ? 6 : 4;
+        for (int k = 0; k < SF_NB; k++) s->A[k] = s->logm[k];
+        for (int it = 0; it < n_it; it++) {
+            for (int k = 0; k < SF_NB; k++) {
+                double diff = s->env[k] - s->A[k];
+                if (diff > 0.0) s->A[k] += 1.25 * diff;
+            }
+            n3k0_rfft_even_inv(&s->rfft, s->A, s->cbuf, s->tmp_re, s->tmp_im);
+            for (int n = 0; n < SF_N; n++) s->cbuf[n] *= s->lw[n];
+            n3k0_rfft_fwd(&s->rfft, s->cbuf, s->cre, s->cim);
+            for (int k = 0; k < SF_NB; k++) s->env[k] = s->cre[k];
+        }
+    }
+
     /* ---- gains (log domain, nepers) ---- */
     memset(s->G, 0, sizeof(s->G));
     sf_tables(s, c);
-    if (c->light <= 0.0 || !s->voiced) s->h1_boost_db = 0.0;
-    if (s->voiced) {
-        if (fabs(c->formant - 1.0) > 1e-3 && c->warp > 0.0)
-            for (int k = 1; k < SF_NB; k++) s->G[k] += sf_interp_bin(s->env, s->rtab[k]) - s->env[k];
+    if (c->light <= 0.0 || v_w <= 0.05) s->h1_boost_db = 0.0;
+    if (v_w > 0.05 && s->f0 > 45.0) {
+        /* 1) Non-uniform Fant warp + 2D vowel-conditioned pharyngeal/oral geometry refinement */
+        if (fabs(c->formant - 1.0) > 1e-3 && c->warp > 0.0) {
+            double vtl = clampd(c->vtl_scale > 0.0 ? c->vtl_scale : 1.0, 0.82, 1.22);
+            double dir = (c->formant >= 1.0) ? 1.0 : -1.0;
+            double f_amt = clampd(fabs(c->formant - 1.0) / 0.19, 0.0, 1.35) * c->warp;
+            double d_f1 = 0.0, d_f2 = 0.0;
+            double f1_out = c->f1 * c->formant;
+            double f2_out = c->f2 * c->formant;
+            if (c->f1 > 220.0 && c->f2 > c->f1 + 250.0) {
+                double f1_n = c->f1 / vtl;
+                double f2_n = c->f2 / vtl;
+                /* Open vowels (/a, ae/): stronger pharyngeal F1 scaling */
+                double open_w = smoothstep(520.0, 740.0, f1_n);
+                d_f1 = dir * 0.035 * f_amt * open_w;
+                /* Close-back rounded vowels (/u, o/): restrain F2 over-brightening */
+                double back_round = (1.0 - smoothstep(420.0, 560.0, f1_n)) * (1.0 - smoothstep(1050.0, 1400.0, f2_n));
+                /* High-front vowels (/i, I/): wider feminine F2 vowel-space dispersion */
+                double hi_front = (1.0 - smoothstep(400.0, 540.0, f1_n)) * smoothstep(1750.0, 2150.0, f2_n);
+                d_f2 = dir * f_amt * (0.025 * hi_front - 0.035 * back_round);
+            }
+            for (int k = 1; k < SF_NB; k++) {
+                double pos = s->rtab[k];
+                if (fabs(d_f1) > 1e-4 || fabs(d_f2) > 1e-4) {
+                    double f = (double)k * SAMPLE_RATE / SF_N;
+                    double r2d = 1.0;
+                    if (fabs(d_f1) > 1e-4 && f1_out > 200.0) {
+                        double z1 = (f - f1_out) / fmax(0.28 * f1_out, 140.0);
+                        if (fabs(z1) < 3.0) r2d += d_f1 * exp(-0.5 * z1 * z1);
+                    }
+                    if (fabs(d_f2) > 1e-4 && f2_out > 600.0) {
+                        double z2 = (f - f2_out) / fmax(0.24 * f2_out, 220.0);
+                        if (fabs(z2) < 3.0) r2d += d_f2 * exp(-0.5 * z2 * z2);
+                    }
+                    pos /= r2d;
+                }
+                s->G[k] += v_w * (sf_interp_bin(s->env, pos) - s->env[k]);
+            }
+        }
+
         double bf = s->f0 * SF_N / SAMPLE_RATE;
-        /* Always track Iseli & Alwan H1*-H2* vocal weight on voiced frames for Coach/Studio meters;
-         * only adapt H1 boost gain when both light > 0 and adapt_light (auto_formant) are enabled. */
+        /* Always track Iseli & Alwan H1*-H2* vocal weight on steady voiced frames (fast ~0.8 s EMA) */
         {
             double f1_out = c->f1 * c->formant;
             double b1_out = c->b1 * c->formant;
             double f2_out = c->f2 * c->formant;
             double b2_out = c->b2 * c->formant;
-            if (s->voicing > 0.10 && rms > 1.5 * c->min_rms && f1_out > 2.0 * s->f0 && b1_out > 0.0) {
+            if (v_w > 0.65 && rms > 1.5 * c->min_rms && f1_out > 1.85 * s->f0 && b1_out > 0.0) {
                 double h1 = -1e9, h2 = -1e9;
                 int h1_lo = (int)(bf * 0.8), h1_hi = (int)(bf * 1.2) + 1;
                 int h2_lo = (int)(bf * 1.8), h2_hi = (int)(bf * 2.2) + 1;
@@ -271,34 +348,77 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
                                   (formant_resp_db(2.0 * s->f0, f1_out, b1_out) +
                                    formant_resp_db(2.0 * s->f0, f2_out, b2_out));
                     double h12_star = h12_raw - corr;
-                    if (isfinite(h12_star) && h12_star > -30.0 && h12_star < 40.0)
-                        s->h12_ema += 0.002 * (h12_star - s->h12_ema);
+                    if (isfinite(h12_star) && h12_star > -30.0 && h12_star < 40.0) {
+                        double a = (s->h12_n < 16) ? (1.0 / (double)(s->h12_n + 2)) : 0.025;
+                        s->h12_ema += a * (h12_star - s->h12_ema);
+                        if (s->h12_n < 1000) s->h12_n++;
+                    }
                 }
             }
         }
+
+        /* 2) Physics-grounded LF Glottal Vocal Weight (H1*-H2* + H2-H5 closure mass + Ta return-phase tilt) */
         if (c->light > 0.0) {
             double delta_db = 0.0;
             if (c->adapt_light) {
                 if (c->voice_mode == MODE_MASC)
-                    delta_db = -clampd(s->h12_ema - c->h1_target, 0.0, 6.0) * c->light;
+                    delta_db = -clampd(s->h12_ema - c->h1_target, 0.0, 7.5) * c->light;
                 else
-                    delta_db = clampd(c->h1_target - s->h12_ema, 0.0, 6.0) * c->light;
+                    delta_db = clampd(c->h1_target - s->h12_ema, 0.0, 7.5) * c->light;
             } else {
-                delta_db = (c->voice_mode == MODE_MASC ? -6.0 : 6.0) * c->light;
+                delta_db = (c->voice_mode == MODE_MASC ? -5.5 : 6.0) * c->light;
             }
             s->h1_boost_db = delta_db;
-            if (fabs(delta_db) > 0.05)
+            if (fabs(delta_db) > 0.05) {
                 for (int k = 1; k < SF_NB; k++) {
-                    double z = log2(((double)k / bf)) / 0.28;
-                    if (fabs(z) < 4.0) s->G[k] += delta_db / 8.6859 * exp(-0.5 * z * z);
+                    double z = log2(((double)k / bf)) / 0.26;
+                    if (fabs(z) < 4.0) s->G[k] += v_w * (delta_db / 8.6859) * exp(-0.5 * z * z);
                 }
+            }
+            /* Harmonic vocal-fold closure mass shaping (H2..H5):
+             *  - Fem: gently reduce thick-fold chest buzz around 2..3*F0 (higher open quotient)
+             *  - Masc: boost H2..H5 glottal closure harmonics (heavier vocal fold contact, NOT muddy H1 boom!) */
+            if (c->voice_mode == MODE_MASC) {
+                double h25_db = 1.4 * c->light;
+                for (int k = 1; k < SF_NB; k++) {
+                    double ratio = (double)k / bf;
+                    if (ratio >= 1.6 && ratio <= 5.5) {
+                        double z = log2(ratio / 2.7) / 0.55;
+                        s->G[k] += v_w * (h25_db / 8.6859) * exp(-0.5 * z * z);
+                    }
+                }
+            } else {
+                double h23_cut = -1.2 * c->light;
+                for (int k = 1; k < SF_NB; k++) {
+                    double ratio = (double)k / bf;
+                    if (ratio >= 1.55 && ratio <= 4.0) {
+                        double z = log2(ratio / 2.2) / 0.36;
+                        s->G[k] += v_w * (h23_cut / 8.6859) * exp(-0.5 * z * z);
+                    }
+                }
+            }
+            /* Zero-mean glottal return-phase (Ta) spectral tilt pivoted around 700 Hz vocal midpoint */
             if (fabs(c->tilt_db_oct) > 0.01) {
                 for (int k = 1; k < SF_NB; k++) {
                     double f = (double)k * SAMPLE_RATE / SF_N;
                     double oct = clampd(log2(f / 700.0), -1.6, 2.6);
-                    double env_w = smoothstep(120.0, 260.0, f) * (1.0 - smoothstep(4200.0, 6200.0, f));
-                    s->G[k] += (c->tilt_db_oct * oct * env_w) / 8.6859;
+                    double env_w = smoothstep(140.0, 280.0, f) *
+                                   (1.0 - smoothstep(4200.0, 6200.0, f));
+                    s->G[k] += v_w * (c->tilt_db_oct * oct * env_w) / 8.6859;
                 }
+            }
+        }
+
+        /* 3) HNR-adaptive harmonic masking for breathiness: gently soften overly periodic upper harmonics */
+        if (c->breath > 0.02) {
+            double hnr_excess = c->use_ps_voicing
+                                    ? clampd((c->ps_vprob - 0.50) / 0.50, 0.25, 1.0)
+                                    : clampd((s->voicing - SF_VTHR) / (1.5 * SF_VTHR), 0.25, 1.0);
+            double harm_att_db = -1.2 * c->breath * hnr_excess;
+            for (int k = 1; k < SF_NB; k++) {
+                double f = (double)k * SAMPLE_RATE / SF_N;
+                double bw = smoothstep(2200.0, 3600.0, f) * (1.0 - smoothstep(6800.0, 9500.0, f));
+                if (bw > 0.001) s->G[k] += v_w * (harm_att_db * bw) / 8.6859;
             }
         }
     }
@@ -343,21 +463,25 @@ static void sf_frame(SFStage *s, const SFCtl *c) {
     n3k0_rfft_inv(&s->rfft, s->xre, s->xim, s->xbuf, s->tmp_re, s->tmp_im);
     for (int n = 0; n < SF_WIN; n++) s->ola[n] += s->xbuf[n] * s->win[n] * 0.5;
 
-    /* ---- aspiration noise (voiced frames only) ---- */
-    double vamt = s->voiced ? clampd((s->voicing - SF_VTHR) / SF_VTHR, 0.0, 1.0) : 0.0;
+    /* ---- aspiration noise (voiced frames only, HNR-adaptive + open-phase glottal modulation) ---- */
+    double vamt = (v_w > 0.15) ? v_w : 0.0;
     if (c->breath > 0.0 && vamt > 0.0) {
+        double hnr_excess = c->use_ps_voicing
+                                ? clampd((c->ps_vprob - 0.45) / 0.55, 0.25, 1.0)
+                                : clampd((s->voicing - SF_VTHR) / (1.5 * SF_VTHR), 0.25, 1.0);
         double e_voice = 0.0, e_shape = 0.0;
         for (int k = 1; k < SF_NB; k++) {
             double f = (double)k * SAMPLE_RATE / SF_N;
-            double hp = smoothstep(1800.0, 3500.0, f) * (1.0 - smoothstep(13000.0, 18000.0, f));
+            double hp = smoothstep(1900.0, 3400.0, f) * (1.0 - smoothstep(11500.0, 16500.0, f));
             s->shp[k] = hp > 0.0 ? exp(s->env[k] + s->gs[k]) * hp : 0.0;
             if (f >= 2000.0 && f <= 8000.0) {
                 e_voice += s->post_pow[k];
                 e_shape += s->shp[k] * s->shp[k];
             }
         }
-        double ratio_db = -20.0 + 20.0 * c->breath;
-        double scale = e_shape > 1e-30 ? sqrt(e_voice * pow(10.0, ratio_db / 10.0) / e_shape) * (0.5 + 0.5 * vamt) : 0.0;
+        double eff_breath = c->breath * hnr_excess;
+        double ratio_db = -22.0 + 18.0 * eff_breath;
+        double scale = e_shape > 1e-30 ? sqrt(e_voice * pow(10.0, ratio_db / 10.0) / e_shape) * vamt : 0.0;
         s->cre[0] = s->cim[0] = 0.0;
         for (int k = 1; k < SF_NB - 1; k++) {
             double mag = s->shp[k] * scale;
@@ -387,13 +511,15 @@ static void sf_process(SFStage *s, const double *in, double *out, const SFCtl *c
             double err = c->gci_phase - s->phase;
             while (err > M_PI) err -= 2.0 * M_PI;
             while (err < -M_PI) err += 2.0 * M_PI;
-            s->phase += 0.25 * err;
+            s->phase += 0.40 * err;
             if (s->phase < 0.0) s->phase += 2.0 * M_PI;
             if (s->phase >= 2.0 * M_PI) s->phase -= 2.0 * M_PI;
         }
         hop_idx++;
         for (int j = 0; j < SF_HOP; j++) {
-            double m = 0.25 + 0.75 * 0.5 * (1.0 + cos(s->phase));
+            /* Glottal aspiration peaks during the OPEN phase (phase ~ pi -> 1 - cos(phase)),
+             * NOT at glottal closure (phase = 0)! */
+            double m = 0.30 + 0.70 * 0.5 * (1.0 - cos(s->phase));
             if (c->use_gci_sync && c->gci_step > 0.0) {
                 s->phase += c->gci_step;
                 if (s->phase > 2.0 * M_PI) s->phase -= 2.0 * M_PI;

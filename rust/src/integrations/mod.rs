@@ -32,5 +32,6 @@ pub use task_util::{unix_wake_pipe, UnixWakeRead, UnixWakeWrite};
 pub use tray::{build_tray_rgba, SystemTrayController, TrayAction, TrayState};
 pub use updater::{
     build_http_agent, check_github_updates, max_base_file_size, min_base_file_size,
-    valid_base_file, BaseModelDownloader, UpdateCheckResult,
+    valid_base_file, valid_meanvc2_dir, valid_pcnsf_model, valid_seedvc2_dir, BaseModelDownloader,
+    ModelPackKind, UpdateCheckResult,
 };

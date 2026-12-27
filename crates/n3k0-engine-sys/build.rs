@@ -84,6 +84,9 @@ fn main() {
         "src/rt_ring.h",
         "src/ort_shared.h",
         "src/rvc_engine.h",
+        "src/meanvc2_engine.h",
+        "src/pcnsf_engine.h",
+        "src/seedvc_engine.h",
         "src/linux_audio.h",
     ] {
         println!("cargo:rerun-if-changed={}", repo_root.join(rel).display());
