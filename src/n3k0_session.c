@@ -600,7 +600,6 @@ void n3k0_session_rvc_unload(N3k0Session *s) {
 
 int n3k0_session_run(N3k0Session *s) {
     if (!s || !s->eng) return 1;
-    if (!__atomic_load_n(&s->running, __ATOMIC_ACQUIRE)) return 0;
     const char *in_dev = s->in_dev;
     const char *out_dev = s->out_dev;
     const char *mon_dev = s->mon_dev[0] ? s->mon_dev : NULL;
@@ -613,6 +612,7 @@ int n3k0_session_run(N3k0Session *s) {
     }
 
 #ifdef _WIN32
+    if (!__atomic_load_n(&s->running, __ATOMIC_ACQUIRE)) return 0;
     int open_rc = 0;
     char err_msg[640] = {0};
     WinAudioSession *wa = n3k0_win_audio_open(in_dev, out_dev, mon_dev, s->low_latency,
@@ -703,6 +703,8 @@ int n3k0_session_run(N3k0Session *s) {
             mon_dev = NULL;
         }
     }
+
+    if (!__atomic_load_n(&s->running, __ATOMIC_ACQUIRE)) return 0;
 
     int la_rc = 0;
     char err_msg[512] = {0};
