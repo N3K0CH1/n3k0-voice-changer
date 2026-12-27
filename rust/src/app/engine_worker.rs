@@ -110,7 +110,7 @@ pub enum WorkerResult {
         used_fallback_mic: Option<(String, String)>,
         aec_warn: Option<String>,
         is_reconnect: bool,
-        preloaded: InitialNeuralModels,
+        preloaded: Box<InitialNeuralModels>,
     },
     Stopped {
         gen: u64,
@@ -627,7 +627,7 @@ fn worker_loop(
                         used_fallback_mic,
                         aec_warn,
                         is_reconnect: spec.is_reconnect,
-                        preloaded: InitialNeuralModels::default(),
+                        preloaded: Box::default(),
                     }));
                     wake();
                     return true;
@@ -694,7 +694,7 @@ fn worker_loop(
                         used_fallback_mic,
                         aec_warn,
                         is_reconnect: spec.is_reconnect,
-                        preloaded: InitialNeuralModels::default(),
+                        preloaded: Box::default(),
                     }));
                     wake();
                     return true;
@@ -849,7 +849,7 @@ fn worker_loop(
                     used_fallback_mic,
                     aec_warn,
                     is_reconnect: spec.is_reconnect,
-                    preloaded: im,
+                    preloaded: Box::new(im),
                 }));
                 wake();
             }
@@ -878,7 +878,7 @@ fn worker_loop(
                             used_fallback_mic: None,
                             aec_warn: None,
                             is_reconnect,
-                            preloaded: InitialNeuralModels::default(),
+                            preloaded: Box::default(),
                         }));
                         wake();
                     }

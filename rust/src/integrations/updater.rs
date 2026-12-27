@@ -259,12 +259,12 @@ fn stream_download_checked(
     agent: &ureq::Agent,
     url: &str,
     dst_part: &Path,
-    min_sz: u64,
-    max_sz: u64,
+    size_bounds: (u64, u64),
     expected_sha256: &str,
     cancel: &AtomicBool,
     mut on_chunk: impl FnMut(u64, u64),
 ) -> Result<(), String> {
+    let (min_sz, max_sz) = size_bounds;
     let mut resp = agent
         .get(url)
         .call()
@@ -390,8 +390,7 @@ fn run_list_download(
             &agent,
             item.url,
             &tmp,
-            min_sz,
-            max_sz,
+            (min_sz, max_sz),
             item.sha256,
             cancel,
             |done, total| {
@@ -452,8 +451,7 @@ fn run_pcnsf_download(
             &agent,
             PCNSF_ARCHIVE_URL,
             &tmp_zip,
-            30_000_000,
-            80_000_000,
+            (30_000_000, 80_000_000),
             PCNSF_ARCHIVE_SHA256,
             cancel,
             |done, total| {

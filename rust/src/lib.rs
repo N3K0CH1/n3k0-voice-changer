@@ -1292,14 +1292,18 @@ mod tests {
         assert!(!cfg_pc.neural_polish, "PC-NSF must clear FlashSR neural_polish");
 
         // 2. effective_output_f0 must NOT apply stale rvc_pitch_st to MeanVC2 / Seed-VC v2
-        let mut cfg_zs = AppConfig::default();
-        cfg_zs.rvc_pitch_st = 12.0;
-        cfg_zs.rvc_auto_pitch = false;
-        let mut tel = crate::engine_ffi::FullTelemetry::default();
-        tel.f0_hz = 130.0;
-        tel.gate_gain = 1.0;
-        tel.rvc_state = 1;
-        tel.rvc_sr = 16000; // MeanVC2
+        let cfg_zs = AppConfig {
+            rvc_pitch_st: 12.0,
+            rvc_auto_pitch: false,
+            ..Default::default()
+        };
+        let mut tel = crate::engine_ffi::FullTelemetry {
+            f0_hz: 130.0,
+            gate_gain: 1.0,
+            rvc_state: 1,
+            rvc_sr: 16000, // MeanVC2
+            ..Default::default()
+        };
         let f_mvc = crate::domain::telemetry::effective_output_f0(&cfg_zs, &tel, false, false);
         assert!((f_mvc - 130.0).abs() < 1e-6, "MeanVC2 should not apply RVC shift: {f_mvc}");
         tel.rvc_sr = 22050; // Seed-VC v2
