@@ -10,6 +10,7 @@ uniform float u_error;
 uniform float u_target;
 uniform float u_corr_lo;
 uniform float u_corr_hi;
+uniform float u_aspect;
 uniform vec3 u_ca;
 uniform vec3 u_cb;
 uniform vec3 u_cc;
@@ -69,7 +70,7 @@ vec4 overW(vec4 dst, vec3 rgb, float a) {
 
 void main() {
     vec2 uv = v_uv;
-    float padX = 0.018;
+    float padX = 0.026;
     float padBot = 0.08;
     float padTop = 0.12;
     float plotH = 1.0 - padBot - padTop;
@@ -116,14 +117,14 @@ void main() {
 
     float sx = clamp((uv.x - padX) / (1.0 - padX * 2.0), 0.0, 1.0);
 
-    // Subtle input voice trace underneath (distinct AAA accent_b in HC so input & output never collide)
+    // Subtle input voice trace underneath (matches Pitch Monitor: cyan/blue input vs yellow/magenta output in HC)
     float inMask = 0.0;
     float inVal = sampleCubicIn(sx, inMask);
     if (inMask > 0.01) {
         float inY = padBot + inVal * plotH;
         float dyIn = abs(uv.y - inY);
         float inLine = invSmooth(0.003, 0.016, dyIn) * inMask;
-        vec3 inCol = isHc ? u_cb : mix(vec3(0.03, 0.45, 0.68), vec3(0.22, 0.74, 0.97), dMix);
+        vec3 inCol = isHc ? u_ca : mix(vec3(0.03, 0.45, 0.68), vec3(0.22, 0.74, 0.97), dMix);
         if (u_mode > 0.5 && !isHc) inCol = mix(vec3(0.71, 0.33, 0.04), vec3(0.96, 0.62, 0.04), dMix);
         acc = overW(acc, inCol, inLine * (isHc ? 0.90 : mix(0.45, 0.52, dMix)));
     }
@@ -133,7 +134,7 @@ void main() {
     float curveVal = sampleCubicOut(sx, voicedMask);
     float curveY = padBot + curveVal * plotH;
     vec3 strokeCol = isHc
-        ? cA
+        ? u_cb
         : (sx < 0.55 ? mix(cA, cB, sx / 0.55) : mix(cB, cC, (sx - 0.55) / 0.45));
     if (u_error > 0.01 && u_record <= 0.05 && !isHc) strokeCol = mix(strokeCol, vec3(0.961, 0.263, 0.380), u_error * 0.68);
     if (u_record > 0.05 && !isHc) strokeCol = mix(strokeCol, gold, u_record * 0.88);
@@ -153,10 +154,11 @@ void main() {
     acc = mix(haloLight, haloDark, dMix);
     acc = overW(acc, isHc ? strokeCol : mix(strokeCol, vec3(1.0), mix(0.06, 0.30, dMix)), line);
 
-    // Glowing comet beacon at current live sample
+    // Glowing comet beacon at current live sample (aspect-corrected circular dot, clear of right edgeFade)
     if (u_samples[59] > 0.008) {
         vec2 tip = vec2(1.0 - padX, padBot + u_samples[59] * plotH);
-        vec2 dTip = (uv - tip) * vec2(5.6, 1.0);
+        float aspect = u_aspect > 0.5 ? u_aspect : 5.8;
+        vec2 dTip = (uv - tip) * vec2(aspect, 1.0);
         float rTip = length(dTip);
         float tipHalo = isHc ? 0.0 : (exp(-rTip * rTip * 18.0) * mix(0.36, 0.78, dMix));
         float tipDot = invSmooth(0.022, 0.058, rTip);
@@ -164,10 +166,10 @@ void main() {
         vec4 tipDark = vec4(acc.rgb + tipCol * tipHalo, max(acc.a, tipHalo * 0.74));
         vec4 tipLight = overW(acc, tipCol, tipHalo * 0.70);
         acc = mix(tipLight, tipDark, dMix);
-        acc = overW(acc, isHc ? cA : mix(tipCol, vec3(1.0), mix(0.10, 0.48, dMix)), tipDot);
+        acc = overW(acc, isHc ? u_cb : mix(tipCol, vec3(1.0), mix(0.10, 0.48, dMix)), tipDot);
     }
 
-    float edgeFade = smoothstep(0.0, 0.16, uv.x) * invSmooth(0.985, 1.0, uv.x);
+    float edgeFade = smoothstep(0.0, 0.16, uv.x) * invSmooth(0.990, 1.0, uv.x);
     float outA = clamp(acc.a * edgeFade, 0.0, 1.0);
     vec3 safeZeroRgb = mix(vec3(0.965, 0.957, 0.933), vec3(0.035, 0.042, 0.064), dMix);
     vec3 outRgb = acc.a > 0.0005 ? clamp(acc.rgb / acc.a, 0.0, 1.0) : safeZeroRgb;

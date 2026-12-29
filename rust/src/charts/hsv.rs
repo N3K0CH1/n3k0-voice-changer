@@ -124,9 +124,10 @@ pub fn render_hsv_sv_box_hidpi(
     }
     if let Some(mut pix) = PixmapMut::from_bytes(buf.make_mut_bytes(), w, h) {
         let xf = Transform::from_scale(eff_dpr, eff_dpr);
-        let cx = sat.clamp(0.0, 1.0) * (lw - 1.0);
-        let cy = (1.0 - val.clamp(0.0, 1.0)) * (lh - 1.0);
-        if let Some(c) = circle_path(cx, cy, 6.5) {
+        let pad = 7.5_f32;
+        let cx = (sat.clamp(0.0, 1.0) * (lw - 1.0)).clamp(pad, (lw - 1.0 - pad).max(pad));
+        let cy = ((1.0 - val.clamp(0.0, 1.0)) * (lh - 1.0)).clamp(pad, (lh - 1.0 - pad).max(pad));
+        if let Some(c) = circle_path(cx, cy, 5.5) {
             stroke_solid(&mut pix, &c, Rgba::rgb(0, 0, 0), 3.0, None, xf);
             stroke_solid(&mut pix, &c, Rgba::rgb(255, 255, 255), 1.8, None, xf);
         }

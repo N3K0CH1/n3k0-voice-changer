@@ -330,15 +330,16 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     press_key(&sw_win, Key::Escape.into());
     assert_eq!(win.global::<ShellState>().get_active_modal().as_str(), "");
 
-    // Engine mode switch snapshot + Undo/Redo regression
+    // Engine mode switch snapshot + Undo/Redo regression (Hybrid enables PC-NSF when installed, else FlashSR)
     win.global::<ShellState>().invoke_toggle_compact();
-    win.global::<ShellState>().invoke_engine_mode_selected(1); // Hybrid FlashSR
-    assert!(ctrl.borrow().cfg.neural_polish, "engine_mode_selected(1) should enable neural_polish");
+    win.global::<ShellState>().invoke_engine_mode_selected(1);
+    let hybrid_on = |c: &StudioController| c.cfg.neural_polish || c.cfg.pcnsf_enable;
+    assert!(hybrid_on(&ctrl.borrow()), "engine_mode_selected(1) should enable Hybrid (PC-NSF or FlashSR)");
     assert!(win.global::<ShellState>().get_can_undo(), "engine mode switch must record undo snapshot");
     win.global::<ShellState>().invoke_undo_clicked();
-    assert!(!ctrl.borrow().cfg.neural_polish, "undo should restore neural_polish=false");
+    assert!(!hybrid_on(&ctrl.borrow()), "undo should restore Hybrid off");
     win.global::<ShellState>().invoke_redo_clicked();
-    assert!(ctrl.borrow().cfg.neural_polish, "redo should restore neural_polish=true");
+    assert!(hybrid_on(&ctrl.borrow()), "redo should restore Hybrid on");
 
     // ---- 7. Optical Kinetic v5.0+ flows: F (Focus Mode), H (Horizon), Ctrl+K, Ctrl+T, Appearance Studio & Vocal Sky
     win.invoke_focus_shortcuts();

@@ -122,7 +122,7 @@ export component MainWindow inherits Window {
     out property <float> coach-rail-x: clamp(sidebar.coach-abs-x / max(1px, root.width), 0.01, 0.99);
     out property <float> coach-rail-y: clamp(sidebar.coach-abs-y / max(1px, root.height), 0.01, 0.99);
     out property <float> sky-logical-w: max(320.0, coach-ws.sky-w / 1px);
-    out property <float> sky-logical-h: max(120.0, coach-ws.sky-h / 1px);
+    out property <float> sky-logical-h: max(72.0, coach-ws.sky-h / 1px);
     out property <bool> sky-visible: ShellState.active-workspace == 3 && !ShellState.compact-mode && !OpticalState.focus-mode && coach-ws.sky-vis;
 
     property <bool> is-live-ui: StageState.status-title == "Live"

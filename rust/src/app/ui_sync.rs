@@ -1070,34 +1070,7 @@ impl StudioController {
     }
 
     pub fn effective_output_f0(&self, tel: &FullTelemetry) -> f64 {
-        if tel.f0_hz <= 0.0 || !tel.f0_hz.is_finite() {
-            return 0.0;
-        }
-        if self.bypass {
-            return tel.f0_hz;
-        }
-        if tel.rvc_state == 1 {
-            // MeanVC2 (16 kHz) and Seed-VC v2 (22.05 kHz) are zero-shot engines — never multiply
-            // input F0 by stale RVC semitone offsets!
-            if tel.rvc_sr == 16000 || tel.rvc_sr == 22050 {
-                return tel.f0_hz;
-            }
-            let st = if self.cfg.rvc_auto_pitch {
-                if tel.f0_est_hz > 40.0 {
-                    (12.0 * (self.cfg.rvc_target_hz / tel.f0_est_hz).log2()).clamp(-24.0, 24.0)
-                } else {
-                    0.0
-                }
-            } else {
-                self.cfg.rvc_pitch_st
-            };
-            return tel.f0_hz * 2.0_f64.powf(st / 12.0);
-        }
-        if self.cfg.pitch_mode == PITCH_OFF {
-            return tel.f0_hz;
-        }
-        let total_st = tel.cur_st + tel.contour_st;
-        tel.f0_hz * 2.0_f64.powf(total_st / 12.0)
+        crate::domain::telemetry::effective_output_f0(&self.cfg, tel, self.bypass, self.muted)
     }
 
     /// Returns the active display preset name (custom preset if selected, else built-in preset).

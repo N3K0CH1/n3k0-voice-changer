@@ -273,7 +273,12 @@ impl EqCanvasState {
             }
             if let Some(dot) = circle_path(nx, ny, rad) {
                 fill_solid(pm, &dot, if active { pal.accent2_hi } else { pal.accent_hi }, xf);
-                stroke_solid(pm, &dot, Rgba::rgb(255, 255, 255), 1.7, None, xf);
+                let ring = if pal.is_light && pal.high_contrast {
+                    pal.text
+                } else {
+                    Rgba::rgb(255, 255, 255)
+                };
+                stroke_solid(pm, &dot, ring, 1.7, None, xf);
             }
             let safe_db = if db.is_finite() { db } else { 0.0 };
             let txt = format!("{} {:+.1}", b.label, safe_db);

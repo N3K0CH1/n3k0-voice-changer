@@ -655,11 +655,14 @@ static int mvc_extract_speaker_emb(MeanVc2Engine *m, const char *spk_onnx_path, 
         if (!st && out_v) {
             float *ed = NULL;
             size_t en = 0;
-            if (n3k0_ort_check_tensor(api, out_v, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, MVC_SPK_DIM, &en) &&
-                en == MVC_SPK_DIM && !api->GetTensorMutableData(out_v, (void **)&ed) && ed) {
+            int emb_chk = n3k0_ort_check_tensor(api, out_v, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, MVC_SPK_DIM, &en) &&
+                          en == MVC_SPK_DIM;
+            OrtStatus *es = emb_chk ? api->GetTensorMutableData(out_v, (void **)&ed) : NULL;
+            if (emb_chk && !es && ed) {
                 for (int i = 0; i < MVC_SPK_DIM; i++) out_emb[i] = isfinite(ed[i]) ? ed[i] : 0.0f;
                 ok = 1;
             }
+            mvc_consume_st(api, es);
         }
     }
     if (!ok) {
@@ -818,6 +821,104 @@ static int mvc_load_sync_impl(MeanVc2Engine *m, const char *model_dir, const cha
     m->k_cache   = (float *)calloc((size_t)(4 * 1 * 2 * (MVC_KV_CAP + 32) * 64), sizeof(float));
     m->v_cache   = (float *)calloc((size_t)(4 * 1 * 2 * (MVC_KV_CAP + 32) * 64), sizeof(float));
     if (!m->att_cache || !m->cnn_cache || !m->k_cache || !m->v_cache) goto fail;
+
+    /* Warmup verification when running on a non-CPU EP: catch DirectML/CUDA kernel failures
+     * at load time and cleanly fall back to CPU sessions instead of failing during live audio. */
+    if (ep_act != N3K0_EP_ACTIVE_CPU) {
+        const OrtApi *api = m->api;
+        int warm_ok = 1;
+        /* 1. Content encoder warmup */
+        {
+            float wfb[24 * MVC_FB_MELS] = {0};
+            int64_t off_c = m->c_off_init;
+            int64_t sh_fb[3] = {1, m->c_window, MVC_FB_MELS};
+            int64_t sh_att[4] = {6, 4, m->c_req_cache, 128};
+            int64_t sh_cnn[4] = {6, 1, 256, 8};
+            OrtValue *ci[4] = {0}, *co[3] = {0};
+            const char *cin[4] = {"fbank", "offset", "att_cache", "cnn_cache"};
+            const char *cout[3] = {"bn", "att_cache_out", "cnn_cache_out"};
+            OrtStatus *ws = api->CreateTensorWithDataAsOrtValue(
+                m->mem, wfb, (size_t)(m->c_window * MVC_FB_MELS) * sizeof(float), sh_fb, 3,
+                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ci[0]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(m->mem, &off_c, sizeof(off_c), NULL, 0,
+                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &ci[1]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(
+                m->mem, m->att_cache, (size_t)(6 * 4 * m->c_req_cache * 128) * sizeof(float), sh_att, 4,
+                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ci[2]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(
+                m->mem, m->cnn_cache, (size_t)(6 * 1 * 256 * 8) * sizeof(float), sh_cnn, 4,
+                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ci[3]);
+            if (!ws) ws = api->Run(m->sess_content, NULL, cin, (const OrtValue *const *)ci, 4, cout, 3, co);
+            if (ws || !co[0]) warm_ok = 0;
+            mvc_consume_st(api, ws);
+            for (int q = 0; q < 4; q++) if (ci[q]) api->ReleaseValue(ci[q]);
+            for (int q = 0; q < 3; q++) if (co[q]) api->ReleaseValue(co[q]);
+        }
+        /* 2. DiT warmup */
+        if (warm_ok) {
+            int L = m->d_chunk;
+            float wx[16 * MVC_FB_MELS] = {0};
+            float wc[16 * MVC_BN_DIM] = {0};
+            float wt = 1.0f, wr = 0.0f;
+            int64_t off_d = 0;
+            int64_t sh_x[3] = {1, L, MVC_FB_MELS}, sh_tr[1] = {1}, sh_c[3] = {1, L, MVC_BN_DIM};
+            int64_t sh_s[2] = {1, MVC_SPK_DIM}, sh_kv[5] = {4, 1, 2, 0, 64};
+            OrtValue *di[8] = {0}, *do_[3] = {0};
+            const char *din[8] = {"x", "t", "r", "cond", "spk", "offset", "k_cache", "v_cache"};
+            const char *dout[3] = {"u", "k_cache_out", "v_cache_out"};
+            OrtStatus *ws = api->CreateTensorWithDataAsOrtValue(
+                m->mem, wx, (size_t)(L * MVC_FB_MELS) * sizeof(float), sh_x, 3,
+                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &di[0]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(m->mem, &wt, sizeof(float), sh_tr, 1,
+                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &di[1]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(m->mem, &wr, sizeof(float), sh_tr, 1,
+                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &di[2]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(
+                m->mem, wc, (size_t)(L * MVC_BN_DIM) * sizeof(float), sh_c, 3,
+                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &di[3]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(
+                m->mem, m->spk_emb1, sizeof(m->spk_emb1), sh_s, 2,
+                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &di[4]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(m->mem, &off_d, sizeof(off_d), NULL, 0,
+                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &di[5]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(m->mem, m->k_cache, 0, sh_kv, 5,
+                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &di[6]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(m->mem, m->v_cache, 0, sh_kv, 5,
+                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &di[7]);
+            if (!ws) ws = api->Run(m->sess_dit, NULL, din, (const OrtValue *const *)di, 8, dout, 3, do_);
+            if (ws || !do_[0]) warm_ok = 0;
+            mvc_consume_st(api, ws);
+            for (int q = 0; q < 8; q++) if (di[q]) api->ReleaseValue(di[q]);
+            for (int q = 0; q < 3; q++) if (do_[q]) api->ReleaseValue(do_[q]);
+        }
+        /* 3. Vocos warmup */
+        if (warm_ok) {
+            float wmel[MVC_FB_MELS * 8] = {0};
+            int64_t sh_v[3] = {1, MVC_FB_MELS, 8};
+            OrtValue *vi = NULL, *vo[2] = {0};
+            const char *vin[1] = {"mel"}, *vout[2] = {"real", "imag"};
+            OrtStatus *ws = api->CreateTensorWithDataAsOrtValue(m->mem, wmel, sizeof(wmel), sh_v, 3,
+                                                                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &vi);
+            if (!ws) ws = api->Run(m->sess_voc, NULL, vin, (const OrtValue *const *)&vi, 1, vout, 2, vo);
+            if (ws || !vo[0] || !vo[1]) warm_ok = 0;
+            mvc_consume_st(api, ws);
+            if (vi) api->ReleaseValue(vi);
+            for (int q = 0; q < 2; q++) if (vo[q]) api->ReleaseValue(vo[q]);
+        }
+        if (!warm_ok) {
+            n3k0_logf(N3K0_LOG_WARN, "MeanVC2 warmup failed on %s; falling back to CPU sessions",
+                      n3k0_ort_ep_name(ep_act));
+            if (m->sess_content) { api->ReleaseSession(m->sess_content); m->sess_content = NULL; }
+            if (m->opts_content) { api->ReleaseSessionOptions(m->opts_content); m->opts_content = NULL; }
+            if (m->sess_dit)     { api->ReleaseSession(m->sess_dit);     m->sess_dit = NULL; }
+            if (m->opts_dit)     { api->ReleaseSessionOptions(m->opts_dit);     m->opts_dit = NULL; }
+            if (m->sess_voc)     { api->ReleaseSession(m->sess_voc);     m->sess_voc = NULL; }
+            if (m->opts_voc)     { api->ReleaseSessionOptions(m->opts_voc);     m->opts_voc = NULL; }
+            if (!mvc_create_sess_ep(m, p_cont, N3K0_EP_CPU, 4, &m->opts_content, &m->sess_content, NULL)) goto fail;
+            if (!mvc_create_sess_ep(m, p_dit,  N3K0_EP_CPU, 6, &m->opts_dit,     &m->sess_dit,     &ep_act)) goto fail;
+            if (!mvc_create_sess_ep(m, p_voc,  N3K0_EP_CPU, 4, &m->opts_voc,     &m->sess_voc,     NULL)) goto fail;
+        }
+    }
 
     mvc_reset_worker_caches(m);
     m->warned_run = 0;
@@ -1254,25 +1355,30 @@ static int mvc_infer_step(MeanVc2Engine *m, const float *in16, int n16, const Me
                             int64_t kdims[5] = {0}, vdims[5] = {0};
                             size_t knd = 0, vnd = 0;
                             float *kd = NULL, *vd = NULL;
-                            if (!api->GetTensorTypeAndShape(d_outs[1], &ki) && ki) {
+                            OrtStatus *ks_t = api->GetTensorTypeAndShape(d_outs[1], &ki);
+                            if (!ks_t && ki) {
                                 mvc_consume_st(api, api->GetTensorElementType(ki, &ket));
                                 mvc_consume_st(api, api->GetDimensionsCount(ki, &knd));
                                 if (knd == 5) mvc_consume_st(api, api->GetDimensions(ki, kdims, 5));
                                 api->ReleaseTensorTypeAndShapeInfo(ki);
                             }
-                            if (!api->GetTensorTypeAndShape(d_outs[2], &vi) && vi) {
+                            mvc_consume_st(api, ks_t);
+                            OrtStatus *vs_t = api->GetTensorTypeAndShape(d_outs[2], &vi);
+                            if (!vs_t && vi) {
                                 mvc_consume_st(api, api->GetTensorElementType(vi, &vet));
                                 mvc_consume_st(api, api->GetDimensionsCount(vi, &vnd));
                                 if (vnd == 5) mvc_consume_st(api, api->GetDimensions(vi, vdims, 5));
                                 api->ReleaseTensorTypeAndShapeInfo(vi);
                             }
-                            if (ket == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
-                                vet == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
-                                knd == 5 && vnd == 5 &&
-                                kdims[0] == 4 && kdims[1] == 1 && kdims[2] == 2 && kdims[3] >= 0 && kdims[4] == 64 &&
-                                vdims[0] == 4 && vdims[1] == 1 && vdims[2] == 2 && vdims[3] == kdims[3] && vdims[4] == 64 &&
-                                !api->GetTensorMutableData(d_outs[1], (void **)&kd) &&
-                                !api->GetTensorMutableData(d_outs[2], (void **)&vd) && kd && vd) {
+                            mvc_consume_st(api, vs_t);
+                            int kv_chk = ket == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
+                                         vet == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
+                                         knd == 5 && vnd == 5 &&
+                                         kdims[0] == 4 && kdims[1] == 1 && kdims[2] == 2 && kdims[3] >= 0 && kdims[4] == 64 &&
+                                         vdims[0] == 4 && vdims[1] == 1 && vdims[2] == 2 && vdims[3] == kdims[3] && vdims[4] == 64;
+                            OrtStatus *ks_d = kv_chk ? api->GetTensorMutableData(d_outs[1], (void **)&kd) : NULL;
+                            OrtStatus *vs_d = (kv_chk && !ks_d) ? api->GetTensorMutableData(d_outs[2], (void **)&vd) : NULL;
+                            if (kv_chk && !ks_d && !vs_d && kd && vd) {
                                 int new_p = (int)kdims[3];
                                 int keep_p = (new_p > MVC_KV_CAP) ? MVC_KV_CAP : new_p;
                                 int skip_p = new_p - keep_p;
@@ -1286,6 +1392,8 @@ static int mvc_infer_step(MeanVc2Engine *m, const float *in16, int n16, const Me
                                 }
                                 m->kv_len = keep_p;
                             }
+                            mvc_consume_st(api, ks_d);
+                            mvc_consume_st(api, vs_d);
                         }
                     } else {
                         dit_ok = 0;

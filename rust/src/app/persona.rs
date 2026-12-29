@@ -150,11 +150,18 @@ impl StudioController {
             } else {
                 "Download 55 MB"
             }));
-            stu.set_pcnsf_sub(SharedString::from(if has_pcnsf {
-                "44.1 kHz neural source-filter ready — eliminates TD-PSOLA buzz while keeping your own voice (~87–110 ms)."
-            } else {
-                "44.1 kHz neural source-filter — download 55 MB OpenVPI model once below."
-            }));
+            self.last_pcnsf_sub_state = -128;
+            let pcnsf_live_now = has_pcnsf
+                && self.cfg.pcnsf_enable
+                && self.engine_state.is_live()
+                && self.persona_lib.pcnsf_loaded_key.is_some();
+            if !pcnsf_live_now {
+                stu.set_pcnsf_sub(SharedString::from(if has_pcnsf {
+                    "44.1 kHz neural source-filter ready — eliminates TD-PSOLA buzz while keeping your own voice (~87–110 ms)."
+                } else {
+                    "44.1 kHz neural source-filter — download 55 MB OpenVPI model once below."
+                }));
+            }
         }
 
         // 3. MeanVC2 Zero-Shot pack & reference WAVs UI

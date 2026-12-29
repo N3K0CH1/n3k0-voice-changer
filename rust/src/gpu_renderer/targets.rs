@@ -163,6 +163,7 @@ pub(crate) struct RibbonUniforms {
     pub u_target: Option<glow::UniformLocation>,
     pub u_corr_lo: Option<glow::UniformLocation>,
     pub u_corr_hi: Option<glow::UniformLocation>,
+    pub u_aspect: Option<glow::UniformLocation>,
     pub u_ca: Option<glow::UniformLocation>,
     pub u_cb: Option<glow::UniformLocation>,
     pub u_cc: Option<glow::UniformLocation>,

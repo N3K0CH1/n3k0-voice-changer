@@ -208,7 +208,6 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
             s.cfg.formant = (v as f64).clamp(0.75, 1.40);
             s.send_param(ParamId::Formant, s.cfg.formant);
             s.mark_cfg_dirty();
-            s.sync_foreground_notification();
             if let Some(win) = w.upgrade() {
                 win.global::<MobileStage>().set_formant(s.cfg.formant as f32);
             }

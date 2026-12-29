@@ -382,7 +382,7 @@ static int run_offline(const char *inp, const char *outp, const N3k0EngineInitOp
                 int id = -1;
                 double val = 0.0;
                 if (parse_kv(at[k].kv, &id, &val) == 0) {
-                    n3k0_engine_set_param_id_rt(e, id, val);
+                    n3k0_engine_set_param_id(e, id, val);
                 } else {
                     fprintf(stderr, "WARN ignored invalid --set-at '%s'\n", at[k].kv);
                 }

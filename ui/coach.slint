@@ -172,45 +172,45 @@ export component CoachWorkspace inherits Rectangle {
             }
         }
 
-        // ── Collapsible 1:1 Native-Pixel Vocal Sky Observatory ──────────────
-        GlassSurface {
-            visible: OpticalState.coach-sky-visible;
-            height: OpticalState.coach-sky-visible
-                ? clamp(root.height * (CoachState.notice-text != "" ? 0.14 : 0.165), 86px, 118px)
-                : 0px;
-            corner-radius: Theme.radius-lg;
-            // CRITICAL: `clip-content: false` so FemtoVG never freezes live GL FBO textures!
-            clip-content: false;
-            surface-bg: Theme.chrome-bg;
-            surface-border: Theme.border-chrome;
-            blur-amount: 0px;
+        // ── Collapsible 1:1 Native-Pixel Vocal Sky Observatory (zero spacing leak when hidden) ──
+        VerticalLayout {
+            spacing: 0px;
 
-            // Inset 1px inside border; rounded corners SDF-masked natively in VOCAL_SKY_FS
-            sky-img := Image {
-                x: 1px;
-                y: 1px;
-                width: max(0px, parent.width - 2px);
-                height: max(0px, parent.height - 2px);
-                source: OpticalState.vocal-sky-image;
-                image-fit: fill;
-                accessible-role: none;
-            }
+            GlassSurface {
+                visible: OpticalState.coach-sky-visible;
+                height: OpticalState.coach-sky-visible
+                    ? clamp(root.height * (CoachState.notice-text != "" ? 0.135 : 0.16), 76px, 114px)
+                    : 0px;
+                corner-radius: Theme.radius-lg;
+                // CRITICAL: `clip-content: false` so FemtoVG never freezes live GL FBO textures!
+                clip-content: false;
+                surface-bg: Theme.chrome-bg;
+                surface-border: Theme.border-chrome;
+                blur-amount: 0px;
 
-            // Top frosted Observatory pill + live session chips
-            HorizontalLayout {
-                x: 12px;
-                y: 9px;
-                width: parent.width - 24px;
-                alignment: space-between;
+                // Inset 1px inside border; rounded corners SDF-masked natively in VOCAL_SKY_FS
+                sky-img := Image {
+                    x: 1px;
+                    y: 1px;
+                    width: max(0px, parent.width - 2px);
+                    height: max(0px, parent.height - 2px);
+                    source: OpticalState.vocal-sky-image;
+                    image-fit: fill;
+                    accessible-role: none;
+                }
 
+                // Top-left frosted Observatory pill (top-right left clear so Champagne Gold PB star shines!)
                 Rectangle {
-                    width: cap-row.preferred-width;
-                    height: 24px;
-                    border-radius: 12px;
+                    x: 10px;
+                    y: 8px;
+                    width: min(cap-row.preferred-width, max(0px, parent.width - 20px));
+                    height: 22px;
+                    border-radius: 11px;
                     background: Theme.floating-pill-bg;
                     border-width: 1px;
                     border-color: Theme.border-card;
                     backdrop-blur: Theme.high-contrast ? 0px : 14px;
+                    clip: true;
 
                     cap-row := HorizontalLayout {
                         padding-left: 9px;
@@ -219,25 +219,29 @@ export component CoachWorkspace inherits Rectangle {
                         alignment: center;
                         Text {
                             text: "✦ VOCAL SKY OBSERVATORY";
-                            font-size: 9.2px;
+                            font-size: 9.0px;
                             font-weight: 800;
-                            letter-spacing: 1.2px;
+                            letter-spacing: 1.1px;
                             color: Theme.accent-a;
                             vertical-alignment: center;
                         }
-                        Text {
+                        if root.width > 560px: Text {
                             text: "· each star is a practice session (height = in-zone %)";
-                            font-size: 9.8px;
+                            font-size: 9.6px;
                             color: Theme.text-muted;
                             vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
                 }
 
+                // Bottom-right live session chips (open night sky below rising constellation stars)
                 Rectangle {
+                    x: max(10px, parent.width - self.width - 10px);
+                    y: max(8px, parent.height - self.height - 8px);
                     width: stat-row.preferred-width;
-                    height: 26px;
-                    border-radius: 13px;
+                    height: 24px;
+                    border-radius: 12px;
                     background: Theme.floating-pill-bg;
                     border-width: 1px;
                     border-color: Theme.border-card;
@@ -254,15 +258,16 @@ export component CoachWorkspace inherits Rectangle {
                     }
                 }
             }
-        }
 
-        // ── 3 Trophy KPI Cards cleanly below Vocal Sky (zero star occlusion!) ──
-        if OpticalState.coach-sky-visible: HorizontalLayout {
-            height: 46px;
-            spacing: 10px;
+            // ── 3 Trophy KPI Cards cleanly below Vocal Sky (zero star occlusion!) ──
+            if OpticalState.coach-sky-visible: Rectangle { height: Theme.compact-density ? 6px : 8px; background: transparent; }
 
-            // Trophy 1: Scarce Champagne Gold Best In-Zone Record (gold border/glow gated on earned record!)
-            trophy-rec := Rectangle {
+            if OpticalState.coach-sky-visible: HorizontalLayout {
+                height: root.height < 610px ? 40px : 46px;
+                spacing: 10px;
+
+                // Trophy 1: Scarce Champagne Gold Best In-Zone Record (gold border/glow gated on earned record!)
+                trophy-rec := Rectangle {
                 property <bool> has-record: OpticalState.coach-sessions-count > 0 || OpticalState.coach-record-active;
                 horizontal-stretch: 1;
                 min-width: 0px;
@@ -391,6 +396,7 @@ export component CoachWorkspace inherits Rectangle {
                 }
             }
         }
+        }
 
         // ── Visualizers Row (Exact 13:9 ratio preserved for zero HiDPI drift!) ──
         HorizontalLayout {
@@ -451,8 +457,8 @@ export component CoachWorkspace inherits Rectangle {
                 horizontal-stretch: 14;
                 min-width: 0px;
                 preferred-width: 0px;
-                pad: Theme.compact-density ? 8px : 11px;
-                body-spacing: Theme.compact-density ? 3px : 5px;
+                pad: (Theme.compact-density || root.height < 610px) ? 8px : 11px;
+                body-spacing: (Theme.compact-density || root.height < 610px) ? 3px : 5px;
 
                 HorizontalLayout {
                     alignment: space-between;
@@ -477,7 +483,7 @@ export component CoachWorkspace inherits Rectangle {
                 }
 
                 ScrollPane {
-                    height: root.height < 610px ? 64px : 82px;
+                    height: root.height < 610px ? 54px : 82px;
                     content-pad-right: 10px;
                     content-pad-bottom: 4px;
                     content-spacing: 0px;
@@ -496,8 +502,8 @@ export component CoachWorkspace inherits Rectangle {
                 horizontal-stretch: 8;
                 min-width: 0px;
                 preferred-width: 0px;
-                pad: Theme.compact-density ? 8px : 11px;
-                body-spacing: Theme.compact-density ? 3px : 5px;
+                pad: (Theme.compact-density || root.height < 610px) ? 8px : 11px;
+                body-spacing: (Theme.compact-density || root.height < 610px) ? 3px : 5px;
 
                 HorizontalLayout {
                     spacing: 8px;
@@ -512,7 +518,7 @@ export component CoachWorkspace inherits Rectangle {
                 }
 
                 ScrollPane {
-                    height: root.height < 610px ? 64px : 82px;
+                    height: root.height < 610px ? 54px : 82px;
                     content-pad-right: 10px;
                     content-pad-bottom: 4px;
                     content-spacing: 0px;

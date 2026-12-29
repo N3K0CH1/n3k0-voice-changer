@@ -240,7 +240,7 @@ pub fn render_core_software(scene: &VocalSceneState, size: u32) -> Image {
     if let Some(path) = arc_pb.finish() {
         let mut paint = Paint { anti_alias: true, ..Paint::default() };
         if hc {
-            paint.set_color(Color::from_rgba8(acc_a[0], acc_a[1], acc_a[2], 255));
+            paint.set_color(Color::from_rgba8(acc_b[0], acc_b[1], acc_b[2], 255));
         } else if let Some(grad) = LinearGradient::new(
             Point::from_xy(bez_cx - bezel_r, bez_cy - bezel_r),
             Point::from_xy(bez_cx + bezel_r, bez_cy + bezel_r),
@@ -459,9 +459,9 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
             let mut ipaint = Paint { anti_alias: true, ..Paint::default() };
             let in_c = if hc {
                 if dark {
-                    to_u8_rgb(tokens::HC_DARK_ACCENT_B)
+                    to_u8_rgb(tokens::HC_DARK_CYAN)
                 } else {
-                    to_u8_rgb(tokens::HC_LIGHT_ACCENT_B)
+                    to_u8_rgb(tokens::HC_LIGHT_CYAN)
                 }
             } else if scene.mode_blend > 0.5 {
                 if dark { to_u8_rgb(tokens::AMBER_DARK) } else { to_u8_rgb(tokens::AMBER_LIGHT) }
@@ -506,7 +506,7 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
         let ec = err_tint(acc_c);
         let mut paint = Paint { anti_alias: true, ..Paint::default() };
         if hc {
-            paint.set_color(Color::from_rgba8(acc_a[0], acc_a[1], acc_a[2], 255));
+            paint.set_color(Color::from_rgba8(acc_b[0], acc_b[1], acc_b[2], 255));
         } else if let Some(grad) = LinearGradient::new(
             Point::from_xy(pad_x, 0.0),
             Point::from_xy(wf - pad_x, 0.0),
@@ -542,7 +542,9 @@ pub fn render_pitch_ribbon_software(scene: &VocalSceneState, width: u32, height:
         if live_tip_voiced {
             if let Some(dot) = PathBuilder::from_circle(last_pt.0, last_pt.1, 4.0) {
                 let mut dp = Paint { anti_alias: true, ..Paint::default() };
-                dp.set_color(if dark {
+                dp.set_color(if hc {
+                    Color::from_rgba8(acc_b[0], acc_b[1], acc_b[2], 255)
+                } else if dark {
                     Color::WHITE
                 } else if scene.gold_flare > 0.15 {
                     Color::from_rgba8(gold_rgb[0], gold_rgb[1], gold_rgb[2], 255)

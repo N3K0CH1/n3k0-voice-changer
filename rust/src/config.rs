@@ -1305,6 +1305,27 @@ impl AppConfig {
             .and_then(ModeProfile::from_json)
     }
 
+    /// Enforces strict C11 neural-engine priority mutual exclusion (`seedvc > meanvc > rvc > pcnsf`)
+    /// and disables incompatible FlashSR polish when RVC or PC-NSF is active.
+    pub fn enforce_neural_exclusivity(&mut self) {
+        if self.seedvc_enable {
+            self.meanvc_enable = false;
+            self.rvc_enable = false;
+            self.pcnsf_enable = false;
+            self.persona_engine = 2;
+        } else if self.meanvc_enable {
+            self.rvc_enable = false;
+            self.pcnsf_enable = false;
+            self.persona_engine = 1;
+        } else if self.rvc_enable {
+            self.pcnsf_enable = false;
+            self.neural_polish = false;
+            self.persona_engine = 0;
+        } else if self.pcnsf_enable {
+            self.neural_polish = false;
+        }
+    }
+
     pub fn effective_engine_target_hz(&self) -> f64 {
         if self.rvc_enable && self.rvc_auto_pitch {
             self.rvc_target_hz
@@ -1553,22 +1574,12 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
         cfg.seedvc_steps = v.clamp(4, 16) as i32;
     }
     if let Some(v) = obj.get("seedvc_chunk_ms").and_then(int_val) {
-        cfg.seedvc_chunk_ms = v.clamp(200, 600) as i32;
+        cfg.seedvc_chunk_ms = *[240i32, 320, 400, 500]
+            .iter()
+            .min_by_key(|&&x| (x as i64).abs_diff(v))
+            .unwrap_or(&320);
     }
-    // Enforce strict neural engine priority mutual exclusion matching C11 (seedvc > meanvc > rvc > pcnsf)
-    if cfg.seedvc_enable {
-        cfg.meanvc_enable = false;
-        cfg.rvc_enable = false;
-        cfg.pcnsf_enable = false;
-    } else if cfg.meanvc_enable {
-        cfg.rvc_enable = false;
-        cfg.pcnsf_enable = false;
-    } else if cfg.rvc_enable {
-        cfg.pcnsf_enable = false;
-        cfg.neural_polish = false;
-    } else if cfg.pcnsf_enable {
-        cfg.neural_polish = false;
-    }
+    cfg.enforce_neural_exclusivity();
     if let Some(v) = obj.get("full_width").and_then(int_val) {
         cfg.full_width = v.clamp(MIN_FULL_WIDTH as i64, MAX_WINDOW_WIDTH as i64) as i32;
     }

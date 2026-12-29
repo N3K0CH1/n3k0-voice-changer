@@ -569,7 +569,7 @@ int n3k0_host_process_offline_v2(
         double cur_sec = (double)blocks * BLOCK_SIZE / SAMPLE_RATE;
         for (int k = 0; k < n_sched; k++) {
             if (!sched_done[k] && cur_sec >= sched[k].at_sec) {
-                if (sched[k].key) n3k0_engine_set_param_key_rt(e, sched[k].key, sched[k].val);
+                if (sched[k].key) n3k0_engine_set_param_key(e, sched[k].key, sched[k].val);
                 sched_done[k] = 1;
             }
         }

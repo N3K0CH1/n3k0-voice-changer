@@ -230,6 +230,7 @@ static inline unsigned rt_ring_pop_play_stereo(RtRing *r, float *stereo_dst, uns
             }
             rp += drop;
             avail -= drop;
+            if (drop > 0u) r->asrc_prev = r->buf[(rp - 1u) & RT_RING_MASK];
             r->asrc_frac = 0.0;
             r->asrc_ratio = 1.0;
             r->fill_ema = eff_target;
@@ -336,6 +337,7 @@ static inline unsigned rt_ring_pop_play_mono(RtRing *r, float *mono_dst, unsigne
             }
             rp += drop;
             avail -= drop;
+            if (drop > 0u) r->asrc_prev = r->buf[(rp - 1u) & RT_RING_MASK];
             r->asrc_frac = 0.0;
             r->asrc_ratio = 1.0;
             r->fill_ema = eff_target;

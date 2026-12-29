@@ -1458,4 +1458,144 @@ mod tests {
         assert!(hist.redo(&mut cfg).is_some());
         assert!(!cfg.meanvc_enable && cfg.seedvc_enable && cfg.persona_engine == 2);
     }
+
+    #[test]
+    fn test_v601_audit_regressions_undo_sanitize_theme_and_neural_error_paths() {
+        use crate::app::core::{ConfigUndoSnap, UndoHistory};
+        use crate::charts::{
+            render_hsv_sv_box_hidpi, EqCanvasState, PitchGraphState, VowelSpaceState,
+        };
+        use crate::config::{sanitize, AppConfig};
+        use crate::domain::telemetry::{effective_output_f0, f0_to_norm};
+        use crate::engine_ffi::{FullTelemetry, ScheduledParam};
+        use crate::theme::{build_custom_palette, palette_high_contrast, palette_high_contrast_light};
+        use serde_json::json;
+
+        // 1. Undo/Redo after drop_rvc_entries must NEVER arm mutually exclusive neural engines simultaneously
+        let mut cfg = AppConfig::default();
+        let mut hist = UndoHistory::default();
+        let b1 = ConfigUndoSnap::capture(&cfg);
+        cfg.meanvc_enable = true;
+        cfg.persona_engine = 1;
+        let a1 = ConfigUndoSnap::capture(&cfg);
+        hist.push_snapshot(b1, a1);
+
+        let b2 = ConfigUndoSnap::capture(&cfg);
+        cfg.meanvc_enable = false;
+        cfg.rvc_enable = true;
+        cfg.persona_engine = 0;
+        let a2 = ConfigUndoSnap::capture(&cfg);
+        hist.push_snapshot(b2, a2);
+
+        // Dropping RVC-scoped entry leaves cfg.rvc_enable = true while undoing entry 1 restores meanvc_enable
+        hist.drop_rvc_entries();
+        assert!(hist.undo(&mut cfg).is_some());
+        let armed = (cfg.seedvc_enable as u8)
+            + (cfg.meanvc_enable as u8)
+            + (cfg.rvc_enable as u8)
+            + (cfg.pcnsf_enable as u8);
+        assert!(armed <= 1, "undo must preserve neural exclusivity, got {armed} engines armed");
+
+        // 2. config::sanitize quantizes seedvc_chunk_ms to valid dropdown steps and aligns persona_engine
+        let sc = sanitize(Some(&json!({
+            "seedvc_chunk_ms": 345,
+            "seedvc_enable": true,
+            "meanvc_enable": true,
+            "persona_engine": 0
+        })));
+        assert_eq!(sc.seedvc_chunk_ms, 320);
+        assert!(sc.seedvc_enable && !sc.meanvc_enable && !sc.rvc_enable && !sc.pcnsf_enable);
+        assert_eq!(sc.persona_engine, 2);
+
+        // 3. Bright custom accent (yellow) must use dark contrast-safe accent_text == on_accent
+        let pal_y = build_custom_palette(0, "#facc15", "#38bdf8");
+        assert_eq!(pal_y.accent_text, pal_y.on_accent);
+        assert!(pal_y.accent_text.r < 40, "bright yellow accent must pick dark on-accent text");
+
+        // 4. Unified F0 norm (65..380 Hz) & effective_output_f0 mute/gate guards
+        assert!(f0_to_norm(380.0) >= 0.98);
+        assert_eq!(f0_to_norm(40.0), 0.0);
+        let tel_closed = FullTelemetry {
+            f0_hz: 130.0,
+            cur_st: 7.0,
+            gate_gain: 0.05,
+            ..Default::default()
+        };
+        assert_eq!(effective_output_f0(&AppConfig::default(), &tel_closed, false, false), 0.0);
+        let tel_open = FullTelemetry {
+            gate_gain: 1.0,
+            ..tel_closed
+        };
+        assert_eq!(effective_output_f0(&AppConfig::default(), &tel_open, false, true), 0.0);
+        assert!(effective_output_f0(&AppConfig::default(), &tel_open, false, false) > 180.0);
+
+        // 5. Charts at tight mobile/min-desktop dimensions and HC-Light render cleanly
+        let pg = PitchGraphState::default();
+        let _ = pg.render_hidpi(520, 120, 2.0, &palette_high_contrast());
+        let _ = render_hsv_sv_box_hidpi(404, 136, 2.0, 45.0, 1.0, 1.0);
+        let eq = EqCanvasState::default();
+        let _ = eq.render_hidpi(420, 160, 2.0, &palette_high_contrast_light());
+        let vs = VowelSpaceState::default();
+        let _ = vs.render_hidpi(260, 180, 2.0, &palette_high_contrast_light());
+
+        // 6. C11 offline engine handles corrupt/missing PC-NSF, MeanVC2 & Seed-VC v2 models + scheduled neural_polish cleanly
+        let tmp = std::env::temp_dir().join(format!("n3k0_v601_synth_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let bad_onnx = tmp.join("bad.onnx");
+        let _ = std::fs::write(&bad_onnx, b"NOT_A_VALID_ONNX_PROTO");
+        for fname in [
+            "content_160ms.onnx",
+            "dit_120ms.onnx",
+            "vocoder.onnx",
+            "speaker.onnx",
+            "content.onnx",
+            "campplus.onnx",
+            "regulator.onnx",
+            "estimator.onnx",
+        ] {
+            let _ = std::fs::write(tmp.join(fname), b"NOT_A_VALID_ONNX_PROTO");
+        }
+        let mut pcm = vec![0.0_f32; 4800];
+        for (i, s) in pcm.iter_mut().enumerate() {
+            *s = 0.15 * (2.0 * std::f32::consts::PI * 140.0 * i as f32 / 48000.0).sin();
+        }
+        let sched = [ScheduledParam {
+            at_sec: 0.02,
+            key: "neural_polish".into(),
+            val: 1.0,
+        }];
+        let req_pc = crate::engine_ffi::OfflineProcessRequest {
+            input_f32: pcm.clone(),
+            params: vec![("pcnsf_enable".into(), 1.0), ("voice_mode".into(), 0.0)],
+            pcnsf_model: bad_onnx.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert!(
+            crate::engine_ffi::process_offline_f32_ex(&req_pc, &sched, true, None).is_ok(),
+            "offline PC-NSF must fall back cleanly on corrupt ONNX"
+        );
+        let req_mvc = crate::engine_ffi::OfflineProcessRequest {
+            input_f32: pcm.clone(),
+            params: vec![("meanvc_enable".into(), 1.0)],
+            meanvc_dir: tmp.to_string_lossy().into_owned(),
+            meanvc_ref: bad_onnx.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert!(
+            crate::engine_ffi::process_offline_f32_ex(&req_mvc, &[], true, None).is_ok(),
+            "offline MeanVC2 must fall back cleanly on corrupt ONNX"
+        );
+        let req_svc = crate::engine_ffi::OfflineProcessRequest {
+            input_f32: pcm,
+            params: vec![("seedvc_enable".into(), 1.0)],
+            seedvc_dir: tmp.to_string_lossy().into_owned(),
+            seedvc_ref: bad_onnx.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert!(
+            crate::engine_ffi::process_offline_f32_ex(&req_svc, &[], true, None).is_ok(),
+            "offline Seed-VC v2 must fall back cleanly on corrupt ONNX"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

@@ -165,13 +165,18 @@ impl MobileCtrl {
         let dpr = win.window().scale_factor().clamp(1.0, 3.0);
 
         let sky_w_log = win.get_coach_sky_w().max(260.0);
-        let sky_h_log = win.get_coach_sky_h().max(96.0);
+        let sky_h_log = win.get_coach_sky_h().max(72.0);
         let sky_aspect = (sky_w_log / sky_h_log).clamp(1.5, 10.0);
         self.motion.scene.sky_corner_frac = (11.0 / sky_h_log.max(40.0)).clamp(0.02, 0.48);
+        self.motion.scene.orb_center = [
+            win.get_orb_center_x().clamp(0.05, 0.95),
+            win.get_orb_center_y().clamp(0.05, 0.95),
+        ];
+        self.motion.scene.ribbon_aspect = ((win.get_stage_pitch_w().max(260.0)) / if focus { 68.0 } else { 54.0 }).clamp(2.5, 16.0);
         self.motion.set_sky_view(render_sky, sky_aspect);
 
         let sky_w_px = ((sky_w_log * dpr).round() as u32).clamp(320, 1600);
-        let sky_h_px = ((sky_h_log * dpr).round() as u32).clamp(120, 600);
+        let sky_h_px = ((sky_h_log * dpr).round() as u32).clamp(72, 600);
 
         let th = win.global::<Theme>();
         th.set_mode_blend(self.motion.scene.mode_blend);
@@ -217,7 +222,9 @@ impl MobileCtrl {
                 win.window().request_redraw();
             }
         } else {
-            let sw_fp = scene_static_visual_key(&self.motion.scene, render_sky, (640, 200));
+            let sw_sky_w = ((sky_w_log * dpr.min(1.5)).round() as u32).clamp(320, 960);
+            let sw_sky_h = ((sky_h_log * dpr.min(1.5)).round() as u32).clamp(72, 320);
+            let sw_fp = scene_static_visual_key(&self.motion.scene, render_sky, (sw_sky_w, sw_sky_h));
             let sw_due = sw_fp != self.last_sw_scene_fp
                 || (!self.motion.is_idle_frozen()
                     && now.saturating_duration_since(self.last_sw_draw_at)
@@ -228,7 +235,7 @@ impl MobileCtrl {
                 opt.set_core_image(render_core_software(&self.motion.scene, 256));
                 opt.set_ribbon_image(render_pitch_ribbon_software(&self.motion.scene, 640, 108));
                 if render_sky {
-                    opt.set_sky_image(render_vocal_sky_software(&self.motion.scene, 640, 200));
+                    opt.set_sky_image(render_vocal_sky_software(&self.motion.scene, sw_sky_w, sw_sky_h));
                 }
             }
         }

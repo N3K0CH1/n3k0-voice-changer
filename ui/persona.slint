@@ -184,18 +184,23 @@ export component PersonaWorkspace inherits Rectangle {
                         alignment: space-between;
                         spacing: 8px;
                         HorizontalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                             spacing: 8px;
                             VerticalLayout {
                                 alignment: center;
+                                horizontal-stretch: 0;
                                 CardIconBadge {
                                     icon-color: Theme.accent-b;
                                     icon-commands: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z";
                                 }
                             }
                             VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
                                 spacing: 1px;
-                                Text { text: "Persona Voice Library"; font-family: Theme.font-display; font-size: 14px; font-weight: 700; color: Theme.text-primary; }
-                                Text { text: "drag & drop or import .onnx, .index, or .npy models"; font-size: 10.4px; color: Theme.text-muted; }
+                                Text { text: "Persona Voice Library"; font-family: Theme.font-display; font-size: 14px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
+                                Text { text: "drag & drop or import .onnx, .index, or .npy models"; font-size: 10.4px; color: Theme.text-muted; overflow: elide; }
                             }
                         }
                         HorizontalLayout {

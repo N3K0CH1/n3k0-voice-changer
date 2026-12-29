@@ -239,6 +239,7 @@ pub struct VocalSceneState {
     pub sky_active: bool,       // true while Coach Vocal Sky observatory is open
     pub sky_aspect: f32,
     pub sky_corner_frac: f32,
+    pub ribbon_aspect: f32,
     pub cursor_parallax: [f32; 2],
 
     pub satellites: Vec<DspSatellite>,
@@ -295,6 +296,7 @@ impl Default for VocalSceneState {
             sky_active: false,
             sky_aspect: 4.8,
             sky_corner_frac: 19.0 / 154.0,
+            ribbon_aspect: 5.8,
             cursor_parallax: [0.0, 0.0],
             satellites: Vec::new(),
             pitch_out_samples: vec![0.0; 60],
@@ -581,6 +583,7 @@ pub fn scene_ribbon_fbo_key(scene: &VocalSceneState) -> u64 {
     q_f32(scene.target_norm).hash(&mut h);
     q_f32(scene.corridor_lo).hash(&mut h);
     q_f32(scene.corridor_hi).hash(&mut h);
+    q_f32(scene.ribbon_aspect).hash(&mut h);
     (q_rgb(sa), q_rgb(sb), q_rgb(sc)).hash(&mut h);
     for &v in &scene.pitch_out_samples {
         q_f32(v).hash(&mut h);

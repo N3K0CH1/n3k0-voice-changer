@@ -225,8 +225,8 @@ export component TitleBar inherits Rectangle {
 
                 HorizontalLayout {
                     padding-left: 9px;
-                    padding-right: root.width >= 1180px ? 10px : 9px;
-                    spacing: root.width >= 1180px ? 5px : 0px;
+                    padding-right: root.width >= 1300px ? 10px : 9px;
+                    spacing: root.width >= 1300px ? 5px : 0px;
                     alignment: center;
 
                     VerticalLayout {
@@ -242,7 +242,7 @@ export component TitleBar inherits Rectangle {
                         }
                     }
 
-                    if root.width >= 1180px: Text {
+                    if root.width >= 1300px: Text {
                         text: OpticalState.route-shield-label;
                         font-size: 11px;
                         font-weight: 600;
@@ -636,7 +636,7 @@ export component TitleBar inherits Rectangle {
             horizontal-stretch: 0;
             ChipButton {
                 text: ShellState.compact-mode ? "Full" : "Compact";
-                tooltip: ShellState.compact-mode ? "Return to full studio view" : "Switch to compact 450px mini-stage";
+                tooltip: ShellState.compact-mode ? "Return to full studio view" : "Switch to compact 440px mini-stage";
                 checked: ShellState.compact-mode;
                 min-h: 28px;
                 h-pad: 8px;

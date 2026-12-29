@@ -16,10 +16,12 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
@@ -38,6 +40,7 @@ class FloatingOrbService : Service() {
     private var expanded: Boolean = false
     private var snappedRight: Boolean = false
     private var orbView: OrbDotView? = null
+    private var menuContainer: HorizontalScrollView? = null
     private var menuLayout: LinearLayout? = null
     private var powerBtn: TextView? = null
     private var bypassBtn: TextView? = null
@@ -102,13 +105,20 @@ class FloatingOrbService : Service() {
         val menu = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding((6 * density).toInt(), (5 * density).toInt(), (6 * density).toInt(), (5 * density).toInt())
+        }
+        menuLayout = menu
+
+        val menuScroll = HorizontalScrollView(this).apply {
             visibility = View.GONE
-            setPadding((8 * density).toInt(), (6 * density).toInt(), (8 * density).toInt(), (6 * density).toInt())
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
             background = GradientDrawable().apply {
                 cornerRadius = 18 * density
                 setColor(0xEE10131C.toInt())
                 setStroke((1.5f * density).toInt(), 0x66A855F7)
             }
+            addView(menu)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -117,7 +127,7 @@ class FloatingOrbService : Service() {
                 marginEnd = (6 * density).toInt()
             }
         }
-        menuLayout = menu
+        menuContainer = menuScroll
 
         val actions = listOf(
             "Light" to "preset:Light",
@@ -130,9 +140,10 @@ class FloatingOrbService : Service() {
         for ((label, action) in actions) {
             val btn = TextView(this).apply {
                 text = label
-                textSize = 11.5f
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
+                maxLines = 1
                 setTextColor(Color.WHITE)
-                setPadding((8 * density).toInt(), (6 * density).toInt(), (8 * density).toInt(), (6 * density).toInt())
+                setPadding((6 * density).toInt(), (5 * density).toInt(), (6 * density).toInt(), (5 * density).toInt())
                 setOnClickListener {
                     N3k0PlatformBridge.performHaptic(0)
                     val needsActivity = !N3k0PlatformBridge.isNativeReady() ||
@@ -170,7 +181,7 @@ class FloatingOrbService : Service() {
 
         container.layoutDirection = View.LAYOUT_DIRECTION_LTR
         container.addView(orb)
-        container.addView(menu)
+        container.addView(menuScroll)
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -225,11 +236,13 @@ class FloatingOrbService : Service() {
                     }
                     val (screenW, screenH) = displayBounds()
                     val (topInset, botInset) = safeVerticalInsets()
-                    val maxX = (screenW - dotSizePx).coerceAtLeast(0)
+                    val (leftInset, rightInset) = safeHorizontalInsets()
+                    val minX = if (snappedRight) rightInset else leftInset
+                    val maxX = (screenW - dotSizePx - if (snappedRight) leftInset else rightInset).coerceAtLeast(minX)
                     lp.x = if (snappedRight) {
-                        (startX - dx).coerceIn(0, maxX)
+                        (startX - dx).coerceIn(minX, maxX)
                     } else {
-                        (startX + dx).coerceIn(0, maxX)
+                        (startX + dx).coerceIn(minX, maxX)
                     }
                     lp.y = (startY + dy).coerceIn(topInset, (screenH - dotSizePx - botInset).coerceAtLeast(topInset))
                     runCatching { wm?.updateViewLayout(container, lp) }
@@ -293,19 +306,48 @@ class FloatingOrbService : Service() {
         return basePad to basePad
     }
 
+    private fun safeHorizontalInsets(): Pair<Int, Int> {
+        val density = resources.displayMetrics.density
+        val basePad = (12 * density).toInt()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val metrics = wm?.currentWindowMetrics
+            val insets = metrics?.windowInsets?.getInsetsIgnoringVisibility(
+                android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout()
+            )
+            if (insets != null) {
+                return maxOf(basePad, insets.left + (6 * density).toInt()) to
+                    maxOf(basePad, insets.right + (6 * density).toInt())
+            }
+        }
+        return basePad to basePad
+    }
+
     private fun clampAndSnap(lp: WindowManager.LayoutParams) {
         val density = resources.displayMetrics.density
-        val (_, screenH) = displayBounds()
-        val marginX = (12 * density).toInt()
+        val (screenW, screenH) = displayBounds()
         val (topInset, botInset) = safeVerticalInsets()
+        val (leftInset, rightInset) = safeHorizontalInsets()
         lp.y = lp.y.coerceIn(topInset, (screenH - dotSizePx - botInset).coerceAtLeast(topInset))
 
         if (snappedRight) {
             lp.gravity = Gravity.TOP or Gravity.RIGHT
-            lp.x = marginX
+            lp.x = rightInset
         } else {
             lp.gravity = Gravity.TOP or Gravity.LEFT
-            lp.x = marginX
+            lp.x = leftInset
+        }
+        // Clamp expanded menu width strictly within safe horizontal viewport (prevents 360dp / font-scale overflow)
+        menuContainer?.let { mc ->
+            val maxMenuW = (screenW - dotSizePx - leftInset - rightInset - (16 * density).toInt())
+                .coerceAtLeast((120 * density).toInt())
+            menuLayout?.measure(
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val wantW = menuLayout?.measuredWidth ?: 0
+            val mlp = mc.layoutParams
+            mlp.width = if (wantW > maxMenuW) maxMenuW else LinearLayout.LayoutParams.WRAP_CONTENT
+            mc.layoutParams = mlp
         }
         applyMenuOrdering()
     }
@@ -313,7 +355,7 @@ class FloatingOrbService : Service() {
     private fun applyMenuOrdering() {
         val container = rootView ?: return
         val orb = orbView ?: return
-        val menu = menuLayout ?: return
+        val menu = menuContainer ?: return
         val wantFirst: View = if (snappedRight) menu else orb
         if (container.childCount == 2 && container.getChildAt(0) === wantFirst) {
             return
@@ -331,8 +373,8 @@ class FloatingOrbService : Service() {
 
     private fun toggleMenu(show: Boolean) {
         expanded = show
-        applyMenuOrdering()
-        menuLayout?.visibility = if (show) View.VISIBLE else View.GONE
+        params?.let { clampAndSnap(it) } ?: applyMenuOrdering()
+        menuContainer?.visibility = if (show) View.VISIBLE else View.GONE
         rootView?.let { v -> params?.let { lp -> runCatching { wm?.updateViewLayout(v, lp) } } }
     }
 
@@ -387,7 +429,7 @@ class FloatingOrbService : Service() {
             val isMasc = summary.contains("Masculine", ignoreCase = true)
             val isPersona = summary.contains("Persona", ignoreCase = true)
             val stateKey = when {
-                !live -> 0
+                !live -> if (isMasc) -1 else 0
                 muted -> 3
                 bypassed -> 2
                 isPersona -> 5

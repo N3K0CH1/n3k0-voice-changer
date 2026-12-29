@@ -101,7 +101,7 @@ impl MobileCtrl {
         } else {
             &self.cfg.custom_accent_fem
         };
-        ap.set_custom_accent_hex(active_custom_hex.clone().into());
+        ap.set_custom_accent_hex(active_custom_hex.to_ascii_lowercase().into());
 
         self.update_satellites();
         self.sync_coach_ui(win);

@@ -318,10 +318,10 @@ impl StudioController {
             self.mic_meter.reset();
             self.out_meter.reset();
             self.last_level_hint.clear();
-            self.last_tel.seq = 0;
-            self.last_tel.rvc_state = 0;
+            self.last_tel = FullTelemetry::default();
             self.last_spk_sw = 0;
             self.persona_lib.last_state = 0;
+            self.last_dock_stats_sig = None;
             let sh = win.global::<ShellState>();
             sh.set_dock_level_hint("".into());
             sh.set_dock_badge_text("starting".into());
@@ -585,9 +585,10 @@ impl StudioController {
         self.persona_lib.svc_loaded_key = None;
         self.persona_lib.load_req_at = None;
         self.persona_lib.last_state = 0;
-        self.last_tel.rvc_state = 0;
+        self.last_tel = FullTelemetry::default();
         self.last_dock_badge = "";
         self.last_dock_stats.clear();
+        self.last_dock_stats_sig = None;
         self.last_dock_lat_ms = -1;
         self.reset_pcnsf_sub(win);
         self.mic_meter.reset();
@@ -1328,28 +1329,40 @@ impl StudioController {
         let now = Instant::now();
         self.run_housekeeping(win);
 
-        // Recording countdown
+        // Recording countdown (update UI only when displayed whole second changes)
         if self.lab.recording_active {
             if let Some(end) = self.lab.recording_end {
                 if now >= end {
+                    self.last_rec_rem_s = u64::MAX;
                     self.finish_recording(win);
                 } else {
                     let rem = end.saturating_duration_since(now).as_secs() + 1;
-                    win.global::<LabState>()
-                        .set_rec_btn_text(SharedString::from(format!("Stop ({rem} s)")));
+                    if rem != self.last_rec_rem_s {
+                        self.last_rec_rem_s = rem;
+                        win.global::<LabState>()
+                            .set_rec_btn_text(SharedString::from(format!("Stop ({rem} s)")));
+                    }
                 }
             }
+        } else {
+            self.last_rec_rem_s = u64::MAX;
         }
         if self.persona_lib.ref_rec_active {
             if let Some(end) = self.persona_lib.ref_rec_end {
                 if now >= end {
+                    self.last_ref_rec_rem_s = u64::MAX;
                     self.finish_self_ref_capture(win);
                 } else {
                     let rem = end.saturating_duration_since(now).as_secs() + 1;
-                    win.global::<PersonaState>()
-                        .set_ref_rec_btn_text(SharedString::from(format!("Stop & Save ({rem} s)")));
+                    if rem != self.last_ref_rec_rem_s {
+                        self.last_ref_rec_rem_s = rem;
+                        win.global::<PersonaState>()
+                            .set_ref_rec_btn_text(SharedString::from(format!("Stop & Save ({rem} s)")));
+                    }
                 }
             }
+        } else {
+            self.last_ref_rec_rem_s = u64::MAX;
         }
 
         if self.hud_clickthrough_dirty {
@@ -1404,12 +1417,17 @@ impl StudioController {
 
         if self.coach.active {
             let sec = self.coach.t0.elapsed().as_secs();
-            win.global::<CoachState>()
-                .set_duration_text(SharedString::from(format!(
-                    "{:02}:{:02}",
-                    sec / 60,
-                    sec % 60
-                )));
+            if sec != self.last_coach_sec {
+                self.last_coach_sec = sec;
+                win.global::<CoachState>()
+                    .set_duration_text(SharedString::from(format!(
+                        "{:02}:{:02}",
+                        sec / 60,
+                        sec % 60
+                    )));
+            }
+        } else {
+            self.last_coach_sec = u64::MAX;
         }
 
         // Demo mode animation OR real C11 engine telemetry
@@ -1994,17 +2012,26 @@ impl StudioController {
             sh.set_dock_level_hint(SharedString::from(hint));
         }
 
-        let stats_str = if tel.comp_gr_db < -0.3 {
-            format!(
-                "noise {:.0} dB · lvl {:+.1} dB · GR {:.1} dB",
-                tel.noise_db, tel.lvl_gain_db, tel.comp_gr_db
-            )
-        } else {
-            format!("noise {:.0} dB · lvl {:+.1} dB", tel.noise_db, tel.lvl_gain_db)
-        };
-        if stats_str != self.last_dock_stats {
-            self.last_dock_stats = stats_str;
-            sh.set_dock_stats_text(SharedString::from(self.last_dock_stats.as_str()));
+        let has_gr = tel.comp_gr_db < -0.3;
+        let stats_sig = (
+            tel.noise_db.round() as i32,
+            (tel.lvl_gain_db * 10.0).round() as i32,
+            if has_gr { (tel.comp_gr_db * 10.0).round() as i32 } else { i32::MIN },
+        );
+        if self.last_dock_stats_sig != Some(stats_sig) {
+            self.last_dock_stats_sig = Some(stats_sig);
+            let stats_str = if has_gr {
+                format!(
+                    "noise {:.0} dB · lvl {:+.1} dB · GR {:.1} dB",
+                    tel.noise_db, tel.lvl_gain_db, tel.comp_gr_db
+                )
+            } else {
+                format!("noise {:.0} dB · lvl {:+.1} dB", tel.noise_db, tel.lvl_gain_db)
+            };
+            if stats_str != self.last_dock_stats {
+                self.last_dock_stats = stats_str;
+                sh.set_dock_stats_text(SharedString::from(self.last_dock_stats.as_str()));
+            }
         }
         let lat_ms_i = tel.lat_ms.round() as i32;
         if lat_ms_i != self.last_dock_lat_ms {

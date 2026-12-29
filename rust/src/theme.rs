@@ -513,7 +513,7 @@ pub fn build_custom_palette(voice_mode: i32, fem_hex: &str, masc_hex: &str) -> T
     p.accent2_hi = accent2_hi;
     p.accent_hover = accent_hover;
     p.accent2_hover = accent2_hover;
-    p.accent_text = white;
+    p.accent_text = on_acc;
     p.on_accent = on_acc;
     p
 }

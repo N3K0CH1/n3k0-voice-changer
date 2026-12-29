@@ -405,6 +405,9 @@ impl StudioController {
         self.sync_undo_buttons(win);
         self.set_custom_preset_sel(win, -1);
         self.persona_lib.load_error = false;
+        self.persona_lib.load_req_at = None;
+        self.persona_lib.last_state = 0;
+        self.reset_pcnsf_sub(win);
         self.apply_theme(win);
         self.refresh_rvc_models(win);
 

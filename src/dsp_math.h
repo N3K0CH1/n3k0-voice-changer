@@ -441,7 +441,6 @@ static inline double kw_run(KWeight *k, double x) {
 typedef struct {
     double env;
     double x1, x2, x3; /* 4-point history for inter-sample peak estimate */
-    double gr_db;
 } PeakLimiter;
 
 static inline void lim_init(PeakLimiter *l) {

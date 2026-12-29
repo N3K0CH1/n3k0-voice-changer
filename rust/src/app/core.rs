@@ -265,6 +265,8 @@ impl ConfigUndoSnap {
             cfg.persona_engine = self.persona_engine;
         }
         self.persona.apply_with_peer(peer.map(|p| &p.persona), cfg);
+        // Never allow undo/redo after drop_rvc_entries() to arm mutually exclusive neural engines
+        cfg.enforce_neural_exclusivity();
     }
 }
 

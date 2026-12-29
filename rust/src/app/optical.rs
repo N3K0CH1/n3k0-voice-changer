@@ -114,15 +114,7 @@ fn rgbf_contrasted(hex: &str, dark: bool, fallback: [f32; 3]) -> [f32; 3] {
         .unwrap_or(fallback)
 }
 
-fn f0_to_norm(hz: f64) -> f32 {
-    if !hz.is_finite() || hz <= 50.0 {
-        return 0.0;
-    }
-    let lo = 70.0_f64.ln();
-    let hi = 360.0_f64.ln();
-    let raw = ((hz.clamp(70.0, 360.0).ln() - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
-    0.04 + raw * 0.96
-}
+use crate::domain::telemetry::f0_to_norm;
 
 impl StudioController {
     /// Syncs Appearance Studio config fields into `MotionEngine`, `Theme`, and `OpticalState`.
@@ -505,17 +497,23 @@ impl StudioController {
         } else {
             0.0
         };
-        let pitch_lbl = if live && self.muted {
-            "Muted".to_string()
+        let pitch_key: i32 = if live && self.muted {
+            -2
         } else if live && f_out > 50.0 {
-            format!("{f_out:.0} Hz")
+            f_out.round() as i32
         } else if live {
-            "Listening".to_string()
+            -1
         } else {
-            "— Hz".to_string()
+            -3
         };
-        if pitch_lbl != self.optical.last_pitch_text {
-            self.optical.last_pitch_text = pitch_lbl;
+        if pitch_key != self.optical.last_pitch_key {
+            self.optical.last_pitch_key = pitch_key;
+            self.optical.last_pitch_text = match pitch_key {
+                -2 => "Muted".to_string(),
+                -1 => "Listening".to_string(),
+                -3 => "— Hz".to_string(),
+                hz => format!("{hz} Hz"),
+            };
             op.set_live_pitch_text(SharedString::from(self.optical.last_pitch_text.as_str()));
         }
 
@@ -539,33 +537,39 @@ impl StudioController {
         } else {
             self.cfg.pitch_st
         };
-        let shift_lbl = if self.cfg.seedvc_enable {
-            format!("Zero-Shot · BigVGAN v2 ({} ms)", self.cfg.seedvc_chunk_ms)
+        let eff_formant = if live && self.last_tel.formant_cur > 0.2 {
+            self.last_tel.formant_cur
+        } else {
+            self.cfg.formant
+        };
+        let shift_sig: (u8, i32, i32) = if self.cfg.seedvc_enable {
+            (1, self.cfg.seedvc_chunk_ms, 0)
         } else if self.cfg.meanvc_enable {
-            format!(
-                "Zero-Shot · MeanVC2 ({})",
-                if self.cfg.meanvc_preset == 1 { "40 ms" } else { "120 ms" }
-            )
+            (2, self.cfg.meanvc_preset, 0)
         } else if self.cfg.rvc_enable {
             if !live && self.cfg.rvc_auto_pitch {
-                format!("Auto {:.0} Hz · Neural", self.cfg.rvc_target_hz)
+                (3, self.cfg.rvc_target_hz.round() as i32, 0)
             } else {
-                format!("{cur_st:+.1} st · Neural")
+                (4, (cur_st * 10.0).round() as i32, 0)
             }
         } else if !live && self.cfg.pitch_mode == PITCH_AUTO {
-            format!("Auto {:.0} Hz · {:.2}×", self.cfg.target_hz, self.cfg.formant)
+            (5, self.cfg.target_hz.round() as i32, (self.cfg.formant * 100.0).round() as i32)
         } else {
-            format!(
-                "{cur_st:+.1} st · {:.2}×",
-                if live && self.last_tel.formant_cur > 0.2 {
-                    self.last_tel.formant_cur
-                } else {
-                    self.cfg.formant
-                }
-            )
+            (6, (cur_st * 10.0).round() as i32, (eff_formant * 100.0).round() as i32)
         };
-        if shift_lbl != self.optical.last_shift_text {
-            self.optical.last_shift_text = shift_lbl;
+        if shift_sig != self.optical.last_shift_sig {
+            self.optical.last_shift_sig = shift_sig;
+            self.optical.last_shift_text = match shift_sig.0 {
+                1 => format!("Zero-Shot · BigVGAN v2 ({} ms)", self.cfg.seedvc_chunk_ms),
+                2 => format!(
+                    "Zero-Shot · MeanVC2 ({})",
+                    if self.cfg.meanvc_preset == 1 { "40 ms" } else { "120 ms" }
+                ),
+                3 => format!("Auto {:.0} Hz · Neural", self.cfg.rvc_target_hz),
+                4 => format!("{cur_st:+.1} st · Neural"),
+                5 => format!("Auto {:.0} Hz · {:.2}×", self.cfg.target_hz, self.cfg.formant),
+                _ => format!("{cur_st:+.1} st · {:.2}×", eff_formant),
+            };
             op.set_live_shift_text(SharedString::from(self.optical.last_shift_text.as_str()));
         }
 
@@ -786,11 +790,21 @@ impl StudioController {
         let dpr = win.window().scale_factor().max(1.0);
         let sky_vis = win.get_sky_visible();
         let sky_w = win.get_sky_logical_w().max(320.0);
-        let sky_h = win.get_sky_logical_h().max(120.0);
+        let sky_h = win.get_sky_logical_h().max(72.0);
         self.motion.scene.sky_corner_frac = (19.0 / sky_h.max(40.0)).clamp(0.0, 0.5);
+        let win_w = win.window().size().width as f32 / dpr;
+        let rib_w_est = if self.optical.focus_mode {
+            (win_w * 0.72).clamp(320.0, 960.0)
+        } else if self.cfg.compact_mode {
+            (win_w - 48.0).clamp(260.0, 420.0)
+        } else {
+            (win_w - 460.0).clamp(340.0, 960.0)
+        };
+        let rib_h_est = if self.optical.focus_mode { 112.0 } else { 72.0 };
+        self.motion.scene.ribbon_aspect = (rib_w_est / rib_h_est).clamp(2.5, 16.0);
         let desired_sky_px = (
             (sky_w * dpr).round().clamp(320.0, 3840.0) as u32,
-            (sky_h * dpr).round().clamp(120.0, 1024.0) as u32,
+            (sky_h * dpr).round().clamp(72.0, 1024.0) as u32,
         );
 
         let (epoch, core_t, rib_t, sky_t, active_gpu) = {
@@ -1004,7 +1018,7 @@ impl StudioController {
         let dpr = win.window().scale_factor().max(1.0);
         let desired_sky_px_pre = (
             (sky_w * dpr).round().clamp(320.0, 3840.0) as u32,
-            (sky_h * dpr).round().clamp(120.0, 1024.0) as u32,
+            (sky_h * dpr).round().clamp(72.0, 1024.0) as u32,
         );
         let scene_fp_pre = scene_static_visual_key(&self.motion.scene, sky_vis, desired_sky_px_pre);
         let upload_scene = animated_due
@@ -1058,7 +1072,7 @@ impl StudioController {
                 }
                 if sky_vis || force_software {
                     let sw = (sky_w * dpr.min(1.5)).round().clamp(320.0, 1600.0) as u32;
-                    let sh = (sky_h * dpr.min(1.5)).round().clamp(120.0, 420.0) as u32;
+                    let sh = (sky_h * dpr.min(1.5)).round().clamp(72.0, 420.0) as u32;
                     let sky_key = (scene_sky_fbo_key(&self.motion.scene, sw, sh), sw, sh);
                     if force_software || self.optical.last_sw_sky_key != Some(sky_key) {
                         op.set_vocal_sky_image(render_vocal_sky_software(&self.motion.scene, sw, sh));

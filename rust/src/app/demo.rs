@@ -184,6 +184,7 @@ impl StudioController {
         let masc = self.cfg.voice_mode == MODE_MASC;
         let base_in = if masc { 206.0 } else { 112.0 };
         let f_in = base_in + (t * 2.5).sin() * 14.0;
+        self.last_tel.gate_gain = 1.0;
         self.last_tel.f0_hz = f_in;
         self.last_tel.f0_est_hz = base_in;
         self.last_tel.cur_st = if masc { -9.0 } else { 8.0 };

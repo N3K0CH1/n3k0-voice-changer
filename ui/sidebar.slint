@@ -96,7 +96,7 @@ component RailItem inherits Rectangle {
                 root.badge-tone == "gold"  ? Theme.accent-gold :
                                              Theme.accent-emerald;
             border-width: 1.5px;
-            border-color: Theme.high-contrast ? Theme.chrome-bg : (Theme.dark-mode ? #0e111a : #fbf9f4);
+            border-color: Theme.chrome-bg;
         }
     }
 
@@ -263,7 +263,7 @@ export component Sidebar inherits GlassSurface {
         padding-bottom: 12px;
         padding-left: 6px;
         padding-right: 6px;
-        spacing: 4px;
+        spacing: 0px;
 
         // 0. Stage (y = 64..118 in MainWindow)
         nav-stage := RailItem {
@@ -275,6 +275,7 @@ export component Sidebar inherits GlassSurface {
             badge-tone: "emerald";
             clicked => { root.switch-workspace(0); }
         }
+        Rectangle { height: 4px; background: transparent; }
 
         // 1. Studio (y = 122..176 in MainWindow)
         nav-studio := RailItem {
@@ -287,6 +288,7 @@ export component Sidebar inherits GlassSurface {
             focus-tag: "simple-rail";
             clicked => { root.switch-workspace(1); }
         }
+        if !ShellState.simple-mode: Rectangle { height: 4px; background: transparent; }
 
         // 2. Persona (RVC v2)
         nav-persona := RailItem {
@@ -298,6 +300,7 @@ export component Sidebar inherits GlassSurface {
             badge-tone: "cyan";
             clicked => { root.switch-workspace(2); }
         }
+        Rectangle { height: 4px; background: transparent; }
 
         // 3. Coach (Vocal Sky Observatory)
         nav-coach := RailItem {
@@ -312,6 +315,7 @@ export component Sidebar inherits GlassSurface {
             focus-tag: "simple-rail";
             clicked => { root.switch-workspace(3); }
         }
+        if !ShellState.simple-mode: Rectangle { height: 4px; background: transparent; }
 
         // 4. Test Lab
         nav-lab := RailItem {
@@ -321,6 +325,7 @@ export component Sidebar inherits GlassSurface {
             active: ShellState.active-workspace == 4;
             clicked => { root.switch-workspace(4); }
         }
+        Rectangle { height: 4px; background: transparent; }
 
         // Group divider
         HorizontalLayout {

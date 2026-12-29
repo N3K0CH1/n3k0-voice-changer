@@ -73,7 +73,7 @@ export component MobileSystemWorkspace inherits Rectangle {
             padding-right: 12px + MobileShell.inset-right;
             padding-top: 10px;
             padding-bottom: 18px + MobileShell.ime-bottom;
-            spacing: 10px;
+            spacing: 0px;
 
             // ════════════════════════════════════════════════════════════════
             // SUBTAB 0: VIRTUAL MIC ROUTING, CALL MODE & OUT-OF-APP CONTROLS
@@ -202,7 +202,8 @@ export component MobileSystemWorkspace inherits Rectangle {
 
                     if !MobileRouting.all-apps-mode: StudioButton {
                         height: 42px;
-                        text: "Choose Target Apps (Discord, WhatsApp, Games…)";
+                        h-pad: 10px;
+                        text: "Choose Target Apps (Discord, Games…)";
                         clicked => { MobileShell.open-modal("app_picker"); }
                     }
 
@@ -282,8 +283,9 @@ export component MobileSystemWorkspace inherits Rectangle {
 
                     if !MobileRouting.battery-unrestricted: StudioButton {
                         height: 42px;
+                        h-pad: 10px;
                         primary: true;
-                        text: "Set Unrestricted Battery (Prevents One UI Kill)";
+                        text: "Set Unrestricted Battery (One UI)";
                         clicked => { MobileRouting.open-battery-settings(); }
                     }
                 }
@@ -403,8 +405,9 @@ export component MobileSystemWorkspace inherits Rectangle {
 
                 StudioButton {
                     height: 42px;
+                    h-pad: 10px;
                     enabled: !MobileLab.offline-busy && !MobileLab.recording;
-                    text: MobileLab.offline-busy ? "Processing Audio File…" : "Process Offline Audio File (.wav/.mp3/.flac/.m4a)";
+                    text: MobileLab.offline-busy ? "Processing Audio File…" : "Process Audio File (.wav/.mp3/.flac)";
                     clicked => { MobileLab.process-audio-file(); }
                 }
 

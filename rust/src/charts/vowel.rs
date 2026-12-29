@@ -123,8 +123,17 @@ impl VowelSpaceState {
                 }
             }
         } else {
-            let msg = "Speak vowels (/i/, /a/, /u/) to map resonance";
-            let mw = (measure_text(msg, 11.2, FontKind::Sans) + 22.0).min(pw - 12.0);
+            let max_pill_w = (pw - 12.0).max(48.0);
+            let full_msg = "Speak vowels (/i/, /a/, /u/) to map resonance";
+            let short_msg = "Speak vowels to map resonance";
+            let (msg, fs) = if measure_text(full_msg, 11.2, FontKind::Sans) + 22.0 <= max_pill_w {
+                (full_msg, 11.2_f32)
+            } else if measure_text(short_msg, 10.2, FontKind::Sans) + 18.0 <= max_pill_w {
+                (short_msg, 10.2_f32)
+            } else {
+                ("Speak vowels (/i/, /a/, /u/)", 9.5_f32)
+            };
+            let mw = (measure_text(msg, fs, FontKind::Sans) + 20.0).min(max_pill_w);
             let mh = 26.0;
             let mx = px + (pw - mw) * 0.5;
             let my = py + (ph - mh) * 0.5;
@@ -135,11 +144,11 @@ impl VowelSpaceState {
             draw_text_dpr(
                 pm,
                 msg,
-                mx,
+                mx + 4.0,
                 my,
-                mw,
+                (mw - 8.0).max(16.0),
                 mh,
-                11.2,
+                fs,
                 eff_dpr,
                 FontKind::Sans,
                 Align::Center,

@@ -233,6 +233,7 @@ unsafe fn render_dirty_fbo_canvases(
             gl.uniform_1_f32(ur.u_target.as_ref(), scene.target_norm);
             gl.uniform_1_f32(ur.u_corr_lo.as_ref(), scene.corridor_lo);
             gl.uniform_1_f32(ur.u_corr_hi.as_ref(), scene.corridor_hi);
+            gl.uniform_1_f32(ur.u_aspect.as_ref(), scene.ribbon_aspect.clamp(2.5, 16.0));
             gl.uniform_3_f32(ur.u_ca.as_ref(), ca[0], ca[1], ca[2]);
             gl.uniform_3_f32(ur.u_cb.as_ref(), cb[0], cb[1], cb[2]);
             gl.uniform_3_f32(ur.u_cc.as_ref(), cc[0], cc[1], cc[2]);
@@ -578,7 +579,7 @@ pub fn attach_gpu_renderer_with_wake(
                                     .clamp(320.min(max_tex_size), max_tex_size.min(3840)),
                                 g.sky_desired_size
                                     .1
-                                    .clamp(120.min(max_tex_size), max_tex_size.min(1024)),
+                                    .clamp(72.min(max_tex_size), max_tex_size.min(1024)),
                             ),
                         )
                     };
@@ -652,6 +653,7 @@ pub fn attach_gpu_renderer_with_wake(
                                     u_target: gl.get_uniform_location(pr, "u_target"),
                                     u_corr_lo: gl.get_uniform_location(pr, "u_corr_lo"),
                                     u_corr_hi: gl.get_uniform_location(pr, "u_corr_hi"),
+                                    u_aspect: gl.get_uniform_location(pr, "u_aspect"),
                                     u_ca: gl.get_uniform_location(pr, "u_ca"),
                                     u_cb: gl.get_uniform_location(pr, "u_cb"),
                                     u_cc: gl.get_uniform_location(pr, "u_cc"),
@@ -795,7 +797,7 @@ pub fn attach_gpu_renderer_with_wake(
                                 .clamp(320.min(max_t), max_t.min(3840)),
                             g.sky_desired_size
                                 .1
-                                .clamp(120.min(max_t), max_t.min(1024)),
+                                .clamp(72.min(max_t), max_t.min(1024)),
                         ),
                         g.bound_sky_tex_id,
                     )

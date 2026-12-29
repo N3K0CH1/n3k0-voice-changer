@@ -54,7 +54,7 @@ typedef struct {
     double hist[SF_WIN];
     double newbuf[SF_HOP];
     int fill;
-    double ola[SF_N], nola[SF_N];
+    double ola[SF_WIN], nola[SF_WIN];
     double gs[SF_NB];
     double rtab[SF_NB], ftab[SF_NB];
     double tab_formant, tab_warp, tab_fric, tab_vtl;

@@ -687,8 +687,9 @@ static int64_t *svc_run_content_scratch(SeedVcEngine *s, const float *wav16, int
     if (!st && out_v) {
         size_t cnt = 0;
         int64_t *td = NULL;
-        if (n3k0_ort_check_tensor(s->api, out_v, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, 2u, &cnt) &&
-            !s->api->GetTensorMutableData(out_v, (void **)&td) && td) {
+        int tok_chk = n3k0_ort_check_tensor(s->api, out_v, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, 2u, &cnt);
+        OrtStatus *ds = tok_chk ? s->api->GetTensorMutableData(out_v, (void **)&td) : NULL;
+        if (tok_chk && !ds && td) {
             if ((int)cnt > s->w_toks_cap) {
                 int64_t *p = (int64_t *)realloc(s->w_toks, cnt * sizeof(int64_t));
                 if (p) { s->w_toks = p; s->w_toks_cap = (int)cnt; }
@@ -699,6 +700,7 @@ static int64_t *svc_run_content_scratch(SeedVcEngine *s, const float *wav16, int
                 toks = s->w_toks;
             }
         }
+        svc_consume_st(s->api, ds);
     }
     svc_consume_st(s->api, st);
     if (in_v) s->api->ReleaseValue(in_v);
@@ -733,10 +735,11 @@ static float *svc_run_regulator_scratch(SeedVcEngine *s, const int64_t *toks, in
     if (!st && out_v) {
         size_t cnt = 0;
         float *cd = NULL;
-        if (n3k0_ort_check_tensor(s->api, out_v, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-                                  (size_t)(L * SVC_COND_DIM), &cnt) &&
-            cnt == (size_t)(L * SVC_COND_DIM) &&
-            !s->api->GetTensorMutableData(out_v, (void **)&cd) && cd) {
+        int c_chk = n3k0_ort_check_tensor(s->api, out_v, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                                          (size_t)(L * SVC_COND_DIM), &cnt) &&
+                    cnt == (size_t)(L * SVC_COND_DIM);
+        OrtStatus *ds = c_chk ? s->api->GetTensorMutableData(out_v, (void **)&cd) : NULL;
+        if (c_chk && !ds && cd) {
             if ((int)cnt > s->w_cond_cap) {
                 float *p = (float *)realloc(s->w_cond, cnt * sizeof(float));
                 if (p) { s->w_cond = p; s->w_cond_cap = (int)cnt; }
@@ -746,6 +749,7 @@ static float *svc_run_regulator_scratch(SeedVcEngine *s, const int64_t *toks, in
                 cond = s->w_cond;
             }
         }
+        svc_consume_st(s->api, ds);
     }
     svc_consume_st(s->api, st);
     if (in_v) s->api->ReleaseValue(in_v);
@@ -892,6 +896,28 @@ static int svc_load_sync_impl(SeedVcEngine *s, const char *model_dir, const char
     int64_t *rtoks = svc_run_content_scratch(s, ref16, n_ref16, &n_rtok);
     float *rcond = (rtoks && tl > 0) ? svc_run_regulator_alloc(s, rtoks, n_rtok, tl) : NULL;
 
+    /* If GPU content/regulator inference failed during reference precompute, retry on CPU */
+    if ((!rtoks || !rcond) && ep_pref != N3K0_EP_CPU) {
+        n3k0_logf(N3K0_LOG_WARN, "Seed-VC v2 reference precompute failed on %s; falling back to CPU",
+                  n3k0_ort_ep_name(ep_act));
+        free(rcond); rcond = NULL;
+        if (s->sess_ce)  { s->api->ReleaseSession(s->sess_ce);  s->sess_ce = NULL; }
+        if (s->opts_ce)  { s->api->ReleaseSessionOptions(s->opts_ce);  s->opts_ce = NULL; }
+        if (s->sess_reg) { s->api->ReleaseSession(s->sess_reg); s->sess_reg = NULL; }
+        if (s->opts_reg) { s->api->ReleaseSessionOptions(s->opts_reg); s->opts_reg = NULL; }
+        if (s->sess_est) { s->api->ReleaseSession(s->sess_est); s->sess_est = NULL; }
+        if (s->opts_est) { s->api->ReleaseSessionOptions(s->opts_est); s->opts_est = NULL; }
+        if (s->sess_voc) { s->api->ReleaseSession(s->sess_voc); s->sess_voc = NULL; }
+        if (s->opts_voc) { s->api->ReleaseSessionOptions(s->opts_voc); s->opts_voc = NULL; }
+        if (svc_create_sess_ep(s, p_ce,  N3K0_EP_CPU, 6, &s->opts_ce,  &s->sess_ce,  NULL) &&
+            svc_create_sess_ep(s, p_reg, N3K0_EP_CPU, 2, &s->opts_reg, &s->sess_reg, NULL) &&
+            svc_create_sess_ep(s, p_est, N3K0_EP_CPU, 6, &s->opts_est, &s->sess_est, &ep_act) &&
+            svc_create_sess_ep(s, p_voc, N3K0_EP_CPU, 6, &s->opts_voc, &s->sess_voc, NULL)) {
+            rtoks = svc_run_content_scratch(s, ref16, n_ref16, &n_rtok);
+            rcond = (rtoks && tl > 0) ? svc_run_regulator_alloc(s, rtoks, n_rtok, tl) : NULL;
+        }
+    }
+
     /* One-shot CAM++ speaker style extraction -> immediately free campplus.onnx! */
     int style_ok = 0;
     {
@@ -911,12 +937,14 @@ static int svc_load_sync_impl(SeedVcEngine *s, const char *model_dir, const char
                 if (!st) st = s->api->Run(cam_sess, NULL, in_nm, (const OrtValue *const *)&in_v, 1, out_nm, 1, &out_v);
                 if (!st && out_v) {
                     float *sd = NULL;
-                    if (n3k0_ort_check_tensor(s->api, out_v, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-                                              SVC_STYLE_DIM, NULL) &&
-                        !s->api->GetTensorMutableData(out_v, (void **)&sd) && sd) {
+                    int s_chk = n3k0_ort_check_tensor(s->api, out_v, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                                                      SVC_STYLE_DIM, NULL);
+                    OrtStatus *ds = s_chk ? s->api->GetTensorMutableData(out_v, (void **)&sd) : NULL;
+                    if (s_chk && !ds && sd) {
                         for (int q = 0; q < SVC_STYLE_DIM; q++) s->ref_style[q] = isfinite(sd[q]) ? sd[q] : 0.0f;
                         style_ok = 1;
                     }
+                    svc_consume_st(s->api, ds);
                 }
                 svc_consume_st(s->api, st);
                 if (in_v) s->api->ReleaseValue(in_v);
@@ -933,6 +961,62 @@ static int svc_load_sync_impl(SeedVcEngine *s, const char *model_dir, const char
         free(tmel); free(rcond);
         n3k0_logf(N3K0_LOG_WARN, "Seed-VC v2 reference precompute failed for %s", ref_path);
         goto fail;
+    }
+
+    /* Warmup estimator & vocoder on GPU EP so kernel failures fall back cleanly to CPU at load time */
+    if (ep_act != N3K0_EP_ACTIVE_CPU) {
+        const OrtApi *api = s->api;
+        int warm_ok = 1;
+        {
+            const int wl = 16;
+            float wx[SVC_MELS * 16] = {0}, wpx[SVC_MELS * 16] = {0}, wt[1] = {0.0f};
+            float wc[16 * SVC_COND_DIM] = {0};
+            int64_t sh_x[3] = {1, SVC_MELS, wl}, sh_t[1] = {1};
+            int64_t sh_s[2] = {1, SVC_STYLE_DIM}, sh_c[3] = {1, wl, SVC_COND_DIM};
+            OrtValue *ei[5] = {0}, *eo = NULL;
+            const char *ein[5] = {"x", "prompt_x", "t", "style", "cond"}, *eout[1] = {"velocity"};
+            OrtStatus *ws = api->CreateTensorWithDataAsOrtValue(s->mem, wx, sizeof(wx), sh_x, 3,
+                                                                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ei[0]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(s->mem, wpx, sizeof(wpx), sh_x, 3,
+                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ei[1]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(s->mem, wt, sizeof(wt), sh_t, 1,
+                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ei[2]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(s->mem, s->ref_style, sizeof(s->ref_style), sh_s, 2,
+                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ei[3]);
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(s->mem, wc, sizeof(wc), sh_c, 3,
+                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ei[4]);
+            if (!ws) ws = api->Run(s->sess_est, NULL, ein, (const OrtValue *const *)ei, 5, eout, 1, &eo);
+            if (ws || !eo) warm_ok = 0;
+            svc_consume_st(api, ws);
+            for (int q = 0; q < 5; q++) if (ei[q]) api->ReleaseValue(ei[q]);
+            if (eo) api->ReleaseValue(eo);
+        }
+        if (warm_ok) {
+            float wmel[SVC_MELS * 8] = {0};
+            int64_t sh_v[3] = {1, SVC_MELS, 8};
+            OrtValue *vi = NULL, *vo = NULL;
+            const char *vin[1] = {"mel"}, *vout[1] = {"wav"};
+            OrtStatus *ws = api->CreateTensorWithDataAsOrtValue(s->mem, wmel, sizeof(wmel), sh_v, 3,
+                                                                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &vi);
+            if (!ws) ws = api->Run(s->sess_voc, NULL, vin, (const OrtValue *const *)&vi, 1, vout, 1, &vo);
+            if (ws || !vo) warm_ok = 0;
+            svc_consume_st(api, ws);
+            if (vi) api->ReleaseValue(vi);
+            if (vo) api->ReleaseValue(vo);
+        }
+        if (!warm_ok) {
+            n3k0_logf(N3K0_LOG_WARN, "Seed-VC v2 estimator/vocoder warmup failed on %s; falling back to CPU",
+                      n3k0_ort_ep_name(ep_act));
+            if (s->sess_est) { api->ReleaseSession(s->sess_est); s->sess_est = NULL; }
+            if (s->opts_est) { api->ReleaseSessionOptions(s->opts_est); s->opts_est = NULL; }
+            if (s->sess_voc) { api->ReleaseSession(s->sess_voc); s->sess_voc = NULL; }
+            if (s->opts_voc) { api->ReleaseSessionOptions(s->opts_voc); s->opts_voc = NULL; }
+            if (!svc_create_sess_ep(s, p_est, N3K0_EP_CPU, 6, &s->opts_est, &s->sess_est, &ep_act) ||
+                !svc_create_sess_ep(s, p_voc, N3K0_EP_CPU, 6, &s->opts_voc, &s->sess_voc, NULL)) {
+                free(tmel); free(rcond);
+                goto fail;
+            }
+        }
     }
 
     s->ref_mel = tmel;
@@ -1144,9 +1228,10 @@ static int svc_infer_chunk(SeedVcEngine *s, const float *win16, int n16, int chu
                                              e_out_nm, 1, &eout);
                     if (!st && eout) {
                         float *vd = NULL;
-                        if (n3k0_ort_check_tensor(api, eout, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-                                                  (size_t)B * stride, NULL) &&
-                            !api->GetTensorMutableData(eout, (void **)&vd) && vd) {
+                        int e_chk = n3k0_ort_check_tensor(api, eout, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                                                          (size_t)B * stride, NULL);
+                        OrtStatus *ds = e_chk ? api->GetTensorMutableData(eout, (void **)&vd) : NULL;
+                        if (e_chk && !ds && vd) {
                             if (B == 2) {
                                 const float *v0 = vd;
                                 const float *v1 = vd + stride;
@@ -1163,6 +1248,7 @@ static int svc_infer_chunk(SeedVcEngine *s, const float *win16, int n16, int chu
                         } else {
                             est_ok = 0;
                         }
+                        svc_consume_st(api, ds);
                     } else {
                         est_ok = 0;
                         if (!s->warned_run) {
@@ -1203,9 +1289,10 @@ static int svc_infer_chunk(SeedVcEngine *s, const float *win16, int n16, int chu
                     if (!vs && vout) {
                         size_t wn = 0;
                         float *wd = NULL;
-                        if (n3k0_ort_check_tensor(api, vout, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-                                                  (size_t)(vl * SVC_MEL_HOP + chunk22), &wn) &&
-                            !api->GetTensorMutableData(vout, (void **)&wd) && wd) {
+                        int v_chk = n3k0_ort_check_tensor(api, vout, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                                                          (size_t)(vl * SVC_MEL_HOP + chunk22), &wn);
+                        OrtStatus *vds = v_chk ? api->GetTensorMutableData(vout, (void **)&wd) : NULL;
+                        if (v_chk && !vds && wd) {
                             int idx0 = vl * SVC_MEL_HOP;
                             int best_d = 0;
                             int was_have_sola = s->have_sola;
@@ -1273,6 +1360,7 @@ static int svc_infer_chunk(SeedVcEngine *s, const float *win16, int n16, int chu
                             }
                             voc_ok = 1;
                         }
+                        svc_consume_st(api, vds);
                     }
                     svc_consume_st(api, vs);
                     if (vin) api->ReleaseValue(vin);

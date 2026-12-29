@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="#-download--quick-start"><b>Download v6.0.0</b></a> ·
+  <a href="#-download--quick-start"><b>Download v6.0.1</b></a> ·
   <a href="#-android-zero-root-virtual-mic-for-discord--calls">Android</a> ·
   <a href="#-choose-your-processing-mode">Modes</a> ·
   <a href="#-studio-workspaces--themes">Screenshots</a> ·
@@ -43,16 +43,16 @@
 
 | Platform | Package | What's Included |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | [**`n3k0-voice-changer-6.0.0-windows-x64-setup.exe`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Per-user installer (no admin required) with **1-Click VB-Cable Setup** inside the wizard. Bundles `N3K0VoiceChanger.exe`, `n3k0vc-ctl.exe`, `N3K0VoiceChanger.clap`, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, and `SwiftF0`. |
-| **Windows Portable (x64)** | [**`n3k0-voice-changer-6.0.0-windows-x64.zip`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` — same complete bundle and 1-Click Setup Wizard. |
+| **Windows 10 / 11 (x64)** | [**`n3k0-voice-changer-6.0.1-windows-x64-setup.exe`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Per-user installer (no admin required) with **1-Click VB-Cable Setup** inside the wizard. Bundles `N3K0VoiceChanger.exe`, `n3k0vc-ctl.exe`, `N3K0VoiceChanger.clap`, ONNX Runtime **DirectML GPU**, `GTCRN`, `FlashSR`, and `SwiftF0`. |
+| **Windows Portable (x64)** | [**`n3k0-voice-changer-6.0.1-windows-x64.zip`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | Extract anywhere and run `N3K0VoiceChanger.exe` — same complete bundle and 1-Click Setup Wizard. |
 | **Linux Prebuilt (x86_64)** | [**`n3k0-voice-changer-linux.tar.gz`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/n3k0-voice-changer-linux.tar.gz) | Permanent latest URL — zero Python, zero Qt, zero GLib required. Bundles `n3k0-voice-changer`, `n3k0vc-ctl`, `N3K0VoiceChanger.clap`, `GTCRN`, `FlashSR`, `SwiftF0`, and ONNX Runtime `v1.32.0`. |
-| **Android 10–16 (`arm64-v8a`)** | [**`n3k0-voice-changer-6.0.0-android-arm64.apk`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | **Single full APK** (16 KB ELF page-aligned for Android 15/16 & Samsung Galaxy S25 Ultra). Bundles Slint 1.19 GLES 3.0 UI, C11 `HNM-PSOLA v2`, ONNX Runtime (`QNN`/`NNAPI`/`XNNPACK`), `GTCRN`, `FlashSR`, `SwiftF0`, **Zero-Root Virtual Mic** (Shizuku + Built-in Wireless ADB), and **Experimental Cellular Call Mode**. |
+| **Android 10–16 (`arm64-v8a`)** | [**`n3k0-voice-changer-6.0.1-android-arm64.apk`**](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest) | **Single full APK** (16 KB ELF page-aligned for Android 15/16 & Samsung Galaxy S25 Ultra). Bundles Slint 1.19 GLES 3.0 UI, C11 `HNM-PSOLA v2`, ONNX Runtime (`QNN`/`NNAPI`/`XNNPACK`), `GTCRN`, `FlashSR`, `SwiftF0`, **Zero-Root Virtual Mic** (Shizuku + Built-in Wireless ADB), and **Experimental Cellular Call Mode**. |
 
 <sub>All releases publish verifiable SHA-256 digests in [`SHA256SUMS.txt`](https://github.com/N3K0CH1/n3k0-voice-changer/releases/latest/download/SHA256SUMS.txt). Packaging manifests for **Scoop**, **WinGet**, **AUR**, **AppImage**, and **Flatpak** live under [`packaging/`](packaging/README.md).</sub>
 
 ### Windows 10 / 11 (x64)
 
-1. Run **`n3k0-voice-changer-6.0.0-windows-x64-setup.exe`** (upgrades cleanly over `v3.x` / `v4.x` / `v5.x` installs).
+1. Run **`n3k0-voice-changer-6.0.1-windows-x64-setup.exe`** (upgrades cleanly over `v3.x` / `v4.x` / `v5.x` installs).
    - Because releases are unsigned community builds, Windows SmartScreen may show *"Windows protected your PC"* → click **More info → Run anyway**.
 2. Launch **N3K0 Voice Changer** — if no virtual audio cable is detected, click **Install VB-Cable (1-Click)** in the Setup Wizard (or on Live Stage). N3K0 downloads the verified official driver from [vb-cable.com](https://vb-cable.com/) (donationware by VB-Audio Software) and **automatically restores your original speakers/headphones** if Windows switches default playback to `CABLE Input`. *(Also compatible with [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver).)*
 3. Press the power button (or `Space`) and pick **`CABLE Output (VB-Audio Virtual Cable)`** in Discord / VRChat / OBS — or enable **System → Make it the system default mic while live** for automatic routing.
@@ -94,7 +94,7 @@ cd n3k0-voice-changer
 
 ### 📱 Android (Zero-Root Virtual Mic for Discord & Calls)
 
-Install **`n3k0-voice-changer-6.0.0-android-arm64.apk`** on Android 10–16 (`arm64-v8a`, full 16 KB ELF page-size compliance for **Android 15/16** and **Samsung Galaxy S25 Ultra / One UI 7–8**):
+Install **`n3k0-voice-changer-6.0.1-android-arm64.apk`** on Android 10–16 (`arm64-v8a`, full 16 KB ELF page-size compliance for **Android 15/16** and **Samsung Galaxy S25 Ultra / One UI 7–8**):
 
 | Routing Tier | Setup Required | What It Enables |
 |---|---|---|

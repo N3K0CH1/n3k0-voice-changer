@@ -145,10 +145,13 @@ export component StudioSlider inherits Rectangle {
         border-radius: self.width / 2;
         x: root.norm * track.width - (self.width - 14px) / 2;
         y: (parent.height - self.height) / 2;
-        background: Theme.high-contrast ? #ffffff : @linear-gradient(180deg, #ffffff 0%, #e5eaf3 100%);
+        background: Theme.high-contrast
+            ? (!Theme.dark-mode ? Theme.accent-a : #ffffff)
+            : @linear-gradient(180deg, #ffffff 0%, #e5eaf3 100%);
         border-width: (fs.has-focus && root.enabled) ? 2.5px : 2px;
         border-color: (fs.has-focus && root.enabled) ? Theme.focus-ring
-            : (ta.pressed ? Theme.accent-b : Theme.accent-a);
+            : (Theme.high-contrast && !Theme.dark-mode ? Theme.border-strong
+                : (ta.pressed ? Theme.accent-b : Theme.accent-a));
         drop-shadow-blur: Theme.high-contrast ? 0px : ((ta.has-hover || ta.pressed) ? (12px * Theme.glow-strength + 4px) : 5px);
         drop-shadow-offset-y: Theme.high-contrast ? 0px : 1.5px;
         drop-shadow-color: (ta.has-hover || ta.pressed) ? Theme.cta-glow : rgba(0, 0, 0, 0.30);

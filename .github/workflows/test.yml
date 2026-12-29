@@ -65,6 +65,14 @@ jobs:
           test -f assets/models/swiftf0.onnx
           ! grep -q '"glib"' Cargo.lock
           for s in build.sh build_win.sh install.sh install-linux.sh launch.sh packaging/appimage/build_appimage.sh; do bash -n "$s"; done
+          # Verify packaging manifest version parity & valid 64-hex SHA-256 checksums
+          CARGO_VER=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          grep -q "^pkgver=${CARGO_VER}$" packaging/aur/PKGBUILD
+          grep -qE "^sha256sums=\('[0-9a-fA-F]{64}'\)$" packaging/aur/PKGBUILD
+          grep -q "\"version\": \"${CARGO_VER}\"" packaging/scoop/n3k0-voice-changer.json
+          grep -qE "\"hash\": \"[0-9a-fA-F]{64}\"" packaging/scoop/n3k0-voice-changer.json
+          grep -q "^PackageVersion: ${CARGO_VER}$" packaging/winget/N3K0CH1.N3K0VoiceChanger.yaml
+          grep -qE "InstallerSha256: [0-9a-fA-F]{64}$" packaging/winget/N3K0CH1.N3K0VoiceChanger.yaml
 
       - name: Verify CMake Linux CLAP symbol isolation
         uses: ./.github/actions/verify-clap-dlls

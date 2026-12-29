@@ -257,7 +257,7 @@ static const ParamSpec kParams[P_COUNT] = {
 #define CLAP_SINC_TAPS 16
 #define CLAP_SINC_MASK (CLAP_SINC_TAPS - 1)
 #define CLAP_SINC_PHASES 256
-#define CLAP_SINC_DELAY 7.5
+#define CLAP_SINC_DELAY 8.0
 #define CLAP_OUT_FIFO_CAP 4096
 #define CLAP_OUT_FIFO_MASK (CLAP_OUT_FIFO_CAP - 1)
 
@@ -394,7 +394,7 @@ static void clap_reset_io_buffers(N3k0ClapInst *inst, int reinit_lut) {
 static const char *const kFeatures[] = {"audio-effect", "pitch-shifter", "voice", "mono", "stereo", NULL};
 
 #ifndef N3K0_VERSION
-#define N3K0_VERSION "6.0.0"
+#define N3K0_VERSION "6.0.1"
 #endif
 
 static const clap_plugin_descriptor_t kDesc = {

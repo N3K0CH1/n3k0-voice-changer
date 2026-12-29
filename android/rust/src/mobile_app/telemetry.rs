@@ -150,15 +150,17 @@ impl MobileCtrl {
 
                 // Skip all Slint UI formatting & chart buffers while backgrounded/paused
                 if !is_paused {
-                    let orb_db = if self.effective_mute() { -90.0 } else { tel.in_db as f32 };
-                    let orb_voiced = voiced && !self.effective_mute();
+                    let muted = self.effective_mute();
+                    let orb_db = if muted { -90.0 } else { tel.in_db as f32 };
+                    let orb_voiced = voiced && !muted;
+                    let plot_out_hz = if muted { 0.0 } else { out_hz };
                     self.motion
-                        .set_voice_telemetry(true, orb_db, out_hz as f32, orb_voiced);
+                        .set_voice_telemetry(true, orb_db, plot_out_hz as f32, orb_voiced);
                     self.motion.set_bypass_frost(self.effective_bypass());
-                    self.motion.scene.muted = self.effective_mute();
+                    self.motion.scene.muted = muted;
                     self.pitch_chart.live = true;
                     self.coach_chart.live = true;
-                    self.pitch_chart.add(tel.f0_hz, out_hz);
+                    self.pitch_chart.add(tel.f0_hz, plot_out_hz);
                     // Coach ALWAYS plots the user's NATURAL voice F0 against the target corridor!
                     self.coach_chart.add(tel.f0_hz, tel.f0_hz);
                     if voiced && tel.f1_hz > 150.0 && tel.f2_hz > 400.0 {
@@ -171,8 +173,10 @@ impl MobileCtrl {
 
                     let opt = win.global::<MobileOptical>();
                     opt.set_hero_hz(
-                        if out_hz > 40.0 {
-                            format!("{out_hz:.0} Hz")
+                        if muted {
+                            "Muted".into()
+                        } else if plot_out_hz > 40.0 {
+                            format!("{plot_out_hz:.0} Hz")
                         } else {
                             "— Hz".into()
                         }
@@ -201,15 +205,17 @@ impl MobileCtrl {
                         }
                         .into(),
                     );
-                    if voiced {
+                    if muted {
+                        opt.set_hero_vowel("muted".into());
+                    } else if voiced {
                         opt.set_hero_vowel(classify_vowel_label(tel.f1_hz, tel.f2_hz).into());
                     }
                     opt.set_input_level(((tel.in_db + 60.0) / 60.0).clamp(0.0, 1.0) as f32);
-                    let eff_out_db = if self.effective_mute() { -90.0 } else { tel.out_db };
+                    let eff_out_db = if muted { -90.0 } else { tel.out_db };
                     opt.set_output_level(((eff_out_db + 60.0) / 60.0).clamp(0.0, 1.0) as f32);
                     opt.set_input_db_text(format!("{:.0} dB", tel.in_db.max(-90.0)).into());
                     opt.set_output_db_text(format!("{:.0} dB", eff_out_db.max(-90.0)).into());
-                    opt.set_voice_active(voiced);
+                    opt.set_voice_active(orb_voiced);
                     win.global::<MobileShell>()
                         .set_latency_text(format!("≈ {:.0} ms", tel.lat_ms).into());
 

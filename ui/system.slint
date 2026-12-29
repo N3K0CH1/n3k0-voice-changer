@@ -88,9 +88,9 @@ component SurfaceSwatchCard inherits Rectangle {
     callback clicked();
 
     property <bool> is-dark: root.kind != "porcelain";
-    property <color> dot-a: Theme.accent-a;
-    property <color> dot-b: Theme.accent-b;
-    property <color> dot-c: Theme.accent-c;
+    property <color> dot-a: root.is-dark ? Tokens.fem-a-dark : Tokens.fem-a-light;
+    property <color> dot-b: root.is-dark ? Tokens.fem-b-dark : Tokens.fem-b-light;
+    property <color> dot-c: root.is-dark ? Tokens.fem-c-dark : Tokens.fem-c-light;
 
     accessible-role: button;
     accessible-label: root.label;

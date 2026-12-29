@@ -165,12 +165,15 @@ void main() {
     vec2 pBezel = p - errOffset * 0.16;
     float rBezel = length(pBezel);
 
+    float dMix = smoothstep(0.0, 1.0, clamp(u_dark, 0.0, 1.0));
     vec3 cA = u_ca;
     vec3 cB = u_cb;
     vec3 cC = u_cc;
-    vec3 idleTone = vec3(0.52, 0.64, 0.86);
-    float wake = smoothstep(0.0, 0.32, u_energy);
-    cA = mix(idleTone, cA, 0.52 + 0.48 * wake);
+    if (!isHc) {
+        vec3 idleTone = mix(mix(cA, vec3(0.78, 0.74, 0.70), 0.28), vec3(0.52, 0.64, 0.86), dMix);
+        float wake = smoothstep(0.0, 0.32, u_energy);
+        cA = mix(idleTone, cA, 0.52 + 0.48 * wake);
+    }
 
     vec3 errA = vec3(0.988, 0.282, 0.388);
     vec3 errB = vec3(0.882, 0.114, 0.282);
@@ -188,7 +191,6 @@ void main() {
         cB = vec3(lb * 0.68, lb * 0.72, lb * 0.80);
         cC = vec3(lc * 0.68, lc * 0.72, lc * 0.80);
     }
-    float dMix = smoothstep(0.0, 1.0, clamp(u_dark, 0.0, 1.0));
     vec3 gold = mix(vec3(0.541, 0.337, 0.000), vec3(0.961, 0.725, 0.259), dMix);
     vec3 goldHi = mix(vec3(0.573, 0.251, 0.055), vec3(1.0, 0.945, 0.72), dMix);
     vec3 frostCol = mix(vec3(0.012, 0.412, 0.631), vec3(0.58, 0.85, 0.98), dMix);

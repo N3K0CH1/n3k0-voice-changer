@@ -234,7 +234,8 @@ struct N3k0Engine {
     SvfFilter contour, body, pres, air;
     SvfFilter comp_sc_hpf;
     DeEsser deess;
-    DeEsser rvc_deess; /* dedicated gentle sibilance polish for RVC Persona output */
+    DeEsser rvc_deess; /* dedicated gentle sibilance polish for neural output */
+    int rvc_deess_bus; /* last dominant neural bus (0=none, 1=pcnsf, 2=rvc, 3=mvc, 4=svc) */
     KWeight kw;
     PeakLimiter lim;
     N3k0Spec spec;
@@ -417,10 +418,14 @@ static void engine_publish_params_locked(N3k0Engine *e, int bump_relearn) {
  * (zero pthread_create / blocking load_lock calls on the real-time audio thread!). */
 static void engine_maybe_trigger_neural_loads(N3k0Engine *e, const Params *p) {
 #ifndef N3K0_DSP_PURE_ONLY
-    if (!e || !p || e->is_offline || !e->neural) return;
+    if (!e || !p || !e->neural) return;
     if (p->denoise > 0.001 && p->denoise_mode == 1) {
         if (__atomic_exchange_n(&e->gtcrn_tried, 1, __ATOMIC_ACQ_REL) == 0) {
-            n3k0_neural_gtcrn_start_load_async(e->neural);
+            if (e->is_offline) {
+                n3k0_neural_gtcrn_init_sync(e->neural, 0);
+            } else {
+                n3k0_neural_gtcrn_start_load_async(e->neural);
+            }
         }
     }
     int svc_w = p->seedvc_enable;
@@ -429,7 +434,11 @@ static void engine_maybe_trigger_neural_loads(N3k0Engine *e, const Params *p) {
     int pc_w = p->pcnsf_enable && !svc_w && !mvc_w && !rvc_w;
     if (p->neural_polish && !rvc_w && !pc_w) {
         if (!n3k0_neural_np_init_tried(e->neural)) {
-            n3k0_neural_np_start_load_async(e->neural);
+            if (e->is_offline) {
+                (void)n3k0_neural_np_load_sync(e->neural);
+            } else {
+                n3k0_neural_np_start_load_async(e->neural);
+            }
         }
     }
 #else
@@ -574,6 +583,7 @@ N3k0Engine *n3k0_engine_create(const N3k0EngineInitOpts *opts) {
     cep_init(&e->cep, low_latency);
     deesser_init(&e->deess, SAMPLE_RATE);
     deesser_init(&e->rvc_deess, SAMPLE_RATE);
+    e->rvc_deess_bus = 0;
     kw_init(&e->kw, SAMPLE_RATE);
     lim_init(&e->lim);
     n3k0_spec_init(&e->spec);
@@ -808,6 +818,7 @@ void n3k0_engine_reset_dsp(N3k0Engine *e) {
     cep_init(&e->cep, e->low_latency);
     deesser_init(&e->deess, SAMPLE_RATE);
     deesser_init(&e->rvc_deess, SAMPLE_RATE);
+    e->rvc_deess_bus = 0;
     kw_init(&e->kw, SAMPLE_RATE);
     lim_init(&e->lim);
     n3k0_spec_init(&e->spec);
@@ -1933,19 +1944,25 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         svc_dlat = (unsigned)(sl > 0 ? sl : 1);
         if (svc_dlat >= N3K0_NEURAL_DRY_CAP - BLOCK_SIZE) svc_dlat = N3K0_NEURAL_DRY_CAP - BLOCK_SIZE - 1;
     }
-    /* Optional neural post-polish: apply shared de-esser ONLY to the single dominant neural bus
-     * (never run e->rvc_deess twice on two overlapping crossfade buses -> avoids biquad state corruption!) */
-    if (p.sib_db < -1.0) {
+    /* Optional neural post-polish: apply shared de-esser ONLY to the single dominant neural bus,
+     * reset biquad/envelope state on bus transitions, and smoothly ramp gr_db out above -1.0 dB! */
+    {
         float *deess_target = NULL;
+        int deess_bus = 0;
         float best_mix = 0.0f;
-        if (svc_running && svcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = svcmix[BLOCK_SIZE - 1]; deess_target = svcout; }
-        if (mvc_running && mvcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = mvcmix[BLOCK_SIZE - 1]; deess_target = mvcout; }
-        if (rvc_running && rvcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = rvcmix[BLOCK_SIZE - 1]; deess_target = rvcout; }
-        if (pcnsf_running && pcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = pcmix[BLOCK_SIZE - 1]; deess_target = pcout; }
-        if (deess_target) {
+        if (svc_running && svcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = svcmix[BLOCK_SIZE - 1]; deess_target = svcout; deess_bus = 4; }
+        if (mvc_running && mvcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = mvcmix[BLOCK_SIZE - 1]; deess_target = mvcout; deess_bus = 3; }
+        if (rvc_running && rvcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = rvcmix[BLOCK_SIZE - 1]; deess_target = rvcout; deess_bus = 2; }
+        if (pcnsf_running && pcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = pcmix[BLOCK_SIZE - 1]; deess_target = pcout; deess_bus = 1; }
+        if (deess_bus != e->rvc_deess_bus) {
+            deesser_reset(&e->rvc_deess);
+            e->rvc_deess_bus = deess_bus;
+        }
+        if (deess_target && (p.sib_db < -1.0 || fabs(e->rvc_deess.gr_db) > 0.02)) {
+            double eff_sib = (p.sib_db < -1.0) ? p.sib_db : 0.0;
             double nbuf[BLOCK_SIZE];
             for (int i = 0; i < BLOCK_SIZE; i++) nbuf[i] = (double)deess_target[i];
-            deesser_block(&e->rvc_deess, nbuf, BLOCK_SIZE, p.sib_db, 1.0, p.voice_mode, SAMPLE_RATE);
+            deesser_block(&e->rvc_deess, nbuf, BLOCK_SIZE, eff_sib, 1.0, p.voice_mode, SAMPLE_RATE);
             for (int i = 0; i < BLOCK_SIZE; i++) deess_target[i] = (float)nbuf[i];
         }
     }

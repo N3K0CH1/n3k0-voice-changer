@@ -145,10 +145,12 @@ export component MobileTouchSlider inherits VerticalLayout {
             y: (parent.height - self.height) / 2;
             border-radius: self.width / 2;
             background: Theme.high-contrast
-                ? #ffffff
+                ? (!Theme.dark-mode ? Theme.accent-a : #ffffff)
                 : @linear-gradient(180deg, #ffffff 0%, #e5eaf4 100%);
             border-width: 2.5px;
-            border-color: ta.pressed ? Theme.accent-b : Theme.accent-a;
+            border-color: (Theme.high-contrast && !Theme.dark-mode)
+                ? Theme.border-strong
+                : (ta.pressed ? Theme.accent-b : Theme.accent-a);
             drop-shadow-blur: Theme.high-contrast ? 0px : (ta.pressed ? (14px * max(0.5, Theme.glow-strength)) : 7px);
             drop-shadow-offset-y: Theme.high-contrast ? 0px : 2px;
             drop-shadow-color: ta.pressed ? Theme.cta-glow : rgba(0, 0, 0, 0.32);
@@ -210,6 +212,8 @@ component MobilePresetTile inherits Rectangle {
     in property <bool> selected: MobileStage.active-preset == name;
 
     horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
     height: 78px;
     border-radius: 14px;
     transform-scale: tile-ta.pressed ? 0.95 : 1.0;
@@ -304,6 +308,8 @@ export component MobileStageWorkspace inherits Flickable {
     out property <length> pitch-chart-h: pitch-box.height;
     out property <length> res-bar-w: res-box.width;
     out property <length> res-bar-h: res-box.height;
+    out property <length> orb-abs-x: hero-orb.absolute-position.x + hero-orb.width / 2;
+    out property <length> orb-abs-y: hero-orb.absolute-position.y + hero-orb.height / 2;
 
     interactive: !MobileShell.slider-dragging;
     content-width: self.width;
@@ -547,17 +553,17 @@ export component MobileStageWorkspace inherits Flickable {
             clip-content: false;
 
             VerticalLayout {
-                padding: 14px;
+                padding: root.width < 390px ? 12px : 14px;
                 spacing: 10px;
 
                 HorizontalLayout {
-                    spacing: 14px;
-                    alignment: start;
+                    spacing: root.width < 390px ? 10px : 14px;
 
                     // Raymarched 3D Vocal Core Orb (Tap = Go Live / Stop, unified with Desktop!)
-                    Rectangle {
-                        width: 112px;
-                        height: 112px;
+                    hero-orb := Rectangle {
+                        width: root.width < 390px ? 92px : 112px;
+                        height: self.width;
+                        horizontal-stretch: 0;
                         background: transparent;
                         transform-scale: orb-ta.pressed ? 0.94 : 1.0;
                         animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
@@ -585,45 +591,49 @@ export component MobileStageWorkspace inherits Flickable {
                         }
                     }
 
-                    // Live readout + Power button
+                    // Live readout + Power button (stretches cleanly inside 360dp cards with zero overflow!)
                     VerticalLayout {
                         horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
                         alignment: center;
                         spacing: 5px;
 
-                        HorizontalLayout {
-                            spacing: 6px;
-                            alignment: start;
-                            Text {
-                                text: MobileOptical.gold-streak-active
-                                    ? "⚡ CHAMPAGNE GOLD STREAK"
-                                    : (MobileShell.voice-mode == 0 ? "● FEMININE VOCAL CORE" : "● MASCULINE VOCAL CORE");
-                                font-family: Theme.font-mono;
-                                font-size: 10px;
-                                font-weight: 700;
-                                color: MobileOptical.gold-streak-active ? Theme.accent-gold : Theme.accent-a;
-                            }
+                        Text {
+                            text: MobileOptical.gold-streak-active
+                                ? "⚡ CHAMPAGNE GOLD STREAK"
+                                : (MobileShell.voice-mode == 0 ? "● FEMININE VOCAL CORE" : "● MASCULINE VOCAL CORE");
+                            font-family: Theme.font-mono;
+                            font-size: 9.8px;
+                            font-weight: 700;
+                            color: MobileOptical.gold-streak-active ? Theme.accent-gold : Theme.accent-a;
+                            overflow: elide;
                         }
 
                         HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
+                            spacing: 8px;
                             Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
                                 text: MobileOptical.hero-hz;
                                 font-family: Theme.font-display;
-                                font-size: 28px;
+                                font-size: root.width < 390px ? 23px : 28px;
                                 font-weight: 700;
                                 letter-spacing: -0.6px;
                                 color: MobileOptical.gold-streak-active ? Theme.accent-gold : Theme.text-primary;
+                                vertical-alignment: center;
+                                overflow: elide;
                             }
                             StudioButton {
+                                horizontal-stretch: 0;
                                 text: MobileShell.engine-state == "live" ? "Stop"
                                     : (MobileShell.engine-state == "starting" ? "Starting…" : "Go Live");
                                 primary: MobileShell.engine-state != "live";
                                 danger: MobileShell.engine-state == "live";
-                                height: 42px;
-                                min-h: 42px;
-                                h-pad: 14px;
+                                height: 40px;
+                                min-h: 40px;
+                                h-pad: root.width < 390px ? 10px : 14px;
+                                font-size: root.width < 390px ? 11.5px : 12px;
                                 clicked => {
                                     MobileShell.haptic(1);
                                     MobileShell.toggle-live();
@@ -633,11 +643,16 @@ export component MobileStageWorkspace inherits Flickable {
 
                         HorizontalLayout {
                             spacing: 6px;
-                            alignment: start;
                             BadgePill {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
                                 text: MobileOptical.hero-delta;
                             }
                             BadgePill {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
                                 text: MobileOptical.hero-vowel;
                                 live: MobileShell.engine-state == "live";
                             }
@@ -962,6 +977,8 @@ export component MobileStageWorkspace inherits Flickable {
 
                 HorizontalLayout {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     spacing: 8px;
                     RadialGauge {
                         ring-size: 40px;
@@ -971,14 +988,18 @@ export component MobileStageWorkspace inherits Flickable {
                         center-text: MobileStage.profile-f0-prog >= 0.99 ? "✓" : round(MobileStage.profile-f0-prog * 100.0) + "%";
                     }
                     VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         alignment: center;
-                        Text { text: MobileStage.profile-f0; font-family: Theme.font-display; font-size: 15px; font-weight: 700; color: Theme.text-primary; }
+                        Text { text: MobileStage.profile-f0; font-family: Theme.font-display; font-size: 15px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
                         Text { text: MobileStage.profile-f0-sub; font-family: Theme.font-ui; font-size: 10.5px; color: Theme.text-secondary; overflow: elide; }
                     }
                 }
 
                 HorizontalLayout {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     spacing: 8px;
                     RadialGauge {
                         ring-size: 40px;
@@ -988,9 +1009,11 @@ export component MobileStageWorkspace inherits Flickable {
                         center-text: MobileStage.profile-timbre-sub;
                     }
                     VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         alignment: center;
-                        Text { text: MobileStage.profile-timbre; font-family: Theme.font-display; font-size: 15px; font-weight: 700; color: Theme.text-primary; }
-                        Text { text: MobileStage.profile-applied; font-family: Theme.font-mono; font-size: 11px; font-weight: 700; color: Theme.accent-a; }
+                        Text { text: MobileStage.profile-timbre; font-family: Theme.font-display; font-size: 15px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
+                        Text { text: MobileStage.profile-applied; font-family: Theme.font-mono; font-size: 11px; font-weight: 700; color: Theme.accent-a; overflow: elide; }
                     }
                 }
             }

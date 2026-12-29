@@ -64,7 +64,7 @@ impl Default for PitchGraphState {
 
 impl PitchGraphState {
     const LO: f64 = 65.0;
-    const HI: f64 = 360.0;
+    const HI: f64 = 380.0;
 
     pub fn add(&mut self, f_in: f64, f_out: f64) {
         let now = Instant::now();
@@ -118,9 +118,33 @@ impl PitchGraphState {
         if (y - ty).abs() <= 10.0 {
             return true;
         }
-        let badge_bottom = if self.backend_badge.is_empty() { py } else { py + 27.0 };
-        let pill_y = clamp_safe(ty - 9.0, badge_bottom, py + ph - 20.0);
-        x >= px + 6.0 && x <= px + 84.0 && y >= pill_y && y <= pill_y + 18.0
+        let pill_w = 78.0;
+        let (pill_x, pill_y) = self.target_pill_pos(px, py, pw, ph, ty, pill_w);
+        x >= pill_x && x <= pill_x + pill_w && y >= pill_y && y <= pill_y + 18.0
+    }
+
+    fn backend_badge_width(&self, pw: f32) -> f32 {
+        if self.backend_badge.is_empty() {
+            return 0.0;
+        }
+        (measure_text(&self.backend_badge, 10.8, FontKind::SansBold) + 16.0)
+            .max(64.0)
+            .min(pw - 12.0)
+    }
+
+    fn target_pill_pos(&self, px: f32, py: f32, pw: f32, ph: f32, ty: f32, pill_w: f32) -> (f32, f32) {
+        let pb = py + ph;
+        let bw = self.backend_badge_width(pw);
+        let badge_bottom = if bw > 0.0 { py + 27.0 } else { py };
+        let desired_y = clamp_safe(ty - 9.0, py + 4.0, pb - 20.0);
+        if bw > 0.0 && desired_y < badge_bottom {
+            let right_x = px + 6.0 + bw + 6.0;
+            if right_x + pill_w <= px + pw - 6.0 {
+                return (right_x, desired_y);
+            }
+            return (px + 6.0, clamp_safe(desired_y, badge_bottom, pb - 20.0));
+        }
+        (px + 6.0, desired_y)
     }
 
     pub fn render(&self, w_px: u32, h_px: u32, pal: &ThemePalette) -> Image {
@@ -299,11 +323,8 @@ impl PitchGraphState {
         }
 
         // Backend badge
-        let mut badge_bottom = py;
         if !self.backend_badge.is_empty() {
-            let bw = (measure_text(&self.backend_badge, 10.8, FontKind::SansBold) + 16.0)
-                .max(64.0)
-                .min(pw - 12.0);
+            let bw = self.backend_badge_width(pw);
             let bx = px + 6.0;
             let by = py + 4.0;
             if let Some(bp) = rounded_rect_path(bx, by, bw, 19.0, 6.0) {
@@ -323,17 +344,16 @@ impl PitchGraphState {
                 Align::Center,
                 pal.accent_hi,
             );
-            badge_bottom = by + 23.0;
         }
 
-        // Draggable target pill
+        // Draggable target pill (sits beside backend badge when near top instead of colliding/clamping off-line)
         if let Some(tgt) = self.target_hz {
             let ty = Self::y_of(tgt, py, ph);
             let active = self.dragging_target
                 || self.hover.map(|(hx, hy)| self.hit_target(hx, hy, w, h)).unwrap_or(false);
-            let pill_y = clamp_safe(ty - 9.0, badge_bottom, pb - 20.0);
             let pill_w = 78.0;
-            if let Some(pp) = rounded_rect_path(px + 6.0, pill_y, pill_w, 18.0, 6.0) {
+            let (pill_x, pill_y) = self.target_pill_pos(px, py, pw, ph, ty, pill_w);
+            if let Some(pp) = rounded_rect_path(pill_x, pill_y, pill_w, 18.0, 6.0) {
                 fill_solid(pm, &pp, pal.popup.with_alpha_f(0.95), xf);
                 stroke_solid(
                     pm,
@@ -345,7 +365,7 @@ impl PitchGraphState {
                 );
             }
             // Crisp vector up/down drag chevron on left of target pill (font-independent)
-            let cx_ic = px + 14.5;
+            let cx_ic = pill_x + 8.5;
             let cy_ic = pill_y + 9.0;
             let mut chev = PathBuilder::new();
             chev.move_to(cx_ic - 2.6, cy_ic - 1.4);
@@ -360,7 +380,7 @@ impl PitchGraphState {
             draw_text_dpr(
                 pm,
                 &format!("{tgt:.0} Hz"),
-                px + 20.0,
+                pill_x + 14.0,
                 pill_y,
                 pill_w - 18.0,
                 18.0,
@@ -451,12 +471,22 @@ impl PitchGraphState {
             } else {
                 y1 + 2.0
             };
+            let lbl_w = measure_text(label, 10.5, FontKind::SansBold) + 10.0;
+            let lbl_x = (pr - lbl_w - 4.0).max(px + 4.0);
+            if let Some(sp) = rounded_rect_path(lbl_x, lbl_y - 1.0, lbl_w, 15.0, 4.0) {
+                fill_solid(
+                    pm,
+                    &sp,
+                    pal.well.with_alpha_f(if pal.high_contrast { 0.95 } else { 0.78 }),
+                    xf,
+                );
+            }
             draw_text_dpr(
                 pm,
                 label,
-                pr - 138.0,
+                lbl_x,
                 lbl_y,
-                134.0,
+                lbl_w - 4.0,
                 14.0,
                 10.5,
                 dpr,
@@ -484,12 +514,17 @@ impl PitchGraphState {
         } else {
             &[("80", 80.0), ("100", 100.0), ("130", 130.0), ("160", 160.0), ("200", 200.0), ("250", 250.0), ("320", 320.0)]
         };
+        let mut last_lbl_y: Option<f32> = None;
         for &(lbl, f) in grid_pts {
             let y = Self::y_of(f, py, ph);
             if let Some(lp) = line_path(px, y, pr, y) {
                 stroke_solid(pm, &lp, pal.chart_grid, 1.0, None, xf);
             }
-            draw_text_dpr(pm, lbl, 2.0, y - 7.0, 39.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.9));
+            // Cull colliding Y-axis labels on short charts (e.g. 1120x680 min window)
+            if last_lbl_y.is_none_or(|ly| (y - ly).abs() >= 15.0) {
+                draw_text_dpr(pm, lbl, 2.0, y - 7.0, 39.0, 14.0, 10.0, dpr, FontKind::Mono, Align::Right, pal.muted.with_alpha_f(0.9));
+                last_lbl_y = Some(y);
+            }
         }
         draw_text_dpr(pm, &format!("−{} s", self.span_s as i32), px, pb + 4.0, 80.0, 14.0, 10.5, dpr, FontKind::Sans, Align::Left, pal.muted.with_alpha_f(0.9));
         draw_text_dpr(pm, "now", pr - 50.0, pb + 4.0, 50.0, 14.0, 10.5, dpr, FontKind::Sans, Align::Right, pal.muted.with_alpha_f(0.9));

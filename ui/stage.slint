@@ -547,7 +547,6 @@ export component StageWorkspace inherits Rectangle {
 
                     HorizontalLayout {
                         spacing: 12px;
-                        alignment: start;
 
                         compact-orb := Rectangle {
                             width: 82px;
@@ -643,8 +642,8 @@ export component StageWorkspace inherits Rectangle {
                     icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2";
                     icon-color: Theme.accent-b;
                     vertical-stretch: 1;
-                    pad: Theme.compact-density ? 8px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 10px : 12px);
-                    body-spacing: Theme.compact-density ? 4px : ((SystemState.vbcable-missing && PersonaState.any-persona-enable) ? 4px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 5px : 7px));
+                    pad: (Theme.compact-density || (SystemState.vbcable-missing && PersonaState.any-persona-enable)) ? 8px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 10px : 12px);
+                    body-spacing: (Theme.compact-density || (SystemState.vbcable-missing && PersonaState.any-persona-enable)) ? 4px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 5px : 7px);
 
                     if PersonaState.any-persona-enable: NoticeBanner {
                         text: PersonaState.seedvc-enable
@@ -668,7 +667,7 @@ export component StageWorkspace inherits Rectangle {
                             min-width: 0px;
                             preferred-width: 0px;
                             compact: SystemState.vbcable-missing && PersonaState.any-persona-enable;
-                            card-min-h: (SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px;
+                            card-min-h: (SystemState.vbcable-missing && PersonaState.any-persona-enable) ? 54px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px);
                             name: "Light";
                             desc: StageState.light-desc;
                             dots: 1;
@@ -682,7 +681,7 @@ export component StageWorkspace inherits Rectangle {
                             min-width: 0px;
                             preferred-width: 0px;
                             compact: SystemState.vbcable-missing && PersonaState.any-persona-enable;
-                            card-min-h: (SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px;
+                            card-min-h: (SystemState.vbcable-missing && PersonaState.any-persona-enable) ? 54px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px);
                             name: "Medium";
                             desc: StageState.medium-desc;
                             dots: 2;
@@ -696,7 +695,7 @@ export component StageWorkspace inherits Rectangle {
                             min-width: 0px;
                             preferred-width: 0px;
                             compact: SystemState.vbcable-missing && PersonaState.any-persona-enable;
-                            card-min-h: (SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px;
+                            card-min-h: (SystemState.vbcable-missing && PersonaState.any-persona-enable) ? 54px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px);
                             name: "Strong";
                             desc: StageState.strong-desc;
                             dots: 3;
@@ -740,7 +739,8 @@ export component StageWorkspace inherits Rectangle {
                     }
 
                     SubCard {
-                        pad: 8px;
+                        vertical-stretch: 0;
+                        pad: (SystemState.vbcable-missing && PersonaState.any-persona-enable) ? 6px : 8px;
                         Text {
                             text: "Pitch mode";
                             font-size: 10.6px;
@@ -756,55 +756,61 @@ export component StageWorkspace inherits Rectangle {
                             }
                         }
 
-                        p-formant := ParamRow {
-                            label: "Timbre";
-                            tooltip: "Shifts vocal-tract resonance (formants). Higher = brighter/smaller vocal tract; lower = deeper/warmer.";
-                            param: StageState.formant;
-                            label-width: 84px;
-                            value-width: 58px;
-                            changed(v) => { root.param-changed("formant", v); }
-                            reset => { root.param-reset("formant"); }
-                            text-submitted(t) => { root.param-text-submitted("formant", t); }
-                            focus-released => { root.focus-released(); }
-                        }
+                        VerticalLayout {
+                            spacing: 0px;
 
-                        Rectangle {
-                            height: StageState.pitch-mode == 0 ? 0px : 26px;
-                            visible: StageState.pitch-mode != 0;
-                            clip: true;
-                            background: transparent;
-
-                            p-target := ParamRow {
-                                width: 100%;
-                                height: 26px;
-                                visible: StageState.pitch-mode == 2;
-                                enabled: StageState.pitch-mode == 2;
-                                focus-tag: "pitch-param";
-                                label: "Target pitch";
-                                tooltip: "Target average speaking pitch in Hz. Automatically adapts to your natural baseline while keeping your melody.";
-                                param: StageState.target-hz;
+                            p-formant := ParamRow {
+                                label: "Timbre";
+                                tooltip: "Shifts vocal-tract resonance (formants). Higher = brighter/smaller vocal tract; lower = deeper/warmer.";
+                                param: StageState.formant;
                                 label-width: 84px;
                                 value-width: 58px;
-                                changed(v) => { root.param-changed("target_hz", v); }
-                                reset => { root.param-reset("target_hz"); }
-                                text-submitted(t) => { root.param-text-submitted("target_hz", t); }
+                                changed(v) => { root.param-changed("formant", v); }
+                                reset => { root.param-reset("formant"); }
+                                text-submitted(t) => { root.param-text-submitted("formant", t); }
                                 focus-released => { root.focus-released(); }
                             }
-                            p-pitch-st := ParamRow {
-                                width: 100%;
-                                height: 26px;
-                                visible: StageState.pitch-mode == 1;
-                                enabled: StageState.pitch-mode == 1;
-                                focus-tag: "pitch-param";
-                                label: "Pitch shift";
-                                tooltip: "Fixed pitch transposition in semitones regardless of your input pitch.";
-                                param: StageState.pitch-st;
-                                label-width: 84px;
-                                value-width: 58px;
-                                changed(v) => { root.param-changed("pitch_st", v); }
-                                reset => { root.param-reset("pitch_st"); }
-                                text-submitted(t) => { root.param-text-submitted("pitch_st", t); }
-                                focus-released => { root.focus-released(); }
+
+                            Rectangle {
+                                height: StageState.pitch-mode == 0 ? 0px : 32px;
+                                visible: StageState.pitch-mode != 0;
+                                clip: true;
+                                background: transparent;
+
+                                p-target := ParamRow {
+                                    y: 6px;
+                                    width: 100%;
+                                    height: 26px;
+                                    visible: StageState.pitch-mode == 2;
+                                    enabled: StageState.pitch-mode == 2;
+                                    focus-tag: "pitch-param";
+                                    label: "Target pitch";
+                                    tooltip: "Target average speaking pitch in Hz. Automatically adapts to your natural baseline while keeping your melody.";
+                                    param: StageState.target-hz;
+                                    label-width: 84px;
+                                    value-width: 58px;
+                                    changed(v) => { root.param-changed("target_hz", v); }
+                                    reset => { root.param-reset("target_hz"); }
+                                    text-submitted(t) => { root.param-text-submitted("target_hz", t); }
+                                    focus-released => { root.focus-released(); }
+                                }
+                                p-pitch-st := ParamRow {
+                                    y: 6px;
+                                    width: 100%;
+                                    height: 26px;
+                                    visible: StageState.pitch-mode == 1;
+                                    enabled: StageState.pitch-mode == 1;
+                                    focus-tag: "pitch-param";
+                                    label: "Pitch shift";
+                                    tooltip: "Fixed pitch transposition in semitones regardless of your input pitch.";
+                                    param: StageState.pitch-st;
+                                    label-width: 84px;
+                                    value-width: 58px;
+                                    changed(v) => { root.param-changed("pitch_st", v); }
+                                    reset => { root.param-reset("pitch_st"); }
+                                    text-submitted(t) => { root.param-text-submitted("pitch_st", t); }
+                                    focus-released => { root.focus-released(); }
+                                }
                             }
                         }
                     }

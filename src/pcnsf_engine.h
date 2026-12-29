@@ -19,6 +19,7 @@
 #define N3K0_PCNSF_ENGINE_H
 
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +29,6 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include <pthread.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
@@ -383,10 +383,12 @@ static void pcnsf_try_load_swiftf0(PcNsfEngine *p) {
     if (!ws && outs[0] && outs[1]) {
         OrtTensorTypeAndShapeInfo *pi = NULL;
         ONNXTensorElementDataType pet = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
-        if (!p->api->GetTensorTypeAndShape(outs[0], &pi) && pi) {
+        OrtStatus *ts = p->api->GetTensorTypeAndShape(outs[0], &pi);
+        if (!ts && pi) {
             pcnsf_consume_st(p->api, p->api->GetTensorElementType(pi, &pet));
             p->api->ReleaseTensorTypeAndShapeInfo(pi);
         }
+        pcnsf_consume_st(p->api, ts);
         if (pet == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || pet == ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE) {
             p->swift_out_f64 = (pet == ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE);
             ok = 1;
@@ -462,8 +464,10 @@ static int pcnsf_load_sync_impl(PcNsfEngine *p, const char *model_path, int ep_p
 
     pcnsf_try_load_swiftf0(p);
 
-    /* Warmup 16-frame inference to verify exact input/output contract */
-    {
+    /* Warmup 16-frame inference to verify exact input/output contract;
+     * if a GPU EP created the session but fails kernel execution during warmup,
+     * retry once on CPU (matching rvc_engine.h). */
+    for (int attempt = 0; attempt < 2; attempt++) {
         float wmel[16 * PCNSF_MELS];
         float wf0[16];
         for (int i = 0; i < 16 * PCNSF_MELS; i++) wmel[i] = -11.5f;
@@ -482,7 +486,22 @@ static int pcnsf_load_sync_impl(PcNsfEngine *p, const char *model_path, int ep_p
         if (ins[0]) p->api->ReleaseValue(ins[0]);
         if (ins[1]) p->api->ReleaseValue(ins[1]);
         if (out_v) p->api->ReleaseValue(out_v);
-        if (!warm_ok) goto fail;
+        if (warm_ok) break;
+        if (attempt == 0 && ep_act != N3K0_EP_ACTIVE_CPU) {
+            n3k0_logf(N3K0_LOG_WARN, "PC-NSF-HiFiGAN warmup failed on %s (%s); falling back to CPU",
+                      n3k0_ort_ep_name(ep_act), (st && p->api) ? p->api->GetErrorMessage(st) : "run error");
+            pcnsf_consume_st(p->api, st); st = NULL;
+            if (p->sess_voc) { p->api->ReleaseSession(p->sess_voc); p->sess_voc = NULL; }
+            if (p->opts_voc) { p->api->ReleaseSessionOptions(p->opts_voc); p->opts_voc = NULL; }
+            st = p->api->CreateSessionOptions(&p->opts_voc);
+            if (!st) {
+                ep_act = n3k0_ort_configure_options(p->api, p->lib, p->opts_voc, N3K0_EP_CPU, 4);
+                st = n3k0_ort_create_session_utf8(p->api, p->env, resolved, p->opts_voc, &p->sess_voc);
+            }
+            if (st || !p->sess_voc) goto fail;
+            continue;
+        }
+        goto fail;
     }
 
     p->have_sola = 0;
@@ -604,10 +623,11 @@ static void pcnsf_extract_f0(PcNsfEngine *p, const float *win44, int n44, const 
                                                           : ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
         void *pd = NULL;
         float *cd = NULL;
-        if (n3k0_ort_check_tensor(p->api, outs[0], p_et, 2u, &n_sf) &&
-            n3k0_ort_check_tensor(p->api, outs[1], ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, n_sf, &n_cf) &&
-            !p->api->GetTensorMutableData(outs[0], &pd) &&
-            !p->api->GetTensorMutableData(outs[1], (void **)&cd) && pd && cd) {
+        int sf_chk = n3k0_ort_check_tensor(p->api, outs[0], p_et, 2u, &n_sf) &&
+                     n3k0_ort_check_tensor(p->api, outs[1], ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, n_sf, &n_cf);
+        OrtStatus *s1 = sf_chk ? p->api->GetTensorMutableData(outs[0], &pd) : NULL;
+        OrtStatus *s2 = (sf_chk && !s1) ? p->api->GetTensorMutableData(outs[1], (void **)&cd) : NULL;
+        if (sf_chk && !s1 && !s2 && pd && cd) {
             /* SwiftF0 frame j is centered at sample (256 * j) in wav16 (center=True, offset by +pad16 = 256).
              * STFT frame t covers win44[t*512 .. t*512 + 2048), centered at sample (t*512 + 1024) @ 44.1 kHz. */
             for (int t = 0; t < n_frames; t++) {
@@ -641,6 +661,8 @@ static void pcnsf_extract_f0(PcNsfEngine *p, const float *win44, int n44, const 
             }
             ok = 1;
         }
+        pcnsf_consume_st(p->api, s1);
+        pcnsf_consume_st(p->api, s2);
     }
     pcnsf_consume_st(p->api, st);
     for (int i = 0; i < 3; i++) if (ins[i]) p->api->ReleaseValue(ins[i]);
@@ -882,9 +904,10 @@ static int pcnsf_infer_chunk(PcNsfEngine *p, const float *win44, const float *vf
             size_t wn = 0;
             float *wd = NULL;
             const int s0 = (PCNSF_LEFT_F + PCNSF_EDGE_PAD) * PCNSF_HOP;
-            if (n3k0_ort_check_tensor(p->api, out_v, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-                                      (size_t)(s0 + chunk44), &wn) &&
-                !p->api->GetTensorMutableData(out_v, (void **)&wd) && wd) {
+            int voc_chk = n3k0_ort_check_tensor(p->api, out_v, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                                                (size_t)(s0 + chunk44), &wn);
+            OrtStatus *ws_d = voc_chk ? p->api->GetTensorMutableData(out_v, (void **)&wd) : NULL;
+            if (voc_chk && !ws_d && wd) {
                 int best_d = 0;
                 int was_have_sola = p->have_sola;
                 if (was_have_sola && s0 >= PCNSF_SOLA_HALF && s0 + PCNSF_SOLA_HALF + PCNSF_SOLA_LEN <= (int)wn) {
@@ -950,6 +973,7 @@ static int pcnsf_infer_chunk(PcNsfEngine *p, const float *win44, const float *vf
                 }
                 voc_ok = 1;
             }
+            pcnsf_consume_st(p->api, ws_d);
         }
         if (!voc_ok) {
             if (!p->warned_run) {

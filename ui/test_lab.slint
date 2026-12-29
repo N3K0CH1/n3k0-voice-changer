@@ -190,7 +190,7 @@ export component TestLabWorkspace inherits Rectangle {
                 }
             }
 
-            Text {
+            if LabState.status-text != "": Text {
                 text: LabState.status-text;
                 font-family: Theme.font-mono;
                 font-size: 10.4px;
@@ -206,23 +206,30 @@ export component TestLabWorkspace inherits Rectangle {
 
             Card {
                 horizontal-stretch: 12;
+                min-width: 0px;
+                preferred-width: 0px;
 
                 HorizontalLayout {
                     alignment: space-between;
                     spacing: 8px;
                     HorizontalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         spacing: 8px;
                         VerticalLayout {
                             alignment: center;
+                            horizontal-stretch: 0;
                             CardIconBadge {
                                 icon-color: Theme.accent-b;
                                 icon-commands: "M12 8v4l3 3 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z";
                             }
                         }
                         VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                             spacing: 1px;
-                            Text { text: "Take History Bank"; font-family: Theme.font-display; font-size: 13.8px; font-weight: 700; color: Theme.text-primary; }
-                            Text { text: "click any saved take to inspect & compare A/B"; font-size: 10.4px; color: Theme.text-muted; }
+                            Text { text: "Take History Bank"; font-family: Theme.font-display; font-size: 13.8px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
+                            Text { text: "click any saved take to inspect & compare A/B"; font-size: 10.4px; color: Theme.text-muted; overflow: elide; }
                         }
                     }
                     HorizontalLayout {
@@ -387,6 +394,8 @@ export component TestLabWorkspace inherits Rectangle {
 
             Card {
                 horizontal-stretch: 9;
+                min-width: 0px;
+                preferred-width: 0px;
                 title: "Offline Audio File Processor";
                 subtitle: "native decoder for .wav, .mp3, .flac, .ogg, .m4a (no ffmpeg needed)";
                 icon-commands: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12";
