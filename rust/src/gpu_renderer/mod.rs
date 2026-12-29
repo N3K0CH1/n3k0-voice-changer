@@ -281,7 +281,7 @@ unsafe fn render_dirty_fbo_canvases(
                 res.sky_target.width as f32,
                 res.sky_target.height as f32,
             );
-            gl.uniform_1_f32(us.u_aspect.as_ref(), scene.sky_aspect.clamp(1.5, 10.0));
+            gl.uniform_1_f32(us.u_aspect.as_ref(), scene.sky_aspect.clamp(1.5, 28.0));
             gl.uniform_1_f32(
                 us.u_corner_frac.as_ref(),
                 scene.sky_corner_frac.clamp(0.0, 0.5),

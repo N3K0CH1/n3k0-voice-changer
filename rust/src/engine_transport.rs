@@ -52,6 +52,9 @@ pub trait EngineTransport: Send + Sync {
     fn poll_telemetry(&self, out: &mut FullTelemetry) -> bool;
     fn is_alive(&self) -> bool;
     fn stop(&self);
+    /// Detaches from a remote out-of-process transport (e.g. Android UID 2000 bridge) without
+    /// stopping the live audio session, used when the UI Activity is recreated or background-reclaimed.
+    fn detach_without_stopping(&self) {}
     fn capture_sample_rate(&self) -> u32 {
         48_000
     }

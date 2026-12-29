@@ -2565,7 +2565,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "n3k0-android"
-version = "6.0.1"
+version = "6.1.0"
 dependencies = [
  "ab_glyph",
  "android_logger",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "n3k0-engine-sys"
-version = "6.0.1"
+version = "6.1.0"
 dependencies = [
  "cc",
 ]

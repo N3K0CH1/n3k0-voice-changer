@@ -11,7 +11,7 @@ import androidx.annotation.RequiresApi
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.util.ArrayDeque
-import java.util.concurrent.CopyOnWriteArrayList
+import java.util.HashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -35,8 +35,8 @@ class AdbMdnsDiscovery(
     private var multicastLock: WifiManager.MulticastLock? = null
     private val lockObj = Any()
 
-    // API 34+ ServiceInfoCallbacks tracked for clean unregistration on stop()
-    private val activeInfoCallbacks = CopyOnWriteArrayList<Any>()
+    // API 34+ ServiceInfoCallbacks deduplicated by serviceName for clean unregistration on stop()
+    private val activeInfoCallbacks = HashMap<String, Any>()
     private val callbackExec = Executors.newSingleThreadExecutor { r ->
         Thread(r, "n3k0-mdns-cb").apply { isDaemon = true }
     }
@@ -122,6 +122,12 @@ class AdbMdnsDiscovery(
         }
         synchronized(lockObj) {
             if (!running.get() || callbackExec.isShutdown) return
+            val key = serviceInfo.serviceName.orEmpty()
+            activeInfoCallbacks.remove(key)?.let { prev ->
+                runCatching {
+                    nsd.unregisterServiceInfoCallback(prev as NsdManager.ServiceInfoCallback)
+                }
+            }
             val regOk = runCatching {
                 nsd.registerServiceInfoCallback(serviceInfo, callbackExec, cb)
                 true
@@ -129,7 +135,7 @@ class AdbMdnsDiscovery(
                 Log.w(TAG, "registerServiceInfoCallback failed: ${it.message}")
             }.getOrDefault(false)
             if (regOk) {
-                activeInfoCallbacks.add(cb)
+                activeInfoCallbacks[key] = cb
             }
         }
     }
@@ -232,7 +238,7 @@ class AdbMdnsDiscovery(
         synchronized(lockObj) {
             wasRunning = running.getAndSet(false)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                for (cb in activeInfoCallbacks) {
+                for (cb in activeInfoCallbacks.values) {
                     runCatching {
                         nsd.unregisterServiceInfoCallback(cb as NsdManager.ServiceInfoCallback)
                     }

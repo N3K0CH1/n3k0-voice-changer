@@ -407,11 +407,12 @@ export component TestLabWorkspace inherits Rectangle {
                     background: root.lab-drop-hover ? Theme.card-selected : Theme.inset-bg;
                     border-width: 1px;
                     border-color: root.lab-drop-hover ? Theme.accent-b : Theme.border-card;
+                    clip: true;
 
                     VerticalLayout {
                         alignment: center;
-                        padding: 18px;
-                        spacing: 10px;
+                        padding: Theme.compact-density ? 10px : 14px;
+                        spacing: Theme.compact-density ? 7px : 10px;
 
                         HorizontalLayout {
                             alignment: center;

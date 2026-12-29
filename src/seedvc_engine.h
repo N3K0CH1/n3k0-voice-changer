@@ -708,36 +708,49 @@ static int64_t *svc_run_content_scratch(SeedVcEngine *s, const float *wav16, int
     return toks;
 }
 
-/* Nearest-neighbor upsample tokens[ntok] -> length L + run regulator.onnx -> s->w_cond[L*512] */
-static float *svc_run_regulator_scratch(SeedVcEngine *s, const int64_t *toks, int ntok, int L) {
-    if (!s->sess_reg || !toks || ntok < 1 || L < 1) return NULL;
-    if (L > s->w_up_cap) {
-        int64_t *p = (int64_t *)realloc(s->w_up, (size_t)L * sizeof(int64_t));
+/* Nearest-neighbor upsample tokens with optional left context -> run regulator.onnx -> trailing L_new frames.
+ * Feeding left_tok preceding 50 Hz tokens keeps the 1D ConvNet receptive field seamless across chunk edges! */
+static float *svc_run_regulator_ctx_scratch(SeedVcEngine *s, const int64_t *toks,
+                                            int left_tok, int left_L, int new_tok, int new_L) {
+    int total_L = left_L + new_L;
+    if (!s->sess_reg || !toks || new_tok < 1 || new_L < 1 || left_tok < 0 || left_L < 0 || total_L < 1) return NULL;
+    if (total_L > s->w_up_cap) {
+        int64_t *p = (int64_t *)realloc(s->w_up, (size_t)total_L * sizeof(int64_t));
         if (!p) return NULL;
-        s->w_up = p; s->w_up_cap = L;
+        s->w_up = p; s->w_up_cap = total_L;
     }
     int64_t *up = s->w_up;
-    float scale = (float)ntok / (float)L;
-    for (int i = 0; i < L; i++) {
-        int idx = (int)floorf((float)i * scale);
-        if (idx >= ntok) idx = ntok - 1;
-        if (idx < 0) idx = 0;
-        up[i] = toks[idx];
+    if (left_L > 0 && left_tok > 0) {
+        float lscale = (float)left_tok / (float)left_L;
+        for (int i = 0; i < left_L; i++) {
+            int idx = (int)floorf((float)i * lscale);
+            if (idx >= left_tok) idx = left_tok - 1;
+            if (idx < 0) idx = 0;
+            up[i] = toks[idx];
+        }
     }
-    int64_t sh[2] = {1, L};
+    const int64_t *ntoks = toks + left_tok;
+    float scale = (float)new_tok / (float)new_L;
+    for (int i = 0; i < new_L; i++) {
+        int idx = (int)floorf((float)i * scale);
+        if (idx >= new_tok) idx = new_tok - 1;
+        if (idx < 0) idx = 0;
+        up[left_L + i] = ntoks[idx];
+    }
+    int64_t sh[2] = {1, total_L};
     OrtValue *in_v = NULL, *out_v = NULL;
     const char *in_nm[1] = {"tokens"};
     const char *out_nm[1] = {"cond"};
     OrtStatus *st = s->api->CreateTensorWithDataAsOrtValue(
-        s->mem, up, (size_t)L * sizeof(int64_t), sh, 2, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &in_v);
+        s->mem, up, (size_t)total_L * sizeof(int64_t), sh, 2, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &in_v);
     if (!st) st = s->api->Run(s->sess_reg, NULL, in_nm, (const OrtValue *const *)&in_v, 1, out_nm, 1, &out_v);
     float *cond = NULL;
     if (!st && out_v) {
         size_t cnt = 0;
         float *cd = NULL;
         int c_chk = n3k0_ort_check_tensor(s->api, out_v, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-                                          (size_t)(L * SVC_COND_DIM), &cnt) &&
-                    cnt == (size_t)(L * SVC_COND_DIM);
+                                          (size_t)(total_L * SVC_COND_DIM), &cnt) &&
+                    cnt == (size_t)(total_L * SVC_COND_DIM);
         OrtStatus *ds = c_chk ? s->api->GetTensorMutableData(out_v, (void **)&cd) : NULL;
         if (c_chk && !ds && cd) {
             if ((int)cnt > s->w_cond_cap) {
@@ -746,7 +759,7 @@ static float *svc_run_regulator_scratch(SeedVcEngine *s, const int64_t *toks, in
             }
             if (s->w_cond && (int)cnt <= s->w_cond_cap) {
                 memcpy(s->w_cond, cd, cnt * sizeof(float));
-                cond = s->w_cond;
+                cond = s->w_cond + (size_t)left_L * SVC_COND_DIM;
             }
         }
         svc_consume_st(s->api, ds);
@@ -755,6 +768,11 @@ static float *svc_run_regulator_scratch(SeedVcEngine *s, const int64_t *toks, in
     if (in_v) s->api->ReleaseValue(in_v);
     if (out_v) s->api->ReleaseValue(out_v);
     return cond;
+}
+
+/* Nearest-neighbor upsample tokens[ntok] -> length L + run regulator.onnx -> s->w_cond[L*512] */
+static float *svc_run_regulator_scratch(SeedVcEngine *s, const int64_t *toks, int ntok, int L) {
+    return svc_run_regulator_ctx_scratch(s, toks, 0, 0, ntok, L);
 }
 
 static float *svc_run_regulator_alloc(SeedVcEngine *s, const int64_t *toks, int ntok, int L) {
@@ -873,11 +891,15 @@ static int svc_load_sync_impl(SeedVcEngine *s, const char *model_dir, const char
         s->ort_held = 1;
     }
 
-    int ep_act = N3K0_EP_ACTIVE_CPU;
-    if (!svc_create_sess_ep(s, p_ce,  ep_pref, 6, &s->opts_ce,  &s->sess_ce,  NULL))    goto fail;
-    if (!svc_create_sess_ep(s, p_reg, ep_pref, 2, &s->opts_reg, &s->sess_reg, NULL))    goto fail;
-    if (!svc_create_sess_ep(s, p_est, ep_pref, 6, &s->opts_est, &s->sess_est, &ep_act)) goto fail;
-    if (!svc_create_sess_ep(s, p_voc, ep_pref, 6, &s->opts_voc, &s->sess_voc, NULL))    goto fail;
+    int ep_ce = N3K0_EP_ACTIVE_CPU, ep_reg = N3K0_EP_ACTIVE_CPU;
+    int ep_est = N3K0_EP_ACTIVE_CPU, ep_voc = N3K0_EP_ACTIVE_CPU;
+    if (!svc_create_sess_ep(s, p_ce,  ep_pref, 6, &s->opts_ce,  &s->sess_ce,  &ep_ce))  goto fail;
+    if (!svc_create_sess_ep(s, p_reg, ep_pref, 2, &s->opts_reg, &s->sess_reg, &ep_reg)) goto fail;
+    if (!svc_create_sess_ep(s, p_est, ep_pref, 6, &s->opts_est, &s->sess_est, &ep_est)) goto fail;
+    if (!svc_create_sess_ep(s, p_voc, ep_pref, 6, &s->opts_voc, &s->sess_voc, &ep_voc)) goto fail;
+    int ep_act = (ep_est != N3K0_EP_ACTIVE_CPU) ? ep_est
+               : ((ep_voc != N3K0_EP_ACTIVE_CPU) ? ep_voc
+                  : ((ep_ce != N3K0_EP_ACTIVE_CPU) ? ep_ce : ep_reg));
 
     /* Precompute 2.5 s active-speech reference prompt ONCE (full speaker timbre & accent fidelity) */
     int n_ref22 = 0, n_ref16 = 0;
@@ -896,8 +918,9 @@ static int svc_load_sync_impl(SeedVcEngine *s, const char *model_dir, const char
     int64_t *rtoks = svc_run_content_scratch(s, ref16, n_ref16, &n_rtok);
     float *rcond = (rtoks && tl > 0) ? svc_run_regulator_alloc(s, rtoks, n_rtok, tl) : NULL;
 
-    /* If GPU content/regulator inference failed during reference precompute, retry on CPU */
-    if ((!rtoks || !rcond) && ep_pref != N3K0_EP_CPU) {
+    /* If GPU content/regulator inference failed during reference precompute, retry all sessions on CPU */
+    if ((!rtoks || !rcond) && (ep_ce != N3K0_EP_ACTIVE_CPU || ep_reg != N3K0_EP_ACTIVE_CPU ||
+                               ep_est != N3K0_EP_ACTIVE_CPU || ep_voc != N3K0_EP_ACTIVE_CPU)) {
         n3k0_logf(N3K0_LOG_WARN, "Seed-VC v2 reference precompute failed on %s; falling back to CPU",
                   n3k0_ort_ep_name(ep_act));
         free(rcond); rcond = NULL;
@@ -909,10 +932,11 @@ static int svc_load_sync_impl(SeedVcEngine *s, const char *model_dir, const char
         if (s->opts_est) { s->api->ReleaseSessionOptions(s->opts_est); s->opts_est = NULL; }
         if (s->sess_voc) { s->api->ReleaseSession(s->sess_voc); s->sess_voc = NULL; }
         if (s->opts_voc) { s->api->ReleaseSessionOptions(s->opts_voc); s->opts_voc = NULL; }
-        if (svc_create_sess_ep(s, p_ce,  N3K0_EP_CPU, 6, &s->opts_ce,  &s->sess_ce,  NULL) &&
-            svc_create_sess_ep(s, p_reg, N3K0_EP_CPU, 2, &s->opts_reg, &s->sess_reg, NULL) &&
-            svc_create_sess_ep(s, p_est, N3K0_EP_CPU, 6, &s->opts_est, &s->sess_est, &ep_act) &&
-            svc_create_sess_ep(s, p_voc, N3K0_EP_CPU, 6, &s->opts_voc, &s->sess_voc, NULL)) {
+        if (svc_create_sess_ep(s, p_ce,  N3K0_EP_CPU, 6, &s->opts_ce,  &s->sess_ce,  &ep_ce) &&
+            svc_create_sess_ep(s, p_reg, N3K0_EP_CPU, 2, &s->opts_reg, &s->sess_reg, &ep_reg) &&
+            svc_create_sess_ep(s, p_est, N3K0_EP_CPU, 6, &s->opts_est, &s->sess_est, &ep_est) &&
+            svc_create_sess_ep(s, p_voc, N3K0_EP_CPU, 6, &s->opts_voc, &s->sess_voc, &ep_voc)) {
+            ep_act = N3K0_EP_ACTIVE_CPU;
             rtoks = svc_run_content_scratch(s, ref16, n_ref16, &n_rtok);
             rcond = (rtoks && tl > 0) ? svc_run_regulator_alloc(s, rtoks, n_rtok, tl) : NULL;
         }
@@ -963,8 +987,8 @@ static int svc_load_sync_impl(SeedVcEngine *s, const char *model_dir, const char
         goto fail;
     }
 
-    /* Warmup estimator & vocoder on GPU EP so kernel failures fall back cleanly to CPU at load time */
-    if (ep_act != N3K0_EP_ACTIVE_CPU) {
+    /* Warmup estimator & vocoder whenever EITHER runs on a non-CPU EP so kernel failures fall back cleanly at load time */
+    if (ep_est != N3K0_EP_ACTIVE_CPU || ep_voc != N3K0_EP_ACTIVE_CPU) {
         const OrtApi *api = s->api;
         int warm_ok = 1;
         {
@@ -1011,11 +1035,12 @@ static int svc_load_sync_impl(SeedVcEngine *s, const char *model_dir, const char
             if (s->opts_est) { api->ReleaseSessionOptions(s->opts_est); s->opts_est = NULL; }
             if (s->sess_voc) { api->ReleaseSession(s->sess_voc); s->sess_voc = NULL; }
             if (s->opts_voc) { api->ReleaseSessionOptions(s->opts_voc); s->opts_voc = NULL; }
-            if (!svc_create_sess_ep(s, p_est, N3K0_EP_CPU, 6, &s->opts_est, &s->sess_est, &ep_act) ||
-                !svc_create_sess_ep(s, p_voc, N3K0_EP_CPU, 6, &s->opts_voc, &s->sess_voc, NULL)) {
+            if (!svc_create_sess_ep(s, p_est, N3K0_EP_CPU, 6, &s->opts_est, &s->sess_est, &ep_est) ||
+                !svc_create_sess_ep(s, p_voc, N3K0_EP_CPU, 6, &s->opts_voc, &s->sess_voc, &ep_voc)) {
                 free(tmel); free(rcond);
                 goto fail;
             }
+            ep_act = (ep_ce != N3K0_EP_ACTIVE_CPU) ? ep_ce : ep_reg;
         }
     }
 
@@ -1126,8 +1151,15 @@ static int svc_infer_chunk(SeedVcEngine *s, const float *win16, int n16, int chu
             if (tok_s > ntok_full - 2) tok_s = ntok_full - 2;
             int ntok_new = ntok_full - tok_s;
 
-            /* 2. Length regulator -> cond_new [n_mel_new, 512] */
-            float *cond_new = svc_run_regulator_scratch(s, tok_full + tok_s, ntok_new, n_mel_new);
+            /* 2. Length regulator with 8-token (~160 ms) real left context so the 1D ConvNet
+             * sees continuous preceding speech tokens instead of zero-padding at frame 0! */
+            int pad_tok = (tok_s >= 8) ? 8 : tok_s;
+            int pad_mel = (pad_tok > 0 && ntok_new > 0)
+                              ? (int)llround((double)pad_tok * (double)n_mel_new / (double)ntok_new)
+                              : 0;
+            if (pad_mel > 24) pad_mel = 24;
+            float *cond_new = svc_run_regulator_ctx_scratch(
+                s, tok_full + tok_s - pad_tok, pad_tok, pad_mel, ntok_new, n_mel_new);
 
             if (cond_new) {
                 /* 3. Assemble Mel-Inpainted DiT sequence: [ref_prompt (tl) | prev_mel (prev_len) | new (n_mel_new)] */

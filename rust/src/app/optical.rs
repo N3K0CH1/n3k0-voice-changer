@@ -792,16 +792,9 @@ impl StudioController {
         let sky_w = win.get_sky_logical_w().max(320.0);
         let sky_h = win.get_sky_logical_h().max(72.0);
         self.motion.scene.sky_corner_frac = (19.0 / sky_h.max(40.0)).clamp(0.0, 0.5);
-        let win_w = win.window().size().width as f32 / dpr;
-        let rib_w_est = if self.optical.focus_mode {
-            (win_w * 0.72).clamp(320.0, 960.0)
-        } else if self.cfg.compact_mode {
-            (win_w - 48.0).clamp(260.0, 420.0)
-        } else {
-            (win_w - 460.0).clamp(340.0, 960.0)
-        };
-        let rib_h_est = if self.optical.focus_mode { 112.0 } else { 72.0 };
-        self.motion.scene.ribbon_aspect = (rib_w_est / rib_h_est).clamp(2.5, 16.0);
+        let rib_w_log = win.get_ribbon_logical_w().max(160.0);
+        let rib_h_log = win.get_ribbon_logical_h().max(44.0);
+        self.motion.scene.ribbon_aspect = (rib_w_log / rib_h_log).clamp(2.2, 18.0);
         let desired_sky_px = (
             (sky_w * dpr).round().clamp(320.0, 3840.0) as u32,
             (sky_h * dpr).round().clamp(72.0, 1024.0) as u32,
@@ -964,8 +957,18 @@ impl StudioController {
         self.motion.set_orb_center([ox, oy]);
         let sky_vis = win.get_sky_visible();
         let sky_w = win.get_sky_logical_w().max(320.0);
-        let sky_h = win.get_sky_logical_h().max(120.0);
+        let sky_h = win.get_sky_logical_h().max(72.0);
         self.motion.set_sky_view(sky_vis, sky_w / sky_h);
+
+        // Re-render Stage Pitch Monitor automatically as the 220ms Horizon collapse/expand animates
+        if self.cfg.last_workspace == 0 && !self.cfg.compact_mode {
+            let pw = (win.get_stage_pitch_w().round() as u32).max(200);
+            let ph = (win.get_stage_pitch_h().round() as u32).max(84);
+            if self.last_stage_pitch_px != (pw, ph) {
+                self.dirty.set(DirtyFlags::CHART_PITCH);
+                self.sync_dirty(win);
+            }
+        }
 
         self.refresh_optical_scene_data(win);
         self.motion.step(dt);
@@ -1059,8 +1062,12 @@ impl StudioController {
                     op.set_core_image(render_core_software(&self.motion.scene, core_px));
                     self.optical.last_sw_core_key = Some(core_key);
                 }
-                let rib_w = (640.0 * dpr.min(1.5)).round() as u32;
-                let rib_h = (110.0 * dpr.min(1.5)).round() as u32;
+                let rib_w = (win.get_ribbon_logical_w().max(160.0) * dpr.min(1.5))
+                    .round()
+                    .clamp(200.0, 1440.0) as u32;
+                let rib_h = (win.get_ribbon_logical_h().max(44.0) * dpr.min(1.5))
+                    .round()
+                    .clamp(56.0, 240.0) as u32;
                 let rib_key = (scene_ribbon_fbo_key(&self.motion.scene), rib_w, rib_h);
                 if force_software || self.optical.last_sw_ribbon_key != Some(rib_key) {
                     op.set_pitch_ribbon_image(render_pitch_ribbon_software(
@@ -1194,6 +1201,8 @@ impl StudioController {
         self.dirty
             .set(DirtyFlags::CHART_PITCH | DirtyFlags::CHART_RES | DirtyFlags::CHART_CHAIN);
         self.sync_dirty(win);
+        self.motion.wake();
+        self.wake_ui();
         self.mark_dirty();
     }
 
@@ -1332,7 +1341,7 @@ impl StudioController {
         push(
             "audio.compact",
             "LIVE AUDIO",
-            "Toggle Compact 450px Stage Mode",
+            "Toggle Compact 440px Stage Mode",
             "",
             "",
             self.cfg.compact_mode,

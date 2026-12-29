@@ -249,9 +249,9 @@ export global Theme {
            accent-variant == "custom" ? custom-accent-a.mix(custom-accent-b, 0.5) :
                                         auto-c);
 
-    // Semantic keyboard focus ring token (AAA-distinct in High Contrast)
+    // Semantic keyboard focus ring token (AAA-distinct in High Contrast; avoids black-on-black collision on sliders)
     out property <color> focus-ring: high-contrast
-        ? (dark-mode ? Tokens.hc-dark-accent-b : Tokens.hc-light-accent-a)
+        ? (dark-mode ? Tokens.hc-dark-accent-b : Tokens.hc-light-accent-b)
         : accent-b;
 
     // Semantic aliases matching AetherDL component language (with orthogonal WCAG AAA overrides)
@@ -318,6 +318,11 @@ export global Theme {
         high-contrast ? (dark-mode ? Tokens.hc-dark-cta-b : Tokens.hc-light-cta-b) : cta-secondary,
         cta-err-tint, cta-err-tint, 0.44);
 
+    out property <color> cta-border: high-contrast
+        ? border-strong
+        : text-on-accent.with-alpha(dark-mode ? 0.28 : 0.34);
+    out property <color> cta-divider: text-on-accent.with-alpha(0.26);
+
     out property <brush> cta-gradient: high-contrast
         ? (dark-mode ? #0c4a6e : #000000)
         : @linear-gradient(122deg, cta-start 0%, cta-mid 54%, cta-end 100%);
@@ -325,9 +330,9 @@ export global Theme {
         ? (dark-mode ? #075985 : #1e293b)
         : (text-on-accent == #000000
             ? @linear-gradient(122deg,
-                cta-start.brighter(0.10) 0%,
-                cta-mid.brighter(0.10) 54%,
-                cta-end.brighter(0.10) 100%)
+                cta-start.darker(0.08) 0%,
+                cta-mid.darker(0.08) 54%,
+                cta-end.darker(0.08) 100%)
             : @linear-gradient(122deg,
                 cta-start.darker(0.10) 0%,
                 cta-mid.darker(0.10) 54%,
@@ -336,9 +341,9 @@ export global Theme {
         ? (dark-mode ? #082f49 : #0f172a)
         : (text-on-accent == #000000
             ? @linear-gradient(122deg,
-                cta-start.brighter(0.20) 0%,
-                cta-mid.brighter(0.20) 54%,
-                cta-end.brighter(0.20) 100%)
+                cta-start.darker(0.16) 0%,
+                cta-mid.darker(0.16) 54%,
+                cta-end.darker(0.16) 100%)
             : @linear-gradient(122deg,
                 cta-start.darker(0.22) 0%,
                 cta-mid.darker(0.22) 54%,

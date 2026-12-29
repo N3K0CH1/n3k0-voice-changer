@@ -83,12 +83,12 @@ export component StudioWorkspace inherits Rectangle {
 
         if PersonaState.any-persona-enable || StudioState.pcnsf-enable: NoticeBanner {
             text: PersonaState.seedvc-enable
-                ? "Seed-VC v2 Ultra-Natural Mode is active — Pure-DSP EQ & resonance controls are bypassed (FlashSR 48 kHz Air remains available below)."
+                ? "Seed-VC v2 Ultra-Natural Mode is active — Tone EQ, Compressor, Auto-Level & FlashSR 48 kHz Air remain live; Pure-DSP vocal-tract/breath sliders are bypassed."
                 : (PersonaState.meanvc-enable
-                    ? "MeanVC2 Zero-Shot Mode is active — Pure-DSP EQ & resonance controls are bypassed (FlashSR 48 kHz Air remains available below)."
+                    ? "MeanVC2 Zero-Shot Mode is active — Tone EQ, Compressor, Auto-Level & FlashSR 48 kHz Air remain live; Pure-DSP vocal-tract/breath sliders are bypassed."
                     : (PersonaState.rvc-enable
-                        ? "Persona Mode (RVC v2) is active — Studio EQ, resonance, and Pure-DSP character controls are bypassed."
-                        : "PC-NSF-HiFiGAN 44.1 kHz Hybrid Neural is active — Pitch, Resonance, Intonation & Vocal Weight drive the neural vocoder (Pure-DSP EQ/HNM/breath bypassed)."));
+                        ? "Persona Mode (RVC v2) is active — Tone EQ, Compressor & Auto-Level remain live; Pure-DSP vocal-tract, breath & HNM sliders are bypassed."
+                        : "PC-NSF-HiFiGAN 44.1 kHz Hybrid Neural is active — Pitch, Resonance, Intonation, Weight & Tone EQ/Dynamics are live (Pure-DSP breath/HNM bypassed)."));
             primary-label: "Switch to Pure DSP";
             link-label: PersonaState.any-persona-enable ? "Open Persona →" : "";
             focus-tag: "rvc-banner";

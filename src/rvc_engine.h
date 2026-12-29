@@ -270,6 +270,7 @@ typedef struct {
     float *w_slice48;    /* [RVC_SLICE48_CAP] resampled active slice only */
     float *w_pad16;      /* [RVC_MAX_PAD_IN16] mirror-padded input for edge-clean ContentVec/RVC */
     N3k0RFFT *morph_rfft;/* lazy-init 1024-pt Real-FFT for phase-coherent spectral-envelope morphing */
+    int morph_carrier;   /* hysteresis-latched carrier (0=voice1, 1=voice2) avoids 0.50 chorusing */
     float sola_tail[RVC_SOLA_LEN];
     int have_sola;
     int sola_drift;      /* cumulative SOLA drift for smooth spring-centering */
@@ -1558,6 +1559,8 @@ static int rvc_inspect_voice2(RvcEngine *r) {
     return 1;
 }
 
+static int rvc_calc_latency_samples(const RvcEngine *r, int chunk_ms);
+
 /* Synchronous model load with automatic GPU -> CPU fallback on CreateSession / warmup failure */
 static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *vec_path, const char *fcpe_path,
                               const char *index_path, const char *voice2_path, int ep_pref, int allow_cpu_fallback,
@@ -1703,6 +1706,11 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
     }
     __atomic_store_n(&r->ep_active_pub, r->rvc_ep_active, __ATOMIC_RELEASE);
     __atomic_store_n(&r->sr_pub, r->rvc_sr, __ATOMIC_RELEASE);
+    {
+        int cms = __atomic_load_n(&r->active_chunk_ms, __ATOMIC_RELAXED);
+        if (cms <= 0) cms = 160;
+        __atomic_store_n(&r->latency_samples, rvc_calc_latency_samples(r, cms), __ATOMIC_RELEASE);
+    }
     __atomic_add_fetch(&r->load_gen, 1u, __ATOMIC_ACQ_REL);
     __atomic_store_n(&r->ready, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&r->failed, 0, __ATOMIC_RELEASE);
@@ -1835,8 +1843,8 @@ static void rvc_resample_slice_to_48k(const float *src, int src_n, int src_sr, i
     }
 }
 
-/* 4x unrolled cosine top-8 feature index retrieval on active frames */
-static void rvc_apply_index(const RvcEngine *r, float *feats, const float *f0, int T, int start_f,
+/* 4x unrolled cosine top-8 feature index retrieval on active frames [start_f, end_f) */
+static void rvc_apply_index(const RvcEngine *r, float *feats, const float *f0, int end_f, int start_f,
                             double index_rate, double protect) {
     if (!r->idx_raw || !r->idx_norm || r->idx_rows <= 0 || r->idx_dim != r->vec_dim || index_rate <= 0.01) return;
     const int D = r->vec_dim;
@@ -1849,7 +1857,7 @@ static void rvc_apply_index(const RvcEngine *r, float *feats, const float *f0, i
     float retr[RVC_MAX_DIM];
     float prev_raw[RVC_MAX_DIM];
     int have_prev = 0;
-    for (int t = start_f; t < T; t++) {
+    for (int t = start_f; t < end_f; t++) {
         float *ft = feats + (size_t)t * (size_t)D;
         double rate = index_rate;
         if (f0[t] <= 0.0f) {
@@ -2061,25 +2069,11 @@ static void rvc_morph_spectral_blend(RvcEngine *r, float *a, const float *b, int
         if (!r->morph_rfft) return;
         n3k0_rfft_init(r->morph_rfft, 1024);
     }
-    /* Smooth cosine transition across m in [0.45, 0.55] eliminates sudden carrier phase flip at 0.50! */
-    if (m > 0.45f && m < 0.55f) {
-        float *tmp_a = (float *)malloc((size_t)len * sizeof(float));
-        float *tmp_b = (float *)malloc((size_t)len * sizeof(float));
-        if (tmp_a && tmp_b) {
-            rvc_morph_spectral_blend_one(r, a, b, tmp_a, len, (double)m);
-            rvc_morph_spectral_blend_one(r, b, a, tmp_b, len, (double)(1.0f - m));
-            double t = ((double)m - 0.45) / 0.10;
-            float wb = (float)(0.5 - 0.5 * cos(M_PI * t));
-            float wa = 1.0f - wb;
-            for (int i = 0; i < len; i++) a[i] = wa * tmp_a[i] + wb * tmp_b[i];
-            free(tmp_a);
-            free(tmp_b);
-            return;
-        }
-        free(tmp_a);
-        free(tmp_b);
-    }
-    if (m > 0.5f) {
+    /* Hysteresis-latched single phase carrier avoids dual-waveform chorusing/comb cancellation
+     * near morph=0.50 (while keeping smooth log-spectral envelope interpolation and halving CPU). */
+    if (m >= 0.52f) r->morph_carrier = 1;
+    else if (m <= 0.48f) r->morph_carrier = 0;
+    if (r->morph_carrier) {
         rvc_morph_spectral_blend_one(r, b, a, a, len, (double)(1.0f - m));
     } else {
         rvc_morph_spectral_blend_one(r, a, b, a, len, (double)m);
@@ -2393,10 +2387,13 @@ static void rvc_infer_chunk(RvcEngine *r, const float *in16, const float *viterb
         }
     }
 
-    /* 4. Optional cosine feature index retrieval on active frames */
+    /* 4. Optional cosine feature index retrieval on active frames (accounting for tapered right mirror-pad) */
     if (r->idx_rows > 0 && ctl->index_rate > 0.01) {
-        int start_f = T - (chunk_ms + RVC_CTX_RIGHT_MS) / 10 - 6;
-        rvc_apply_index(r, r->w_feats, f0_hz, T, start_f, ctl->index_rate, ctl->protect);
+        int pad_f = actual_pad16 / 160;
+        int end_f = T - pad_f;
+        if (end_f < 0) end_f = 0;
+        int start_f = end_f - (chunk_ms + RVC_CTX_RIGHT_MS) / 10 - 6;
+        rvc_apply_index(r, r->w_feats, f0_hz, end_f, start_f, ctl->index_rate, ctl->protect);
     }
 
     /* 5. Pitch shift + RVC v2 mel-quantization */

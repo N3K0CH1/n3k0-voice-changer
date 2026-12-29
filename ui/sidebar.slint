@@ -50,7 +50,7 @@ component RailItem inherits Rectangle {
         border-width: fs.has-focus ? 1.5px : (root.active || ta.has-hover ? 1px : 0px);
         border-color: fs.has-focus
             ? Theme.focus-ring
-            : (root.active ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, 0.26)) : Theme.border-card);
+            : (root.active ? Theme.cta-border : Theme.border-card);
         inner-shadow-blur: root.active && !Theme.high-contrast ? 1px : 0px;
         inner-shadow-offset-y: root.active && !Theme.high-contrast ? 1px : 0px;
         inner-shadow-color: root.active && !Theme.high-contrast ? rgba(255, 255, 255, 0.32) : transparent;

@@ -173,7 +173,7 @@ impl StudioController {
                 self.cfg.window_w = self.cfg.full_width;
             }
             self.cfg.window_maximized = false;
-            self.pending_win.queue_resize_logical(450.0, cur_h_log);
+            self.pending_win.queue_resize_logical(440.0, cur_h_log);
         } else {
             let target_w = self.cfg.full_width.clamp(MIN_FULL_WIDTH, MAX_WINDOW_WIDTH) as f32;
             self.pending_win.queue_resize_logical(target_w, cur_h_log);

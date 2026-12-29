@@ -677,9 +677,9 @@ impl StudioController {
                 lat_est
             };
 
-            let any_persona = self.cfg.any_persona_enabled();
-            st[4].active = live && !any_persona;
-            st[4].sub = if any_persona { "bypass" } else { "EQ + SF" }.into();
+            let any_neural = self.cfg.any_persona_enabled() || self.cfg.pcnsf_enable;
+            st[4].active = live;
+            st[4].sub = if any_neural { "EQ + Dyn" } else { "EQ + SF" }.into();
 
             st[5].active = live;
             st[5].sub = if !live {
@@ -928,8 +928,8 @@ impl StudioController {
                 self.out_meter.clipped,
                 None,
                 false,
-                if p.high_contrast { p.accent_hi } else { p.accent },
-                if p.high_contrast { p.accent2_hi } else { p.accent2 },
+                p.accent_hi,
+                p.accent2_hi,
                 p,
             ));
             sh.set_dock_mic_db(SharedString::from(if in_db > -85.0 {
@@ -949,6 +949,7 @@ impl StudioController {
             if self.dirty.take(DirtyFlags::CHART_PITCH) {
                 let pw = len_px(win.get_stage_pitch_w(), 620, 200);
                 let ph = len_px(win.get_stage_pitch_h(), 200, 84);
+                self.last_stage_pitch_px = (pw, ph);
                 st.set_pitch_graph_img(self.pitch_graph.render_hidpi(pw, ph, dpr, p));
             }
             if self.dirty.take(DirtyFlags::CHART_RES) {
@@ -1063,9 +1064,10 @@ impl StudioController {
 
         if self.active_modal == ActiveModal::Accent && self.dirty.take(DirtyFlags::CHART_ACCENT) {
             let (h, s, v) = self.accent_picker.hsv;
+            let aw = len_px(win.get_accent_modal_w(), 404, 240);
             let ms = win.global::<ModalState>();
-            ms.set_accent_sv_img(render_hsv_sv_box_hidpi(404, 136, dpr, h, s, v));
-            ms.set_accent_hue_img(render_hsv_hue_bar_hidpi(404, 20, dpr, h));
+            ms.set_accent_sv_img(render_hsv_sv_box_hidpi(aw, 136, dpr, h, s, v));
+            ms.set_accent_hue_img(render_hsv_hue_bar_hidpi(aw, 20, dpr, h));
         }
     }
 

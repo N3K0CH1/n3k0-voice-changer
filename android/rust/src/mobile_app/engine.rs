@@ -97,7 +97,10 @@ impl MobileCtrl {
     }
 
     pub(crate) fn load_rvc_into_transport(&mut self) {
-        if self.cfg.rvc_voice_path.is_empty() || self.resolve_contentvec_path().is_none() {
+        if self.thermal_stepped_down
+            || self.cfg.rvc_voice_path.is_empty()
+            || self.resolve_contentvec_path().is_none()
+        {
             return;
         }
         let vec_path = self.contentvec_path_string();
@@ -148,7 +151,15 @@ impl MobileCtrl {
         self.sync_pitch_chart_target();
         self.push_all_params_to_engine();
         if self.cfg.rvc_enable {
-            self.load_rvc_into_transport();
+            if self.thermal_stepped_down {
+                self.show_toast(
+                    win,
+                    "warn",
+                    "Persona queued — paused while device thermal protection is active",
+                );
+            } else {
+                self.load_rvc_into_transport();
+            }
         } else if was_rvc {
             if let Some(ref tr) = self.transport {
                 tr.rvc_unload();
@@ -259,7 +270,9 @@ impl MobileCtrl {
             .map(|b| Box::new(b) as Box<dyn EngineTransport>)
         } else {
             let (rvc_voice, rvc_voice2, rvc_vec, rvc_index) = resolve_rvc_paths_for_run(
-                self.cfg.rvc_enable && self.resolve_contentvec_path().is_some(),
+                self.cfg.rvc_enable
+                    && !self.thermal_stepped_down
+                    && self.resolve_contentvec_path().is_some(),
                 &self.cfg.rvc_voice_path,
                 &self.cfg.rvc_voice2_path,
                 &vec_path,
@@ -270,7 +283,7 @@ impl MobileCtrl {
                 out_dev: "standalone".into(),
                 mon_dev: "default".into(),
                 low_latency: self.cfg.low_latency,
-                echo_cancel: false,
+                echo_cancel: self.cfg.echo_cancel,
                 f0_init: self.cfg.f0_est,
                 timbre_init: self.cfg.timbre_est,
                 h12_init: self.cfg.h12_est,
@@ -292,10 +305,14 @@ impl MobileCtrl {
                 self.transport = Some(tr);
                 if self.routing.bridge_connected
                     && self.cfg.rvc_enable
+                    && !self.thermal_stepped_down
                     && !self.cfg.rvc_voice_path.is_empty()
                 {
                     self.load_rvc_into_transport();
-                } else if !self.routing.bridge_connected && self.cfg.rvc_enable {
+                } else if !self.routing.bridge_connected
+                    && self.cfg.rvc_enable
+                    && !self.thermal_stepped_down
+                {
                     self.rvc_load_req_at = Some(Instant::now());
                 }
                 self.live = true;
@@ -395,10 +412,24 @@ impl MobileCtrl {
     }
 
     pub(crate) fn stop_live(&mut self, win: &MobileWindow) {
-        self.stop_live_inner(win, true);
+        self.stop_live_inner(win, true, false);
     }
 
-    fn stop_live_inner(&mut self, win: &MobileWindow, save_coach: bool) {
+    /// Detaches an active UID 2000 bridge transport without stopping the remote audio session
+    /// or Foreground Service (used on Activity recreation or OS background reclamation).
+    pub(crate) fn detach_bridge_for_recreate(&mut self) {
+        if self.routing.bridge_connected {
+            if let Some(tr) = self.transport.take() {
+                tr.detach_without_stopping();
+            }
+            self.live = false;
+        } else if let Some(tr) = self.transport.take() {
+            tr.stop();
+            self.live = false;
+        }
+    }
+
+    fn stop_live_inner(&mut self, win: &MobileWindow, save_coach: bool, keep_fgs: bool) {
         if save_coach && self.coach_active {
             self.finish_coach_session(win);
         }
@@ -443,7 +474,9 @@ impl MobileCtrl {
         opt.set_voice_active(false);
         opt.set_gold_streak_active(false);
         self.sync_shell(win);
-        self.sync_foreground_notification();
+        if !keep_fgs {
+            self.sync_foreground_notification();
+        }
     }
 
     pub(crate) fn restart_live_preserving_coach(&mut self, win: &MobileWindow) {
@@ -454,9 +487,15 @@ impl MobileCtrl {
         let prev_coach_start = self.coach_start;
         let prev_coach_streak = self.coach_streak_s;
         let prev_forced_bypass = self.coach_forced_bypass;
-        self.stop_live_inner(win, false);
+        // Keep the Foreground Service alive across hot-restart so background restarts on
+        // Android 12-16 never hit ForegroundServiceStartNotAllowedException!
+        self.stop_live_inner(win, false, true);
         self.start_live(win);
-        if self.live && prev_coach_active {
+        if !self.live {
+            self.sync_foreground_notification();
+            return;
+        }
+        if prev_coach_active {
             self.coach_active = true;
             self.coach_start = prev_coach_start;
             self.coach_streak_s = prev_coach_streak;

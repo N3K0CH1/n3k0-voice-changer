@@ -36,57 +36,85 @@ export component AccentPickerModal inherits Rectangle {
             color: Theme.text-primary;
         }
 
-        // Interactive HSV Saturation / Value square (pointer + keyboard accessible)
-        Rectangle {
+        // Interactive HSV Saturation / Value square (pointer + keyboard accessible; native crosshair overlay!)
+        sv-wrap := Rectangle {
             height: 136px;
             min-width: 0px;
             preferred-width: 0px;
-            border-radius: 9px;
-            border-width: sv-fs.has-focus ? 2px : 1px;
-            border-color: sv-fs.has-focus ? Theme.focus-ring : Theme.border-strong;
-            clip: true;
+            background: transparent;
 
-            sv-fs := FocusScope {
-                focus-on-tab-navigation: true;
-                focus-gained => { FocusBus.focus-owner = ""; }
-                key-pressed(ev) => {
-                    let st = ev.modifiers.shift ? 0.01 : 0.05;
-                    if ev.text == Key.LeftArrow {
-                        root.sv-drag(clamp(ModalState.accent-s - st, 0.0, 1.0), ModalState.accent-v);
-                        return accept;
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: 9px;
+                border-width: sv-fs.has-focus ? 2px : 1px;
+                border-color: sv-fs.has-focus ? Theme.focus-ring : Theme.border-strong;
+                clip: true;
+
+                sv-fs := FocusScope {
+                    focus-on-tab-navigation: true;
+                    focus-gained => { FocusBus.focus-owner = ""; }
+                    key-pressed(ev) => {
+                        let st = ev.modifiers.shift ? 0.01 : 0.05;
+                        if ev.text == Key.LeftArrow {
+                            root.sv-drag(clamp(ModalState.accent-s - st, 0.0, 1.0), ModalState.accent-v);
+                            return accept;
+                        }
+                        if ev.text == Key.RightArrow {
+                            root.sv-drag(clamp(ModalState.accent-s + st, 0.0, 1.0), ModalState.accent-v);
+                            return accept;
+                        }
+                        if ev.text == Key.UpArrow {
+                            root.sv-drag(ModalState.accent-s, clamp(ModalState.accent-v + st, 0.0, 1.0));
+                            return accept;
+                        }
+                        if ev.text == Key.DownArrow {
+                            root.sv-drag(ModalState.accent-s, clamp(ModalState.accent-v - st, 0.0, 1.0));
+                            return accept;
+                        }
+                        return reject;
                     }
-                    if ev.text == Key.RightArrow {
-                        root.sv-drag(clamp(ModalState.accent-s + st, 0.0, 1.0), ModalState.accent-v);
-                        return accept;
+                }
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: ModalState.accent-sv-img;
+                    image-fit: fill;
+                }
+
+                TouchArea {
+                    mouse-cursor: crosshair;
+                    pointer-event(ev) => {
+                        if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down)
+                            || (self.pressed && ev.kind == PointerEventKind.move) {
+                            let s = clamp(self.mouse-x / max(1px, self.width), 0.0, 1.0);
+                            let v = clamp(1.0 - self.mouse-y / max(1px, self.height), 0.0, 1.0);
+                            root.sv-drag(s, v);
+                        }
                     }
-                    if ev.text == Key.UpArrow {
-                        root.sv-drag(ModalState.accent-s, clamp(ModalState.accent-v + st, 0.0, 1.0));
-                        return accept;
-                    }
-                    if ev.text == Key.DownArrow {
-                        root.sv-drag(ModalState.accent-s, clamp(ModalState.accent-v - st, 0.0, 1.0));
-                        return accept;
-                    }
-                    return reject;
                 }
             }
 
-            Image {
-                width: 100%;
-                height: 100%;
-                source: ModalState.accent-sv-img;
-                image-fit: fill;
-            }
-
-            TouchArea {
-                mouse-cursor: crosshair;
-                pointer-event(ev) => {
-                    if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down)
-                        || (self.pressed && ev.kind == PointerEventKind.move) {
-                        let s = clamp(self.mouse-x / max(1px, self.width), 0.0, 1.0);
-                        let v = clamp(1.0 - self.mouse-y / max(1px, self.height), 0.0, 1.0);
-                        root.sv-drag(s, v);
-                    }
+            // Crisp native crosshair ring centered on exact (s, v) pointer coordinate (zero edge clipping!)
+            Rectangle {
+                x: clamp(ModalState.accent-s, 0.0, 1.0) * sv-wrap.width - 7px;
+                y: (1.0 - clamp(ModalState.accent-v, 0.0, 1.0)) * sv-wrap.height - 7px;
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: transparent;
+                border-width: 2.5px;
+                border-color: #000000;
+                Rectangle {
+                    x: 1.5px;
+                    y: 1.5px;
+                    width: 11px;
+                    height: 11px;
+                    border-radius: 5.5px;
+                    background: transparent;
+                    border-width: 1.8px;
+                    border-color: #ffffff;
                 }
             }
 
@@ -95,48 +123,75 @@ export component AccentPickerModal inherits Rectangle {
             accessible-value: round(ModalState.accent-s * 100.0) + "% saturation, " + round(ModalState.accent-v * 100.0) + "% brightness";
         }
 
-        // Interactive Hue rainbow slider (pointer + keyboard accessible)
-        Rectangle {
+        // Interactive Hue rainbow slider (pointer + keyboard accessible; native thumb overlay!)
+        hue-wrap := Rectangle {
             height: 20px;
             min-width: 0px;
             preferred-width: 0px;
-            border-radius: 7px;
-            border-width: hue-fs.has-focus ? 2px : 1px;
-            border-color: hue-fs.has-focus ? Theme.focus-ring : Theme.border-strong;
-            clip: true;
+            background: transparent;
 
-            hue-fs := FocusScope {
-                focus-on-tab-navigation: true;
-                focus-gained => { FocusBus.focus-owner = ""; }
-                key-pressed(ev) => {
-                    let st = ev.modifiers.shift ? 2.0 : 10.0;
-                    if ev.text == Key.LeftArrow || ev.text == Key.DownArrow {
-                        root.hue-drag(mod(ModalState.accent-h - st + 360.0, 360.0));
-                        return accept;
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: 7px;
+                border-width: hue-fs.has-focus ? 2px : 1px;
+                border-color: hue-fs.has-focus ? Theme.focus-ring : Theme.border-strong;
+                clip: true;
+
+                hue-fs := FocusScope {
+                    focus-on-tab-navigation: true;
+                    focus-gained => { FocusBus.focus-owner = ""; }
+                    key-pressed(ev) => {
+                        let st = ev.modifiers.shift ? 2.0 : 10.0;
+                        if ev.text == Key.LeftArrow || ev.text == Key.DownArrow {
+                            root.hue-drag(mod(ModalState.accent-h - st + 360.0, 360.0));
+                            return accept;
+                        }
+                        if ev.text == Key.RightArrow || ev.text == Key.UpArrow {
+                            root.hue-drag(mod(ModalState.accent-h + st, 360.0));
+                            return accept;
+                        }
+                        return reject;
                     }
-                    if ev.text == Key.RightArrow || ev.text == Key.UpArrow {
-                        root.hue-drag(mod(ModalState.accent-h + st, 360.0));
-                        return accept;
+                }
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: ModalState.accent-hue-img;
+                    image-fit: fill;
+                }
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(ev) => {
+                        if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down)
+                            || (self.pressed && ev.kind == PointerEventKind.move) {
+                            let h = clamp(self.mouse-x / max(1px, self.width), 0.0, 1.0) * 360.0;
+                            root.hue-drag(h);
+                        }
                     }
-                    return reject;
                 }
             }
 
-            Image {
-                width: 100%;
-                height: 100%;
-                source: ModalState.accent-hue-img;
-                image-fit: fill;
-            }
-
-            TouchArea {
-                mouse-cursor: pointer;
-                pointer-event(ev) => {
-                    if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down)
-                        || (self.pressed && ev.kind == PointerEventKind.move) {
-                        let h = clamp(self.mouse-x / max(1px, self.width), 0.0, 1.0) * 360.0;
-                        root.hue-drag(h);
-                    }
+            Rectangle {
+                x: clamp(ModalState.accent-h / 360.0, 0.0, 1.0) * hue-wrap.width - 4px;
+                y: -1px;
+                width: 8px;
+                height: hue-wrap.height + 2px;
+                border-radius: 4px;
+                background: transparent;
+                border-width: 2.2px;
+                border-color: #000000;
+                Rectangle {
+                    x: 1.5px;
+                    y: 1.5px;
+                    width: 5px;
+                    height: parent.height - 3px;
+                    border-radius: 2.5px;
+                    background: transparent;
+                    border-width: 1.4px;
+                    border-color: #ffffff;
                 }
             }
 

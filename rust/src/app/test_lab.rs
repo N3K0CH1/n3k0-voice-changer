@@ -539,6 +539,7 @@ impl StudioController {
                     .trim_end_matches("-original")
                     .trim_start_matches("test-");
                 let ts = Local::now().format("%H%M%S-%3f").to_string();
+                let _ = std::fs::create_dir_all(&rec_dir);
                 let out_path = rec_dir.join(format!("audition-{stem}-{ts}.wav"));
                 write_wav_16bit_48k_mono(&out_path, &out).map_err(|e| e.to_string())?;
                 Ok(out_path)

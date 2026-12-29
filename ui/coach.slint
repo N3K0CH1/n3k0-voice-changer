@@ -94,6 +94,7 @@ export component CoachWorkspace inherits Rectangle {
                 }
 
                 ToggleRow {
+                    horizontal-stretch: 0;
                     title: "Auto A/B bypass";
                     checked <=> CoachState.auto-bypass;
                     toggled(v) => { root.auto-bypass-toggled(v); }
@@ -131,50 +132,49 @@ export component CoachWorkspace inherits Rectangle {
             }
         }
 
-        // ── Compact Live Telemetry Strip when Vocal Sky is hidden ─────────
-        if !OpticalState.coach-sky-visible: GlassSurface {
-            corner-radius: Theme.radius-md;
-            surface-bg: Theme.chrome-bg;
-            surface-border: OpticalState.coach-record-active
-                ? (Theme.high-contrast ? Theme.accent-gold : Theme.accent-gold.with-alpha(0.55))
-                : Theme.border-card;
-            blur-amount: 0px;
+        // ── Unified Sky / Compact Telemetry Slot (zero double-spacing leak when toggled!) ──
+        VerticalLayout {
+            spacing: 0px;
 
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 6px;
-                padding-bottom: 6px;
-                spacing: 8px;
-                alignment: space-between;
+            if !OpticalState.coach-sky-visible: GlassSurface {
+                corner-radius: Theme.radius-md;
+                surface-bg: Theme.chrome-bg;
+                surface-border: OpticalState.coach-record-active
+                    ? (Theme.high-contrast ? Theme.accent-gold : Theme.accent-gold.with-alpha(0.55))
+                    : Theme.border-card;
+                blur-amount: 0px;
 
                 HorizontalLayout {
-                    spacing: 6px;
-                    GlassChip { text: CoachState.score-text; tone: "emerald"; monospace: true; }
-                    GlassChip { text: CoachState.avg-f0-text; tone: "cyan"; monospace: true; }
-                    GlassChip { text: CoachState.avg-vtl-text; tone: "indigo"; monospace: true; }
-                    GlassChip { text: CoachState.duration-text; tone: "neutral"; monospace: true; }
-                }
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 8px;
+                    alignment: space-between;
 
-                HorizontalLayout {
-                    spacing: 6px;
-                    GlassChip {
-                        text: "PB " + OpticalState.coach-best-zone-text;
-                        tone: "gold";
-                        monospace: true;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        GlassChip { text: CoachState.score-text; tone: "emerald"; monospace: true; }
+                        GlassChip { text: CoachState.avg-f0-text; tone: "cyan"; monospace: true; }
+                        GlassChip { text: CoachState.avg-vtl-text; tone: "indigo"; monospace: true; }
+                        GlassChip { text: CoachState.duration-text; tone: "neutral"; monospace: true; }
                     }
-                    GlassChip {
-                        text: "Streak " + OpticalState.coach-best-streak-text;
-                        tone: "cyan";
-                        monospace: true;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        GlassChip {
+                            text: "PB " + OpticalState.coach-best-zone-text;
+                            tone: "gold";
+                            monospace: true;
+                        }
+                        GlassChip {
+                            text: "Streak " + OpticalState.coach-best-streak-text;
+                            tone: "cyan";
+                            monospace: true;
+                        }
                     }
                 }
             }
-        }
-
-        // ── Collapsible 1:1 Native-Pixel Vocal Sky Observatory (zero spacing leak when hidden) ──
-        VerticalLayout {
-            spacing: 0px;
 
             GlassSurface {
                 visible: OpticalState.coach-sky-visible;

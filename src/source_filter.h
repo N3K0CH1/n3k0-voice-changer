@@ -507,7 +507,7 @@ static void sf_process(SFStage *s, const double *in, double *out, const SFCtl *c
         memmove(s->hist, s->hist + SF_HOP, sizeof(double) * (SF_WIN - SF_HOP));
         memcpy(s->hist + SF_WIN - SF_HOP, s->newbuf, sizeof(double) * SF_HOP);
         sf_frame(s, c);
-        if (c->use_gci_sync && c->gci_step > 0.0 && s->voiced && hop_idx == 0) {
+        if (c->use_gci_sync && c->gci_step > 0.0 && hop_idx == 0) {
             double err = c->gci_phase - s->phase;
             while (err > M_PI) err -= 2.0 * M_PI;
             while (err < -M_PI) err += 2.0 * M_PI;

@@ -53,7 +53,7 @@ fn save_rgb_png(path: &Path, w: u32, h: u32, pixels: &[slint::Rgb8Pixel]) -> Res
 pub fn render_headless_screenshot(cli: &CliArgs) -> Result<(), String> {
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 
-    let (w, h) = cli.size.unwrap_or(if cli.compact { (450, 720) } else { (1180, 744) });
+    let (w, h) = cli.size.unwrap_or(if cli.compact { (440, 720) } else { (1180, 744) });
     let sw_win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(HeadlessPlatform {
         window: sw_win.clone(),

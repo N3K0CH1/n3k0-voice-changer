@@ -612,6 +612,7 @@ object AdbBridgeManager {
     private fun spawnWirelessBridgeLocked(allowToggleWifiAdb: Boolean) {
         val ctx = appCtx ?: return
         val ks = keyStore ?: return
+        var bridgeStartedOk = false
 
         try {
             if (allowToggleWifiAdb) {
@@ -743,6 +744,7 @@ object AdbBridgeManager {
                 }
 
                 if (ok && isBridgeConnected()) {
+                    bridgeStartedOk = true
                     wizardStep = 3
                     wizardStatus = "Virtual Mic Bridge active (UID 2000) · Boot Auto-Start enabled!"
                     stopDiscoveries()
@@ -758,45 +760,70 @@ object AdbBridgeManager {
             wizardStep = 4
             wizardStatus = "Bridge startup error: ${e.message}"
         } finally {
-            restoreAdbWifiIfToggled()
+            // Only turn off adb_wifi_enabled immediately if bridge spawn failed OR USB adb_enabled == 1
+            // keeps adbd alive; turning off adb_wifi_enabled on Android 11-16 while wireless-only
+            // SIGKILLs the freshly spawned BridgeMain child process! Cleanup runs in disconnectBridge/clearActiveBridge.
+            val usbAdbOn = runCatching {
+                Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
+            }.getOrDefault(false)
+            if (!bridgeStartedOk || usbAdbOn) {
+                restoreAdbWifiIfToggled()
+            }
             probeAndEmitState()
         }
     }
 
-    @Synchronized
     fun verifyAndAcceptHandoff(token: String, binder: IBinder?): Boolean {
-        val expected = pendingHandoffToken
-        if (binder == null || expected.isNullOrEmpty()) return false
-        if (SystemClock.elapsedRealtime() > pendingHandoffExpiryMs) {
+        val bridge: IN3k0AudioBridge
+        val latch: CountDownLatch?
+        synchronized(this) {
+            val expected = pendingHandoffToken
+            if (binder == null || expected.isNullOrEmpty()) return false
+            if (SystemClock.elapsedRealtime() > pendingHandoffExpiryMs) {
+                pendingHandoffToken = null
+                pendingHandoffExpiryMs = 0L
+                return false
+            }
+            // Verify constant-time cryptographic token FIRST — never issue IPC (`interfaceDescriptor`) on an unauthenticated binder!
+            if (!MessageDigest.isEqual(expected.toByteArray(), token.toByteArray())) return false
+            val desc = runCatching { binder.interfaceDescriptor }.getOrNull()
+            if (desc != IN3k0AudioBridge.DESCRIPTOR) return false
+            bridge = IN3k0AudioBridge.Stub.asInterface(binder) ?: return false
             pendingHandoffToken = null
             pendingHandoffExpiryMs = 0L
-            return false
+            latch = pendingHandoffLatch
         }
-        // Verify constant-time cryptographic token FIRST — never issue IPC (`interfaceDescriptor`) on an unauthenticated binder!
-        if (!MessageDigest.isEqual(expected.toByteArray(), token.toByteArray())) return false
-        val desc = runCatching { binder.interfaceDescriptor }.getOrNull()
-        if (desc != IN3k0AudioBridge.DESCRIPTOR) return false
-        val bridge = IN3k0AudioBridge.Stub.asInterface(binder) ?: return false
-        pendingHandoffToken = null
-        pendingHandoffExpiryMs = 0L
         installActiveBridge(bridge, tier = 1)
-        pendingHandoffLatch?.countDown()
+        latch?.countDown()
         return true
     }
 
-    @Synchronized
     private fun installActiveBridge(bridge: IN3k0AudioBridge, tier: Int) {
-        val prevBridge = activeBridge
-        val prevTier = activeTier
-        activeBridgeDeath?.let { (oldBinder, oldRecipient) ->
-            runCatching { oldBinder.unlinkToDeath(oldRecipient, 0) }
+        val prevBridge: IN3k0AudioBridge?
+        val prevTier: Int
+        val newBinder = bridge.asBinder()
+        val recipient = IBinder.DeathRecipient {
+            clearActiveBridgeIfMatches(newBinder, "Virtual Mic bridge process ended")
         }
-        activeBridgeDeath = null
-        runCatching { activeShmPfd?.close() }
-        activeShmPfd = null
+
+        synchronized(this) {
+            prevBridge = activeBridge
+            prevTier = activeTier
+            activeBridgeDeath?.let { (oldBinder, oldRecipient) ->
+                runCatching { oldBinder.unlinkToDeath(oldRecipient, 0) }
+            }
+            activeBridgeDeath = null
+            runCatching { activeShmPfd?.close() }
+            activeShmPfd = null
+
+            activeBridge = bridge
+            activeTier = tier
+            activeBridgeDeath = newBinder to recipient
+            runCatching { newBinder.linkToDeath(recipient, 0) }
+        }
 
         // Cleanly tear down any previous bridge when hot-swapping between Tier 1 (Wireless) and Tier 2 (Shizuku)
-        if (prevBridge != null && prevBridge.asBinder() !== bridge.asBinder()) {
+        if (prevBridge != null && prevBridge.asBinder() !== newBinder) {
             val toStop = prevBridge
             val unbindShizuku = (prevTier == 2 && tier != 2)
             executor.execute {
@@ -808,19 +835,23 @@ object AdbBridgeManager {
             }
         }
 
-        val newBinder = bridge.asBinder()
-        val recipient = IBinder.DeathRecipient {
-            clearActiveBridgeIfMatches(newBinder, "Virtual Mic bridge process ended")
+        // Perform blocking Binder IPC strictly OUTSIDE the monitor lock to prevent UI/Binder stalls
+        val fetchedShm = runCatching { bridge.shmFd }.getOrNull()
+        var stillActive = false
+        synchronized(this) {
+            if (activeBridge?.asBinder() === newBinder) {
+                activeShmPfd = fetchedShm
+                if (fetchedShm != null) {
+                    activeBridgeEpoch = (activeBridgeEpoch + 1).coerceAtLeast(1)
+                }
+                stillActive = true
+            }
         }
-        activeBridge = bridge
-        activeTier = tier
-        activeBridgeDeath = newBinder to recipient
-        runCatching { newBinder.linkToDeath(recipient, 0) }
-        activeShmPfd = runCatching { bridge.shmFd }.getOrNull()
-        if (activeShmPfd != null) {
-            activeBridgeEpoch = (activeBridgeEpoch + 1).coerceAtLeast(1)
+        if (stillActive) {
+            pushBundledModelFdsToBridge(bridge)
+        } else {
+            runCatching { fetchedShm?.close() }
         }
-        pushBundledModelFdsToBridge(bridge)
     }
 
     @Synchronized
@@ -832,6 +863,7 @@ object AdbBridgeManager {
     @Synchronized
     private fun clearActiveBridge(reason: String) {
         Log.i(TAG, "Clearing active bridge: $reason")
+        val wasWirelessTier = (activeTier == 1)
         activeBridgeDeath?.let { (b, dr) ->
             runCatching { b.unlinkToDeath(dr, 0) }
         }
@@ -840,6 +872,9 @@ object AdbBridgeManager {
         activeTier = 0
         runCatching { activeShmPfd?.close() }
         activeShmPfd = null
+        if (wasWirelessTier) {
+            restoreAdbWifiIfToggled()
+        }
         probeAndEmitState()
     }
 
@@ -854,6 +889,7 @@ object AdbBridgeManager {
                 runCatching { Shizuku.unbindUserService(shizukuUserServiceArgs, shizukuConn, true) }
             }
             clearActiveBridge("User detached bridge")
+            restoreAdbWifiIfToggled()
         }
     }
 

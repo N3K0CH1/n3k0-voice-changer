@@ -158,8 +158,8 @@ impl EqCanvasState {
             |pm| self.build_bg(pm, w, h, eff_dpr, xf, pal),
             |pm| {
 
-        // Live 32-band Pre & Post FFT with vertical optical fade gradients
-        let post_col = if pal.high_contrast { pal.accent2_hi } else { pal.accent2 };
+        // Live 32-band Pre & Post FFT with vertical optical fade gradients (surface-contrast-safe accents!)
+        let post_col = pal.accent2_hi;
         for (spec, col, alpha) in [
             (&self.pre_spec, pal.input_col, 0.20f32),
             (&self.post_spec, post_col, 0.32f32),
@@ -217,8 +217,8 @@ impl EqCanvasState {
                     Point::from_xy(px, 0.0),
                     Point::from_xy(pr, 0.0),
                     vec![
-                        GradientStop::new(0.0, pal.accent.with_alpha_f(if pal.is_light { 0.16 } else { 0.22 }).to_skia()),
-                        GradientStop::new(1.0, pal.accent2.with_alpha_f(if pal.is_light { 0.16 } else { 0.22 }).to_skia()),
+                        GradientStop::new(0.0, pal.accent_hi.with_alpha_f(if pal.is_light { 0.16 } else { 0.22 }).to_skia()),
+                        GradientStop::new(1.0, pal.accent2_hi.with_alpha_f(if pal.is_light { 0.16 } else { 0.22 }).to_skia()),
                     ],
                     SpreadMode::Pad,
                     Transform::identity(),
@@ -234,13 +234,13 @@ impl EqCanvasState {
             if pal.high_contrast {
                 stroke_solid(pm, &cp, pal.accent_hi, 2.6, None, xf);
             } else {
-                stroke_solid(pm, &cp, pal.accent2.with_alpha_f(0.18), 5.8, None, xf);
+                stroke_solid(pm, &cp, pal.accent2_hi.with_alpha_f(0.18), 5.8, None, xf);
                 if let Some(shader) = LinearGradient::new(
                     Point::from_xy(px, 0.0),
                     Point::from_xy(pr, 0.0),
                     vec![
-                        GradientStop::new(0.0, pal.accent.to_skia()),
-                        GradientStop::new(1.0, pal.accent2.to_skia()),
+                        GradientStop::new(0.0, pal.accent_hi.to_skia()),
+                        GradientStop::new(1.0, pal.accent2_hi.to_skia()),
                     ],
                     SpreadMode::Pad,
                     Transform::identity(),

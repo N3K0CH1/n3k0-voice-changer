@@ -31,7 +31,7 @@ export component MobileStudioWorkspace inherits Flickable {
 
         if MobileShell.engine-mode == 2: NoticeBanner {
             tone: "amber";
-            text: "Persona Mode (RVC v2) active — Pure DSP EQ & timbre controls are bypassed.";
+            text: "Persona Mode (RVC v2) active — Pitch & Formant sliders paused; Tone EQ & Dynamics stay live.";
             primary-label: "Pure DSP";
             primary-clicked => {
                 MobileShell.haptic(0);

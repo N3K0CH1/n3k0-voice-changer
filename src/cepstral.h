@@ -246,8 +246,41 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
     if (active) {
         if (fabs(c->formant - 1.0) > 1e-3) {
             double vw = 1.0 - fric_prob;
-            if (vw > 0.01)
-                for (int k = 1; k < NB; k++) s->G[k] += vw * (cep_interp_bin(s->env, NB, s->rtab[k]) - s->env[k]);
+            if (vw > 0.01) {
+                /* Port 2D vowel-conditioned pharyngeal/oral geometry refinement from SFStage */
+                double vtl = clampd(c->vtl_scale > 0.0 ? c->vtl_scale : 1.0, 0.82, 1.22);
+                double dir = (c->formant >= 1.0) ? 1.0 : -1.0;
+                double f_amt = clampd(fabs(c->formant - 1.0) / 0.19, 0.0, 1.35) * c->warp;
+                double d_f1 = 0.0, d_f2 = 0.0;
+                double f1_out = c->f1 * c->formant;
+                double f2_out = c->f2 * c->formant;
+                if (v_w > 0.05 && c->f1 > 220.0 && c->f2 > c->f1 + 250.0) {
+                    double f1_n = c->f1 / vtl;
+                    double f2_n = c->f2 / vtl;
+                    double open_w = smoothstep(520.0, 740.0, f1_n);
+                    d_f1 = dir * 0.035 * f_amt * open_w;
+                    double back_round = (1.0 - smoothstep(420.0, 560.0, f1_n)) * (1.0 - smoothstep(1050.0, 1400.0, f2_n));
+                    double hi_front = (1.0 - smoothstep(400.0, 540.0, f1_n)) * smoothstep(1750.0, 2150.0, f2_n);
+                    d_f2 = dir * f_amt * (0.025 * hi_front - 0.035 * back_round);
+                }
+                for (int k = 1; k < NB; k++) {
+                    double pos = s->rtab[k];
+                    if (fabs(d_f1) > 1e-4 || fabs(d_f2) > 1e-4) {
+                        double f = (double)k * SAMPLE_RATE / N;
+                        double r2d = 1.0;
+                        if (fabs(d_f1) > 1e-4 && f1_out > 200.0) {
+                            double z1 = (f - f1_out) / fmax(0.28 * f1_out, 140.0);
+                            if (fabs(z1) < 3.0) r2d += d_f1 * exp(-0.5 * z1 * z1);
+                        }
+                        if (fabs(d_f2) > 1e-4 && f2_out > 600.0) {
+                            double z2 = (f - f2_out) / fmax(0.24 * f2_out, 220.0);
+                            if (fabs(z2) < 3.0) r2d += d_f2 * exp(-0.5 * z2 * z2);
+                        }
+                        pos /= r2d;
+                    }
+                    s->G[k] += vw * (cep_interp_bin(s->env, NB, pos) - s->env[k]);
+                }
+            }
         }
         if (fric_prob > 0.01 && fabs(c->fric - 1.0) > 0.0005) {
             for (int k = 1; k < NB; k++) s->G[k] += fric_prob * (cep_interp_bin(s->env, NB, s->ftab[k]) - s->env[k]);
@@ -329,6 +362,16 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
                 s->G[k] += (tilt_eff * oct * env_w) / 8.6859;
             }
         }
+        /* HNR-adaptive upper-harmonic softening when breathiness is active (matches SFStage) */
+        if (c->breath > 0.02) {
+            double hnr_excess = clampd((s->voicing - SF_VTHR) / (1.5 * SF_VTHR), 0.25, 1.0);
+            double harm_att_db = -1.2 * c->breath * hnr_excess;
+            for (int k = 1; k < NB; k++) {
+                double f = (double)k * SAMPLE_RATE / N;
+                double bw = smoothstep(2200.0, 3600.0, f) * (1.0 - smoothstep(6800.0, 9500.0, f));
+                if (bw > 0.001) s->G[k] += v_w * (harm_att_db * bw) / 8.6859;
+            }
+        }
     }
 
     const double gmax = 22.0 / 8.6859;
@@ -365,20 +408,25 @@ static void cep_frame(CepStage *s, const SFCtl *c) {
     n3k0_rfft_inv(&s->rfft, s->xre, s->xim, s->xbuf, s->tmp_re, s->tmp_im);
     for (int n = 0; n < WN; n++) s->ola[n] += s->xbuf[n] * s->win[n] * s->ola_scale;
 
-    double vamt = s->voiced ? clampd((s->voicing - SF_VTHR) / SF_VTHR, 0.0, 1.0) : 0.0;
+    double vamt = (v_w > 0.15) ? v_w : 0.0;
     if (c->breath > 0.0 && vamt > 0.0) {
+        double hnr_excess = clampd((s->voicing - SF_VTHR) / (1.5 * SF_VTHR), 0.25, 1.0);
         double e_voice = 0.0, e_shape = 0.0;
         for (int k = 1; k < NB; k++) {
             double f = (double)k * SAMPLE_RATE / N;
-            double hp = smoothstep(1800.0, 3500.0, f) * (1.0 - smoothstep(13000.0, 18000.0, f));
+            double hp = smoothstep(1900.0, 3400.0, f) * (1.0 - smoothstep(11500.0, 16500.0, f));
             s->shp[k] = hp > 0.0 ? exp(s->env[k] + s->gs[k]) * hp : 0.0;
             if (f >= 2000.0 && f <= 8000.0) {
                 e_voice += s->post_pow[k];
                 e_shape += s->shp[k] * s->shp[k];
             }
         }
-        double ratio_db = -20.0 + 20.0 * c->breath;
-        double scale = e_shape > 1e-30 ? sqrt(e_voice * pow(10.0, ratio_db / 10.0) / e_shape) * (0.5 + 0.5 * vamt) : 0.0;
+        double eff_breath = c->breath * hnr_excess;
+        double ratio_db = -22.0 + 18.0 * eff_breath;
+        /* Random-phase OLA sums in power (sqrt(overlap)), not amplitude (overlap):
+         * compensate Standard 8x-overlap (-3.01 dB) vs LL 4x-overlap so aspiration level matches! */
+        double rand_ola_comp = sqrt(0.5 / s->ola_scale);
+        double scale = e_shape > 1e-30 ? sqrt(e_voice * pow(10.0, ratio_db / 10.0) / e_shape) * vamt * rand_ola_comp : 0.0;
         s->cre[0] = s->cim[0] = 0.0;
         for (int k = 1; k < NB - 1; k++) {
             double mag = s->shp[k] * scale;

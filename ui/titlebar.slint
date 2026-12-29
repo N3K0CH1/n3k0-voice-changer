@@ -292,7 +292,7 @@ export component TitleBar inherits Rectangle {
                 border-color: pwr-fs.has-focus ? Theme.focus-ring
                     : (root.is-live
                         ? (Theme.high-contrast ? Theme.accent-emerald : Theme.accent-emerald.with-alpha(0.62))
-                        : (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.30 : 0.48)));
+                        : Theme.cta-border);
                 inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
                 inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
                 inner-shadow-color: Theme.high-contrast ? transparent : rgba(255, 255, 255, 0.32);
@@ -448,12 +448,14 @@ export component TitleBar inherits Rectangle {
                     }
 
                     Text {
+                        max-width: 108px;
                         text: root.is-live ? OpticalState.live-pitch-text : StageState.status-title;
                         font-size: 11.5px;
                         font-weight: 700;
                         font-family: Theme.font-mono;
                         color: Theme.text-primary;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
                 }
 
@@ -484,7 +486,7 @@ export component TitleBar inherits Rectangle {
                         : (mon-ta.has-hover || chev-ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad));
                 border-width: (mon-fs.has-focus || chev-fs.has-focus) ? 1.5px : 1px;
                 border-color: (mon-fs.has-focus || chev-fs.has-focus) ? Theme.focus-ring
-                    : ShellState.monitor-on ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.30 : 0.46))
+                    : ShellState.monitor-on ? Theme.cta-border
                     : (mon-ta.has-hover || chev-ta.has-hover) ? Theme.border-strong : Theme.border-card;
                 inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
                 inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
@@ -544,14 +546,16 @@ export component TitleBar inherits Rectangle {
                         y: 5px;
                         height: parent.height - 10px;
                         background: ShellState.monitor-on
-                            ? rgba(255, 255, 255, 0.28)
+                            ? Theme.cta-divider
                             : Theme.divider;
                     }
 
                     // Right half: Popover chevron
                     Rectangle {
                         width: 22px;
-                        background: chev-ta.has-hover ? rgba(255, 255, 255, Theme.dark-mode ? 0.08 : 0.14) : transparent;
+                        background: chev-ta.has-hover
+                            ? (ShellState.monitor-on ? Theme.text-on-accent.with-alpha(0.14) : rgba(255, 255, 255, Theme.dark-mode ? 0.08 : 0.14))
+                            : transparent;
                         accessible-role: button;
                         accessible-label: "Monitor output and volume";
                         accessible-action-default => { root.open-monitor-popover(); }

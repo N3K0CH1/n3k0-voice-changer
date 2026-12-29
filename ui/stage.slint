@@ -91,6 +91,8 @@ export component StageWorkspace inherits Rectangle {
     out property <length> res-h: res-box.height;
     out property <length> chain-w: chain-box.width;
     out property <length> chain-h: chain-box.height;
+    out property <length> ribbon-w: horizon-ribbon.width;
+    out property <length> ribbon-h: horizon-ribbon.height;
 
     // Live DPI-exact center of the active Vocal Core Orb for Layer 3 Gold Shockwave & Portal FX
     out property <length> orb-abs-x: ShellState.compact-mode
@@ -198,7 +200,9 @@ export component StageWorkspace inherits Rectangle {
                         : (Theme.dark-mode ? rgba(0, 0, 0, 0.42) : rgba(20, 22, 34, 0.08))));
 
             // Live GPU / Software Glowing Pitch Ribbon sweeping seamlessly behind the right half
-            if !OpticalState.horizon-compact: Image {
+            horizon-ribbon := Image {
+                visible: root.horizon-expand > 0.01;
+                opacity: root.horizon-expand;
                 x: parent.width * 0.41;
                 y: 12px;
                 width: max(0px, parent.width - self.x - 14px);
@@ -210,7 +214,8 @@ export component StageWorkspace inherits Rectangle {
 
             // ---- Collapsed 58px Horizon Strip (never clip: true around BorrowedOpenGLTexture!)
             Rectangle {
-                visible: OpticalState.horizon-compact;
+                visible: root.horizon-expand < 0.99;
+                opacity: 1.0 - root.horizon-expand;
                 x: 0px; y: 0px;
                 width: parent.width;
                 height: parent.height;
@@ -324,7 +329,8 @@ export component StageWorkspace inherits Rectangle {
 
             // ---- Full Optical Vocal Core Horizon (never clip: true around BorrowedOpenGLTexture!)
             Rectangle {
-                visible: !OpticalState.horizon-compact;
+                visible: root.horizon-expand > 0.01;
+                opacity: root.horizon-expand;
                 x: 0px; y: 0px;
                 width: parent.width;
                 height: parent.height;
@@ -348,7 +354,7 @@ export component StageWorkspace inherits Rectangle {
                         alignment: center;
                         horizontal-stretch: 0;
                         full-horizon-orb := Rectangle {
-                            width: clamp(horizon-shell.height - 14px, 96px, 130px);
+                            width: clamp(horizon-shell.height - 14px, 44px, 130px);
                             height: self.width;
                             border-radius: self.width / 2;
                             border-width: pwr-fs.has-focus ? 2px : 0px;
@@ -475,10 +481,12 @@ export component StageWorkspace inherits Rectangle {
                                 text: OpticalState.live-shift-text;
                                 tone: ShellState.voice-mode == 1 ? "cyan" : "pink";
                                 monospace: true;
+                                max-chip-width: 190px;
                             }
                             GlassChip {
                                 text: OpticalState.live-vowel-text;
                                 tone: OpticalState.live-in-zone ? "emerald" : "indigo";
+                                max-chip-width: 148px;
                             }
                         }
 
@@ -980,6 +988,8 @@ export component StageWorkspace inherits Rectangle {
                             // Pitch Lock Ring + Readout
                             HorizontalLayout {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
                                 spacing: 8px;
                                 VerticalLayout {
                                     alignment: center;
@@ -993,10 +1003,12 @@ export component StageWorkspace inherits Rectangle {
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
                                     alignment: center;
                                     spacing: 1px;
                                     Text { text: "Your pitch"; font-size: 10.2px; color: Theme.text-muted; }
-                                    Text { text: StageState.prof-pitch-val; font-family: Theme.font-display; font-size: 17px; font-weight: 700; color: Theme.text-primary; }
+                                    Text { text: StageState.prof-pitch-val; font-family: Theme.font-display; font-size: 17px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
                                     Text { text: StageState.prof-pitch-sub; font-size: 9.8px; color: Theme.text-muted; overflow: elide; }
                                 }
                             }
@@ -1004,6 +1016,8 @@ export component StageWorkspace inherits Rectangle {
                             // Timbre Vowel-Lock Ring + Readout
                             HorizontalLayout {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
                                 spacing: 8px;
                                 VerticalLayout {
                                     alignment: center;
@@ -1017,10 +1031,12 @@ export component StageWorkspace inherits Rectangle {
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
                                     alignment: center;
                                     spacing: 1px;
                                     Text { text: "Your timbre"; font-size: 10.2px; color: Theme.text-muted; }
-                                    Text { text: StageState.prof-timbre-val; font-family: Theme.font-display; font-size: 17px; font-weight: 700; color: Theme.text-primary; }
+                                    Text { text: StageState.prof-timbre-val; font-family: Theme.font-display; font-size: 17px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
                                     Text { text: StageState.prof-timbre-sub; font-size: 9.8px; color: Theme.text-muted; overflow: elide; }
                                 }
                             }
@@ -1028,10 +1044,12 @@ export component StageWorkspace inherits Rectangle {
                             // Applied Now Readout
                             VerticalLayout {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
                                 alignment: center;
                                 spacing: 1px;
                                 Text { text: "Applied now"; font-size: 10.2px; color: Theme.text-muted; }
-                                Text { text: StageState.prof-applied-val; font-family: Theme.font-display; font-size: 17px; font-weight: 700; color: Theme.accent-b; }
+                                Text { text: StageState.prof-applied-val; font-family: Theme.font-display; font-size: 17px; font-weight: 700; color: Theme.accent-b; overflow: elide; }
                                 Text { text: StageState.prof-applied-sub; font-family: Theme.font-mono; font-size: 9.6px; color: Theme.text-muted; overflow: elide; }
                             }
                         }

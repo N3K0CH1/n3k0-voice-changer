@@ -797,10 +797,13 @@ static int mvc_load_sync_impl(MeanVc2Engine *m, const char *model_dir, const cha
     m->has_emb1 = 1;
     m->has_emb2 = (ref2_path && ref2_path[0] && mvc_extract_speaker_emb(m, p_spk, ref2_path, m->spk_emb2)) ? 1 : 0;
 
-    int ep_act = N3K0_EP_ACTIVE_CPU;
-    if (!mvc_create_sess_ep(m, p_cont, ep_pref, 4, &m->opts_content, &m->sess_content, NULL)) goto fail;
-    if (!mvc_create_sess_ep(m, p_dit,  ep_pref, 6, &m->opts_dit,     &m->sess_dit,     &ep_act)) goto fail;
-    if (!mvc_create_sess_ep(m, p_voc,  ep_pref, 4, &m->opts_voc,     &m->sess_voc,     NULL)) goto fail;
+    int ep_cont = N3K0_EP_ACTIVE_CPU, ep_dit = N3K0_EP_ACTIVE_CPU, ep_voc = N3K0_EP_ACTIVE_CPU;
+    if (!mvc_create_sess_ep(m, p_cont, ep_pref, 4, &m->opts_content, &m->sess_content, &ep_cont)) goto fail;
+    if (!mvc_create_sess_ep(m, p_dit,  ep_pref, 6, &m->opts_dit,     &m->sess_dit,     &ep_dit))  goto fail;
+    if (!mvc_create_sess_ep(m, p_voc,  ep_pref, 4, &m->opts_voc,     &m->sess_voc,     &ep_voc))  goto fail;
+    int ep_act = (ep_dit != N3K0_EP_ACTIVE_CPU) ? ep_dit
+               : ((ep_cont != N3K0_EP_ACTIVE_CPU) ? ep_cont : ep_voc);
+    int any_gpu = (ep_cont != N3K0_EP_ACTIVE_CPU || ep_dit != N3K0_EP_ACTIVE_CPU || ep_voc != N3K0_EP_ACTIVE_CPU);
 
     m->loaded_preset = p40 ? 1 : 0;
     m->c_window    = p40 ? 11 : 19;
@@ -822,9 +825,9 @@ static int mvc_load_sync_impl(MeanVc2Engine *m, const char *model_dir, const cha
     m->v_cache   = (float *)calloc((size_t)(4 * 1 * 2 * (MVC_KV_CAP + 32) * 64), sizeof(float));
     if (!m->att_cache || !m->cnn_cache || !m->k_cache || !m->v_cache) goto fail;
 
-    /* Warmup verification when running on a non-CPU EP: catch DirectML/CUDA kernel failures
-     * at load time and cleanly fall back to CPU sessions instead of failing during live audio. */
-    if (ep_act != N3K0_EP_ACTIVE_CPU) {
+    /* Warmup verification whenever ANY session runs on a non-CPU EP: catch DirectML/CUDA kernel
+     * failures at load time and cleanly fall back to CPU sessions instead of failing during live audio. */
+    if (any_gpu) {
         const OrtApi *api = m->api;
         int warm_ok = 1;
         /* 1. Content encoder warmup */
@@ -854,15 +857,17 @@ static int mvc_load_sync_impl(MeanVc2Engine *m, const char *model_dir, const cha
             for (int q = 0; q < 4; q++) if (ci[q]) api->ReleaseValue(ci[q]);
             for (int q = 0; q < 3; q++) if (co[q]) api->ReleaseValue(co[q]);
         }
-        /* 2. DiT warmup */
-        if (warm_ok) {
-            int L = m->d_chunk;
+        /* 2. DiT 2-step warmup with exact runtime length L = d_chunk + d_block (cold P=0 and cached P=d_chunk) */
+        for (int wstep = 0; wstep < 2 && warm_ok; wstep++) {
+            const int L = m->d_chunk + m->d_block;
+            const int64_t P = (wstep == 0) ? 0 : (int64_t)m->d_chunk;
             float wx[16 * MVC_FB_MELS] = {0};
             float wc[16 * MVC_BN_DIM] = {0};
             float wt = 1.0f, wr = 0.0f;
-            int64_t off_d = 0;
+            int64_t off_d = P;
             int64_t sh_x[3] = {1, L, MVC_FB_MELS}, sh_tr[1] = {1}, sh_c[3] = {1, L, MVC_BN_DIM};
-            int64_t sh_s[2] = {1, MVC_SPK_DIM}, sh_kv[5] = {4, 1, 2, 0, 64};
+            int64_t sh_s[2] = {1, MVC_SPK_DIM}, sh_kv[5] = {4, 1, 2, P, 64};
+            size_t kv_bytes = (size_t)(4 * 1 * 2 * (size_t)P * 64) * sizeof(float);
             OrtValue *di[8] = {0}, *do_[3] = {0};
             const char *din[8] = {"x", "t", "r", "cond", "spk", "offset", "k_cache", "v_cache"};
             const char *dout[3] = {"u", "k_cache_out", "v_cache_out"};
@@ -881,9 +886,9 @@ static int mvc_load_sync_impl(MeanVc2Engine *m, const char *model_dir, const cha
                 ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &di[4]);
             if (!ws) ws = api->CreateTensorWithDataAsOrtValue(m->mem, &off_d, sizeof(off_d), NULL, 0,
                                                               ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &di[5]);
-            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(m->mem, m->k_cache, 0, sh_kv, 5,
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(m->mem, m->k_cache, kv_bytes, sh_kv, 5,
                                                               ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &di[6]);
-            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(m->mem, m->v_cache, 0, sh_kv, 5,
+            if (!ws) ws = api->CreateTensorWithDataAsOrtValue(m->mem, m->v_cache, kv_bytes, sh_kv, 5,
                                                               ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &di[7]);
             if (!ws) ws = api->Run(m->sess_dit, NULL, din, (const OrtValue *const *)di, 8, dout, 3, do_);
             if (ws || !do_[0]) warm_ok = 0;
@@ -914,9 +919,10 @@ static int mvc_load_sync_impl(MeanVc2Engine *m, const char *model_dir, const cha
             if (m->opts_dit)     { api->ReleaseSessionOptions(m->opts_dit);     m->opts_dit = NULL; }
             if (m->sess_voc)     { api->ReleaseSession(m->sess_voc);     m->sess_voc = NULL; }
             if (m->opts_voc)     { api->ReleaseSessionOptions(m->opts_voc);     m->opts_voc = NULL; }
-            if (!mvc_create_sess_ep(m, p_cont, N3K0_EP_CPU, 4, &m->opts_content, &m->sess_content, NULL)) goto fail;
-            if (!mvc_create_sess_ep(m, p_dit,  N3K0_EP_CPU, 6, &m->opts_dit,     &m->sess_dit,     &ep_act)) goto fail;
-            if (!mvc_create_sess_ep(m, p_voc,  N3K0_EP_CPU, 4, &m->opts_voc,     &m->sess_voc,     NULL)) goto fail;
+            if (!mvc_create_sess_ep(m, p_cont, N3K0_EP_CPU, 4, &m->opts_content, &m->sess_content, &ep_cont)) goto fail;
+            if (!mvc_create_sess_ep(m, p_dit,  N3K0_EP_CPU, 6, &m->opts_dit,     &m->sess_dit,     &ep_dit))  goto fail;
+            if (!mvc_create_sess_ep(m, p_voc,  N3K0_EP_CPU, 4, &m->opts_voc,     &m->sess_voc,     &ep_voc))  goto fail;
+            ep_act = N3K0_EP_ACTIVE_CPU;
         }
     }
 

@@ -226,6 +226,7 @@ struct LinuxAudio {
     int mon_open;         /* atomic */
     int mon_enabled;      /* atomic */
     uint32_t mon_gain_bits; /* atomic float bits via n3k0_{load,store}_f32_bits */
+    float mon_gain_sm;    /* consumer-owned 5 ms smooth monitor gain ramp */
     int mon_want_state;   /* atomic: desired monitor open/close for worker thread */
     int mon_needs_reopen; /* atomic: set by aa_mon_error_cb on disconnect/error */
     int cap_needs_reopen; /* atomic: set by aa_cap_error_cb on USB-C/BT route disconnect */
@@ -340,19 +341,24 @@ static aaudio_data_callback_result_t aa_mon_data_cb(AAudioStream *stream, void *
     LinuxAudio *la = (LinuxAudio *)userData;
     if (!la || !audioData || numFrames <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
     float *out_st = (float *)audioData;
-    if (!__atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE) ||
-        !__atomic_load_n(&g_mon_allowed, __ATOMIC_ACQUIRE)) {
-        memset(out_st, 0, (size_t)numFrames * 2u * sizeof(float));
-        return AAUDIO_CALLBACK_RESULT_CONTINUE;
-    }
+    int en = __atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE) &&
+             __atomic_load_n(&g_mon_allowed, __ATOMIC_ACQUIRE);
 
     float gain = n3k0_load_f32_bits(&la->mon_gain_bits);
     if (!isfinite(gain) || gain < 0.0f) gain = 0.0f;
     if (gain > 2.0f) gain = 2.0f;
+    float tgt_g = en ? gain : 0.0f;
 
     int out_sr = la->mon_stream_sr;
+    if (!en && la->mon_gain_sm <= 1e-4f) {
+        la->mon_gain_sm = 0.0f;
+        rt_ring_consumer_discard(&la->mon_ring, la->mon_target);
+        memset(out_st, 0, (size_t)numFrames * 2u * sizeof(float));
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+
     if (out_sr == SAMPLE_RATE) {
-        rt_ring_pop_play_stereo(&la->mon_ring, out_st, (unsigned)numFrames, gain,
+        rt_ring_pop_play_stereo(&la->mon_ring, out_st, (unsigned)numFrames, 1.0f,
                                 la->mon_target, 512u, 1024u);
     } else {
         if (la->mon_rs.in_sr != SAMPLE_RATE || la->mon_rs.out_sr != out_sr) {
@@ -368,7 +374,7 @@ static aaudio_data_callback_result_t aa_mon_data_cb(AAudioStream *stream, void *
             size_t chunk = (size_t)numFrames - pos;
             if (chunk > 2048u) chunk = 2048u;
             float tmp_out[2048];
-            size_t got = aa_rs_pull_ring(&la->mon_rs, &la->mon_ring, gain, cb_tgt, tmp_out, chunk);
+            size_t got = aa_rs_pull_ring(&la->mon_rs, &la->mon_ring, 1.0f, cb_tgt, tmp_out, chunk);
             for (size_t i = 0; i < got; i++) {
                 out_st[(pos + i) * 2u] = tmp_out[i];
                 out_st[(pos + i) * 2u + 1u] = tmp_out[i];
@@ -380,6 +386,15 @@ static aaudio_data_callback_result_t aa_mon_data_cb(AAudioStream *stream, void *
             pos += chunk;
         }
     }
+    const float sr_eff = (out_sr > 0) ? (float)out_sr : (float)SAMPLE_RATE;
+    const float alpha = 1.0f - expf(-1.0f / (0.005f * sr_eff));
+    float g = la->mon_gain_sm;
+    for (int32_t i = 0; i < numFrames; i++) {
+        g += alpha * (tgt_g - g);
+        out_st[2 * i] *= g;
+        out_st[2 * i + 1] *= g;
+    }
+    la->mon_gain_sm = (!en && g <= 1e-4f) ? 0.0f : g;
     int32_t x = AAudioStream_getXRunCount(stream);
     if (x > 0) __atomic_store_n(&la->xruns, (uint32_t)x, __ATOMIC_RELAXED);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
@@ -471,7 +486,8 @@ static int aa_open_capture_locked(LinuxAudio *la, char *err_buf, size_t err_cap)
     AAudioStreamBuilder_setSampleRate(b, SAMPLE_RATE);
     AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
     AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-    AAudioStreamBuilder_setInputPreset(b, AAUDIO_INPUT_PRESET_VOICE_RECOGNITION);
+    AAudioStreamBuilder_setInputPreset(
+        b, la->echo_cancel ? AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION : AAUDIO_INPUT_PRESET_VOICE_RECOGNITION);
     aa_apply_shell_attribution(b);
     if (la->in_device_id != AAUDIO_UNSPECIFIED) {
         AAudioStreamBuilder_setDeviceId(b, la->in_device_id);
@@ -624,6 +640,7 @@ LinuxAudio *n3k0_la_open(const char *in_dev, const char *out_dev, const char *mo
     la->is_bridge = (out_dev && strncmp(out_dev, "bridge:", 7) == 0) ? 1 : 0;
     la->low_latency = low_latency ? 1 : 0;
     la->echo_cancel = echo_cancel ? 1 : 0;
+    __atomic_store_n(&g_last_cap_sr, SAMPLE_RATE, __ATOMIC_RELEASE);
     la->in_device_id = parse_device_id(in_dev);
     la->mon_device_id = parse_device_id(mon_dev);
 

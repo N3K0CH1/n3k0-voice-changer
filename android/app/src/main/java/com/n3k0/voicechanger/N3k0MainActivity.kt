@@ -134,10 +134,16 @@ class N3k0MainActivity : GameActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Drive GLES/Canvas pause strictly from onStart/onStop so dialogs, share sheets,
+        // and Split-Screen multi-window keep live Vocal Prism visuals rendering smoothly!
+        N3k0PlatformBridge.emitAppLifecycle(false)
+    }
+
     override fun onResume() {
         super.onResume()
         N3k0PlatformBridge.attachActivity(this)
-        N3k0PlatformBridge.emitAppLifecycle(false)
         N3k0PlatformBridge.emitHeadphonesChanged(N3k0PlatformBridge.isHeadphonesConnected())
         if (N3k0PlatformBridge.consumePendingOrbEnable() && android.provider.Settings.canDrawOverlays(this)) {
             com.n3k0.voicechanger.adb.AdbBridgeManager.setFloatingOrbEnabled(true)
@@ -150,15 +156,15 @@ class N3k0MainActivity : GameActivity() {
             FloatingOrbService.start(this)
         }
         // Drain any external action queued by FloatingOrb / QuickTile while waiting for foreground resume
-        // (required on Android 14-16 before starting FOREGROUND_SERVICE_TYPE_MICROPHONE).
+        // (required on Android 12-16 before starting any Foreground Service).
         N3k0PlatformBridge.drainPendingExternalAction()
         findViewById<View>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
             ?: ViewCompat.requestApplyInsets(window.decorView)
     }
 
-    override fun onPause() {
+    override fun onStop() {
         N3k0PlatformBridge.emitAppLifecycle(true)
-        super.onPause()
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -170,7 +176,14 @@ class N3k0MainActivity : GameActivity() {
         }
         unregisterDeviceAndThermalMonitors()
         N3k0PlatformBridge.detachActivity(this)
-        if (isChangingConfigurations) {
+        // Preserve active UID 2000 bridge + Foreground Service across configuration changes
+        // and OS background Activity reclamation (`!isFinishing`) so live Discord calls survive!
+        val preserveBridge = isChangingConfigurations ||
+            (!isFinishing &&
+                N3k0PlatformBridge.lastLiveState &&
+                com.n3k0.voicechanger.adb.AdbBridgeManager.isBridgeConnected())
+        N3k0PlatformBridge.markPreservingBridgeOnExit(preserveBridge)
+        if (preserveBridge) {
             N3k0PlatformBridge.markRustNotReady()
         } else {
             N3k0PlatformBridge.onActivityDestroyed()
@@ -263,14 +276,42 @@ class N3k0MainActivity : GameActivity() {
             val sys = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
+            var topPx = sys.top
+            var botPx = sys.bottom
+            var leftPx = sys.left
+            var rightPx = sys.right
+            // On Android 11+, merge getInsetsIgnoringVisibility() so transient/immersive frames
+            // never collapse punch-hole cutout or gesture nav insets to 0.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    val wmIns = windowManager.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                        android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout()
+                    )
+                    topPx = maxOf(topPx, wmIns.top)
+                    botPx = maxOf(botPx, wmIns.bottom)
+                    leftPx = maxOf(leftPx, wmIns.left)
+                    rightPx = maxOf(rightPx, wmIns.right)
+                }
+            }
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
-            N3k0PlatformBridge.emitSafeInsets(
-                sys.top / density,
-                sys.bottom / density,
-                sys.left / density,
-                sys.right / density,
+            // On Android 10 (< API 30), windowSoftInputMode=adjustResize already shrinks the root
+            // view height when IME opens; emitting ime.bottom would double-pad modals and bottom fields.
+            @Suppress("DEPRECATION")
+            val adjustResize = (window.attributes.softInputMode and
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST) ==
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            val imeDp = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && adjustResize) {
+                0f
+            } else {
                 ime.bottom / density
+            }
+            N3k0PlatformBridge.emitSafeInsets(
+                topPx / density,
+                botPx / density,
+                leftPx / density,
+                rightPx / density,
+                imeDp
             )
             insets
         }

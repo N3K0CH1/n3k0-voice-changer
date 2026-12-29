@@ -321,7 +321,7 @@ impl StudioController {
             self.last_tel = FullTelemetry::default();
             self.last_spk_sw = 0;
             self.persona_lib.last_state = 0;
-            self.last_dock_stats_sig = None;
+            self.reset_dock_caches();
             let sh = win.global::<ShellState>();
             sh.set_dock_level_hint("".into());
             sh.set_dock_badge_text("starting".into());
@@ -329,6 +329,8 @@ impl StudioController {
             sh.set_dock_badge_amber(true);
             sh.set_dock_badge_danger(false);
             sh.set_dock_stats_text("starting audio…".into());
+        } else {
+            self.reset_dock_caches();
         }
         self.pw_graph_ever_probed = false;
         let dispatched = self
@@ -363,6 +365,13 @@ impl StudioController {
         self.wake_ui();
     }
 
+    pub(super) fn reset_dock_caches(&mut self) {
+        self.last_dock_badge = "";
+        self.last_dock_stats.clear();
+        self.last_dock_stats_sig = None;
+        self.last_dock_lat_ms = -1;
+    }
+
     pub fn stop_engine(&mut self, win: &MainWindow, keep_vmic: bool) {
         self.stop_engine_inner(win, keep_vmic, false);
     }
@@ -380,6 +389,7 @@ impl StudioController {
             self.engine_state = EngineState::Stopped;
             self.mic_meter.reset();
             self.out_meter.reset();
+            self.reset_dock_caches();
             self.pitch_graph.live = false;
             self.coach_pitch_graph.live = false;
             let sh = win.global::<ShellState>();
@@ -514,9 +524,7 @@ impl StudioController {
         self.persona_lib.svc_loaded_key = None;
         self.persona_lib.load_req_at = None;
         self.persona_lib.last_state = 0;
-        self.last_dock_badge = "";
-        self.last_dock_stats.clear();
-        self.last_dock_lat_ms = -1;
+        self.reset_dock_caches();
         self.reset_pcnsf_sub(win);
 
         self.sync_pitch_hint(win);
@@ -586,10 +594,7 @@ impl StudioController {
         self.persona_lib.load_req_at = None;
         self.persona_lib.last_state = 0;
         self.last_tel = FullTelemetry::default();
-        self.last_dock_badge = "";
-        self.last_dock_stats.clear();
-        self.last_dock_stats_sig = None;
-        self.last_dock_lat_ms = -1;
+        self.reset_dock_caches();
         self.reset_pcnsf_sub(win);
         self.mic_meter.reset();
         self.out_meter.reset();
@@ -1082,6 +1087,10 @@ impl StudioController {
         if let Some(b) = before {
             let after = ConfigUndoSnap::capture(&self.cfg);
             self.push_undo_snapshot(b, after, win);
+        }
+        if self.calib.active {
+            win.global::<ModalState>()
+                .set_cal_warn_text(SharedString::from(self.calib_warning_text()));
         }
         self.send_param("neural_polish", if on { 1.0 } else { 0.0 });
         self.dirty.set(
@@ -1802,7 +1811,23 @@ impl StudioController {
                 ToastTone::Amber,
                 4200,
             );
-            self.dirty.set(DirtyFlags::PARAMS | DirtyFlags::OPTICAL_SCENE | DirtyFlags::CONFIG_SAVE);
+            if self.calib.active {
+                win.global::<ModalState>()
+                    .set_cal_warn_text(SharedString::from(self.calib_warning_text()));
+            }
+            self.dirty.set(
+                DirtyFlags::PARAMS
+                    | DirtyFlags::RVC
+                    | DirtyFlags::COACH
+                    | DirtyFlags::HUD
+                    | DirtyFlags::CHART_PITCH
+                    | DirtyFlags::CHART_CHAIN
+                    | DirtyFlags::CHART_STUDIO
+                    | DirtyFlags::OPTICAL_SCENE
+                    | DirtyFlags::STATUS_SNAP
+                    | DirtyFlags::TRAY
+                    | DirtyFlags::CONFIG_SAVE,
+            );
         } else if tel.np_state == -1 && self.cfg.neural_polish && !self.np_warned {
             self.np_warned = true;
             self.log_warn(
@@ -1812,12 +1837,12 @@ impl StudioController {
             win.global::<StudioState>().set_neural_polish_sub(
                 "FlashSR ONNX unavailable — check ONNX Runtime / model file".into(),
             );
-            self.push_toast(
-                win,
-                "FlashSR neural polish unavailable — running Pure DSP",
-                ToastTone::Amber,
-                4000,
-            );
+            let msg = if self.cfg.seedvc_enable || self.cfg.meanvc_enable {
+                "FlashSR 48 kHz Air unavailable — continuing without neural air"
+            } else {
+                "FlashSR neural polish unavailable — running Pure DSP"
+            };
+            self.push_toast(win, msg, ToastTone::Amber, 4000);
         }
 
         let f_in = tel.f0_hz;
@@ -1957,6 +1982,10 @@ impl StudioController {
             self.send_param("meanvc_enable", 0.0);
             self.send_param("seedvc_enable", 0.0);
             self.send_param("target_hz", self.cfg.effective_engine_target_hz());
+            if self.calib.active {
+                win.global::<ModalState>()
+                    .set_cal_warn_text(SharedString::from(self.calib_warning_text()));
+            }
             self.mark_dirty();
             self.push_toast(
                 win,
@@ -1970,6 +1999,8 @@ impl StudioController {
                     | DirtyFlags::COACH
                     | DirtyFlags::HUD
                     | DirtyFlags::CHART_PITCH
+                    | DirtyFlags::CHART_CHAIN
+                    | DirtyFlags::CHART_STUDIO
                     | DirtyFlags::OPTICAL_SCENE
                     | DirtyFlags::STATUS_SNAP
                     | DirtyFlags::TRAY,

@@ -1598,4 +1598,115 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_v610_audit_regressions_dsp_telemetry_theme_and_config() {
+        use crate::config::{sanitize, AppConfig};
+        use crate::domain::telemetry::effective_output_f0;
+        use crate::engine_ffi::{process_offline_f32, FullTelemetry, OfflineProcessRequest};
+        use crate::theme::{contrast_ratio, resolve_optical_palette};
+        use serde_json::json;
+
+        // 1. effective_output_f0 NaN / Inf telemetry guards
+        let cfg = AppConfig::default();
+        for bad_tel in [
+            FullTelemetry { f0_hz: f64::NAN, gate_gain: 1.0, cur_st: 5.0, ..Default::default() },
+            FullTelemetry { f0_hz: f64::INFINITY, gate_gain: 1.0, cur_st: 5.0, ..Default::default() },
+            FullTelemetry { f0_hz: 140.0, gate_gain: f64::NAN, cur_st: 5.0, ..Default::default() },
+            FullTelemetry { f0_hz: 140.0, gate_gain: 1.0, cur_st: f64::NAN, ..Default::default() },
+            FullTelemetry { f0_hz: 140.0, gate_gain: 1.0, cur_st: f64::INFINITY, ..Default::default() },
+        ] {
+            let out = effective_output_f0(&cfg, &bad_tel, false, false);
+            assert!(out.is_finite(), "effective_output_f0 must never return NaN/Inf, got {out}");
+        }
+
+        // 2. Extreme custom accents (#000000, #ffffff, #facc15) guarantee >= 4.5:1 chart contrast against p.well
+        for surface in ["obsidian", "porcelain", "oled"] {
+            for (fem, masc) in [
+                ("#000000", "#ffffff"),
+                ("#ffffff", "#000000"),
+                ("#facc15", "#0a0a0a"),
+                ("#fef08a", "#1e1b4b"),
+            ] {
+                for vmode in [0, 1] {
+                    let p = resolve_optical_palette(surface, "custom", false, vmode, fem, masc);
+                    let cr1 = contrast_ratio(p.accent_hi, p.well, p.bg_top);
+                    let cr2 = contrast_ratio(p.accent2_hi, p.well, p.bg_top);
+                    assert!(
+                        cr1 >= 4.45,
+                        "accent_hi contrast too low ({cr1:.2}:1) on {surface} vm={vmode} ({fem}/{masc})"
+                    );
+                    assert!(
+                        cr2 >= 4.45,
+                        "accent2_hi contrast too low ({cr2:.2}:1) on {surface} vm={vmode} ({fem}/{masc})"
+                    );
+                }
+            }
+        }
+
+        // 3. Mobile Coach & Pitch Window config sanitization & persistence
+        let s1 = sanitize(Some(&json!({
+            "coach_goal": 2,
+            "coach_auto_bypass": false,
+            "pitch_window_s": 30
+        })));
+        assert_eq!(s1.coach_goal, Some(2));
+        assert!(!s1.coach_auto_bypass);
+        assert_eq!(s1.pitch_window_s, 30);
+
+        let s2 = sanitize(Some(&json!({
+            "coach_goal": 99,
+            "pitch_window_s": 17
+        })));
+        assert_eq!(s2.coach_goal, None);
+        assert_eq!(s2.pitch_window_s, 10);
+
+        // 4. C11 Cepstral random-phase breathiness OLA loudness parity (Standard vs Low-Latency)
+        let n = 24_000; // 0.5 s @ 48 kHz
+        let mut sig = vec![0.0_f32; n];
+        for (i, s) in sig.iter_mut().enumerate() {
+            let t = i as f32 / 48_000.0;
+            // Rich harmonic voice-like buzz (130 Hz + 260 Hz + 390 Hz + 650 Hz)
+            *s = 0.14 * (2.0 * std::f32::consts::PI * 130.0 * t).sin()
+                + 0.09 * (2.0 * std::f32::consts::PI * 260.0 * t).sin()
+                + 0.06 * (2.0 * std::f32::consts::PI * 390.0 * t).sin()
+                + 0.04 * (2.0 * std::f32::consts::PI * 650.0 * t).sin();
+        }
+        let rms = |xs: &[f32]| -> f64 {
+            let tail = &xs[xs.len() / 3..];
+            let s: f64 = tail.iter().map(|&v| (v as f64) * (v as f64)).sum();
+            (s / tail.len().max(1) as f64).sqrt()
+        };
+        let cep_params = vec![
+            ("pitch_mode".into(), 0.0), // Singing / Cepstral
+            ("formant".into(), 1.18),
+            ("breath".into(), 0.65),
+            ("auto_level".into(), 0.0),
+            ("gate".into(), -80.0),
+            ("auto_gate".into(), 0.0),
+        ];
+        let (wet_std, _) = process_offline_f32(&OfflineProcessRequest {
+            input_f32: sig.clone(),
+            low_latency: false,
+            params: cep_params.clone(),
+            ..Default::default()
+        })
+        .expect("cepstral standard");
+        let (wet_ll, _) = process_offline_f32(&OfflineProcessRequest {
+            input_f32: sig,
+            low_latency: true,
+            params: cep_params,
+            ..Default::default()
+        })
+        .expect("cepstral low-latency");
+        assert!(wet_std.iter().all(|v| v.is_finite()));
+        assert!(wet_ll.iter().all(|v| v.is_finite()));
+        let r_std = rms(&wet_std).max(1e-6);
+        let r_ll = rms(&wet_ll).max(1e-6);
+        let diff_db = (20.0 * (r_std / r_ll).log10()).abs();
+        assert!(
+            diff_db < 1.5,
+            "Cepstral Standard vs Low-Latency OLA loudness drift too high: {diff_db:.2} dB (std={r_std:.4}, ll={r_ll:.4})"
+        );
+    }
 }

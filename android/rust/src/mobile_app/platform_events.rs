@@ -176,6 +176,9 @@ impl MobileCtrl {
                 } else if level == 0 && self.thermal_stepped_down {
                     self.thermal_stepped_down = false;
                     self.push_all_params_to_engine();
+                    if self.live && self.cfg.rvc_enable && !self.cfg.rvc_voice_path.is_empty() {
+                        self.load_rvc_into_transport();
+                    }
                     self.mark_charts_dirty();
                     self.sync_shell(win);
                     self.sync_foreground_notification();
@@ -217,7 +220,10 @@ impl MobileCtrl {
                         if is_contentvec_filename(Path::new(&path)) {
                             self.sync_persona_ui(win);
                             self.show_toast(win, "ok", "ContentVec v2 base encoder installed!");
-                            if self.cfg.rvc_enable && !self.cfg.rvc_voice_path.is_empty() {
+                            if self.cfg.rvc_enable
+                                && !self.thermal_stepped_down
+                                && !self.cfg.rvc_voice_path.is_empty()
+                            {
                                 self.load_rvc_into_transport();
                             }
                             return;
@@ -260,15 +266,28 @@ impl MobileCtrl {
                             );
                             tr.set_param_id(ParamId::TargetHz, self.cfg.effective_engine_target_hz());
                         }
-                        self.load_rvc_into_transport();
+                        if !self.thermal_stepped_down {
+                            self.load_rvc_into_transport();
+                        }
                         self.mark_cfg_dirty();
                         self.sync_shell(win);
                         self.sync_foreground_notification();
-                        self.show_toast(win, "ok", "Loaded Persona voice model");
+                        self.show_toast(
+                            win,
+                            if self.thermal_stepped_down { "warn" } else { "ok" },
+                            if self.thermal_stepped_down {
+                                "Persona saved — paused while thermal protection is active"
+                            } else {
+                                "Loaded Persona voice model"
+                            },
+                        );
                     }
                     "index" => {
                         self.cfg.rvc_index_path = path;
-                        if self.cfg.rvc_enable && !self.cfg.rvc_voice_path.is_empty() {
+                        if self.cfg.rvc_enable
+                            && !self.thermal_stepped_down
+                            && !self.cfg.rvc_voice_path.is_empty()
+                        {
                             self.load_rvc_into_transport();
                         }
                         self.mark_cfg_dirty();

@@ -306,6 +306,8 @@ component MobilePresetTile inherits Rectangle {
 export component MobileStageWorkspace inherits Flickable {
     out property <length> pitch-chart-w: pitch-box.width;
     out property <length> pitch-chart-h: pitch-box.height;
+    out property <length> ribbon-w: stage-ribbon-box.width;
+    out property <length> ribbon-h: stage-ribbon-box.height;
     out property <length> res-bar-w: res-box.width;
     out property <length> res-bar-h: res-box.height;
     out property <length> orb-abs-x: hero-orb.absolute-position.x + hero-orb.width / 2;
@@ -501,6 +503,8 @@ export component MobileStageWorkspace inherits Flickable {
                 alignment: space-between;
 
                 HorizontalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
                     spacing: 8px;
                     alignment: start;
                     Rectangle {
@@ -513,6 +517,8 @@ export component MobileStageWorkspace inherits Flickable {
                         drop-shadow-color: rt-pill.pill-accent;
                     }
                     Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         text: MobileShell.capture-silenced
                             ? "Mic silenced by another app — set up Virtual Mic"
                             : MobileShell.routing-badge;
@@ -526,6 +532,7 @@ export component MobileStageWorkspace inherits Flickable {
                 }
 
                 Text {
+                    horizontal-stretch: 0;
                     text: MobileShell.routing-tier == 0 ? "Set up →" : MobileShell.latency-text;
                     font-family: Theme.font-mono;
                     font-size: 11.5px;
@@ -669,7 +676,7 @@ export component MobileStageWorkspace inherits Flickable {
                 }
 
                 // Live GLES 3.0 Pitch Ribbon (unclipped ancestor, crisp recessed border)
-                Rectangle {
+                stage-ribbon-box := Rectangle {
                     height: 54px;
                     border-radius: 10px;
                     background: Theme.inset-bg;
@@ -684,13 +691,15 @@ export component MobileStageWorkspace inherits Flickable {
                     }
                 }
 
-                // Quick action row (44dp touch height)
+                // Quick action row (44dp touch height, 360dp-safe padding)
                 HorizontalLayout {
-                    spacing: 6px;
+                    spacing: 5px;
                     height: 44px;
 
                     ChipButton {
-                        horizontal-stretch: 1;
+                        horizontal-stretch: 1.15;
+                        h-pad: 6px;
+                        font-size: 11px;
                         text: MobileShell.bypassed ? "Bypass ON" : "A/B Bypass";
                         checked: MobileShell.bypassed;
                         amber-when-checked: true;
@@ -700,7 +709,9 @@ export component MobileStageWorkspace inherits Flickable {
                         }
                     }
                     ChipButton {
-                        horizontal-stretch: 1;
+                        horizontal-stretch: 0.90;
+                        h-pad: 6px;
+                        font-size: 11px;
                         text: MobileShell.muted ? "Muted" : "Mute";
                         checked: MobileShell.muted;
                         danger-when-checked: true;
@@ -710,7 +721,9 @@ export component MobileStageWorkspace inherits Flickable {
                         }
                     }
                     ChipButton {
-                        horizontal-stretch: 1;
+                        horizontal-stretch: 1.05;
+                        h-pad: 6px;
+                        font-size: 11px;
                         text: MobileShell.monitor-on ? "Hear ON" : "Monitor";
                         checked: MobileShell.monitor-on;
                         clicked => {
@@ -719,7 +732,10 @@ export component MobileStageWorkspace inherits Flickable {
                         }
                     }
                     ChipButton {
-                        width: 68px;
+                        horizontal-stretch: 0.80;
+                        min-width: 54px;
+                        h-pad: 6px;
+                        font-size: 11px;
                         text: "Focus";
                         checkable: false;
                         clicked => {

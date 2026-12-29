@@ -254,10 +254,17 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
         let c = Rc::clone(ctrl);
         st.on_set_pitch_window(move |sec| {
             let mut s = c.borrow_mut();
-            s.pitch_chart.span_s = sec as f64;
+            let clamped = match sec {
+                5 => 5,
+                30 => 30,
+                _ => 10,
+            };
+            s.cfg.pitch_window_s = clamped;
+            s.pitch_chart.span_s = clamped as f64;
             s.mark_charts_dirty();
+            s.mark_cfg_dirty();
             if let Some(win) = w.upgrade() {
-                win.global::<MobileStage>().set_pitch_window(sec);
+                win.global::<MobileStage>().set_pitch_window(clamped);
             }
         });
 

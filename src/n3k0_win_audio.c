@@ -93,6 +93,7 @@ struct WinAudioSession {
     HANDLE in_wake_ev;     /* atomic */
     int mon_enabled;       /* atomic */
     uint32_t mon_gain_bits;/* atomic IEEE-754 float bits */
+    float mon_gain_sm;     /* consumer-owned 5 ms smooth monitor gain ramp */
     int prev_mon_on;
     int low_latency;
     uint32_t cap_quantum;  /* atomic: observed WASAPI capture burst size */
@@ -224,16 +225,32 @@ static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     if (qmax > 4096u) qmax = 4096u;
     double tgt = (double)wa->out_target_samples;
     if ((double)qmax + 256.0 > tgt) tgt = (double)qmax + 256.0;
-    /* 3-state atomic monitor gate: 0 = off (discard), 1 = prefilling (output silence, keep prefill), 2 = live */
+    /* 3-state atomic monitor gate: 0 = off (fade & discard), 1 = prefilling, 2 = live */
     int mst = __atomic_load_n(&wa->mon_enabled, __ATOMIC_ACQUIRE);
-    if (mst != 2) {
+    float gain = n3k0_load_f32_bits(&wa->mon_gain_bits);
+    if (!isfinite(gain) || gain < 0.0f) gain = 0.0f;
+    if (gain > 2.5f) gain = 2.5f;
+    float tgt_g = (mst == 2) ? gain : 0.0f;
+    if (mst != 2 && wa->mon_gain_sm <= 1e-4f) {
+        wa->mon_gain_sm = 0.0f;
         if (mst == 0) rt_ring_consumer_discard(&wa->mon_ring, tgt);
         memset(o, 0, (size_t)frames * 2 * sizeof(float));
         return;
     }
-    float gain = n3k0_load_f32_bits(&wa->mon_gain_bits);
-    rt_ring_pop_play_stereo(&wa->mon_ring, o, (unsigned)frames, gain,
+    rt_ring_pop_play_stereo(&wa->mon_ring, o, (unsigned)frames, 1.0f,
                             tgt, 512u, 1024u);
+    const float alpha = 0.00416f; /* ~5 ms @ 48 kHz */
+    float g = wa->mon_gain_sm;
+    for (ma_uint32 i = 0; i < frames; i++) {
+        g += alpha * (tgt_g - g);
+        o[2u * i] *= g;
+        o[2u * i + 1u] *= g;
+    }
+    if (mst != 2 && g <= 1e-4f) {
+        g = 0.0f;
+        if (mst == 0) rt_ring_consumer_discard(&wa->mon_ring, tgt);
+    }
+    wa->mon_gain_sm = g;
 }
 
 static void win_set_err(char *err_buf, size_t err_cap, const char *msg) {
@@ -525,7 +542,7 @@ int n3k0_win_audio_wait_block(WinAudioSession *wa, float *in_256, int allow_sile
                 unsigned rn = rt_ring_pop_raw(&wa->aec_ref, ref, BLOCK_SIZE, 1024u, 512u);
                 if (rn > 0u) aec_render(wa->aec, ref, (int)rn);
                 wa->aec_idle_blocks = 0;
-            } else if (++wa->aec_idle_blocks >= 6) {
+            } else if (++wa->aec_idle_blocks >= 2) {
                 unsigned rn = rt_ring_pop_raw(&wa->aec_ref, ref, BLOCK_SIZE, 1024u, 512u);
                 if (rn < BLOCK_SIZE) memset(ref + rn, 0, sizeof(float) * (BLOCK_SIZE - rn));
                 aec_render(wa->aec, ref, BLOCK_SIZE);

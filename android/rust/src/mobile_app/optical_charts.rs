@@ -166,13 +166,24 @@ impl MobileCtrl {
 
         let sky_w_log = win.get_coach_sky_w().max(260.0);
         let sky_h_log = win.get_coach_sky_h().max(72.0);
-        let sky_aspect = (sky_w_log / sky_h_log).clamp(1.5, 10.0);
+        let sky_aspect = (sky_w_log / sky_h_log).clamp(1.5, 28.0);
         self.motion.scene.sky_corner_frac = (11.0 / sky_h_log.max(40.0)).clamp(0.02, 0.48);
         self.motion.scene.orb_center = [
             win.get_orb_center_x().clamp(0.05, 0.95),
             win.get_orb_center_y().clamp(0.05, 0.95),
         ];
-        self.motion.scene.ribbon_aspect = ((win.get_stage_pitch_w().max(260.0)) / if focus { 68.0 } else { 54.0 }).clamp(2.5, 16.0);
+        let (rib_w, rib_h) = if focus {
+            (
+                win.get_focus_ribbon_w().max(180.0),
+                win.get_focus_ribbon_h().max(40.0),
+            )
+        } else {
+            (
+                win.get_stage_ribbon_w().max(240.0),
+                win.get_stage_ribbon_h().max(40.0),
+            )
+        };
+        self.motion.scene.ribbon_aspect = (rib_w / rib_h).clamp(2.5, 16.0);
         self.motion.set_sky_view(render_sky, sky_aspect);
 
         let sky_w_px = ((sky_w_log * dpr).round() as u32).clamp(320, 1600);

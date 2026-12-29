@@ -432,6 +432,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         DirtyFlags::PARAMS
                             | DirtyFlags::RVC
                             | DirtyFlags::CHART_CHAIN
+                            | DirtyFlags::OPTICAL_SCENE
                             | DirtyFlags::CONFIG_SAVE,
                     );
                 });
@@ -541,6 +542,7 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                         DirtyFlags::PARAMS
                             | DirtyFlags::RVC
                             | DirtyFlags::CHART_CHAIN
+                            | DirtyFlags::OPTICAL_SCENE
                             | DirtyFlags::CONFIG_SAVE,
                     );
                 });

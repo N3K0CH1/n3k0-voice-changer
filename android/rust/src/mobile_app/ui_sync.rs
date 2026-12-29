@@ -214,6 +214,7 @@ impl MobileCtrl {
         st.set_target_hz(self.cfg.target_hz as f32);
         st.set_pitch_st(self.cfg.pitch_st as f32);
         st.set_auto_formant(self.cfg.auto_formant);
+        st.set_pitch_window(self.cfg.pitch_window_s);
 
         if !self.live {
             if self.cfg.f0_est > 50.0 {

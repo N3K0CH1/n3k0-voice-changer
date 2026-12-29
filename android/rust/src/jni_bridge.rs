@@ -270,6 +270,10 @@ pub fn mark_native_destroyed() {
     call_void("markNativeDestroyed", "()V", &[]);
 }
 
+pub fn should_preserve_bridge_on_exit() -> bool {
+    call_bool("shouldPreserveBridgeOnExit")
+}
+
 pub fn get_data_dir() -> String {
     call_str("getDataDir")
 }
@@ -664,6 +668,10 @@ impl EngineTransport for BridgeEngineTransport {
         if !self.stopped.swap(true, Ordering::AcqRel) {
             call_void("bridgeStopEngine", "()V", &[]);
         }
+    }
+
+    fn detach_without_stopping(&self) {
+        self.stopped.store(true, Ordering::Release);
     }
 
     fn capture_sample_rate(&self) -> u32 {

@@ -433,6 +433,7 @@ struct LinuxAudio {
     /* Monitor state (stream open/close/recovery runs on dedicated non-RT control thread!) */
     int mon_enabled;        /* atomic 0/1 */
     uint32_t mon_gain_bits; /* atomic IEEE-754 float bits */
+    float mon_gain_sm;      /* consumer-owned 5 ms smooth monitor gain ramp (click-free mute/gain) */
     char mon_dev[256];
     int mon_open;           /* atomic 0/1 */
     int mon_pushing;        /* atomic Dekker guard for mon_ring / pw_mon reset */
@@ -572,7 +573,12 @@ static void la_pw_on_mon(void *data) {
             float *dst = (float *)sd->data;
             int en = __atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE);
             float gain = n3k0_load_f32_bits(&la->mon_gain_bits);
-            if (!en) {
+            if (!isfinite(gain) || gain < 0.0f) gain = 0.0f;
+            if (gain > 2.5f) gain = 2.5f;
+            float tgt_g = en ? gain : 0.0f;
+            if (!en && la->mon_gain_sm <= 1e-4f) {
+                la->mon_gain_sm = 0.0f;
+                rt_ring_consumer_discard(&la->mon_ring, la->mon_target);
                 memset(dst, 0, (size_t)nf * 8u);
             } else {
                 uint32_t cq = __atomic_load_n(&la->cap_quantum, __ATOMIC_RELAXED);
@@ -580,7 +586,15 @@ static void la_pw_on_mon(void *data) {
                 if (qmax > 4096u) qmax = 4096u;
                 double tgt = la->mon_target;
                 if ((double)qmax + 256.0 > tgt) tgt = (double)qmax + 256.0;
-                rt_ring_pop_play_stereo(&la->mon_ring, dst, nf, gain, tgt, 512u, 1024u);
+                rt_ring_pop_play_stereo(&la->mon_ring, dst, nf, 1.0f, tgt, 512u, 1024u);
+                const float alpha = 0.00416f; /* ~5 ms @ 48 kHz */
+                float g = la->mon_gain_sm;
+                for (uint32_t i = 0; i < nf; i++) {
+                    g += alpha * (tgt_g - g);
+                    dst[2u * i] *= g;
+                    dst[2u * i + 1u] *= g;
+                }
+                la->mon_gain_sm = (!en && g <= 1e-4f) ? 0.0f : g;
             }
             if (sd->chunk) {
                 sd->chunk->offset = 0u;
@@ -824,15 +838,28 @@ static void la_pa_write_mon_cb(void *st, size_t nbytes, void *ud) {
     if (nf == 0u) return;
     int en = __atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE);
     float gain = n3k0_load_f32_bits(&la->mon_gain_bits);
+    if (!isfinite(gain) || gain < 0.0f) gain = 0.0f;
+    if (gain > 2.5f) gain = 2.5f;
+    float tgt_g = en ? gain : 0.0f;
     float stereo[4096];
     uint32_t done = 0u;
     while (done < nf) {
         uint32_t chunk = nf - done;
         if (chunk > 2048u) chunk = 2048u;
-        if (!en) {
+        if (!en && la->mon_gain_sm <= 1e-4f) {
+            la->mon_gain_sm = 0.0f;
+            rt_ring_consumer_discard(&la->mon_ring, la->mon_target);
             memset(stereo, 0, (size_t)chunk * 8u);
         } else {
-            rt_ring_pop_play_stereo(&la->mon_ring, stereo, chunk, gain, la->mon_target, 512u, 1024u);
+            rt_ring_pop_play_stereo(&la->mon_ring, stereo, chunk, 1.0f, la->mon_target, 512u, 1024u);
+            const float alpha = 0.00416f; /* ~5 ms @ 48 kHz */
+            float g = la->mon_gain_sm;
+            for (uint32_t i = 0; i < chunk; i++) {
+                g += alpha * (tgt_g - g);
+                stereo[2u * i] *= g;
+                stereo[2u * i + 1u] *= g;
+            }
+            la->mon_gain_sm = (!en && g <= 1e-4f) ? 0.0f : g;
         }
         if (la->pa.st_write(st, stereo, (size_t)chunk * 8u, NULL, 0, N3K0_PA_SEEK_REL) < 0) break;
         done += chunk;

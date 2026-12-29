@@ -841,7 +841,7 @@ impl MotionEngine {
     pub fn set_sky_view(&mut self, active: bool, aspect: f32) {
         self.scene.sky_active = active;
         if aspect.is_finite() && aspect > 0.5 {
-            self.scene.sky_aspect = aspect.clamp(1.5, 10.0);
+            self.scene.sky_aspect = aspect.clamp(1.5, 28.0);
         }
         if active {
             self.idle_secs = 0.0;

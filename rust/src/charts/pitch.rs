@@ -300,6 +300,47 @@ impl PitchGraphState {
             }
         }
 
+        // Draw male/female reference scrim pills ABOVE splines so live curves never slice across the text!
+        for (hi, col, label) in [
+            (155.0, pal.male_band, "typical male"),
+            (255.0, pal.female_band, "typical female"),
+        ] {
+            let y1 = Self::y_of(hi, py, ph);
+            let lbl_y = if let Some((_, thi)) = self.target_band {
+                let ty1 = Self::y_of(thi, py, ph);
+                if (y1 - ty1).abs() < 15.0 {
+                    (y1 - 15.0).max(py + 2.0)
+                } else {
+                    y1 + 2.0
+                }
+            } else {
+                y1 + 2.0
+            };
+            let lbl_w = measure_text(label, 10.5, FontKind::SansBold) + 10.0;
+            let lbl_x = (pr - lbl_w - 4.0).max(px + 4.0);
+            if let Some(sp) = rounded_rect_path(lbl_x, lbl_y - 1.0, lbl_w, 15.0, 4.0) {
+                fill_solid(
+                    pm,
+                    &sp,
+                    pal.well.with_alpha_f(if pal.high_contrast { 0.96 } else { 0.84 }),
+                    xf,
+                );
+            }
+            draw_text_dpr(
+                pm,
+                label,
+                lbl_x,
+                lbl_y,
+                lbl_w - 4.0,
+                14.0,
+                10.5,
+                eff_dpr,
+                FontKind::SansBold,
+                Align::Right,
+                col,
+            );
+        }
+
         // Hover crosshair & Hz/Note tooltip
         if let Some((hx, hy)) = self.hover {
             if !self.dragging_target && hx >= px && hx <= pr && hy >= py && hy <= pb {
@@ -434,9 +475,9 @@ impl PitchGraphState {
             pm.fill_rect(bg, &solid_paint(pal.well), xf, None);
         }
 
-        for (lo, hi, col, label) in [
-            (85.0, 155.0, pal.male_band, "typical male"),
-            (165.0, 255.0, pal.female_band, "typical female"),
+        for (lo, hi, col) in [
+            (85.0, 155.0, pal.male_band),
+            (165.0, 255.0, pal.female_band),
         ] {
             let y1 = Self::y_of(hi, py, ph);
             let y2 = Self::y_of(lo, py, ph);
@@ -460,40 +501,6 @@ impl PitchGraphState {
                     pm.fill_rect(rect, &paint, xf, None);
                 }
             }
-            // Avoid colliding with Coach emerald corridor border near 235–255 Hz
-            let lbl_y = if let Some((_, thi)) = self.target_band {
-                let ty1 = Self::y_of(thi, py, ph);
-                if (y1 - ty1).abs() < 15.0 {
-                    (y1 - 15.0).max(py + 2.0)
-                } else {
-                    y1 + 2.0
-                }
-            } else {
-                y1 + 2.0
-            };
-            let lbl_w = measure_text(label, 10.5, FontKind::SansBold) + 10.0;
-            let lbl_x = (pr - lbl_w - 4.0).max(px + 4.0);
-            if let Some(sp) = rounded_rect_path(lbl_x, lbl_y - 1.0, lbl_w, 15.0, 4.0) {
-                fill_solid(
-                    pm,
-                    &sp,
-                    pal.well.with_alpha_f(if pal.high_contrast { 0.95 } else { 0.78 }),
-                    xf,
-                );
-            }
-            draw_text_dpr(
-                pm,
-                label,
-                lbl_x,
-                lbl_y,
-                lbl_w - 4.0,
-                14.0,
-                10.5,
-                dpr,
-                FontKind::SansBold,
-                Align::Right,
-                col,
-            );
         }
 
         if let Some((tlo, thi)) = self.target_band {

@@ -613,7 +613,7 @@ pub fn run_app(cli: CliArgs) -> Result<(), String> {
             } else {
                 720.0
             };
-            (450.0, h, s.cfg.window_x.zip(s.cfg.window_y), false)
+            (440.0, h, s.cfg.window_x.zip(s.cfg.window_y), false)
         } else {
             let w = if s.cfg.window_w >= MIN_FULL_WIDTH {
                 s.cfg.window_w.clamp(MIN_FULL_WIDTH, MAX_WINDOW_WIDTH) as f32

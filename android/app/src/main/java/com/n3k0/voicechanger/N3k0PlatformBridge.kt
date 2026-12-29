@@ -43,6 +43,12 @@ object N3k0PlatformBridge {
 
     @Volatile
     private var cachedInsets: FloatArray? = null
+    @Volatile
+    private var cachedThermalLevel: Int = 0
+    @Volatile
+    private var cachedCaptureSilenced: Boolean = false
+    @Volatile
+    private var preserveBridgeOnExit: Boolean = false
     private val pendingPickLock = Any()
     @Volatile
     private var rustReady: Boolean = false
@@ -86,8 +92,16 @@ object N3k0PlatformBridge {
     fun attachActivity(activity: N3k0MainActivity) {
         appContext = activity.applicationContext
         activityRef = WeakReference(activity)
+        preserveBridgeOnExit = false
         AdbBridgeManager.init(activity.applicationContext)
     }
+
+    fun markPreservingBridgeOnExit(preserve: Boolean) {
+        preserveBridgeOnExit = preserve
+    }
+
+    @JvmStatic
+    fun shouldPreserveBridgeOnExit(): Boolean = preserveBridgeOnExit
 
     fun detachActivity(activity: N3k0MainActivity) {
         if (activityRef?.get() === activity) {
@@ -143,13 +157,15 @@ object N3k0PlatformBridge {
 
     @JvmStatic
     fun onRustReady() {
-        // Replay cached edge-to-edge WindowInsets, headphone state, & any pre-ready file pick
+        // Replay cached edge-to-edge WindowInsets, headphone/thermal/silenced state, & pre-ready picks
         cachedInsets?.let { ins ->
             if (ins.size == 5) {
                 emitSafeInsets(ins[0], ins[1], ins[2], ins[3], ins[4])
             }
         }
         emitHeadphonesChanged(isHeadphonesConnected())
+        emitThermalLevel(cachedThermalLevel)
+        emitCaptureSilenced(cachedCaptureSilenced)
         val (pendingFile, pendingAct) = synchronized(pendingPickLock) {
             rustReady = true
             val p = pendingPickedFile
@@ -774,6 +790,7 @@ object N3k0PlatformBridge {
     }
 
     fun emitCaptureSilenced(silenced: Boolean) {
+        cachedCaptureSilenced = silenced
         if (!nativeReady) return
         runCatching { nativeOnCaptureSilenced(silenced) }
     }
@@ -794,6 +811,7 @@ object N3k0PlatformBridge {
     }
 
     fun emitThermalLevel(level: Int) {
+        cachedThermalLevel = level
         if (!nativeReady) return
         runCatching { nativeOnThermalLevel(level) }
     }

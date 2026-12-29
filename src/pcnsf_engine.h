@@ -692,6 +692,41 @@ static void pcnsf_extract_f0(PcNsfEngine *p, const float *win44, int n44, const 
             out_f0[t] = (c < lo) ? lo : ((c > hi) ? hi : c);
         }
     }
+    /* Guard low-confidence vocal-fry / octave-halving drops (multi-frame creak on expressive speakers):
+     * compute high-confidence chunk F0 median and repair subharmonic half-F0 / double-F0 glitches. */
+    {
+        float hc[PCNSF_MAX_WIN_F];
+        int nhc = 0;
+        for (int t = 0; t < n_frames; t++) {
+            if (out_f0[t] > 45.0f && vp_tmp[t] >= 0.72f) hc[nhc++] = out_f0[t];
+        }
+        if (nhc >= 4) {
+            for (int i = 1; i < nhc; i++) {
+                float key = hc[i];
+                int j = i - 1;
+                while (j >= 0 && hc[j] > key) { hc[j + 1] = hc[j]; j--; }
+                hc[j + 1] = key;
+            }
+            float med_f0 = hc[nhc / 2];
+            for (int t = 0; t < n_frames; t++) {
+                float f = out_f0[t];
+                if (f <= 45.0f || vp_tmp[t] >= 0.85f) continue;
+                if (f < 0.62f * med_f0) {
+                    float f2 = 2.0f * f;
+                    if (f2 >= 0.72f * med_f0 && f2 <= 1.32f * med_f0) {
+                        out_f0[t] = f2;
+                    } else if (vp_tmp[t] < 0.45f) {
+                        out_f0[t] = 0.68f * med_f0;
+                    }
+                } else if (f > 1.72f * med_f0) {
+                    float fh = 0.5f * f;
+                    if (fh >= 0.72f * med_f0 && fh <= 1.32f * med_f0) {
+                        out_f0[t] = fh;
+                    }
+                }
+            }
+        }
+    }
     /* 3-tap [0.25, 0.50, 0.25] smoothing on voicing probability prevents breathy warp-coordinate jitter */
     for (int t = 0; t < n_frames; t++) {
         if (out_f0[t] <= 45.0f) {
@@ -756,8 +791,24 @@ static int pcnsf_infer_chunk(PcNsfEngine *p, const float *win44, const float *vf
             double f = (double)raw_f0[t];
             if (f > 45.0) {
                 double fs = f * pitch_mult;
+                /* Asymmetric clamped intonation law matching psola.h: lifts feminine upward melody while
+                 * damping downward phrase-end dips so endings never drop back into male chest/creak! */
                 if (fabs(inton - 1.0) > 1e-3 && fabs(ctl->shift_st) > 0.25) {
-                    fs = pivot_hz * pow(fs / pivot_hz, inton);
+                    double dev_st = clampd(12.0 * log2(fs / pivot_hz), -8.0, 8.0);
+                    double kk = inton - 1.0;
+                    double cst;
+                    if (ctl->voice_mode == 1 && inton < 1.0)
+                        cst = clampd(dev_st > 0.0 ? kk * dev_st : 0.5 * kk * dev_st, -4.0, 4.0);
+                    else
+                        cst = clampd(dev_st > 0.0 ? kk * dev_st : 0.3 * kk * dev_st, -4.0, 4.0);
+                    if (ctl->voice_mode == 0 && dev_st < -3.5)
+                        cst += clampd((-3.5 - dev_st) * 0.20, 0.0, 1.0);
+                    fs *= pow(2.0, cst / 12.0);
+                }
+                if (ctl->voice_mode == 1 && fs < 78.0) {
+                    fs = 78.0 - 8.0 * tanh((78.0 - fs) / 8.0);
+                } else if (ctl->voice_mode == 0 && tgt_hz >= 175.0 && ctl->shift_st >= 2.0 && fs < 142.0) {
+                    fs = 142.0 - 14.0 * tanh((142.0 - fs) / 14.0);
                 }
                 sh_f0[t] = (float)clampd(fs, 55.0, 950.0);
             } else {
@@ -831,16 +882,30 @@ static int pcnsf_infer_chunk(PcNsfEngine *p, const float *win44, const float *vf
             float vp = vprob[t];
             double f_in = (double)raw_f0[t];
             double f_sh = (double)sh_f0[t];
-            int do_warp = (vp > 0.01f && (fabs(fm - 1.0) > 1e-3 || light > 0.01 ||
-                                          (f_in > 45.0 && f_sh > 1.15 * f_in)));
+            int shift_up = (f_in > 45.0 && f_sh > 1.15 * f_in);
+            int shift_dn = (f_in > 45.0 && f_sh > 45.0 && f_sh < 0.85 * f_in);
+            int do_warp = (vp > 0.01f && (fabs(fm - 1.0) > 1e-3 || light > 0.01 || shift_up || shift_dn));
             if (do_warp) {
                 /* Direct real-STFT C1 Fant magnitude warp preserves exact natural inter-harmonic
-                 * texture (in-distribution for PC-NSF-HiFiGAN!). On upward pitch shifts, gently
-                 * notch ONLY sub-sh_f0 chest leak (< 0.78 * f_sh) so male F0 never ghosts below female F0! */
-                int do_sub_trim = (f_in > 45.0 && f_sh > 1.15 * f_in);
-                double sub_lo = 0.50 * f_sh;
-                double sub_hi = 0.80 * f_sh;
+                 * energy distribution (in-distribution for PC-NSF-HiFiGAN!).
+                 *  - M->F upward shift: trim sub-F0 male chest leak (< 0.78 * f_sh, safely below the
+                 *    +/-43 Hz Hann mainlobe of female H1!) down to -13 dB.
+                 *  - F->M downward shift: supply gentle, energy-calibrated H1 fundamental support at f_sh
+                 *    so PC-NSF's sine-harmonic excitation locks cleanly onto the masculine fundamental. */
+                double fm_h1_tgt = 0.0;
+                if (shift_dn) {
+                    int k1_lo = (int)floor(0.75 * f_in / bin_hz);
+                    int k1_hi = (int)ceil(1.28 * f_in / bin_hz);
+                    if (k1_lo < 1) k1_lo = 1;
+                    if (k1_hi >= PCNSF_NBINS) k1_hi = PCNSF_NBINS - 1;
+                    double h1_mag = 0.0;
+                    for (int k = k1_lo; k <= k1_hi; k++) if (mag[k] > h1_mag) h1_mag = mag[k];
+                    fm_h1_tgt = 0.14 * h1_mag * (1.0 + 0.12 * light);
+                }
+                const double sub_lo = 0.50 * f_sh;
+                const double sub_hi = 0.78 * f_sh;
                 for (int k = 0; k < PCNSF_NBINS; k++) {
+                    double fk = (double)k * bin_hz;
                     double sk = (double)k + (double)vp * ((double)src_bin[k] - (double)k);
                     if (sk < 0.0) sk = 0.0;
                     if (sk > (double)(PCNSF_NBINS - 1)) sk = (double)(PCNSF_NBINS - 1);
@@ -849,14 +914,16 @@ static int pcnsf_infer_chunk(PcNsfEngine *p, const float *win44, const float *vf
                     double a = sk - (double)k0;
                     double mv = (double)mag[k0] + a * ((double)mag[k1] - (double)mag[k0]);
                     double tscale = 1.0 + (double)vp * ((double)tilt_lin[k] - 1.0);
-                    if (do_sub_trim) {
-                        double fk = (double)k * bin_hz;
-                        if (fk < sub_hi) {
-                            double g_sub = 0.35 + 0.65 * pcnsf_smoothstep(sub_lo, sub_hi, fk);
-                            tscale *= (1.0 - (double)vp * (1.0 - g_sub));
-                        }
+                    double out_m = mv * tscale;
+                    if (shift_up && fk < sub_hi) {
+                        double g_sub = 0.28 + 0.72 * pcnsf_smoothstep(sub_lo, sub_hi, fk);
+                        out_m *= (1.0 - (double)vp * (1.0 - g_sub));
+                    } else if (shift_dn && fm_h1_tgt > 1e-5 && fk >= 0.68 * f_sh && fk <= 1.45 * f_sh) {
+                        double z = (fk - f_sh) / fmax(0.18 * f_sh, 18.0);
+                        double h1_lobe = fm_h1_tgt * exp(-0.5 * z * z) * (double)vp;
+                        if (h1_lobe > out_m) out_m = h1_lobe;
                     }
-                    mag_w[k] = (float)(mv * tscale);
+                    mag_w[k] = (float)out_m;
                 }
                 m_use = mag_w;
             }

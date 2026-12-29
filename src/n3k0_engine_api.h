@@ -75,13 +75,13 @@ typedef struct {
     double contour_st;
     double h1_boost_db;
     double lat_ms;
-    int backend;       /* 0 = Cepstral, 1 = HNM-PSOLA, 2 = RVC, 3 = MeanVC2, 4 = Seed-VC v2, 5 = PC-NSF */
+    int backend;       /* 0 = Cepstral, 1 = HNM-PSOLA (neural modes reported via rvc_state/np_state) */
     int vbins;
     int spk_sw;
     double h12_ema;
     double prof_conf;
     int relearn_epoch;
-    int np_state;      /* -1 = unavailable, 0 = off, 1 = active, 2 = loading */
+    int np_state;      /* -1 = unavailable/err, 0 = off, 1 = FlashSR active, 2 = PC-NSF active, 3 = PC-NSF loading */
     double f1_hz;
     double f2_hz;
     double denoise;

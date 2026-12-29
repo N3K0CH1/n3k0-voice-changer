@@ -253,6 +253,7 @@ impl MobileCtrl {
         eq_chart.gains = [cfg.body, cfg.eq_pres, cfg.eq_sib, cfg.eq_air];
 
         let mut pitch_chart = PitchGraphState::default();
+        pitch_chart.span_s = cfg.pitch_window_s.clamp(5, 30) as f64;
         pitch_chart.singing_grid = !cfg.rvc_enable && cfg.pitch_mode == PITCH_OFF;
         pitch_chart.target_hz = if cfg.rvc_enable {
             cfg.rvc_auto_pitch.then_some(cfg.rvc_target_hz)
@@ -260,7 +261,11 @@ impl MobileCtrl {
             (cfg.pitch_mode == PITCH_AUTO).then_some(cfg.target_hz)
         };
 
-        let init_coach_goal = super::engine::coach_goal_for_voice_mode(cfg.voice_mode);
+        let init_coach_goal = cfg
+            .coach_goal
+            .map(|g| (g as usize).min(COACH_BANDS.len() - 1))
+            .unwrap_or_else(|| super::engine::coach_goal_for_voice_mode(cfg.voice_mode));
+        let init_coach_auto_bypass = cfg.coach_auto_bypass;
         let mut coach_chart = PitchGraphState::default();
         coach_chart.backend_badge = "COACH".into();
         coach_chart.target_hz = None;
@@ -352,7 +357,7 @@ impl MobileCtrl {
             last_chart_layout: (-1, -1, 0, 0, 0, 0),
             coach_active: false,
             coach_goal: init_coach_goal,
-            coach_auto_bypass: true,
+            coach_auto_bypass: init_coach_auto_bypass,
             coach_forced_bypass: false,
             coach_passage: 0,
             coach_start: None,
@@ -454,6 +459,7 @@ impl MobileCtrl {
 
     pub(crate) fn sync_coach_goal_for_voice_mode(&mut self) {
         self.coach_goal = super::engine::coach_goal_for_voice_mode(self.cfg.voice_mode);
+        self.cfg.coach_goal = Some(self.coach_goal as i32);
         let (lo, hi, _) = COACH_BANDS[self.coach_goal];
         self.coach_chart.target_band = Some((lo, hi));
         self.charts_dirty = true;

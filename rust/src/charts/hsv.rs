@@ -3,12 +3,10 @@
 use std::sync::{Mutex, OnceLock};
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
-use tiny_skia::{Pixmap, PixmapMut, Transform};
+use tiny_skia::Pixmap;
 
-use crate::theme::{parse_hex, Rgba};
-use super::primitives::{
-    circle_path, clamp_safe, hidpi_dims, render_hidpi_direct, rounded_rect_path, stroke_solid,
-};
+use crate::theme::parse_hex;
+use super::primitives::{hidpi_dims, render_hidpi_direct};
 
 // --------------------------------------------------------------------------- 8. Interactive HSV Color Picker (Accent Dialog)
 
@@ -86,7 +84,7 @@ pub fn render_hsv_sv_box_hidpi(
     sat: f32,
     val: f32,
 ) -> Image {
-    let (w, h, lw, lh, eff_dpr) = hidpi_dims(w_log, h_log, 64, 48, dpr);
+    let (w, h, _lw, _lh, _eff_dpr) = hidpi_dims(w_log, h_log, 64, 48, dpr);
     let hue_norm = hue_deg.rem_euclid(360.0);
     let key = HsvSvBgKey {
         pw: w,
@@ -122,18 +120,9 @@ pub fn render_hsv_sv_box_hidpi(
             }
         }
     }
-    if let Some(mut pix) = PixmapMut::from_bytes(buf.make_mut_bytes(), w, h) {
-        let xf = Transform::from_scale(eff_dpr, eff_dpr);
-        let pad = 7.5_f32;
-        let cx = (sat.clamp(0.0, 1.0) * (lw - 1.0)).clamp(pad, (lw - 1.0 - pad).max(pad));
-        let cy = ((1.0 - val.clamp(0.0, 1.0)) * (lh - 1.0)).clamp(pad, (lh - 1.0 - pad).max(pad));
-        if let Some(c) = circle_path(cx, cy, 5.5) {
-            stroke_solid(&mut pix, &c, Rgba::rgb(0, 0, 0), 3.0, None, xf);
-            stroke_solid(&mut pix, &c, Rgba::rgb(255, 255, 255), 1.8, None, xf);
-        }
-    } else {
-        return Image::default();
-    }
+    // Crosshair indicator is rendered as a crisp native Slint overlay outside the Image
+    // so pointer hit-testing and visual alignment match to 0 px with zero edge clipping.
+    let _ = (sat, val);
     Image::from_rgba8_premultiplied(buf)
 }
 
@@ -155,17 +144,7 @@ pub fn render_hsv_hue_bar_hidpi(w_log: u32, h_log: u32, dpr: f32, hue_deg: f32) 
             }
         }
     }
-    let xf = Transform::from_scale(eff_dpr, eff_dpr);
-    let hx = (hue_deg.clamp(0.0, 360.0) / 360.0) * (lw - 1.0);
-    if let Some(r) = rounded_rect_path(
-        clamp_safe(hx - 3.0, 1.0, lw - 7.0),
-        1.0,
-        6.0,
-        lh - 2.0,
-        3.0,
-    ) {
-        stroke_solid(pm, &r, Rgba::rgb(0, 0, 0), 2.6, None, xf);
-        stroke_solid(pm, &r, Rgba::rgb(255, 255, 255), 1.4, None, xf);
-    }
+    // Thumb indicator is rendered as a crisp native Slint overlay outside the Image.
+    let _ = (lw, lh, eff_dpr, hue_deg);
     })
 }

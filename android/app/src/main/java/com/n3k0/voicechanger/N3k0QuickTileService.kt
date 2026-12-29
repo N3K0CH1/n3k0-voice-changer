@@ -8,7 +8,6 @@ import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import com.n3k0.voicechanger.adb.AdbBridgeManager
 
 /**
  * Android Quick Settings Tile allowing instant Live / A/B Bypass / Mute toggling from
@@ -39,12 +38,12 @@ class N3k0QuickTileService : TileService() {
     }
 
     private fun handleTileClick() {
-        // Android 14-16 requires a foreground Activity launch before starting a microphone FGS
-        // in standalone mode; if native is not loaded yet, also launch N3k0MainActivity.
+        // Android 12+ (API 31+) blocks starting ANY Foreground Service from background (even
+        // MEDIA_PLAYBACK in bridge mode) with ForegroundServiceStartNotAllowedException unless
+        // the Activity is brought to foreground first. Also launch if native is not loaded yet.
         val needsForegroundLaunch = !N3k0PlatformBridge.isNativeReady() ||
             (!N3k0PlatformBridge.lastLiveState &&
-                !AdbBridgeManager.isBridgeConnected() &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
 
         if (needsForegroundLaunch) {
             if (!N3k0PlatformBridge.lastLiveState) {

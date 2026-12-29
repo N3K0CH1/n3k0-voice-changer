@@ -26,6 +26,10 @@ import {
 } from "state_mobile.slint";
 
 export component MobileFocusOverlay inherits Rectangle {
+    property <bool> is-landscape: root.width > root.height && root.height < 540px;
+    out property <length> ribbon-w: root.is-landscape ? land-ribbon.width : port-ribbon.width;
+    out property <length> ribbon-h: root.is-landscape ? land-ribbon.height : port-ribbon.height;
+
     background: Theme.gpu-atmosphere-active ? transparent
         : (Theme.high-contrast || Theme.is-oled ? Theme.bg-base : Theme.base-grad);
 
@@ -83,130 +87,271 @@ export component MobileFocusOverlay inherits Rectangle {
             }
         }
 
-        // Centered Hero Orb + Readout + Translucent Pitch Ribbon (scrollable on landscape / short phones!)
-        focus-flick := Flickable {
+        // Portrait: single scrollable body (zero nested Flickables!); Landscape: clean 2-column split!
+        Rectangle {
             vertical-stretch: 1;
-            content-width: self.width;
-            content-height: max(self.height, focus-body.preferred-height);
-            interactive: focus-body.preferred-height > self.height;
+            min-height: 0px;
+            background: transparent;
 
-            focus-body := VerticalLayout {
-                width: focus-flick.width;
-                height: max(focus-flick.height, self.preferred-height);
-                alignment: center;
-                spacing: root.height < 540px ? 8px : 12px;
+            // Portrait layout (single Flickable — teleprompter expands cleanly without nested scrolling)
+            focus-flick := Flickable {
+                visible: !root.is-landscape;
+                width: 100%;
+                height: 100%;
+                content-width: self.width;
+                content-height: max(self.height, focus-body.preferred-height);
+                interactive: focus-body.preferred-height > self.height;
 
-                HorizontalLayout {
+                focus-body := VerticalLayout {
+                    width: focus-flick.width;
+                    height: max(focus-flick.height, self.preferred-height);
                     alignment: center;
-                    Rectangle {
-                        width: root.height < 520px ? 108px : (MobileShell.coach-focus-teleprompter ? 156px : 204px);
-                        height: self.width;
-                        background: transparent;
-                        transform-scale: focus-orb-ta.pressed ? 0.94 : 1.0;
-                        animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
-                        accessible-role: button;
-                        accessible-label: MobileShell.engine-state == "live"
-                            ? "Vocal Core — tap to stop voice changer"
-                            : "Vocal Core — tap to go live";
-                        accessible-action-default => {
-                            MobileShell.haptic(1);
-                            MobileShell.toggle-live();
-                        }
-                        Image {
-                            width: 100%;
-                            height: 100%;
-                            source: MobileOptical.core-image;
-                            image-fit: contain;
-                        }
-                        focus-orb-ta := TouchArea {
-                            clicked => {
+                    spacing: root.height < 540px ? 8px : 12px;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: root.height < 520px ? 108px : (MobileShell.coach-focus-teleprompter ? 156px : 204px);
+                            height: self.width;
+                            background: transparent;
+                            transform-scale: focus-orb-ta.pressed ? 0.94 : 1.0;
+                            animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                            accessible-role: button;
+                            accessible-label: MobileShell.engine-state == "live"
+                                ? "Vocal Core — tap to stop voice changer"
+                                : "Vocal Core — tap to go live";
+                            accessible-action-default => {
                                 MobileShell.haptic(1);
                                 MobileShell.toggle-live();
                             }
-                        }
-                    }
-                }
-
-                Text {
-                    text: MobileOptical.hero-hz;
-                    font-family: Theme.font-display;
-                    font-size: root.height < 520px ? 30px : 38px;
-                    font-weight: 700;
-                    letter-spacing: -1.0px;
-                    color: MobileOptical.gold-streak-active
-                        ? (Theme.high-contrast ? Theme.accent-gold : Theme.gold-record-grad)
-                        : Theme.text-primary;
-                    horizontal-alignment: center;
-                }
-
-                HorizontalLayout {
-                    alignment: center;
-                    spacing: 8px;
-                    BadgePill { text: MobileOptical.hero-delta; }
-                    BadgePill { text: MobileOptical.hero-vowel; live: MobileShell.engine-state == "live"; }
-                }
-
-                // Floating translucent Pitch Ribbon (zero flat opaque box!)
-                Rectangle {
-                    height: root.height < 520px ? 54px : 68px;
-                    border-radius: 16px;
-                    background: Theme.floating-pill-bg;
-                    border-width: 1px;
-                    border-color: Theme.border-card;
-                    inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
-                    inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
-                    inner-shadow-color: Theme.specular-top;
-
-                    Image {
-                        width: 100%;
-                        height: 100%;
-                        source: MobileOptical.ribbon-image;
-                        image-fit: fill;
-                    }
-                }
-
-                // Optional Coach Focus Teleprompter Card
-                if MobileShell.coach-focus-teleprompter && MobileCoach.passage-text != "": GlassCard {
-                    corner-radius: 16px;
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 6px;
-                        HorizontalLayout {
-                            alignment: space-between;
-                            Text {
-                                text: "READING TELEPROMPTER";
-                                font-family: Theme.font-mono;
-                                font-size: 9.5px;
-                                font-weight: 700;
-                                letter-spacing: 0.9px;
-                                color: Theme.accent-a;
-                                vertical-alignment: center;
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: MobileOptical.core-image;
+                                image-fit: contain;
                             }
-                            ChipButton {
-                                text: "Next →";
-                                checkable: false;
-                                min-h: 26px;
-                                h-pad: 9px;
-                                font-size: 10.5px;
+                            focus-orb-ta := TouchArea {
                                 clicked => {
-                                    MobileShell.haptic(0);
-                                    MobileCoach.next-passage();
+                                    MobileShell.haptic(1);
+                                    MobileShell.toggle-live();
                                 }
                             }
                         }
-                        Flickable {
-                            height: min(110px, tele-txt.preferred-height + 4px);
-                            content-width: self.width;
-                            content-height: tele-txt.preferred-height + 4px;
-                            interactive: tele-txt.preferred-height > 106px;
+                    }
 
-                            tele-txt := Text {
-                                width: parent.width;
+                    Text {
+                        text: MobileOptical.hero-hz;
+                        font-family: Theme.font-display;
+                        font-size: root.height < 520px ? 30px : 38px;
+                        font-weight: 700;
+                        letter-spacing: -1.0px;
+                        color: MobileOptical.gold-streak-active
+                            ? (Theme.high-contrast ? Theme.accent-gold : Theme.gold-record-grad)
+                            : Theme.text-primary;
+                        horizontal-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        BadgePill { text: MobileOptical.hero-delta; }
+                        BadgePill { text: MobileOptical.hero-vowel; live: MobileShell.engine-state == "live"; }
+                    }
+
+                    // Floating translucent Pitch Ribbon (zero flat opaque box!)
+                    port-ribbon := Rectangle {
+                        height: root.height < 520px ? 54px : 68px;
+                        border-radius: 16px;
+                        background: Theme.floating-pill-bg;
+                        border-width: 1px;
+                        border-color: Theme.border-card;
+                        inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-color: Theme.specular-top;
+
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: MobileOptical.ribbon-image;
+                            image-fit: fill;
+                        }
+                    }
+
+                    // Optional Coach Focus Teleprompter Card (expands naturally inside focus-flick — zero nested Flickable!)
+                    if MobileShell.coach-focus-teleprompter && MobileCoach.passage-text != "": GlassCard {
+                        corner-radius: 16px;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "READING TELEPROMPTER";
+                                    font-family: Theme.font-mono;
+                                    font-size: 9.5px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.9px;
+                                    color: Theme.accent-a;
+                                    vertical-alignment: center;
+                                }
+                                ChipButton {
+                                    text: "Next →";
+                                    checkable: false;
+                                    min-h: 26px;
+                                    h-pad: 9px;
+                                    font-size: 10.5px;
+                                    clicked => {
+                                        MobileShell.haptic(0);
+                                        MobileCoach.next-passage();
+                                    }
+                                }
+                            }
+                            Text {
                                 text: MobileCoach.passage-text;
                                 font-family: Theme.font-ui;
                                 font-size: 13px;
                                 color: Theme.text-primary;
                                 wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Landscape 2-column layout (zero nested Flickables, keeps Orb + Ribbon + Teleprompter visible side by side!)
+            HorizontalLayout {
+                visible: root.is-landscape;
+                width: 100%;
+                height: 100%;
+                spacing: 14px;
+
+                // Left column: Vocal Core Orb + Hero Hz + Badges
+                VerticalLayout {
+                    width: min(240px, parent.width * 0.42);
+                    alignment: center;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: clamp(root.height - 235px, 76px, 128px);
+                            height: self.width;
+                            background: transparent;
+                            transform-scale: land-orb-ta.pressed ? 0.94 : 1.0;
+                            animate transform-scale { duration: Theme.motion-enabled ? 150ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1.0); }
+                            accessible-role: button;
+                            accessible-label: MobileShell.engine-state == "live"
+                                ? "Vocal Core — tap to stop voice changer"
+                                : "Vocal Core — tap to go live";
+                            accessible-action-default => {
+                                MobileShell.haptic(1);
+                                MobileShell.toggle-live();
+                            }
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: MobileOptical.core-image;
+                                image-fit: contain;
+                            }
+                            land-orb-ta := TouchArea {
+                                clicked => {
+                                    MobileShell.haptic(1);
+                                    MobileShell.toggle-live();
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: MobileOptical.hero-hz;
+                        font-family: Theme.font-display;
+                        font-size: 26px;
+                        font-weight: 700;
+                        letter-spacing: -0.8px;
+                        color: MobileOptical.gold-streak-active
+                            ? (Theme.high-contrast ? Theme.accent-gold : Theme.gold-record-grad)
+                            : Theme.text-primary;
+                        horizontal-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        BadgePill { text: MobileOptical.hero-delta; }
+                        BadgePill { text: MobileOptical.hero-vowel; live: MobileShell.engine-state == "live"; }
+                    }
+                }
+
+                // Right column: Translucent Pitch Ribbon + optional Teleprompter (single Flickable)
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    alignment: center;
+                    spacing: 8px;
+
+                    land-ribbon := Rectangle {
+                        height: 54px;
+                        border-radius: 14px;
+                        background: Theme.floating-pill-bg;
+                        border-width: 1px;
+                        border-color: Theme.border-card;
+                        inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
+                        inner-shadow-color: Theme.specular-top;
+
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: MobileOptical.ribbon-image;
+                            image-fit: fill;
+                        }
+                    }
+
+                    if MobileShell.coach-focus-teleprompter && MobileCoach.passage-text != "": GlassCard {
+                        vertical-stretch: 1;
+                        min-height: 0px;
+                        corner-radius: 14px;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "READING TELEPROMPTER";
+                                    font-family: Theme.font-mono;
+                                    font-size: 9px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.8px;
+                                    color: Theme.accent-a;
+                                    vertical-alignment: center;
+                                }
+                                ChipButton {
+                                    text: "Next →";
+                                    checkable: false;
+                                    min-h: 24px;
+                                    h-pad: 8px;
+                                    font-size: 10px;
+                                    clicked => {
+                                        MobileShell.haptic(0);
+                                        MobileCoach.next-passage();
+                                    }
+                                }
+                            }
+                            Flickable {
+                                vertical-stretch: 1;
+                                min-height: 0px;
+                                content-width: self.width;
+                                content-height: land-tele-txt.preferred-height + 4px;
+                                interactive: land-tele-txt.preferred-height > self.height;
+
+                                land-tele-txt := Text {
+                                    width: parent.width;
+                                    text: MobileCoach.passage-text;
+                                    font-family: Theme.font-ui;
+                                    font-size: 12.5px;
+                                    color: Theme.text-primary;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
                     }
@@ -281,14 +426,14 @@ export component MobileRoutingWizardModal inherits Rectangle {
             corner-radius: Theme.radius-lg;
             surface-bg: Theme.dropdown-bg;
             surface-border: Theme.border-strong;
-            max-height: max(root.height - MobileShell.inset-top - max(MobileShell.ime-bottom, MobileShell.inset-bottom) - 24px, 120px);
+            max-height: max(root.height - MobileShell.inset-top - max(MobileShell.ime-bottom, MobileShell.inset-bottom) - 24px, 48px);
 
             TouchArea { /* absorb backdrop clicks */ }
 
-            Flickable {
+            wiz-flick := Flickable {
                 content-width: self.width;
                 content-height: wiz-col.preferred-height;
-                preferred-height: min(wiz-col.preferred-height, max(root.height - MobileShell.inset-top - max(MobileShell.ime-bottom, MobileShell.inset-bottom) - 28px, 120px));
+                preferred-height: min(wiz-col.preferred-height, max(root.height - MobileShell.inset-top - max(MobileShell.ime-bottom, MobileShell.inset-bottom) - 28px, 48px));
 
                 wiz-col := VerticalLayout {
                     width: parent.width;
@@ -414,6 +559,11 @@ export component MobileRoutingWizardModal inherits Rectangle {
                                 selection-background-color: Theme.cta-start;
                                 selection-foreground-color: Theme.text-on-accent;
                                 text <=> root.code-text;
+                                changed has-focus => {
+                                    if (self.has-focus) {
+                                        wiz-flick.content-y = min(0px, wiz-flick.height - wiz-col.preferred-height);
+                                    }
+                                }
                                 accepted => {
                                     if (!MobileRouting.pairing-code-busy && root.code-text != "") {
                                         MobileRouting.submit-pairing-code(root.code-text);
@@ -479,16 +629,21 @@ export component MobileAppPickerModal inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: space-between;
+                    spacing: 8px;
                     Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         text: "Target Apps for Virtual Mic";
                         font-family: Theme.font-display;
-                        font-size: 16px;
+                        font-size: 15.5px;
                         font-weight: 700;
                         letter-spacing: -0.25px;
                         color: Theme.text-primary;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
                     StudioButton {
+                        horizontal-stretch: 0;
                         text: "Done";
                         height: 38px;
                         primary: true;
@@ -552,6 +707,7 @@ export component MobileAppPickerModal inherits Rectangle {
                                 alignment: space-between;
                                 VerticalLayout {
                                     horizontal-stretch: 1;
+                                    min-width: 0px;
                                     alignment: center;
                                     Text {
                                         text: app.label + (app.installed ? "" : " (not installed)");
@@ -613,13 +769,13 @@ export component MobileCalibrationModal inherits Rectangle {
             corner-radius: Theme.radius-lg;
             surface-bg: Theme.dropdown-bg;
             surface-border: Theme.border-strong;
-            max-height: max(root.height - MobileShell.inset-top - max(MobileShell.ime-bottom, MobileShell.inset-bottom) - 24px, 120px);
+            max-height: max(root.height - MobileShell.inset-top - max(MobileShell.ime-bottom, MobileShell.inset-bottom) - 24px, 48px);
             TouchArea {}
 
             Flickable {
                 content-width: self.width;
                 content-height: cal-col.preferred-height;
-                preferred-height: min(cal-col.preferred-height, max(root.height - MobileShell.inset-top - max(MobileShell.ime-bottom, MobileShell.inset-bottom) - 28px, 120px));
+                preferred-height: min(cal-col.preferred-height, max(root.height - MobileShell.inset-top - max(MobileShell.ime-bottom, MobileShell.inset-bottom) - 28px, 48px));
 
                 cal-col := VerticalLayout {
                     width: parent.width;

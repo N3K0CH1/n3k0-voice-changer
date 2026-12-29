@@ -62,6 +62,10 @@ export component MobileWindow inherits Window {
     // Exported exact logical dimensions for 1:1 HiDPI chart rendering
     out property <length> stage-pitch-w: stage-ws.pitch-chart-w;
     out property <length> stage-pitch-h: stage-ws.pitch-chart-h;
+    out property <length> stage-ribbon-w: stage-ws.ribbon-w;
+    out property <length> stage-ribbon-h: stage-ws.ribbon-h;
+    out property <length> focus-ribbon-w: focus-overlay.ribbon-w;
+    out property <length> focus-ribbon-h: focus-overlay.ribbon-h;
     out property <length> stage-res-w: stage-ws.res-bar-w;
     out property <length> stage-res-h: stage-ws.res-bar-h;
     out property <length> studio-eq-w: studio-ws.eq-w;
@@ -98,15 +102,18 @@ export component MobileWindow inherits Window {
 
     // Main 5-Tab Layout (hidden during fullscreen Focus Aquarium Mode)
     VerticalLayout {
+        x: 0px;
+        y: 0px;
         width: 100%;
         height: 100%;
         visible: !MobileShell.focus-mode;
         padding-top: max(root.safe-area-insets.top, MobileShell.inset-top);
-        padding-bottom: max(0px, root.safe-area-insets.bottom - MobileShell.inset-bottom);
+        padding-bottom: 0px;
 
         // Active workspace host (NEVER clip: true around live GLES BorrowedOpenGLTexture FBOs!)
         Rectangle {
             vertical-stretch: 1;
+            min-height: 0px;
             background: transparent;
 
             stage-ws := MobileStageWorkspace {
@@ -136,14 +143,19 @@ export component MobileWindow inherits Window {
             }
         }
 
-        // Bottom Floating Glass Navigation Bar
-        MobileNavBar {}
+        // Bottom Floating Glass Navigation Bar (absorbs full bottom safe-area inset flush to edge!)
+        MobileNavBar {
+            bottom-inset: max(root.safe-area-insets.bottom, MobileShell.inset-bottom);
+        }
     }
 
-    // Fullscreen Acoustic Aquarium Focus Mode
-    if MobileShell.focus-mode: MobileFocusOverlay {
+    // Fullscreen Acoustic Aquarium Focus Mode (kept instantiated for exact ribbon-w/h export; visible: false skips painting & hit-testing)
+    focus-overlay := MobileFocusOverlay {
+        x: 0px;
+        y: 0px;
         width: 100%;
         height: 100%;
+        visible: MobileShell.focus-mode;
     }
 
     // Active Modal Layer

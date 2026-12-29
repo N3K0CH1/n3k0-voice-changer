@@ -138,7 +138,7 @@ export component StudioButton inherits Rectangle {
     border-color: !root.enabled ? Theme.border-card
         : (fs.has-focus && root.enabled) ? Theme.focus-ring
         : root.danger ? (Theme.high-contrast ? Theme.accent-rose : Theme.accent-rose.with-alpha(ta.has-hover ? 0.85 : 0.62))
-        : root.is-cta ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.30 : 0.48))
+        : root.is-cta ? Theme.cta-border
         : ta.has-hover ? Theme.border-strong : Theme.border-card;
     background: !root.enabled ? Theme.inset-bg
         : root.danger
@@ -270,7 +270,7 @@ export component ChipButton inherits Rectangle {
         : (fs.has-focus && root.enabled) ? Theme.focus-ring
         : (root.checked && root.danger-when-checked) ? (Theme.high-contrast ? Theme.accent-rose : Theme.accent-rose.with-alpha(0.75))
         : (root.checked && root.amber-when-checked) ? (Theme.high-contrast ? Theme.accent-amber : Theme.accent-amber.with-alpha(0.75))
-        : root.checked ? (Theme.high-contrast ? Theme.border-strong : rgba(255, 255, 255, Theme.dark-mode ? 0.30 : 0.46))
+        : root.checked ? Theme.cta-border
         : ta.has-hover ? Theme.border-strong : Theme.border-card;
     background: !root.enabled ? Theme.inset-bg
         : (root.checked && root.danger-when-checked)
@@ -328,6 +328,7 @@ export component ChipButton inherits Rectangle {
         padding-right: root.h-pad;
         alignment: center;
         Text {
+            min-width: 0px;
             text: root.text;
             font-size: root.font-size;
             font-weight: (!root.enabled) ? 520 : (root.checked ? 650 : 520);
@@ -338,6 +339,7 @@ export component ChipButton inherits Rectangle {
                 : Theme.text-primary;
             vertical-alignment: center;
             horizontal-alignment: center;
+            overflow: elide;
         }
     }
 
@@ -432,7 +434,7 @@ export component ToggleSwitch inherits Rectangle {
     opacity: root.enabled ? 1.0 : 0.45;
     border-width: (fs.has-focus && root.enabled) ? 1.5px : 1px;
     border-color: (fs.has-focus && root.enabled) ? Theme.focus-ring
-        : (root.checked ? (Theme.high-contrast ? Theme.border-strong : Theme.accent-a.with-alpha(0.65)) : Theme.border-strong);
+        : (root.checked ? Theme.cta-border : Theme.border-strong);
     background: root.checked ? Theme.switch-checked-grad : Theme.track-bg;
     inner-shadow-blur: Theme.high-contrast ? 0px : (root.checked ? 1px : 4px);
     inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;

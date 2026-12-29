@@ -194,10 +194,16 @@ pub fn run_mobile_app() {
 
     let _ = win.run();
 
-    // Clean up audio/bridge sessions, global handlers, join async saver & persist config synchronously on destroy
+    // Clean up audio/bridge sessions, global handlers, join async saver & persist config synchronously on destroy.
+    // When Android destroys the Activity on rotation or OS background reclamation while a UID 2000
+    // Virtual Mic Bridge call is live, detach cleanly WITHOUT stopping the remote audio bridge or FGS!
     timer.stop();
     sample_stop();
-    ctrl.borrow_mut().stop_live(&win);
+    if jni_bridge::should_preserve_bridge_on_exit() {
+        ctrl.borrow_mut().detach_bridge_for_recreate();
+    } else {
+        ctrl.borrow_mut().stop_live(&win);
+    }
     jni_bridge::clear_back_handler();
     jni_bridge::clear_event_sender();
     ctrl.borrow_mut().flush_cfg_if_due(true);

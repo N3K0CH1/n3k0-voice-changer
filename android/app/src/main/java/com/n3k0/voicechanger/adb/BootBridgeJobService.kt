@@ -58,8 +58,11 @@ class BootBridgeJobService : JobService() {
     override fun onStopJob(params: JobParameters): Boolean {
         cancelled.set(true)
         worker?.interrupt()
-        // Synchronously restore adb_wifi_enabled = 0 in case Android freezes the process before executor cleanup runs
-        AdbBridgeManager.restoreAdbWifiIfToggled()
+        // Synchronously restore adb_wifi_enabled = 0 only if the bridge did NOT connect,
+        // so we never SIGKILL a live wireless BridgeMain child process on job cancellation.
+        if (!AdbBridgeManager.isBridgeConnected()) {
+            AdbBridgeManager.restoreAdbWifiIfToggled()
+        }
         val prefs = applicationContext.getSharedPreferences(PREFS_BOOT, MODE_PRIVATE)
         val attempts = prefs.getInt(KEY_RETRIES, 0)
         return !AdbBridgeManager.isBridgeConnected() && attempts < MAX_RETRIES

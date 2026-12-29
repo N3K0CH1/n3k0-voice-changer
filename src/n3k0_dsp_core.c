@@ -234,11 +234,12 @@ struct N3k0Engine {
     SvfFilter contour, body, pres, air;
     SvfFilter comp_sc_hpf;
     DeEsser deess;
-    DeEsser rvc_deess; /* dedicated gentle sibilance polish for neural output */
-    int rvc_deess_bus; /* last dominant neural bus (0=none, 1=pcnsf, 2=rvc, 3=mvc, 4=svc) */
     KWeight kw;
     PeakLimiter lim;
     N3k0Spec spec;
+    float spec_pre_hist[SF_WIN];
+    float spec_post_hist[SF_WIN];
+    int spec_tick;
     int hpf_mode;
     double comp_gr_db;
     PitchTracker pt;
@@ -582,11 +583,12 @@ N3k0Engine *n3k0_engine_create(const N3k0EngineInitOpts *opts) {
     sf_init(&e->sf);
     cep_init(&e->cep, low_latency);
     deesser_init(&e->deess, SAMPLE_RATE);
-    deesser_init(&e->rvc_deess, SAMPLE_RATE);
-    e->rvc_deess_bus = 0;
     kw_init(&e->kw, SAMPLE_RATE);
     lim_init(&e->lim);
     n3k0_spec_init(&e->spec);
+    memset(e->spec_pre_hist, 0, sizeof(e->spec_pre_hist));
+    memset(e->spec_post_hist, 0, sizeof(e->spec_post_hist));
+    e->spec_tick = 0;
     svf_set_highpass(&e->comp_sc_hpf, 120.0, 0.7071, SAMPLE_RATE);
     e->hpf_mode = -1;
 
@@ -817,11 +819,12 @@ void n3k0_engine_reset_dsp(N3k0Engine *e) {
     sf_init(&e->sf);
     cep_init(&e->cep, e->low_latency);
     deesser_init(&e->deess, SAMPLE_RATE);
-    deesser_init(&e->rvc_deess, SAMPLE_RATE);
-    e->rvc_deess_bus = 0;
     kw_init(&e->kw, SAMPLE_RATE);
     lim_init(&e->lim);
     n3k0_spec_init(&e->spec);
+    memset(e->spec_pre_hist, 0, sizeof(e->spec_pre_hist));
+    memset(e->spec_post_hist, 0, sizeof(e->spec_post_hist));
+    e->spec_tick = 0;
     svf_reset(&e->hpf1);
     svf_reset(&e->hpf2);
     svf_reset(&e->contour);
@@ -1545,10 +1548,11 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         }
         dsp_preroll_hold = (e->rvc_dsp_preroll > 0);
     }
-    int skip_ps_synth = (e->rvc_dsp_skipped || e->mvc_dsp_skipped || e->svc_dsp_skipped || e->pcnsf_dsp_skipped) &&
-                        (e->rvc_dsp_preroll <= 0);
+    int skip_ps_synth = (e->backend == BK_CEP && e->sw_phase == 0) ||
+                        ((e->rvc_dsp_skipped || e->mvc_dsp_skipped || e->svc_dsp_skipped || e->pcnsf_dsp_skipped) &&
+                         (e->rvc_dsp_preroll <= 0));
 #else
-    int skip_ps_synth = 0;
+    int skip_ps_synth = (e->backend == BK_CEP && e->sw_phase == 0);
 #endif
     ps_run_ex(&e->ps, &pc, skip_ps_synth);
     ps_pull_ex(&e->ps, psout, BLOCK_SIZE, skip_ps_synth);
@@ -1797,17 +1801,26 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     }
 #endif
 
-    /* Push Psola's output-aligned metadata into 2-block SFStage window-center queue */
+    /* Push Psola's output-aligned metadata into 4-block SFStage FIFO:
+     *  - qmid (B-2): analysis window center for SFStage voicing/F0 cues
+     *  - qout (B-3): exact block emitted from ola[0..255] (SF_LAT=768 = 3 blocks),
+     *                rewound 128 samples from block midpoint to j=0 for exact GCI open-phase lock! */
     int qcur = e->sf_q_pos & 3;
     e->sf_f0_q[qcur] = e->ps.pull_f0;
     e->sf_vp_q[qcur] = e->ps.pull_vprob;
     e->sf_ph_q[qcur] = e->ps.pull_gci_phase;
-    int qmid = (e->sf_q_pos - 2) & 3; /* center of SFStage's 1024-sample window */
+    int qmid = (e->sf_q_pos - 2) & 3;
+    int qout = (e->sf_q_pos - 3) & 3;
     e->sf_q_pos++;
     double sf_ps_f0 = (double)e->sf_f0_q[qmid];
     double sf_ps_vp = (double)e->sf_vp_q[qmid];
-    double gci_step = (e->backend == BK_PSOLA && sf_ps_f0 > 40.0) ? (2.0 * M_PI * sf_ps_f0 / (double)SAMPLE_RATE) : 0.0;
-    double gci_phase = (e->backend == BK_PSOLA && gci_step > 0.0) ? (double)e->sf_ph_q[qmid] : 0.0;
+    double sf_out_f0 = (double)e->sf_f0_q[qout];
+    double gci_step = (e->backend == BK_PSOLA && sf_out_f0 > 40.0) ? (2.0 * M_PI * sf_out_f0 / (double)SAMPLE_RATE) : 0.0;
+    double gci_phase = 0.0;
+    if (e->backend == BK_PSOLA && gci_step > 0.0) {
+        gci_phase = fmod((double)e->sf_ph_q[qout] - 128.0 * gci_step, 2.0 * M_PI);
+        if (gci_phase < 0.0) gci_phase += 2.0 * M_PI;
+    }
 
     /* Look up temporally aligned (F1, B1, F2, B2) matching the exact phoneme inside SFStage */
     double al_f1 = e->tt.last_f1, al_b1 = e->tt.last_b1, al_f2 = e->tt.last_f2, al_b2 = e->tt.last_b2;
@@ -1854,8 +1867,9 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         .spec = p.spec_enable ? &e->spec : NULL,
     };
 
+    int skip_dsp = 0;
 #ifndef N3K0_DSP_PURE_ONLY
-    int skip_dsp = full_rvc || full_mvc || full_svc || full_pcnsf;
+    skip_dsp = full_rvc || full_mvc || full_svc || full_pcnsf;
     if (skip_dsp) {
         int was_any_skipped = e->rvc_dsp_skipped || e->mvc_dsp_skipped || e->svc_dsp_skipped || e->pcnsf_dsp_skipped;
         int was_np_skipped = e->rvc_dsp_skipped || e->pcnsf_dsp_skipped;
@@ -1863,13 +1877,6 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
             sf_reset(&e->sf);
             cep_reset(&e->cep);
             svf_reset(&e->contour);
-            svf_reset(&e->body);
-            svf_reset(&e->pres);
-            svf_reset(&e->air);
-            svf_reset(&e->comp_sc_hpf);
-            deesser_reset(&e->deess);
-            e->comp_env = 0.0;
-            e->comp_gr_db = 0.0;
         }
         if ((full_rvc || full_pcnsf) && !was_np_skipped && e->neural) {
             n3k0_neural_np_reset_state(e->neural);
@@ -1878,14 +1885,6 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         e->mvc_dsp_skipped = full_mvc ? 1 : 0;
         e->svc_dsp_skipped = full_svc ? 1 : 0;
         e->pcnsf_dsp_skipped = full_pcnsf ? 1 : 0;
-        if (p.spec_enable) {
-            for (int b = 0; b < N3K0_SPEC_BANDS; b++) {
-                e->spec.pre_db[b] = e->spec.pre_db[b] * 0.90f - 9.0f;
-                if (e->spec.pre_db[b] < -90.0f) e->spec.pre_db[b] = -90.0f;
-                e->spec.post_db[b] = e->spec.post_db[b] * 0.90f - 9.0f;
-                if (e->spec.post_db[b] < -90.0f) e->spec.post_db[b] = -90.0f;
-            }
-        }
         memset(vsf, 0, sizeof(double) * BLOCK_SIZE);
     } else
 #endif
@@ -1916,18 +1915,6 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         }
     }
 
-    if (!(full_rvc || full_mvc || full_svc || full_pcnsf)) {
-        for (int i = 0; i < BLOCK_SIZE; i++) {
-            double v = vsf[i];
-            v = svf_run(&e->contour, v);
-            v = svf_run(&e->body, v);
-            v = svf_run(&e->pres, v);
-            v = svf_run(&e->air, v);
-            e->w_vbuf[i] = v;
-        }
-        deesser_block(&e->deess, e->w_vbuf, BLOCK_SIZE, p.sib_db, e->formant_cur, p.voice_mode, SAMPLE_RATE);
-    }
-
 #ifndef N3K0_DSP_PURE_ONLY
     unsigned rvc_dlat = 1u, mvc_dlat = 1u, pc_dlat = 1u, svc_dlat = 1u;
     if (e->neural) {
@@ -1944,72 +1931,36 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         svc_dlat = (unsigned)(sl > 0 ? sl : 1);
         if (svc_dlat >= N3K0_NEURAL_DRY_CAP - BLOCK_SIZE) svc_dlat = N3K0_NEURAL_DRY_CAP - BLOCK_SIZE - 1;
     }
-    /* Optional neural post-polish: apply shared de-esser ONLY to the single dominant neural bus,
-     * reset biquad/envelope state on bus transitions, and smoothly ramp gr_db out above -1.0 dB! */
-    {
-        float *deess_target = NULL;
-        int deess_bus = 0;
-        float best_mix = 0.0f;
-        if (svc_running && svcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = svcmix[BLOCK_SIZE - 1]; deess_target = svcout; deess_bus = 4; }
-        if (mvc_running && mvcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = mvcmix[BLOCK_SIZE - 1]; deess_target = mvcout; deess_bus = 3; }
-        if (rvc_running && rvcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = rvcmix[BLOCK_SIZE - 1]; deess_target = rvcout; deess_bus = 2; }
-        if (pcnsf_running && pcmix[BLOCK_SIZE - 1] > best_mix) { best_mix = pcmix[BLOCK_SIZE - 1]; deess_target = pcout; deess_bus = 1; }
-        if (deess_bus != e->rvc_deess_bus) {
-            deesser_reset(&e->rvc_deess);
-            e->rvc_deess_bus = deess_bus;
-        }
-        if (deess_target && (p.sib_db < -1.0 || fabs(e->rvc_deess.gr_db) > 0.02)) {
-            double eff_sib = (p.sib_db < -1.0) ? p.sib_db : 0.0;
-            double nbuf[BLOCK_SIZE];
-            for (int i = 0; i < BLOCK_SIZE; i++) nbuf[i] = (double)deess_target[i];
-            deesser_block(&e->rvc_deess, nbuf, BLOCK_SIZE, eff_sib, 1.0, p.voice_mode, SAMPLE_RATE);
-            for (int i = 0; i < BLOCK_SIZE; i++) deess_target[i] = (float)nbuf[i];
-        }
-    }
 #endif
 
-    double byp_arr[BLOCK_SIZE];
-    double blk_gr_min = 0.0;
     for (int i = 0; i < BLOCK_SIZE; i++) {
         double dry = dryb[i];
         double gate = gateb[i];
-        e->sm_makeup += 0.002 * (tgt_mk - e->sm_makeup);
-        e->sm_wet += 0.002 * (p.wet - e->sm_wet);
-        e->byp += 0.002 * ((p.bypass ? 1.0 : 0.0) - e->byp);
-        byp_arr[i] = e->byp;
 
 #ifndef N3K0_DSP_PURE_ONLY
         if (rvc_running && rvc_dry_ring) {
             unsigned ridx = (e->rvc_dry_pos - (unsigned)(BLOCK_SIZE - i) - rvc_dlat) & N3K0_NEURAL_DRY_MASK;
-            double rdry = (double)rvc_dry_ring[ridx];
-            double rv = (double)rvcout[i] * e->sm_makeup;
-            e->w_yrvc[i] = (float)(e->sm_wet * rv + (1.0 - e->sm_wet) * rdry);
-            e->w_rvc_dry[i] = (float)rdry;
+            e->w_yrvc[i] = rvcout[i];
+            e->w_rvc_dry[i] = rvc_dry_ring[ridx];
         }
         if (mvc_running && rvc_dry_ring) {
             unsigned midx = (e->rvc_dry_pos - (unsigned)(BLOCK_SIZE - i) - mvc_dlat) & N3K0_NEURAL_DRY_MASK;
-            double mdry = (double)rvc_dry_ring[midx];
-            double mv = (double)mvcout[i] * e->sm_makeup;
-            e->w_ymvc[i] = (float)(e->sm_wet * mv + (1.0 - e->sm_wet) * mdry);
-            e->w_mvc_dry[i] = (float)mdry;
+            e->w_ymvc[i] = mvcout[i];
+            e->w_mvc_dry[i] = rvc_dry_ring[midx];
         }
         if (svc_running && rvc_dry_ring) {
             unsigned sidx = (e->rvc_dry_pos - (unsigned)(BLOCK_SIZE - i) - svc_dlat) & N3K0_NEURAL_DRY_MASK;
-            double sdry = (double)rvc_dry_ring[sidx];
-            double sv = (double)svcout[i] * e->sm_makeup;
-            e->w_ysvc[i] = (float)(e->sm_wet * sv + (1.0 - e->sm_wet) * sdry);
-            e->w_svc_dry[i] = (float)sdry;
+            e->w_ysvc[i] = svcout[i];
+            e->w_svc_dry[i] = rvc_dry_ring[sidx];
         }
         if (pcnsf_running && rvc_dry_ring) {
             unsigned pidx = (e->rvc_dry_pos - (unsigned)(BLOCK_SIZE - i) - pc_dlat) & N3K0_NEURAL_DRY_MASK;
-            double pdry = (double)rvc_dry_ring[pidx];
-            double pv = (double)pcout[i] * e->sm_makeup;
-            e->w_ypc[i] = (float)(e->sm_wet * pv + (1.0 - e->sm_wet) * pdry);
-            e->w_pc_dry[i] = (float)pdry;
+            e->w_ypc[i] = pcout[i];
+            e->w_pc_dry[i] = rvc_dry_ring[pidx];
         }
 #endif
 
-        if (full_rvc || full_mvc || full_svc || full_pcnsf) {
+        if (skip_dsp) {
             e->w_ydsp[i] = 0.0f;
             e->w_dsp_dry[i] = 0.0f;
             if (e->sw_phase == 1) {
@@ -2025,37 +1976,7 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
                 e->sw_phase = 0;
             }
         } else {
-            double v = e->w_vbuf[i];
-            e->sm_comp += 0.002 * (p.comp - e->sm_comp);
-            if (e->sm_comp > 0.001) {
-                const double ratio = 1.0 + 2.0 * e->sm_comp;
-                double av = fabs(svf_run(&e->comp_sc_hpf, v));
-                double cc = av > e->comp_env ? comp_att : comp_rel;
-                e->comp_env = cc * e->comp_env + (1.0 - cc) * av;
-                double env_db = 20.0 * log10(e->comp_env + 1e-9);
-                double over = env_db - thr_db, gr = 0.0;
-                if (2.0 * over > knee_db) gr = over * (1.0 / ratio - 1.0);
-                else if (2.0 * fabs(over) <= knee_db) {
-                    double t = over + knee_db / 2.0;
-                    gr = (1.0 / ratio - 1.0) * t * t / (2.0 * knee_db);
-                }
-                if (gr < blk_gr_min) blk_gr_min = gr;
-                v *= pow(10.0, (gr + 3.0 * e->sm_comp) / 20.0);
-            } else if (e->comp_env > 1e-9) {
-                e->comp_env *= comp_rel;
-            }
-
-            v *= e->sm_makeup;
-            if (gate > 0.5) {
-                double vk = kw_run(&e->kw, v);
-                e->lvl_acc += vk * vk;
-                e->lvl_n++;
-            }
-            e->lvl_sm += 0.0005 * (lvl_target - e->lvl_sm);
-            v *= e->lvl_sm;
-            double y_dsp = e->sm_wet * v + (1.0 - e->sm_wet) * dry;
-            y_dsp *= gate;
-
+            double v = svf_run(&e->contour, vsf[i]) * gate;
             if (e->sw_phase == 1) {
                 e->sw_gain = fmax(0.0, e->sw_gain - 1.0 / 512.0);
             } else if (e->sw_phase == 2) {
@@ -2068,15 +1989,15 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
                     e->sw_phase = 0;
                 }
             }
-            e->w_ydsp[i] = (float)(y_dsp * e->sw_gain);
+            e->w_ydsp[i] = (float)(v * e->sw_gain);
             e->w_dsp_dry[i] = (float)(dry * e->sw_gain);
         }
     }
-    e->comp_gr_db = 0.70 * e->comp_gr_db + 0.30 * blk_gr_min;
 
+    double wet_blend[BLOCK_SIZE];
 #ifndef N3K0_DSP_PURE_ONLY
     /* Blend MeanVC2 (16k) and Seed-VC v2 (22.05k) into the pre-FlashSR signal so FlashSR v2
-     * seamlessly restores studio air (8.0-24 kHz for MeanVC2, 10.2-24 kHz for Seed-VC v2)
+     * seamlessly restores studio air (7.3-24 kHz for MeanVC2, 10.2-24 kHz for Seed-VC v2)
      * when neural_polish=1 (zero click on live crossfade!). */
     if (mvc_running && !full_rvc && !full_pcnsf) {
         if (full_mvc) {
@@ -2155,13 +2076,11 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
             d_al = (1.0 - mr) * d_al + mr * (double)e->w_rvc_dry[i];
         }
         e->dry_aligned[i] = (float)d_al;
-        double b = byp_arr[i];
-        if (b > 1e-6) y_sig = (1.0 - b) * y_sig + b * d_al;
-        if (!isfinite(y_sig)) y_sig = 0.0;
-        out[i] = (float)y_sig;
+        wet_blend[i] = isfinite(y_sig) ? y_sig : 0.0;
     }
 #else
     (void)rvc_running;
+    (void)full_rvc;
     (void)mvc_running;
     (void)full_mvc;
     (void)pcnsf_running;
@@ -2169,15 +2088,93 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     (void)svc_running;
     (void)full_svc;
     for (int i = 0; i < BLOCK_SIZE; i++) {
-        double y_sig = (double)e->w_ydsp[i];
-        double d_al = (double)e->w_dsp_dry[i];
-        e->dry_aligned[i] = (float)d_al;
-        double b = byp_arr[i];
-        if (b > 1e-6) y_sig = (1.0 - b) * y_sig + b * d_al;
+        e->dry_aligned[i] = e->w_dsp_dry[i];
+        wet_blend[i] = isfinite(e->w_ydsp[i]) ? (double)e->w_ydsp[i] : 0.0;
+    }
+#endif
+
+    /* ---- Unified Post-Blend Studio Mastering Stage (active in Pure DSP AND ALL 4 neural engines!) ---- */
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        double v = wet_blend[i];
+        v = svf_run(&e->body, v);
+        v = svf_run(&e->pres, v);
+        v = svf_run(&e->air, v);
+        e->w_vbuf[i] = v;
+    }
+    deesser_block(&e->deess, e->w_vbuf, BLOCK_SIZE, p.sib_db, skip_dsp ? 1.0 : e->formant_cur,
+                  p.voice_mode, SAMPLE_RATE);
+
+    double blk_gr_min = 0.0;
+    double blk_post_sq = 0.0;
+    double y_post_spec[BLOCK_SIZE];
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        double v = e->w_vbuf[i];
+        e->sm_comp += 0.002 * (p.comp - e->sm_comp);
+        if (e->sm_comp > 0.001) {
+            const double ratio = 1.0 + 2.0 * e->sm_comp;
+            double av = fabs(svf_run(&e->comp_sc_hpf, v));
+            double cc = av > e->comp_env ? comp_att : comp_rel;
+            e->comp_env = cc * e->comp_env + (1.0 - cc) * av;
+            double env_db = 20.0 * log10(e->comp_env + 1e-9);
+            double over = env_db - thr_db, gr = 0.0;
+            if (2.0 * over > knee_db) gr = over * (1.0 / ratio - 1.0);
+            else if (2.0 * fabs(over) <= knee_db) {
+                double t = over + knee_db / 2.0;
+                gr = (1.0 / ratio - 1.0) * t * t / (2.0 * knee_db);
+            }
+            if (gr < blk_gr_min) blk_gr_min = gr;
+            v *= pow(10.0, (gr + 3.0 * e->sm_comp) / 20.0);
+        } else if (e->comp_env > 1e-9) {
+            e->comp_env *= comp_rel;
+        }
+
+        e->sm_makeup += 0.002 * (tgt_mk - e->sm_makeup);
+        e->sm_wet += 0.002 * (p.wet - e->sm_wet);
+        e->byp += 0.002 * ((p.bypass ? 1.0 : 0.0) - e->byp);
+
+        v *= e->sm_makeup;
+        blk_post_sq += v * v;
+        double vk = kw_run(&e->kw, v);
+        if (skip_dsp || gateb[i] > 0.5) {
+            e->lvl_acc += vk * vk;
+            e->lvl_n++;
+        }
+        e->lvl_sm += 0.0005 * (lvl_target - e->lvl_sm);
+        v *= e->lvl_sm;
+        y_post_spec[i] = v;
+
+        double d_al = (double)e->dry_aligned[i];
+        double y_sig = e->sm_wet * v + (1.0 - e->sm_wet) * d_al;
+        if (e->byp > 1e-6) y_sig = (1.0 - e->byp) * y_sig + e->byp * d_al;
         if (!isfinite(y_sig)) y_sig = 0.0;
         out[i] = (float)y_sig;
     }
-#endif
+    e->comp_gr_db = 0.70 * e->comp_gr_db + 0.30 * blk_gr_min;
+
+    /* Live 32-band Pre/Post Spectrum in neural modes (reuses idle SFStage 2048-pt RFFT at zero alloc!) */
+    if (skip_dsp && p.spec_enable) {
+        memmove(e->spec_pre_hist, e->spec_pre_hist + BLOCK_SIZE, sizeof(float) * (SF_WIN - BLOCK_SIZE));
+        memmove(e->spec_post_hist, e->spec_post_hist + BLOCK_SIZE, sizeof(float) * (SF_WIN - BLOCK_SIZE));
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            e->spec_pre_hist[SF_WIN - BLOCK_SIZE + i] = e->dry_aligned[i];
+            e->spec_post_hist[SF_WIN - BLOCK_SIZE + i] = (float)y_post_spec[i];
+        }
+        if ((++e->spec_tick & 1) == 0) {
+            for (int n = 0; n < SF_WIN; n++) e->sf.xbuf[n] = (double)e->spec_pre_hist[n] * e->sf.win[n];
+            memset(e->sf.xbuf + SF_WIN, 0, sizeof(double) * (SF_N - SF_WIN));
+            n3k0_rfft_fwd(&e->sf.rfft, e->sf.xbuf, e->sf.xre, e->sf.xim);
+            for (int k = 0; k < SF_NB; k++)
+                e->sf.pre_pow[k] = e->sf.xre[k] * e->sf.xre[k] + e->sf.xim[k] * e->sf.xim[k];
+            n3k0_spec_update_band(e->spec.pre_db, e->sf.pre_pow, SF_NB, SAMPLE_RATE);
+
+            for (int n = 0; n < SF_WIN; n++) e->sf.xbuf[n] = (double)e->spec_post_hist[n] * e->sf.win[n];
+            memset(e->sf.xbuf + SF_WIN, 0, sizeof(double) * (SF_N - SF_WIN));
+            n3k0_rfft_fwd(&e->sf.rfft, e->sf.xbuf, e->sf.xre, e->sf.xim);
+            for (int k = 0; k < SF_NB; k++)
+                e->sf.post_pow[k] = e->sf.xre[k] * e->sf.xre[k] + e->sf.xim[k] * e->sf.xim[k];
+            n3k0_spec_update_band(e->spec.post_db, e->sf.post_pow, SF_NB, SAMPLE_RATE);
+        }
+    }
 
     const double lim_rel = exp(-1.0 / (0.065 * SAMPLE_RATE));
     const double mute_tgt = p.mute ? 0.0 : 1.0;
@@ -2191,7 +2188,9 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         if (fabs(y) > e->m_peak) e->m_peak = fabs(y);
     }
 
-    int lvl_voiced = (e->backend == BK_CEP) ? e->cep.voiced : e->sf.voiced;
+    /* Require genuine speech energy (> -32 dBFS) in neural modes so breaths/pauses never boost noise floor */
+    int lvl_voiced = skip_dsp ? (blk_post_sq > 6.3e-4 * (double)BLOCK_SIZE)
+                              : ((e->backend == BK_CEP) ? e->cep.voiced : e->sf.voiced);
     if (p.auto_level && e->lvl_n >= BLOCK_SIZE / 2 && lvl_voiced) {
         double lvl = 10.0 * log10(e->lvl_acc / e->lvl_n + 1e-12);
         e->lvl_db = lvl;

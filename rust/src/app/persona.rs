@@ -971,6 +971,7 @@ impl StudioController {
         if want {
             let model = self.pcnsf_model_path();
             if !valid_pcnsf_model(&model) {
+                let was_enabled = self.cfg.pcnsf_enable;
                 self.cfg.pcnsf_enable = false;
                 win.global::<StudioState>().set_pcnsf_enable(false);
                 self.push_toast(
@@ -979,8 +980,16 @@ impl StudioController {
                     ToastTone::Amber,
                     3400,
                 );
-                self.dirty.set(DirtyFlags::PARAMS);
-                self.commit(win);
+                if was_enabled {
+                    self.persona_lib.pcnsf_loaded_key = None;
+                    self.persona_lib.load_req_at = None;
+                    self.send_param("pcnsf_enable", 0.0);
+                    self.reset_pcnsf_sub(win);
+                    self.mark_neural_mode_dirty(win);
+                } else {
+                    self.dirty.set(DirtyFlags::PARAMS);
+                    self.commit(win);
+                }
                 return false;
             }
             self.cfg.pcnsf_enable = true;
@@ -1079,6 +1088,7 @@ impl StudioController {
                 || self.cfg.meanvc_ref_path.is_empty()
                 || !Path::new(&self.cfg.meanvc_ref_path).is_file()
             {
+                let was_enabled = self.cfg.meanvc_enable;
                 self.cfg.meanvc_enable = false;
                 win.global::<PersonaState>().set_meanvc_enable(false);
                 self.push_toast(
@@ -1087,8 +1097,15 @@ impl StudioController {
                     ToastTone::Amber,
                     3600,
                 );
-                self.dirty.set(DirtyFlags::PARAMS | DirtyFlags::RVC);
-                self.commit(win);
+                if was_enabled {
+                    self.persona_lib.mvc_loaded_key = None;
+                    self.persona_lib.load_req_at = None;
+                    self.send_param("meanvc_enable", 0.0);
+                    self.mark_neural_mode_dirty(win);
+                } else {
+                    self.dirty.set(DirtyFlags::PARAMS | DirtyFlags::RVC);
+                    self.commit(win);
+                }
                 return false;
             }
             self.cfg.meanvc_enable = true;
@@ -1177,6 +1194,7 @@ impl StudioController {
                 || self.cfg.seedvc_ref_path.is_empty()
                 || !Path::new(&self.cfg.seedvc_ref_path).is_file()
             {
+                let was_enabled = self.cfg.seedvc_enable;
                 self.cfg.seedvc_enable = false;
                 win.global::<PersonaState>().set_seedvc_enable(false);
                 self.push_toast(
@@ -1185,8 +1203,15 @@ impl StudioController {
                     ToastTone::Amber,
                     3600,
                 );
-                self.dirty.set(DirtyFlags::PARAMS | DirtyFlags::RVC);
-                self.commit(win);
+                if was_enabled {
+                    self.persona_lib.svc_loaded_key = None;
+                    self.persona_lib.load_req_at = None;
+                    self.send_param("seedvc_enable", 0.0);
+                    self.mark_neural_mode_dirty(win);
+                } else {
+                    self.dirty.set(DirtyFlags::PARAMS | DirtyFlags::RVC);
+                    self.commit(win);
+                }
                 return false;
             }
             self.cfg.seedvc_enable = true;
@@ -1422,6 +1447,11 @@ impl StudioController {
     }
 
     pub(super) fn mark_neural_mode_dirty(&mut self, win: &MainWindow) {
+        self.send_param("target_hz", self.cfg.effective_engine_target_hz());
+        if self.calib.active {
+            win.global::<ModalState>()
+                .set_cal_warn_text(SharedString::from(self.calib_warning_text()));
+        }
         if !self.cfg.pcnsf_enable {
             self.reset_pcnsf_sub(win);
         }

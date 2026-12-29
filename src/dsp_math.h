@@ -375,44 +375,59 @@ static inline void deesser_block(DeEsser *d, double *buf, int n, double sib_db, 
         svf_set_bandpass(&d->sc_bp, fc, 1.4, sr);
     }
 
+    /* Process in 32-sample (~0.67 ms) sub-blocks so SVF bell gain ramps smoothly with zero block-edge zipper noise */
+    const int SUB = 32;
+    const double gr_alpha = 1.0 - exp(-(double)SUB / (0.009 * sr));
+
     if (sib_db >= -0.05) {
-        /* Smoothly ramp any residual dynamic reduction back to target (prevents click crossing 0 dB) */
         double tgt_db = (fabs(sib_db) < 0.05) ? 0.0 : sib_db;
-        d->gr_db += 0.45 * (tgt_db - d->gr_db);
         if (fabs(tgt_db) < 0.05 && fabs(d->gr_db) < 0.02) {
             d->gr_db = 0.0;
             svf_reset(&d->dyn_eq);
             return;
         }
-        svf_set_bell(&d->dyn_eq, d->cur_fc, 1.5, d->gr_db, sr);
-        for (int i = 0; i < n; i++) buf[i] = svf_run(&d->dyn_eq, buf[i]);
+        for (int off = 0; off < n; off += SUB) {
+            int cnt = (off + SUB <= n) ? SUB : (n - off);
+            d->gr_db += gr_alpha * (tgt_db - d->gr_db);
+            svf_set_bell(&d->dyn_eq, d->cur_fc, 1.5, d->gr_db, sr);
+            for (int i = 0; i < cnt; i++) buf[off + i] = svf_run(&d->dyn_eq, buf[off + i]);
+        }
+        if (fabs(tgt_db) < 0.05 && fabs(d->gr_db) < 0.02) {
+            d->gr_db = 0.0;
+            svf_reset(&d->dyn_eq);
+        }
         return;
     }
 
-    /* Negative sib_db: measure sibilant dominance on block + smoothly attenuate peaks */
+    /* Negative sib_db: track sibilant dominance and smoothly attenuate peaks per 32-sample sub-block */
     const double att = exp(-1.0 / (0.002 * sr));
     const double rel = exp(-1.0 / (0.045 * sr));
-    double max_ratio = 0.0;
-    for (int i = 0; i < n; i++) {
-        double x = buf[i];
-        double sb = fabs(svf_run(&d->sc_bp, x));
-        double af = fabs(x);
-        d->sib_env = (sb > d->sib_env ? att : rel) * d->sib_env + (1.0 - (sb > d->sib_env ? att : rel)) * sb;
-        d->full_env = (af > d->full_env ? att : rel) * d->full_env + (1.0 - (af > d->full_env ? att : rel)) * af;
-        if (d->sib_env > 0.002) {
-            double r = d->sib_env / (d->full_env + 1e-6);
-            if (r > max_ratio) max_ratio = r;
+    for (int off = 0; off < n; off += SUB) {
+        int cnt = (off + SUB <= n) ? SUB : (n - off);
+        double max_ratio = 0.0;
+        for (int i = 0; i < cnt; i++) {
+            double x = buf[off + i];
+            double sb = fabs(svf_run(&d->sc_bp, x));
+            double af = fabs(x);
+            double cs = (sb > d->sib_env) ? att : rel;
+            double cf = (af > d->full_env) ? att : rel;
+            d->sib_env = cs * d->sib_env + (1.0 - cs) * sb;
+            d->full_env = cf * d->full_env + (1.0 - cf) * af;
+            if (d->sib_env > 0.002) {
+                double r = d->sib_env / (d->full_env + 1e-6);
+                if (r > max_ratio) max_ratio = r;
+            }
         }
+        /* Sibilants typically have sib/full ratio > 0.22; vowels sit < 0.14 */
+        double trig = (max_ratio - 0.18) / 0.24;
+        if (trig < 0.0) trig = 0.0;
+        if (trig > 1.0) trig = 1.0;
+        double target_db = sib_db * (0.25 + 1.15 * trig);
+        if (target_db < -12.0) target_db = -12.0;
+        d->gr_db += gr_alpha * (target_db - d->gr_db);
+        svf_set_bell(&d->dyn_eq, d->cur_fc, 1.5, d->gr_db, sr);
+        for (int i = 0; i < cnt; i++) buf[off + i] = svf_run(&d->dyn_eq, buf[off + i]);
     }
-    /* Sibilants typically have sib/full ratio > 0.22; vowels sit < 0.14 */
-    double trig = (max_ratio - 0.18) / 0.24;
-    if (trig < 0.0) trig = 0.0;
-    if (trig > 1.0) trig = 1.0;
-    double target_db = sib_db * (0.25 + 1.15 * trig);
-    if (target_db < -12.0) target_db = -12.0;
-    d->gr_db += 0.45 * (target_db - d->gr_db);
-    svf_set_bell(&d->dyn_eq, d->cur_fc, 1.5, d->gr_db, sr);
-    for (int i = 0; i < n; i++) buf[i] = svf_run(&d->dyn_eq, buf[i]);
 }
 
 /* ------------------------------------------------------------------ */

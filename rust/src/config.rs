@@ -1010,6 +1010,12 @@ pub struct AppConfig {
     pub horizon_compact: bool,
     #[serde(default = "default_true")]
     pub coach_sky_visible: bool,
+    #[serde(default = "default_true")]
+    pub coach_auto_bypass: bool,
+    #[serde(default)]
+    pub coach_goal: Option<i32>,
+    #[serde(default = "default_pitch_window")]
+    pub pitch_window_s: i32,
     pub custom_accent_fem: String,
     pub custom_accent_masc: String,
     pub hud_opacity: f64,
@@ -1164,6 +1170,9 @@ impl Default for AppConfig {
             frameless_chrome: true,
             horizon_compact: false,
             coach_sky_visible: true,
+            coach_auto_bypass: true,
+            coach_goal: None,
+            pitch_window_s: 10,
             custom_accent_fem: "#8b5cf6".to_string(),
             custom_accent_masc: "#2563eb".to_string(),
             hud_opacity: 0.92,
@@ -1424,6 +1433,10 @@ fn default_seedvc_chunk_ms() -> i32 {
     320
 }
 
+fn default_pitch_window() -> i32 {
+    10
+}
+
 fn finite_f64(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64().filter(|x| x.is_finite()),
@@ -1483,6 +1496,7 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
         ("frameless_chrome", &mut cfg.frameless_chrome),
         ("horizon_compact", &mut cfg.horizon_compact),
         ("coach_sky_visible", &mut cfg.coach_sky_visible),
+        ("coach_auto_bypass", &mut cfg.coach_auto_bypass),
         ("first_run_done", &mut cfg.first_run_done),
         ("hud_clickthrough", &mut cfg.hud_clickthrough),
         ("hud_visible", &mut cfg.hud_visible),
@@ -1623,6 +1637,21 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
     }
     if let Some(v) = obj.get("record_seconds").and_then(int_val) {
         cfg.record_seconds = v.clamp(3, 30) as i32;
+    }
+    if let Some(v) = obj.get("coach_goal") {
+        if v.is_null() {
+            cfg.coach_goal = None;
+        } else if let Some(iv) = int_val(v) {
+            if (0..=2).contains(&iv) {
+                cfg.coach_goal = Some(iv as i32);
+            }
+        }
+    }
+    if let Some(v) = obj.get("pitch_window_s").and_then(int_val) {
+        cfg.pitch_window_s = *[5i32, 10, 30]
+            .iter()
+            .min_by_key(|&&x| (x as i64).abs_diff(v))
+            .unwrap_or(&10);
     }
     if !["auto", "midnight", "abyss", "daylight", "oled", "high_contrast", "custom"]
         .contains(&cfg.theme_name.as_str())

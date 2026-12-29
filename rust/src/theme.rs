@@ -481,16 +481,19 @@ pub fn build_custom_palette(voice_mode: i32, fem_hex: &str, masc_hex: &str) -> T
     };
     let primary_raw =
         parse_hex(if voice_mode == 1 { masc_hex } else { fem_hex }).unwrap_or(p.accent);
+    // Clamp extreme black/white custom colors into [0.16, 0.88] lightness so CTAs never turn invisible
+    let (ph, ps, pl) = rgb_to_hsl(primary_raw);
+    let primary_clamped = hsl_to_rgb(ph, ps, pl.clamp(0.16, 0.88));
     let black = Rgba::rgb(0, 0, 0);
     let white = Rgba::rgb(255, 255, 255);
-    let on_acc = if contrast_ratio(black, primary_raw, black)
-        > contrast_ratio(white, primary_raw, black)
+    let on_acc = if contrast_ratio(black, primary_clamped, black)
+        > contrast_ratio(white, primary_clamped, black)
     {
         black
     } else {
         white
     };
-    let primary = ensure_contrast(primary_raw, on_acc, 4.6);
+    let primary = ensure_contrast(primary_clamped, on_acc, 4.6);
     let (cr, cg, cb) = composite_rgb(primary.with_alpha_f(0.24), p.surface);
     let accent_lo_bg = Rgba::rgb(
         (cr * 255.0).round() as u8,
@@ -499,10 +502,13 @@ pub fn build_custom_palette(voice_mode: i32, fem_hex: &str, masc_hex: &str) -> T
     );
     let mut accent_hi = ensure_contrast(shift_hsl(primary, 0.0, 0.0, 0.18), p.surface_hi, 4.6);
     accent_hi = ensure_contrast(accent_hi, accent_lo_bg, 4.6);
-    let accent2 = ensure_contrast(shift_hsl(primary, 0.10, 0.05, 0.0), on_acc, 4.6);
+    let secondary_raw =
+        parse_hex(if voice_mode == 1 { fem_hex } else { masc_hex }).unwrap_or_else(|| shift_hsl(primary, 0.10, 0.05, 0.0));
+    let (sh, ss, sl) = rgb_to_hsl(secondary_raw);
+    let accent2 = ensure_contrast(hsl_to_rgb(sh, ss, sl.clamp(0.16, 0.88)), on_acc, 4.6);
     let mut accent2_hi = ensure_contrast(shift_hsl(accent2, 0.0, 0.0, 0.16), p.surface_hi, 4.6);
     accent2_hi = ensure_contrast(accent2_hi, accent_lo_bg, 4.6);
-    let hover_dl = if on_acc == white { -0.07 } else { 0.08 };
+    let hover_dl = if on_acc == white { -0.07 } else { -0.08 };
     let accent_hover = ensure_contrast(shift_hsl(primary, 0.0, 0.0, hover_dl), on_acc, 4.6);
     let accent2_hover = ensure_contrast(shift_hsl(accent2, 0.0, 0.0, hover_dl), on_acc, 4.6);
     p.name = "custom";
@@ -609,24 +615,29 @@ pub fn resolve_optical_palette(
         };
         let mut acc_hi =
             ensure_custom_accent_contrast(if is_light { c.accent } else { c.accent_hi }, is_light);
+        let mut acc2_hi = ensure_custom_accent_contrast(
+            if is_light { c.accent2 } else { c.accent2_hi },
+            is_light,
+        );
         if is_light {
             let card = Rgba::from_rgba4(tokens::POR_CARD_BG_RGBA);
             let inset = Rgba::from_rgba4(tokens::POR_INSET_BG_RGBA);
             acc_hi = ensure_contrast(acc_hi, comp(acc_a, 0.095, inset), 4.6);
             acc_hi = ensure_contrast(acc_hi, comp(acc_a, 0.14, card), 4.6);
+            acc_hi = ensure_contrast(acc_hi, p.well, 4.6);
+            acc2_hi = ensure_contrast(acc2_hi, p.well, 4.6);
         } else {
             let card = Rgba::rgb(0x14, 0x17, 0x24);
             let dropdown = Rgba::from_rgba4(tokens::OBS_DROPDOWN_BG_RGBA);
             acc_hi = ensure_contrast(acc_hi, comp(acc_a, 0.16, card), 4.6);
             acc_hi = ensure_contrast(acc_hi, comp(acc_a, 0.22, dropdown), 4.6);
+            acc_hi = ensure_contrast(acc_hi, p.well, 4.6);
+            acc2_hi = ensure_contrast(acc2_hi, p.well, 4.6);
         }
         p.accent = c.accent;
         p.accent_hi = acc_hi;
         p.accent2 = c.accent2;
-        p.accent2_hi = ensure_custom_accent_contrast(
-            if is_light { c.accent2 } else { c.accent2_hi },
-            is_light,
-        );
+        p.accent2_hi = acc2_hi;
         p.accent_hover = c.accent_hover;
         p.accent2_hover = c.accent2_hover;
         p.on_accent = c.on_accent;

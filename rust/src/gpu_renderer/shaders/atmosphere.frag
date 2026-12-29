@@ -100,7 +100,7 @@ void main() {
         }
         bg += causticTint * (caustic * 0.11 + ribbon2 * 0.072) * en * (0.44 + heroPool * 1.15);
         bg += mix(cA, cB, 0.55) * heroPool * (0.08 + u_energy * 0.085) * clamp(u_glow, 0.0, 1.4);
-        bg += cA * mousePool * 0.026;
+        bg += cA * mousePool * 0.026 * clamp(u_glow, 0.0, 1.4);
         bg += vec3(0.70, 0.78, 0.95) * exp(-sq((1.0 - uv.y) * 9.0)) * 0.024;
         bg += gold * (recWave * 0.36 + heroPool * u_record * 0.18);
         if (u_error > 0.005) {

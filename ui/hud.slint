@@ -176,11 +176,22 @@ export component MiniHudWindow inherits Window {
                     transform-scale: show-ta.pressed ? 0.92 : 1.0;
                     background: show-ta.pressed ? Theme.btn-glass-pressed-grad
                         : (show-ta.has-hover ? Theme.btn-glass-hover-grad : Theme.btn-glass-grad);
-                    border-width: 1px;
-                    border-color: show-ta.has-hover ? Theme.border-strong : Theme.border-card;
+                    border-width: show-fs.has-focus ? 1.5px : 1px;
+                    border-color: show-fs.has-focus ? Theme.focus-ring
+                        : (show-ta.has-hover ? Theme.border-strong : Theme.border-card);
                     inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
                     inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
                     inner-shadow-color: Theme.specular-top;
+                    show-fs := FocusScope {
+                        focus-on-tab-navigation: true;
+                        key-pressed(ev) => {
+                            if ev.text == " " || ev.text == Key.Return {
+                                root.show-main();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
                     VectorIcon {
                         x: 6px; y: 6px; width: 13px; height: 13px;
                         icon-color: show-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
@@ -201,11 +212,22 @@ export component MiniHudWindow inherits Window {
                     transform-scale: close-ta.pressed ? 0.92 : 1.0;
                     background: close-ta.pressed ? Theme.danger-pressed-grad
                         : (close-ta.has-hover ? Theme.danger-hover-grad : Theme.btn-glass-grad);
-                    border-width: 1px;
-                    border-color: close-ta.has-hover ? Theme.accent-rose : Theme.border-card;
+                    border-width: close-fs.has-focus ? 1.5px : 1px;
+                    border-color: close-fs.has-focus ? Theme.focus-ring
+                        : (close-ta.has-hover ? Theme.accent-rose : Theme.border-card);
                     inner-shadow-blur: Theme.high-contrast ? 0px : 1px;
                     inner-shadow-offset-y: Theme.high-contrast ? 0px : 1px;
                     inner-shadow-color: Theme.specular-top;
+                    close-fs := FocusScope {
+                        focus-on-tab-navigation: true;
+                        key-pressed(ev) => {
+                            if ev.text == " " || ev.text == Key.Return {
+                                root.close-hud();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
                     VectorIcon {
                         x: 6px; y: 6px; width: 13px; height: 13px;
                         icon-color: close-ta.has-hover ? Theme.danger-fg : Theme.text-secondary;

@@ -89,8 +89,9 @@ export component MobileSystemWorkspace inherits Rectangle {
 
                     HorizontalLayout {
                         spacing: 6px;
-                        alignment: start;
                         BadgePill {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                             text: MobileRouting.detected-tier == 2 ? "● Shizuku Connected"
                                 : (MobileRouting.detected-tier == 1 ? "● Built-in Wireless Bridge"
                                 : "○ Standalone Monitor");
@@ -98,7 +99,8 @@ export component MobileSystemWorkspace inherits Rectangle {
                             amber: !MobileRouting.bridge-connected;
                         }
                         if MobileRouting.wireless-paired && MobileRouting.write-secure-granted: BadgePill {
-                            text: "Boot Auto-Start Ready";
+                            horizontal-stretch: 0;
+                            text: "Boot Auto-Start";
                             live: true;
                         }
                     }
@@ -114,13 +116,17 @@ export component MobileSystemWorkspace inherits Rectangle {
                     }
 
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: 6px;
                         StudioButton {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            h-pad: 8px;
+                            font-size: 11.5px;
                             height: 44px;
                             primary: !MobileRouting.bridge-connected && !MobileRouting.shizuku-running;
-                            text: MobileRouting.bridge-connected ? "Reconnect Bridge"
-                                : (MobileRouting.wireless-paired ? "Start Virtual Mic Bridge" : "Set Up Virtual Mic (30s)");
+                            text: MobileRouting.bridge-connected
+                                ? (MobileRouting.wireless-paired ? "Reconnect" : "Reconnect Bridge")
+                                : (MobileRouting.wireless-paired ? "Start Bridge" : "Set Up Virtual Mic (30s)");
                             clicked => {
                                 MobileShell.haptic(1);
                                 if (MobileRouting.wireless-paired) {
@@ -131,7 +137,9 @@ export component MobileSystemWorkspace inherits Rectangle {
                             }
                         }
                         if MobileRouting.wireless-paired: StudioButton {
-                            width: 84px;
+                            width: 72px;
+                            h-pad: 6px;
+                            font-size: 11.5px;
                             height: 44px;
                             text: "Re-pair";
                             clicked => {
@@ -140,7 +148,9 @@ export component MobileSystemWorkspace inherits Rectangle {
                             }
                         }
                         if MobileRouting.bridge-connected: StudioButton {
-                            width: 86px;
+                            width: 72px;
+                            h-pad: 6px;
+                            font-size: 11.5px;
                             height: 44px;
                             danger: true;
                             text: "Detach";
@@ -156,6 +166,7 @@ export component MobileSystemWorkspace inherits Rectangle {
                             alignment: space-between;
                             VerticalLayout {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
                                 alignment: center;
                                 spacing: 2px;
                                 Text {
@@ -633,6 +644,11 @@ export component MobileSystemWorkspace inherits Rectangle {
                                 selection-background-color: Theme.cta-start;
                                 selection-foreground-color: Theme.text-on-accent;
                                 text <=> MobileAppearance.share-code-input;
+                                changed has-focus => {
+                                    if (self.has-focus) {
+                                        sys-flick.content-y = min(0px, sys-flick.height - content.preferred-height);
+                                    }
+                                }
                                 accepted => {
                                     if (MobileAppearance.share-code-input != "") {
                                         MobileAppearance.import-share-code(MobileAppearance.share-code-input);

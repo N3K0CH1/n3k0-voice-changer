@@ -58,9 +58,11 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
                 s.coach_goal = (idx as usize).min(COACH_BANDS.len() - 1);
+                s.cfg.coach_goal = Some(s.coach_goal as i32);
                 let (lo, hi, _) = COACH_BANDS[s.coach_goal];
                 s.coach_chart.target_band = Some((lo, hi));
                 s.mark_charts_dirty();
+                s.mark_cfg_dirty();
                 s.sync_coach_ui(&win);
             }
         });
@@ -71,6 +73,7 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
                 s.coach_auto_bypass = b;
+                s.cfg.coach_auto_bypass = b;
                 if s.coach_active {
                     s.coach_forced_bypass = b && !s.bypassed;
                     s.send_param(
@@ -78,6 +81,7 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
                         if s.effective_bypass() { 1.0 } else { 0.0 },
                     );
                 }
+                s.mark_cfg_dirty();
                 s.sync_shell(&win);
             }
         });

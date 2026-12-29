@@ -417,7 +417,13 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                     if !launch_calib {
                         s.dirty.set(DirtyFlags::OPTICAL_SCENE);
                     }
-                    if mic_changed && s.is_engine_active_or_reconnecting() {
+                    if s.demo_mode && launch_calib {
+                        s.pending_wizard_calib = false;
+                        if !s.engine_state.is_live() {
+                            s.start_engine(&win);
+                        }
+                        s.open_calibration(&win);
+                    } else if mic_changed && s.is_engine_active_or_reconnecting() {
                         if launch_calib {
                             s.pending_wizard_calib = true;
                         }

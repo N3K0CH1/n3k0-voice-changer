@@ -138,7 +138,7 @@ impl WaveformState {
                     let bw = rw / peaks.len() as f32;
                     let active_grad = if active && !pal.high_contrast {
                         let edge_col = if self.playing_original { pal.accent_hi } else { pal.accent2_hi };
-                        let mid_col = if self.playing_original { pal.input_col } else { pal.accent };
+                        let mid_col = if self.playing_original { pal.input_col } else { pal.accent_hi };
                         LinearGradient::new(
                             Point::from_xy(0.0, cy - half_h),
                             Point::from_xy(0.0, cy + half_h),

@@ -59,7 +59,7 @@ impl SignalChainState {
             .stages
             .iter()
             .map(|st| {
-                6.0_f32
+                7.4_f32
                     .max(st.label.chars().count() as f32 * 1.28 + 2.0)
                     .max(st.sub.chars().count() as f32 * 1.15 + 1.4)
             })

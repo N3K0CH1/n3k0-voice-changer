@@ -116,14 +116,17 @@ void main() {
     }
 
     float sx = clamp((uv.x - padX) / (1.0 - padX * 2.0), 0.0, 1.0);
+    // Strict plot-span mask so strokes & halos terminate cleanly at the comet beacon (no right-edge stub!)
+    float xMask = smoothstep(padX - 0.006, padX + 0.004, uv.x)
+                * invSmooth(1.0 - padX - 0.004, 1.0 - padX + 0.006, uv.x);
 
     // Subtle input voice trace underneath (matches Pitch Monitor: cyan/blue input vs yellow/magenta output in HC)
     float inMask = 0.0;
     float inVal = sampleCubicIn(sx, inMask);
-    if (inMask > 0.01) {
+    if (inMask > 0.01 && xMask > 0.001) {
         float inY = padBot + inVal * plotH;
         float dyIn = abs(uv.y - inY);
-        float inLine = invSmooth(0.003, 0.016, dyIn) * inMask;
+        float inLine = invSmooth(0.003, 0.016, dyIn) * inMask * xMask;
         vec3 inCol = isHc ? u_ca : mix(vec3(0.03, 0.45, 0.68), vec3(0.22, 0.74, 0.97), dMix);
         if (u_mode > 0.5 && !isHc) inCol = mix(vec3(0.71, 0.33, 0.04), vec3(0.96, 0.62, 0.04), dMix);
         acc = overW(acc, inCol, inLine * (isHc ? 0.90 : mix(0.45, 0.52, dMix)));
@@ -147,8 +150,8 @@ void main() {
     }
 
     float dy = abs(uv.y - curveY);
-    float halo = isHc ? 0.0 : (exp(-dy * dy * 360.0) * mix(0.22, 0.50, dMix) * voicedMask);
-    float line = invSmooth(0.006, isHc ? 0.032 : 0.028, dy) * voicedMask;
+    float halo = isHc ? 0.0 : (exp(-dy * dy * 360.0) * mix(0.22, 0.50, dMix) * voicedMask * xMask);
+    float line = invSmooth(0.006, isHc ? 0.032 : 0.028, dy) * voicedMask * xMask;
     vec4 haloDark = vec4(acc.rgb + strokeCol * halo, max(acc.a, halo * 0.85));
     vec4 haloLight = overW(acc, strokeCol, halo * 0.72);
     acc = mix(haloLight, haloDark, dMix);

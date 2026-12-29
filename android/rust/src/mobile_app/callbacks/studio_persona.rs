@@ -237,7 +237,15 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
                     );
                     tr.set_param_id(ParamId::TargetHz, s.cfg.effective_engine_target_hz());
                 }
-                s.load_rvc_into_transport();
+                if !s.thermal_stepped_down {
+                    s.load_rvc_into_transport();
+                } else {
+                    s.show_toast(
+                        &win,
+                        "warn",
+                        "Voice selected — paused while thermal protection is active",
+                    );
+                }
                 s.mark_cfg_dirty();
                 s.sync_shell(&win);
                 s.sync_foreground_notification();
@@ -303,7 +311,11 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
                 s.cfg.rvc_ep = ep.clamp(0, 2);
                 s.send_param(ParamId::RvcEp, s.cfg.rvc_ep as f64);
                 // Reload active RVC session so the new ONNX Execution Provider takes effect live!
-                if s.live && s.cfg.rvc_enable && !s.cfg.rvc_voice_path.is_empty() {
+                if s.live
+                    && s.cfg.rvc_enable
+                    && !s.thermal_stepped_down
+                    && !s.cfg.rvc_voice_path.is_empty()
+                {
                     s.load_rvc_into_transport();
                 }
                 s.mark_cfg_dirty();

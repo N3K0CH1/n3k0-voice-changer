@@ -626,7 +626,10 @@ static void np_process(NeuralPolish *np, float *buf, int n, int enable, int voic
         np->d_hi_env += 0.002 * (hi_dsp * hi_dsp - np->d_hi_env);
         np->fsr_hi_env += 0.002 * (hi_fsr * hi_fsr - np->fsr_hi_env);
         double deficit = 1.0;
-        if (np->fsr_hi_env > 1e-10) {
+        /* MeanVC2 (voice_mode == 2) is strictly band-limited to 16 kHz (8 kHz Nyquist):
+         * always apply full FlashSR 8-24 kHz air restoration so 7.3-8.0 kHz sibilant energy
+         * never fools the wideband coverage check into suppressing upper air! */
+        if (voice_mode != 2 && np->fsr_hi_env > 1e-10) {
             double cov = sqrt(np->d_hi_env / (np->fsr_hi_env + 1e-12));
             /* cov >= 0.70 (full 48 kHz wideband signal) -> 0.25 gentle air sheen;
              * cov <= 0.25 (narrowband / Masc shifted)   -> 1.00 full neural air restoration */

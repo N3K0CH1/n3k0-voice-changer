@@ -13,9 +13,11 @@ export component FocusModeOverlay inherits Rectangle {
     property <bool> focus-tab-ok: OpticalState.focus-mode && !OpticalState.command-palette-open && ShellState.active-modal == "";
     property <bool> compact-vert: (CoachState.active && CoachState.passage-text != "") || root.height < 720px;
 
-    // Live DPI- & layout-exact center of the monumental Focus Mode Vocal Core
+    // Live DPI- & layout-exact center of the monumental Focus Mode Vocal Core & Pitch Ribbon size
     out property <length> orb-abs-x: orb-focus.absolute-position.x + orb-focus.width / 2;
     out property <length> orb-abs-y: orb-focus.absolute-position.y + orb-focus.height / 2;
+    out property <length> ribbon-w: focus-ribbon.width;
+    out property <length> ribbon-h: focus-ribbon.height;
 
     callback close-focus();
     callback toggle-power();
@@ -322,7 +324,7 @@ export component FocusModeOverlay inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 padding-top: root.compact-vert ? 2px : 4px;
-                Rectangle {
+                focus-ribbon := Rectangle {
                     width: min(860px, max(200px, root.width - (root.width < 560px ? 32px : 96px)));
                     height: root.compact-vert ? 56px : 82px;
                     background: transparent;

@@ -110,8 +110,8 @@ static void dn_process(Denoiser *d, float *buf, int n, double strength) {
     const double alpha_dd = 0.96;
     if (d->frames < 1000) d->frames++;
 
-    double bgain[DN_BANDS];
-    double att_acc = 0.0;
+    double bpow[DN_BANDS];
+    double log_sum = 0.0, arith_sum = 0.0;
     for (int b = 0; b < DN_BANDS; b++) {
         double psum = 0.0;
         int cnt = d->b_hi[b] - d->b_lo[b];
@@ -119,8 +119,21 @@ static void dn_process(Denoiser *d, float *buf, int n, double strength) {
             psum += d->xre[k] * d->xre[k] + d->xim[k] * d->xim[k];
         }
         double p = psum / (double)(cnt > 0 ? cnt : 1);
+        bpow[b] = p;
+        log_sum += log(p + 1e-12);
+        arith_sum += p;
+    }
+    /* Screen out harmonic user speech during initial 8-frame noise-floor seeding:
+     * require quiet RMS (< -42 dBFS) AND reasonably flat spectrum (SFM > 0.20). */
+    double sfm = exp(log_sum / (double)DN_BANDS) / (arith_sum / (double)DN_BANDS + 1e-12);
+    int seed_quiet = (hop_rms < 0.008) && (sfm > 0.20);
+
+    double bgain[DN_BANDS];
+    double att_acc = 0.0;
+    for (int b = 0; b < DN_BANDS; b++) {
+        double p = bpow[b];
         if (d->frames <= 8) {
-            double seed_p = (hop_rms < 0.04) ? fmax(p, 1e-12) : fmin(p, 1e-6);
+            double seed_p = seed_quiet ? fmax(p, 1e-12) : fmin(p, 1e-4);
             double a = 1.0 / d->frames;
             d->noise_psd[b] = (1.0 - a) * d->noise_psd[b] + a * seed_p;
         }

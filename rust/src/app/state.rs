@@ -758,6 +758,7 @@ pub struct StudioController {
 
     // Visualizers & smooth level meters
     pub pitch_graph: PitchGraphState,
+    pub last_stage_pitch_px: (u32, u32),
     pub mic_gate_dragging: bool,
     pub eq_canvas: EqCanvasState,
     pub vowel_space: VowelSpaceState,
@@ -953,6 +954,7 @@ impl StudioController {
             optical: OpticalBridge::default(),
             hub: IntegrationsHub::default(),
             pitch_graph: PitchGraphState::default(),
+            last_stage_pitch_px: (0, 0),
             mic_gate_dragging: false,
             eq_canvas: EqCanvasState::default(),
             vowel_space: VowelSpaceState::default(),

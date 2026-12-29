@@ -18,7 +18,12 @@ pub fn effective_output_f0(
     bypass: bool,
     muted: bool,
 ) -> f64 {
-    if muted || tel.f0_hz <= 40.0 || tel.gate_gain <= 0.1 {
+    if muted
+        || !tel.f0_hz.is_finite()
+        || !tel.gate_gain.is_finite()
+        || tel.f0_hz <= 40.0
+        || tel.gate_gain <= 0.1
+    {
         return 0.0;
     }
     if bypass {
@@ -31,9 +36,9 @@ pub fn effective_output_f0(
             return tel.f0_hz;
         }
         let st = if cfg.rvc_auto_pitch {
-            let base = if tel.f0_est_hz > 50.0 {
+            let base = if tel.f0_est_hz.is_finite() && tel.f0_est_hz > 50.0 {
                 tel.f0_est_hz
-            } else if cfg.f0_est > 50.0 {
+            } else if cfg.f0_est.is_finite() && cfg.f0_est > 50.0 {
                 cfg.f0_est
             } else {
                 tel.f0_hz
@@ -43,12 +48,17 @@ pub fn effective_output_f0(
         } else {
             cfg.rvc_pitch_st.clamp(-24.0, 24.0)
         };
+        if !st.is_finite() {
+            return tel.f0_hz.clamp(50.0, 1200.0);
+        }
         return (tel.f0_hz * 2.0_f64.powf(st / 12.0)).clamp(50.0, 1200.0);
     }
     if cfg.pitch_mode == PITCH_OFF {
         return tel.f0_hz;
     }
-    let total_st = tel.cur_st + tel.contour_st;
+    let cur_st = if tel.cur_st.is_finite() { tel.cur_st } else { 0.0 };
+    let contour_st = if tel.contour_st.is_finite() { tel.contour_st } else { 0.0 };
+    let total_st = (cur_st + contour_st).clamp(-36.0, 36.0);
     (tel.f0_hz * 2.0_f64.powf(total_st / 12.0)).clamp(50.0, 1200.0)
 }
 

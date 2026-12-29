@@ -271,7 +271,7 @@ void main() {
                       * invSmooth(arcSpan - 0.02, arcSpan + 0.02, rotPhase);
         vec3 hcErrCol = mix(vec3(0.533, 0.075, 0.216), vec3(0.992, 0.643, 0.686), dMix);
         vec3 arcCol = isHc
-            ? (u_error > 0.5 ? hcErrCol : u_ca)
+            ? (u_error > 0.5 ? hcErrCol : u_cb)
             : mix(cA, cC, rotPhase / max(arcSpan, 0.01));
         if (!isHc) {
             if (u_record > 0.05) arcCol = mix(arcCol, gold, u_record);

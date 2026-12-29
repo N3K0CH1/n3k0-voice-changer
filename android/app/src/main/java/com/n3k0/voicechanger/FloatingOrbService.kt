@@ -140,20 +140,21 @@ class FloatingOrbService : Service() {
         for ((label, action) in actions) {
             val btn = TextView(this).apply {
                 text = label
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f)
                 maxLines = 1
+                gravity = Gravity.CENTER
+                minHeight = (40 * density).toInt()
                 setTextColor(Color.WHITE)
-                setPadding((6 * density).toInt(), (5 * density).toInt(), (6 * density).toInt(), (5 * density).toInt())
+                setPadding((8 * density).toInt(), (8 * density).toInt(), (8 * density).toInt(), (8 * density).toInt())
                 setOnClickListener {
                     N3k0PlatformBridge.performHaptic(0)
                     val needsActivity = !N3k0PlatformBridge.isNativeReady() ||
                         (action == "toggle_live" &&
                             !N3k0PlatformBridge.lastLiveState &&
-                            !com.n3k0.voicechanger.adb.AdbBridgeManager.isBridgeConnected() &&
-                            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+                            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
                     if (needsActivity) {
-                        // Queue strictly for N3k0MainActivity.onResume()/onRustReady() so Android 14-16
-                        // sees a foreground Activity before starting FOREGROUND_SERVICE_TYPE_MICROPHONE.
+                        // Queue strictly for N3k0MainActivity.onResume()/onRustReady() so Android 12-16
+                        // sees a foreground Activity before starting any Foreground Service.
                         N3k0PlatformBridge.queueExternalActionForResume(action)
                         runCatching {
                             val launch = Intent(this@FloatingOrbService, N3k0MainActivity::class.java)
@@ -193,6 +194,10 @@ class FloatingOrbService : Service() {
             gravity = Gravity.TOP or Gravity.LEFT
             x = (12 * density).toInt()
             y = (220 * density).toInt()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
         params = lp
 
@@ -391,6 +396,12 @@ class FloatingOrbService : Service() {
         mainHandler.post {
             orbView?.updateStatus(live, bypassed, muted)
             syncMenuTints(live, bypassed, muted)
+            if (expanded) {
+                params?.let { lp ->
+                    clampAndSnap(lp)
+                    rootView?.let { v -> runCatching { wm?.updateViewLayout(v, lp) } }
+                }
+            }
         }
     }
 

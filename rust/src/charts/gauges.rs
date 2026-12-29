@@ -41,7 +41,7 @@ pub fn render_vocal_weight_hidpi(
             Point::from_xy(bx + bw, 0.0),
             vec![
                 GradientStop::new(0.0, pal.male_band.with_alpha_f(0.45).to_skia()),
-                GradientStop::new(0.5, pal.accent.with_alpha_f(0.35).to_skia()),
+                GradientStop::new(0.5, pal.accent_hi.with_alpha_f(0.35).to_skia()),
                 GradientStop::new(1.0, pal.female_band.with_alpha_f(0.50).to_skia()),
             ],
             SpreadMode::Pad,

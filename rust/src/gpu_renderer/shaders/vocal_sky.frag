@@ -88,6 +88,7 @@ vec4 pinpointStars(vec2 uv, vec2 asp, float px, float scale, float density, floa
 }
 
 vec2 liveStarPos(int i, vec4 sp, float aspect, float time, vec2 parallax, float errAmt) {
+    if (u_hc > 0.5) return sp.xy;
     float fi = float(i);
     float spd = 0.78 + mod(fi, 5.0) * 0.14;
     vec2 orbit = vec2(sin(time * spd + fi * 1.93) * (0.012 / max(aspect, 1.0)), cos(time * (spd * 0.86) + fi * 2.41) * 0.012);
@@ -97,7 +98,7 @@ vec2 liveStarPos(int i, vec4 sp, float aspect, float time, vec2 parallax, float 
 
 void main() {
     vec2 uv = v_uv;
-    float aspect = clamp(u_aspect, 1.5, 10.0);
+    float aspect = clamp(u_aspect, 1.5, 28.0);
     vec2 asp = vec2(aspect, 1.0);
     vec2 uvAsp = uv * asp;
     float px = 1.0 / max(u_res.y, 1.0);
@@ -155,19 +156,19 @@ void main() {
         col = mix(col, gridCol, clamp(chartLines * 0.045 + crossTick * 0.11, 0.0, 0.22));
     }
 
-    float ring1 = invSmooth(0.15 * px, 1.05 * px, abs(cr - 0.35));
-    float ring2 = invSmooth(0.15 * px, 1.05 * px, abs(cr - 0.72));
-    float ring3 = invSmooth(0.15 * px, 1.05 * px, abs(cr - 1.16));
-    float cAng = safeAtan(cc);
-    float rotA = cAng - u_time * 0.14;
-    float rotB = cAng + u_time * 0.10;
-    float tickPhaseA = abs(fract(rotA * 60.0 / 6.2831853 + 0.5) - 0.5) / 60.0 * 6.2831853 * cr;
-    float tickPhaseB = abs(fract(rotB * 72.0 / 6.2831853 + 0.5) - 0.5) / 72.0 * 6.2831853 * cr;
-    float tickMask = invSmooth(0.15 * px, 0.95 * px, tickPhaseA) * invSmooth(0.004, 0.022, abs(cr - 0.72))
-                   + invSmooth(0.15 * px, 0.95 * px, tickPhaseB) * invSmooth(0.004, 0.022, abs(cr - 1.16));
-    col = mix(col, gridCol, clamp((ring1 * 0.55 + ring2 * 0.85 + ring3 * 0.60 + tickMask * 0.95) * 0.15, 0.0, 0.36));
-
     if (u_hc < 0.5) {
+        float ring1 = invSmooth(0.15 * px, 1.05 * px, abs(cr - 0.35));
+        float ring2 = invSmooth(0.15 * px, 1.05 * px, abs(cr - 0.72));
+        float ring3 = invSmooth(0.15 * px, 1.05 * px, abs(cr - 1.16));
+        float cAng = safeAtan(cc);
+        float rotA = cAng - u_time * 0.14;
+        float rotB = cAng + u_time * 0.10;
+        float tickPhaseA = abs(fract(rotA * 60.0 / 6.2831853 + 0.5) - 0.5) / 60.0 * 6.2831853 * cr;
+        float tickPhaseB = abs(fract(rotB * 72.0 / 6.2831853 + 0.5) - 0.5) / 72.0 * 6.2831853 * cr;
+        float tickMask = invSmooth(0.15 * px, 0.95 * px, tickPhaseA) * invSmooth(0.004, 0.022, abs(cr - 0.72))
+                       + invSmooth(0.15 * px, 0.95 * px, tickPhaseB) * invSmooth(0.004, 0.022, abs(cr - 1.16));
+        col = mix(col, gridCol, clamp((ring1 * 0.55 + ring2 * 0.85 + ring3 * 0.60 + tickMask * 0.95) * 0.15, 0.0, 0.36));
+
         float sweepAng = fract(cAng / 6.2831853 - u_sky_sweep_phase);
         float beam = pow(clamp(1.0 - sweepAng * 5.6, 0.0, 1.0), 2.8) * invSmooth(0.08, 1.26, cr);
         float leadDist = min(sweepAng, 1.0 - sweepAng) * 6.2831853 * cr;

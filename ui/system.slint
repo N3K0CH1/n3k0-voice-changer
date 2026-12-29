@@ -199,8 +199,10 @@ component SurfaceSwatchCard inherits Rectangle {
                 if root.selected: Rectangle {
                     width: 16px; height: 16px; border-radius: 8px;
                     background: Theme.cta-start;
+                    border-width: 1px;
+                    border-color: Theme.cta-border;
                     VectorIcon {
-                        x: 3px; y: 3px; width: 10px; height: 10px;
+                        x: 2px; y: 2px; width: 10px; height: 10px;
                         icon-color: Theme.text-on-accent; icon-stroke: 2.5px;
                         commands: "M20 6L9 17l-5-5";
                     }
@@ -643,12 +645,16 @@ export component SystemWorkspace inherits Rectangle {
                         spacing: 8px;
                         ToggleRow {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
                             title: "Frameless glass titlebar";
                             checked <=> OpticalState.frameless-chrome;
                             toggled(v) => { root.set-frameless-chrome(v); }
                         }
                         ToggleRow {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
                             title: "Compact card density";
                             checked <=> OpticalState.compact-density;
                             toggled(v) => { root.set-compact-density(v); }
@@ -916,6 +922,8 @@ export component SystemWorkspace inherits Rectangle {
                         spacing: 7px;
                         StudioButton {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
                             text: "Copy OBS URL";
                             clicked => {
                                 api-spin.commit();
@@ -923,33 +931,40 @@ export component SystemWorkspace inherits Rectangle {
                                 root.copy-obs-url-clicked();
                             }
                         }
-                        StudioButton { horizontal-stretch: 1; text: "Setup Wizard"; clicked => { root.wizard-clicked(); } }
-                        StudioButton { horizontal-stretch: 1; text: "Diagnostics"; clicked => { root.diagnostics-clicked(); } }
+                        StudioButton { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Setup Wizard"; clicked => { root.wizard-clicked(); } }
+                        StudioButton { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Diagnostics"; clicked => { root.diagnostics-clicked(); } }
                     }
 
                     HorizontalLayout {
                         spacing: 7px;
-                        StudioButton { horizontal-stretch: 1; text: "Backup…"; clicked => { root.backup-export-clicked(); } }
-                        StudioButton { horizontal-stretch: 1; text: "Restore…"; clicked => { root.backup-import-clicked(); } }
-                        StudioButton { horizontal-stretch: 1; text: "Check Updates"; clicked => { root.check-updates-clicked(); } }
+                        StudioButton { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Backup…"; clicked => { root.backup-export-clicked(); } }
+                        StudioButton { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Restore…"; clicked => { root.backup-import-clicked(); } }
+                        StudioButton { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Check Updates"; clicked => { root.check-updates-clicked(); } }
                     }
 
                     HorizontalLayout {
                         spacing: 8px;
-                        alignment: start;
+                        alignment: stretch;
                         Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
                             text: SystemState.update-text;
                             font-size: 10.6px;
                             color: SystemState.update-url != "" ? Theme.accent-emerald : Theme.text-muted;
                             vertical-alignment: center;
                             wrap: word-wrap;
                         }
-                        if SystemState.update-url != "": StudioButton {
-                            text: "Open Release";
-                            primary: true;
-                            min-h: 24px;
-                            h-pad: 9px;
-                            clicked => { root.open-update-url-clicked(); }
+                        if SystemState.update-url != "": VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            StudioButton {
+                                text: "Open Release";
+                                primary: true;
+                                min-h: 24px;
+                                h-pad: 9px;
+                                clicked => { root.open-update-url-clicked(); }
+                            }
                         }
                     }
 

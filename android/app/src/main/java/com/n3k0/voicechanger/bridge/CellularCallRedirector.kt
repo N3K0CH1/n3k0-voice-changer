@@ -61,6 +61,8 @@ class CellularCallRedirector(
     }
     @Volatile
     private var emergencyPollFuture: ScheduledFuture<*>? = null
+    @Volatile
+    private var pendingEngageFuture: ScheduledFuture<*>? = null
 
     val isActive: Boolean
         get() = active.get() && !emergencyBypassed.get()
@@ -143,7 +145,7 @@ class CellularCallRedirector(
 
         var observers = 0
 
-        // 2. Android 12+ TelephonyCallback (CallStateListener)
+        // 2. Android 12+ TelephonyCallback (CallStateListener; paired with fail-closed 400 ms Telecom verify)
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && tm != null) {
             val regOk = runCatching {
@@ -166,7 +168,7 @@ class CellularCallRedirector(
                     if (newMode == AudioManager.MODE_IN_CALL) {
                         checkEmergencyWithFollowup("AudioManager mode=MODE_IN_CALL")
                         if (armed.get() && !emergencyBypassed.get() && !callStalledFault.get()) {
-                            engageForCall()
+                            scheduleEngageAfterEmergencyVerify("AudioManager mode=MODE_IN_CALL")
                         }
                     } else if (newMode == AudioManager.MODE_IN_COMMUNICATION) {
                         checkEmergencyWithFollowup("AudioManager mode=$newMode")
@@ -198,7 +200,7 @@ class CellularCallRedirector(
                         TelephonyManager.EXTRA_STATE_OFFHOOK -> {
                             checkEmergencyWithFollowup("PhoneStateBroadcast:OFFHOOK")
                             if (armed.get() && !emergencyBypassed.get() && !callStalledFault.get()) {
-                                engageForCall()
+                                scheduleEngageAfterEmergencyVerify("PhoneStateBroadcast:OFFHOOK")
                             }
                         }
                         TelephonyManager.EXTRA_STATE_RINGING -> {
@@ -289,8 +291,66 @@ class CellularCallRedirector(
                 !emergencyBypassed.get() &&
                 !callStalledFault.get()
             ) {
-                engageForCall()
+                scheduleEngageAfterEmergencyVerify("CallState=OFFHOOK")
             }
+        }
+    }
+
+    /**
+     * Fail-closed 400 ms emergency verification window before touching `MODE_CALL_REDIRECT`.
+     * Gives TelecomManager time to settle `isInEmergencyCall()` across two sequential checks
+     * (t+200 ms and t+400 ms) so an emergency call NEVER experiences even brief uplink hijack.
+     */
+    private fun scheduleEngageAfterEmergencyVerify(source: String) {
+        if (isEmergencyOrUnavailableMidCall()) {
+            triggerEmergencyBypass("$source pre-engage emergency check")
+            return
+        }
+        synchronized(this) {
+            if (!armed.get() || active.get() || emergencyBypassed.get() || callStalledFault.get()) return
+            if (pendingEngageFuture != null || callbackExec.isShutdown) return
+            pendingEngageFuture = runCatching {
+                callbackExec.schedule({
+                    if (isEmergencyOrUnavailableMidCall()) {
+                        triggerEmergencyBypass("$source emergency check @200ms")
+                        return@schedule
+                    }
+                    synchronized(this@CellularCallRedirector) {
+                        if (!armed.get() || active.get() || emergencyBypassed.get() || callStalledFault.get() || callbackExec.isShutdown) {
+                            pendingEngageFuture = null
+                            return@synchronized
+                        }
+                        pendingEngageFuture = runCatching {
+                            callbackExec.schedule({
+                                synchronized(this@CellularCallRedirector) {
+                                    pendingEngageFuture = null
+                                }
+                                if (isEmergencyOrUnavailableMidCall()) {
+                                    triggerEmergencyBypass("$source emergency check @400ms")
+                                    return@schedule
+                                }
+                                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                                val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                                @Suppress("DEPRECATION")
+                                val callState = runCatching { tm?.callState ?: TelephonyManager.CALL_STATE_IDLE }
+                                    .getOrDefault(TelephonyManager.CALL_STATE_IDLE)
+                                val stillInCall = am?.mode == AudioManager.MODE_IN_CALL ||
+                                    callState == TelephonyManager.CALL_STATE_OFFHOOK
+                                if (stillInCall && armed.get() && !emergencyBypassed.get() && !callStalledFault.get()) {
+                                    engageForCall()
+                                }
+                            }, 200L, TimeUnit.MILLISECONDS)
+                        }.getOrNull()
+                    }
+                }, 200L, TimeUnit.MILLISECONDS)
+            }.getOrNull()
+        }
+    }
+
+    private fun cancelPendingEngage() {
+        synchronized(this) {
+            pendingEngageFuture?.cancel(false)
+            pendingEngageFuture = null
         }
     }
 
@@ -329,6 +389,8 @@ class CellularCallRedirector(
         synchronized(this) {
             emergencyPollFuture?.cancel(false)
             emergencyPollFuture = null
+            pendingEngageFuture?.cancel(false)
+            pendingEngageFuture = null
         }
     }
 
@@ -396,7 +458,7 @@ class CellularCallRedirector(
             .getOrDefault(TelephonyManager.CALL_STATE_IDLE)
         val inCall = am?.mode == AudioManager.MODE_IN_CALL || callState == TelephonyManager.CALL_STATE_OFFHOOK
         if (inCall) {
-            engageForCall()
+            scheduleEngageAfterEmergencyVerify("armInCall")
         } else {
             Log.i(TAG, "Experimental Cellular Call Mode armed in standby (waiting for active call)")
         }
@@ -407,6 +469,7 @@ class CellularCallRedirector(
     fun disarm() {
         armed.set(false)
         callStalledFault.set(false)
+        cancelPendingEngage()
         disengageForCall()
     }
 
@@ -574,6 +637,7 @@ class CellularCallRedirector(
 
     @Synchronized
     fun stop() {
+        cancelPendingEngage()
         active.set(false)
         val tr: AudioTrack?
         synchronized(trackLock) {

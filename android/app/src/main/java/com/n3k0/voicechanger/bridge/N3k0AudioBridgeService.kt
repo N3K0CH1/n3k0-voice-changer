@@ -755,16 +755,13 @@ class N3k0AudioBridgeService : IN3k0AudioBridge.Stub {
 
     private fun openPhysicalCapture(): Pair<AudioRecord, Int>? {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val activeCommDev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            am?.communicationDevice
+        val isBtSco = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am?.communicationDevice?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
         } else {
-            null
+            @Suppress("DEPRECATION")
+            am?.isBluetoothScoOn == true
         }
-        val preferredRate = if (activeCommDev?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
-            16_000
-        } else {
-            48_000
-        }
+        val preferredRate = if (isBtSco) 16_000 else 48_000
 
         val sources = intArrayOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
@@ -931,6 +928,27 @@ class N3k0AudioBridgeService : IN3k0AudioBridge.Stub {
         val pcm48 = ShortArray(frames48)
         val pcm16Call = ShortArray(160)
 
+        // 4th-order Butterworth anti-aliasing LPF (fc = 6800 Hz @ 48 kHz) before 3:1 decimation
+        // to 16 kHz cellular uplink — prevents 8–24 kHz sibilants / FlashSR air from aliasing.
+        val w0 = 2.0 * PI * 6800.0 / 48000.0
+        val cw = cos(w0)
+        val sw = sin(w0)
+        fun biquadLpfCoeffs(q: Double): FloatArray {
+            val alpha = sw / (2.0 * q)
+            val a0 = 1.0 + alpha
+            val b0 = ((1.0 - cw) * 0.5 / a0).toFloat()
+            val b1 = ((1.0 - cw) / a0).toFloat()
+            val b2 = b0
+            val a1 = (-2.0 * cw / a0).toFloat()
+            val a2 = ((1.0 - alpha) / a0).toFloat()
+            return floatArrayOf(b0, b1, b2, a1, a2)
+        }
+        val c1 = biquadLpfCoeffs(0.541196100146197)
+        val c2 = biquadLpfCoeffs(1.3065629648763766)
+        var s1z1 = 0f; var s1z2 = 0f
+        var s2z1 = 0f; var s2z2 = 0f
+        var callFilterWasActive = false
+
         while (running.get() && injectActive.get() && !Thread.currentThread().isInterrupted) {
             val got = NativeBridge.nativePopOutput(directF32, frames48, 48_000)
             if (got <= 0) {
@@ -955,14 +973,30 @@ class N3k0AudioBridgeService : IN3k0AudioBridge.Stub {
                 break
             }
 
-            // Also feed Experimental Cellular Call Uplink (decimated 3:1 to 16 kHz) when active
+            // Also feed Experimental Cellular Call Uplink (4th-order anti-aliased 3:1 decimation to 16 kHz)
             if (cellularRedirector.isActive && got >= 480) {
-                for (j in 0 until 160) {
-                    val idx = j * 3
-                    val avg = (pcm48[idx].toInt() + pcm48[idx + 1].toInt() + pcm48[idx + 2].toInt()) / 3
-                    pcm16Call[j] = avg.toShort()
+                if (!callFilterWasActive) {
+                    s1z1 = 0f; s1z2 = 0f; s2z1 = 0f; s2z2 = 0f
+                    callFilterWasActive = true
                 }
-                cellularRedirector.writeUplink(pcm16Call, 160)
+                floatView.rewind()
+                var outIdx = 0
+                for (i in 0 until 480) {
+                    val x = floatView.get(i).coerceIn(-1.0f, 1.0f)
+                    val y1 = c1[0] * x + s1z1
+                    s1z1 = c1[1] * x - c1[3] * y1 + s1z2
+                    s1z2 = c1[2] * x - c1[4] * y1
+                    val y2 = c2[0] * y1 + s2z1
+                    s2z1 = c2[1] * y1 - c2[3] * y2 + s2z2
+                    s2z2 = c2[2] * y1 - c2[4] * y2
+                    if (i % 3 == 0 && outIdx < 160) {
+                        pcm16Call[outIdx++] = (y2.coerceIn(-1.0f, 1.0f) * 32767.0f).toInt().toShort()
+                    }
+                }
+                cellularRedirector.writeUplink(pcm16Call, outIdx)
+            } else if (callFilterWasActive) {
+                s1z1 = 0f; s1z2 = 0f; s2z1 = 0f; s2z2 = 0f
+                callFilterWasActive = false
             }
         }
     }
@@ -982,8 +1016,21 @@ class N3k0AudioBridgeService : IN3k0AudioBridge.Stub {
         runCatching { am.registerAudioRecordingCallback(cb, null) }
 
         val devCb = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = updateMonitorGuard(am)
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = updateMonitorGuard(am)
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                updateMonitorGuard(am)
+                if (running.get() && addedDevices?.any { it.isSource } == true) {
+                    Log.i(TAG, "Input audio device added — requesting capture route sync")
+                    captureReopenRequested.set(true)
+                }
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                updateMonitorGuard(am)
+                if (running.get() && removedDevices?.any { it.isSource } == true) {
+                    Log.i(TAG, "Input audio device removed — requesting capture route sync")
+                    captureReopenRequested.set(true)
+                }
+            }
         }
         deviceCallback = devCb
         runCatching { am.registerAudioDeviceCallback(devCb, null) }

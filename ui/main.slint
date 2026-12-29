@@ -108,7 +108,10 @@ export component MainWindow inherits Window {
     out property <length> persona-right-w: persona-ws.right-col-w;
     out property <length> dock-mic-w: dock-mic-box.width;
     out property <length> dock-out-w: dock-out-box.width;
-    out property <length> cal-meter-w: max(120px, min(580px, root.width - 48px) - 40px);
+    out property <length> cal-meter-w: max(120px, min(580px, root.width - 32px) - 48px);
+    out property <length> accent-modal-w: max(240px, min(440px, root.width - 64px) - 36px);
+    out property <float> ribbon-logical-w: max(160.0, (OpticalState.focus-mode ? focus-overlay.ribbon-w : stage-ws.ribbon-w) / 1px);
+    out property <float> ribbon-logical-h: max(44.0, (OpticalState.focus-mode ? focus-overlay.ribbon-h : stage-ws.ribbon-h) / 1px);
 
     // ---- Exported Normalized [0..1] Optical FX Coordinates for Layer 3 GPU Shaders
     out property <float> orb-center-x: clamp(
@@ -509,6 +512,8 @@ export component MainWindow inherits Window {
             // ---- MIDDLE: FLOATING 68px OPTICAL ICON RAIL + WORKSPACE CONTENT
             HorizontalLayout {
                 vertical-stretch: 1;
+                min-height: 0px;
+                preferred-height: 0px;
                 padding-left: ShellState.compact-mode ? 8px : 8px;
                 padding-right: 10px;
                 padding-top: 6px;
@@ -530,11 +535,13 @@ export component MainWindow inherits Window {
                     toggle-focus-mode => { OpticalState.toggle-focus-mode(); }
                 }
 
-                // Workspace Viewport Container
+                // Workspace Viewport Container (min-height: 0px ensures 36px bottom Dock is NEVER pushed off in 440x680 Compact!)
                 Rectangle {
                     horizontal-stretch: 1;
                     min-width: 0px;
                     preferred-width: 0px;
+                    min-height: 0px;
+                    preferred-height: 0px;
                     background: transparent;
 
                     stage-ws := StageWorkspace {
@@ -583,7 +590,7 @@ export component MainWindow inherits Window {
 
                     studio-ws := StudioWorkspace {
                         width: 100%;
-                        height: 100%;
+                        height: self.visible ? parent.height : 0px;
                         visible: ShellState.active-workspace == 1 && !ShellState.compact-mode;
 
                         eq-pointer-down(x, y, w, h) => { StudioState.eq-pointer-down(x, y, w, h); }
@@ -606,7 +613,7 @@ export component MainWindow inherits Window {
 
                     persona-ws := PersonaWorkspace {
                         width: 100%;
-                        height: 100%;
+                        height: self.visible ? parent.height : 0px;
                         visible: ShellState.active-workspace == 2 && !ShellState.compact-mode;
 
                         persona-engine-selected(i) => { PersonaState.persona-engine-selected(i); }
@@ -647,7 +654,7 @@ export component MainWindow inherits Window {
 
                     coach-ws := CoachWorkspace {
                         width: 100%;
-                        height: 100%;
+                        height: self.visible ? parent.height : 0px;
                         visible: ShellState.active-workspace == 3 && !ShellState.compact-mode;
 
                         start-engine-clicked => { ShellState.toggle-power(); }
@@ -663,7 +670,7 @@ export component MainWindow inherits Window {
 
                     lab-ws := TestLabWorkspace {
                         width: 100%;
-                        height: 100%;
+                        height: self.visible ? parent.height : 0px;
                         visible: ShellState.active-workspace == 4 && !ShellState.compact-mode;
 
                         open-folder-clicked => { LabState.lab-open-folder-clicked(); }
@@ -687,7 +694,7 @@ export component MainWindow inherits Window {
 
                     sys-ws := SystemWorkspace {
                         width: 100%;
-                        height: 100%;
+                        height: self.visible ? parent.height : 0px;
                         visible: ShellState.active-workspace == 5 && !ShellState.compact-mode;
 
                         refresh-devices-clicked => { SystemState.refresh-devices-clicked(); }
@@ -1141,53 +1148,61 @@ export component MainWindow inherits Window {
                         vertical-alignment: center;
                     }
 
-                    if t.action-label != "": ChipButton {
-                        text: t.action-label;
-                        checkable: false;
-                        in-modal: true;
-                        focus-tag: "toast";
-                        min-h: 24px;
-                        h-pad: 9px;
-                        font-size: 11px;
-                        clicked => { ShellState.toast-action(t.id); }
+                    if t.action-label != "": VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ChipButton {
+                            text: t.action-label;
+                            checkable: false;
+                            in-modal: true;
+                            focus-tag: "toast";
+                            min-h: 24px;
+                            h-pad: 9px;
+                            font-size: 11px;
+                            clicked => { ShellState.toast-action(t.id); }
+                        }
                     }
 
-                    Rectangle {
-                        width: 22px;
-                        height: 22px;
-                        border-radius: 6px;
-                        border-width: dis-fs.has-focus ? 1px : 0px;
-                        border-color: Theme.focus-ring;
-                        background: dis-ta.has-hover ? Theme.pill-hover : transparent;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Rectangle {
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 6px;
+                            border-width: dis-fs.has-focus ? 1px : 0px;
+                            border-color: Theme.focus-ring;
+                            background: dis-ta.has-hover ? Theme.pill-hover : transparent;
 
-                        dis-fs := FocusScope {
-                            focus-on-tab-navigation: true;
-                            focus-gained => { FocusBus.focus-owner = "toast"; }
-                            key-pressed(ev) => {
-                                if ev.text == " " || ev.text == Key.Return {
-                                    ShellState.toast-dismiss(t.id);
-                                    return accept;
+                            dis-fs := FocusScope {
+                                focus-on-tab-navigation: true;
+                                focus-gained => { FocusBus.focus-owner = "toast"; }
+                                key-pressed(ev) => {
+                                    if ev.text == " " || ev.text == Key.Return {
+                                        ShellState.toast-dismiss(t.id);
+                                        return accept;
+                                    }
+                                    return reject;
                                 }
-                                return reject;
                             }
-                        }
 
-                        Text {
-                            text: "×";
-                            font-size: 14px;
-                            font-weight: 700;
-                            color: Theme.text-muted;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        dis-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { ShellState.toast-dismiss(t.id); }
-                        }
+                            Text {
+                                text: "×";
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: Theme.text-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            dis-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { ShellState.toast-dismiss(t.id); }
+                            }
 
-                        accessible-role: button;
-                        accessible-label: "Dismiss notification";
-                        accessible-action-default => { ShellState.toast-dismiss(t.id); }
+                            accessible-role: button;
+                            accessible-label: "Dismiss notification";
+                            accessible-action-default => { ShellState.toast-dismiss(t.id); }
+                        }
                     }
                 }
             }
