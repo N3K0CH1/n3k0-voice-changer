@@ -15,7 +15,7 @@ use crate::config::{
     load_config, next_save_config_gen, save_config, save_config_with_gen, AppConfig, AppPaths,
     MODE_MASC, PITCH_AUTO, PITCH_OFF, RVC_VEC_FILENAME,
 };
-use crate::domain::coach::COACH_BANDS;
+use crate::domain::coach::{COACH_BANDS, PASSAGES};
 use crate::domain::rvc::is_contentvec_filename;
 use crate::engine_ffi::{set_asset_dir, set_ort_lib_hint, FullTelemetry, ParamId};
 use crate::engine_transport::EngineTransport;
@@ -29,6 +29,44 @@ pub(crate) const CALIB_DEFAULT_PROMPT: &str =
     "Read naturally for 8 seconds so N3K0 learns your natural pitch and resonance.";
 
 pub(crate) static OFFLINE_DONE_FLAG: OnceLock<AtomicBool> = OnceLock::new();
+
+/// Process-scoped UI/session snapshot preserved across Android Activity recreation
+/// (orientation changes / OS background reclamation) so Focus Mode, Teleprompter,
+/// Voice Coach passage index, and live Monitor state survive seamlessly.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RecreatedMobileState {
+    pub focus_mode: bool,
+    pub teleprompter: bool,
+    pub coach_passage: usize,
+    pub monitor_on: bool,
+}
+
+static RECREATED_MOBILE_STATE: OnceLock<Mutex<RecreatedMobileState>> = OnceLock::new();
+
+fn recreated_state_lock() -> &'static Mutex<RecreatedMobileState> {
+    RECREATED_MOBILE_STATE.get_or_init(|| Mutex::new(RecreatedMobileState::default()))
+}
+
+pub(crate) fn snapshot_recreated_state() -> RecreatedMobileState {
+    recreated_state_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+pub(crate) fn update_recreated_state(f: impl FnOnce(&mut RecreatedMobileState)) {
+    let mut g = recreated_state_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    f(&mut g);
+}
+
+pub(crate) fn clear_recreated_state() {
+    let mut g = recreated_state_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *g = RecreatedMobileState::default();
+}
 
 /// Lock-free atomic mirror of UI navigation state read directly by Android's Main thread
 /// inside `nativeOnBackPressed` (zero blocking, zero AB-BA deadlock!).
@@ -359,7 +397,7 @@ impl MobileCtrl {
             coach_goal: init_coach_goal,
             coach_auto_bypass: init_coach_auto_bypass,
             coach_forced_bypass: false,
-            coach_passage: 0,
+            coach_passage: snapshot_recreated_state().coach_passage % PASSAGES.len(),
             coach_start: None,
             coach_last_tel_at: None,
             coach_voiced: 0,
@@ -511,7 +549,35 @@ impl MobileCtrl {
         sh.set_slider_dragging(false);
         self.eq_chart.drag_idx = -1;
         sh.set_focus_mode(focus);
+        update_recreated_state(|st| {
+            st.focus_mode = focus;
+            st.teleprompter = sh.get_coach_focus_teleprompter();
+        });
         win.window().request_redraw();
+    }
+
+    pub(crate) fn restore_recreated_ui_state(&mut self, win: &MobileWindow) {
+        let snap = snapshot_recreated_state();
+        self.coach_passage = snap.coach_passage % PASSAGES.len();
+        let sh = win.global::<MobileShell>();
+        sh.set_coach_focus_teleprompter(snap.teleprompter);
+        if snap.focus_mode {
+            self.set_focus_mode(win, true);
+        }
+    }
+
+    pub(crate) fn save_recreated_ui_state(&self, win: &MobileWindow) {
+        let sh = win.global::<MobileShell>();
+        let focus = sh.get_focus_mode();
+        let tele = sh.get_coach_focus_teleprompter();
+        let passage = self.coach_passage;
+        let mon = self.monitor_on;
+        update_recreated_state(|st| {
+            st.focus_mode = focus;
+            st.teleprompter = tele;
+            st.coach_passage = passage;
+            st.monitor_on = mon;
+        });
     }
 
     pub(crate) fn set_active_tab(&mut self, win: &MobileWindow, idx: i32) {

@@ -118,14 +118,19 @@ pub fn hann_window(n: usize) -> Vec<f64> {
 }
 
 pub fn male_speech(dur: f64, f0: f64, seed: u64) -> (Vec<f32>, Vec<usize>) {
-    if (dur - 8.0).abs() < 1e-9 && (f0 - 112.0).abs() < 1e-9 && seed == 1 {
-        static CACHED_DEFAULT: std::sync::OnceLock<(Vec<f32>, Vec<usize>)> =
-            std::sync::OnceLock::new();
-        return CACHED_DEFAULT
-            .get_or_init(|| male_speech_uncached(8.0, 112.0, 1))
-            .clone();
+    type SpeechFixture = (Vec<f32>, Vec<usize>);
+    type SpeechCache = std::collections::HashMap<(u64, u64, u64), SpeechFixture>;
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<SpeechCache>> = std::sync::OnceLock::new();
+    let key = (dur.to_bits(), f0.to_bits(), seed);
+    let map = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(hit) = map.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return hit.clone();
     }
-    male_speech_uncached(dur, f0, seed)
+    let val = male_speech_uncached(dur, f0, seed);
+    map.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, val.clone());
+    val
 }
 
 fn male_speech_uncached(dur: f64, f0: f64, seed: u64) -> (Vec<f32>, Vec<usize>) {
@@ -509,11 +514,16 @@ pub fn ac_rms(sig: &[f32]) -> f64 {
 }
 
 pub fn spectral_centroid(sig: &[f32]) -> f64 {
-    let lo = (SR / 2).min(sig.len());
-    let hi = (3 * SR / 2).min(sig.len());
-    if lo >= hi {
+    if sig.is_empty() {
         return 0.0;
     }
+    assert!(
+        sig.len() > SR / 2,
+        "spectral_centroid requires > 0.5 s of audio (got {} samples)",
+        sig.len()
+    );
+    let lo = SR / 2;
+    let hi = (3 * SR / 2).min(sig.len());
     let slice = &sig[lo..hi];
     let d: Vec<f64> = slice.iter().map(|&v| v as f64).collect();
     let (pwr, df) = rfft_power(&d);

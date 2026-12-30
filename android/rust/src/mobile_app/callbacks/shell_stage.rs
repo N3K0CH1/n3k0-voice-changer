@@ -118,6 +118,7 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
                     return;
                 }
                 s.monitor_on = !s.monitor_on;
+                super::super::state::update_recreated_state(|st| st.monitor_on = s.monitor_on);
                 s.send_param(ParamId::MonEnable, if s.monitor_on { 1.0 } else { 0.0 });
                 s.sync_shell(&win);
             }

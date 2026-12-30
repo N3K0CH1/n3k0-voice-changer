@@ -83,18 +83,18 @@ impl MobileCtrl {
                 self.routing = snap;
 
                 let mut reattached = false;
-                if !was_connected && now_connected {
-                    reattached = !self.live && self.reattach_preserved_bridge(win);
-                    if !reattached {
-                        if win.global::<MobileShell>().get_active_modal() == "routing_wizard" {
-                            self.set_active_modal(win, "");
-                        }
-                        self.show_toast(
-                            win,
-                            "ok",
-                            "Virtual Mic Bridge connected! Discord & apps will use N3K0.",
-                        );
+                if now_connected && !self.live && (!was_connected || swapped_bridge) {
+                    reattached = self.reattach_preserved_bridge(win);
+                }
+                if !was_connected && now_connected && !reattached {
+                    if win.global::<MobileShell>().get_active_modal() == "routing_wizard" {
+                        self.set_active_modal(win, "");
                     }
+                    self.show_toast(
+                        win,
+                        "ok",
+                        "Virtual Mic Bridge connected! Discord & apps will use N3K0.",
+                    );
                 }
                 if !reattached && swapped_bridge && self.live {
                     self.restart_live_preserving_coach(win);
@@ -155,6 +155,7 @@ impl MobileCtrl {
                 self.headphones_connected = connected;
                 if !connected && self.monitor_on {
                     self.monitor_on = false;
+                    super::state::update_recreated_state(|st| st.monitor_on = false);
                     self.send_param(ParamId::MonEnable, 0.0);
                     self.show_toast(
                         win,

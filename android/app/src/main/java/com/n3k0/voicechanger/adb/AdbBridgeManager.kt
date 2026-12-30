@@ -222,6 +222,8 @@ object AdbBridgeManager {
         }
     }
 
+    fun hasActiveBridge(): Boolean = activeBridge != null
+
     fun isBridgeConnected(): Boolean {
         val b = activeBridge ?: return false
         return runCatching { b.ping() == 1 }.getOrDefault(false)

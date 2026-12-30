@@ -696,6 +696,7 @@ pub fn switch_voice_mode_core(
     }
     if !coach.active {
         coach.goal_idx = if target == VoiceMode::Masculine { 2 } else { 0 };
+        cfg.coach_goal = Some(coach.goal_idx as i32);
     }
     undo.clear();
     true
@@ -1080,6 +1081,7 @@ mod tests {
         ));
         assert_eq!(cfg.voice_mode_enum(), VoiceMode::Masculine);
         assert_eq!(coach.goal_idx, 2);
+        assert_eq!(cfg.coach_goal, Some(2));
         assert!(!undo.can_undo(), "switching voice mode must clear undo history");
         assert!(cfg.formant < 1.0, "masculine default formant should be < 1.0");
 
@@ -1095,6 +1097,7 @@ mod tests {
         assert_eq!(cfg.pitch_mode, PITCH_FIXED);
         assert!(!cfg.auto_formant);
         assert_eq!(coach.goal_idx, 0);
+        assert_eq!(cfg.coach_goal, Some(0));
 
         // Switch back to Masculine and confirm 0.84 was persisted via ModeProfile
         assert!(switch_voice_mode_core(

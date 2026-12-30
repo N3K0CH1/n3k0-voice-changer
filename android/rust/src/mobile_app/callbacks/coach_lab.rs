@@ -92,6 +92,7 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
                 s.coach_passage = (s.coach_passage + 1) % PASSAGES.len();
+                super::super::state::update_recreated_state(|st| st.coach_passage = s.coach_passage);
                 s.sync_coach_ui(&win);
             }
         });

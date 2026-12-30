@@ -26,10 +26,12 @@ import {
 } from "state_mobile.slint";
 
 export component MobileFocusOverlay inherits Rectangle {
-    property <bool> is-landscape: root.width > root.height && root.height < 540px;
+    property <bool> is-landscape: root.width > root.height;
     property <length> land-mid-h: max(120px, root.height - MobileShell.inset-top - MobileShell.inset-bottom - 140px);
+    out property <bool> is-landscape-mode: root.is-landscape;
     out property <length> ribbon-w: root.is-landscape ? land-ribbon.width : port-ribbon.width;
     out property <length> ribbon-h: root.is-landscape ? land-ribbon.height : port-ribbon.height;
+    out property <length> tele-h: root.is-landscape ? land-tele-card.height : port-tele-card.height;
 
     background: Theme.gpu-atmosphere-active ? transparent
         : (Theme.high-contrast || Theme.is-oled ? Theme.bg-base : Theme.base-grad);
@@ -191,7 +193,10 @@ export component MobileFocusOverlay inherits Rectangle {
                     }
 
                     // Optional Coach Focus Teleprompter Card (expands naturally inside focus-flick — zero nested Flickable!)
-                    if MobileShell.coach-focus-teleprompter && MobileCoach.passage-text != "": GlassCard {
+                    port-tele-card := GlassCard {
+                        visible: MobileShell.coach-focus-teleprompter && MobileCoach.passage-text != "";
+                        min-height: 0px;
+                        max-height: self.visible ? 9999px : 0px;
                         corner-radius: 16px;
                         VerticalLayout {
                             padding: 12px;
@@ -249,7 +254,7 @@ export component MobileFocusOverlay inherits Rectangle {
                         alignment: center;
                         vertical-stretch: 0;
                         Rectangle {
-                            width: clamp(root.land-mid-h - 76px, 56px, 128px);
+                            width: clamp(root.land-mid-h - 84px, 56px, 164px);
                             height: self.width;
                             background: transparent;
                             transform-scale: land-orb-ta.pressed ? 0.94 : 1.0;
@@ -324,9 +329,11 @@ export component MobileFocusOverlay inherits Rectangle {
                         }
                     }
 
-                    if MobileShell.coach-focus-teleprompter && MobileCoach.passage-text != "": GlassCard {
-                        vertical-stretch: 1;
+                    land-tele-card := GlassCard {
+                        visible: MobileShell.coach-focus-teleprompter && MobileCoach.passage-text != "";
+                        vertical-stretch: self.visible ? 1 : 0;
                         min-height: 0px;
+                        max-height: self.visible ? 9999px : 0px;
                         corner-radius: 14px;
                         VerticalLayout {
                             padding: 10px;
@@ -357,6 +364,7 @@ export component MobileFocusOverlay inherits Rectangle {
                             Flickable {
                                 vertical-stretch: 1;
                                 min-height: 0px;
+                                preferred-height: min(land-tele-txt.preferred-height + 8px, max(56px, root.land-mid-h - 116px));
                                 content-width: self.width;
                                 content-height: land-tele-txt.preferred-height + 4px;
                                 interactive: land-tele-txt.preferred-height > self.height;

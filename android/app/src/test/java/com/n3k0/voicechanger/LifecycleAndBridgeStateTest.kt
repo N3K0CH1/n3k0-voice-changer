@@ -20,7 +20,28 @@ class LifecycleAndBridgeStateTest {
                 isChangingConfigurations = true,
                 isFinishing = false,
                 lastLiveState = true,
-                bridgeConnected = true
+                bridgeConnected = true,
+                hasActiveBridge = true
+            )
+        )
+        // Rotation with isFinishing=true still preserves active bridge call
+        assertTrue(
+            N3k0MainActivity.shouldPreserveBridgeOnDestroy(
+                isChangingConfigurations = true,
+                isFinishing = true,
+                lastLiveState = true,
+                bridgeConnected = true,
+                hasActiveBridge = true
+            )
+        )
+        // Transient Binder ping hiccup during rotation still preserves when activeBridge != null
+        assertTrue(
+            N3k0MainActivity.shouldPreserveBridgeOnDestroy(
+                isChangingConfigurations = true,
+                isFinishing = false,
+                lastLiveState = true,
+                bridgeConnected = false,
+                hasActiveBridge = true
             )
         )
         assertTrue(
@@ -28,7 +49,8 @@ class LifecycleAndBridgeStateTest {
                 isChangingConfigurations = false,
                 isFinishing = false,
                 lastLiveState = true,
-                bridgeConnected = true
+                bridgeConnected = true,
+                hasActiveBridge = true
             )
         )
 
@@ -38,7 +60,8 @@ class LifecycleAndBridgeStateTest {
                 isChangingConfigurations = true,
                 isFinishing = false,
                 lastLiveState = false,
-                bridgeConnected = true
+                bridgeConnected = true,
+                hasActiveBridge = true
             )
         )
         assertFalse(
@@ -46,7 +69,8 @@ class LifecycleAndBridgeStateTest {
                 isChangingConfigurations = true,
                 isFinishing = false,
                 lastLiveState = true,
-                bridgeConnected = false
+                bridgeConnected = false,
+                hasActiveBridge = false
             )
         )
         assertFalse(
@@ -54,7 +78,8 @@ class LifecycleAndBridgeStateTest {
                 isChangingConfigurations = true,
                 isFinishing = false,
                 lastLiveState = false,
-                bridgeConnected = false
+                bridgeConnected = false,
+                hasActiveBridge = false
             )
         )
 
@@ -64,7 +89,8 @@ class LifecycleAndBridgeStateTest {
                 isChangingConfigurations = false,
                 isFinishing = true,
                 lastLiveState = true,
-                bridgeConnected = true
+                bridgeConnected = true,
+                hasActiveBridge = true
             )
         )
     }

@@ -79,6 +79,15 @@ class AdbMdnsDiscovery(
 
         override fun onServiceLost(serviceInfo: NsdServiceInfo) {
             if (!running.get()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val key = serviceInfo.serviceName.orEmpty()
+                val removed = synchronized(lockObj) { activeInfoCallbacks.remove(key) }
+                if (removed != null) {
+                    runCatching {
+                        nsd.unregisterServiceInfoCallback(removed as NsdManager.ServiceInfoCallback)
+                    }
+                }
+            }
             // Only clear local endpoint when the lost service actually matches this device's resolved service
             val knownLocal = localServiceName
             if (knownLocal != null && serviceInfo.serviceName == knownLocal) {
@@ -129,7 +138,9 @@ class AdbMdnsDiscovery(
         }
         synchronized(lockObj) {
             if (!running.get() || callbackExec.isShutdown) return
-            val prev = activeInfoCallbacks[key]
+            // Keep an already-registered callback intact on duplicate onServiceFound so an async
+            // registration failure on a replacement can never leave this service unobserved.
+            if (activeInfoCallbacks.containsKey(key)) return
             val regOk = runCatching {
                 nsd.registerServiceInfoCallback(serviceInfo, callbackExec, cb)
                 true
@@ -138,11 +149,6 @@ class AdbMdnsDiscovery(
             }.getOrDefault(false)
             if (regOk) {
                 activeInfoCallbacks[key] = cb
-                if (prev != null) {
-                    runCatching {
-                        nsd.unregisterServiceInfoCallback(prev as NsdManager.ServiceInfoCallback)
-                    }
-                }
             }
         }
     }

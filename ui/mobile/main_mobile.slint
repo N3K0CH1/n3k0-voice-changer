@@ -66,6 +66,9 @@ export component MobileWindow inherits Window {
     out property <length> stage-ribbon-h: stage-ws.ribbon-h;
     out property <length> focus-ribbon-w: focus-overlay.ribbon-w;
     out property <length> focus-ribbon-h: focus-overlay.ribbon-h;
+    out property <bool> focus-is-landscape: focus-overlay.is-landscape-mode;
+    out property <length> focus-tele-h: focus-overlay.tele-h;
+    out property <length> toast-y: max(root.safe-area-insets.top, MobileShell.inset-top) + (MobileShell.focus-mode ? 62px : 10px);
     out property <length> stage-res-w: stage-ws.res-bar-w;
     out property <length> stage-res-h: stage-ws.res-bar-h;
     out property <length> studio-eq-w: studio-ws.eq-w;
@@ -172,10 +175,10 @@ export component MobileWindow inherits Window {
         height: 100%;
     }
 
-    // Floating Toast Banner (topmost layer above modals, top safe-area cleared)
+    // Floating Toast Banner (topmost layer above modals; clears Focus Mode top bar buttons!)
     if MobileShell.toast-visible: Rectangle {
         x: 14px + MobileShell.inset-left;
-        y: max(root.safe-area-insets.top, MobileShell.inset-top) + 10px;
+        y: root.toast-y;
         width: root.width - 28px - MobileShell.inset-left - MobileShell.inset-right;
         height: 46px;
         border-radius: 12px;

@@ -1059,7 +1059,8 @@ static int svc_load_sync_impl(SeedVcEngine *s, const char *model_dir, const char
     s->warned_run = 0;
     if (chunk_ms < SVC_MIN_CHUNK_MS) chunk_ms = SVC_MIN_CHUNK_MS;
     if (chunk_ms > SVC_MAX_CHUNK_MS) chunk_ms = SVC_MAX_CHUNK_MS;
-    int heavy_gpu = (ep_ce != N3K0_EP_ACTIVE_CPU && ep_est != N3K0_EP_ACTIVE_CPU && ep_voc != N3K0_EP_ACTIVE_CPU);
+    int heavy_gpu = (ep_ce != N3K0_EP_ACTIVE_CPU && ep_reg != N3K0_EP_ACTIVE_CPU &&
+                     ep_est != N3K0_EP_ACTIVE_CPU && ep_voc != N3K0_EP_ACTIVE_CPU);
     __atomic_store_n(&s->heavy_gpu_pub, heavy_gpu, __ATOMIC_RELEASE);
     __atomic_store_n(&s->ep_active_pub, ep_act, __ATOMIC_RELEASE);
     /* Only touch RT-owned active_chunk_ms/pending_chunk_ms on sync loads (!check_gen);

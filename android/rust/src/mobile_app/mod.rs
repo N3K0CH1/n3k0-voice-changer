@@ -61,6 +61,7 @@ pub fn run_mobile_app() {
     {
         let mut c = ctrl.borrow_mut();
         c.apply_theme(&win);
+        c.restore_recreated_ui_state(&win);
         c.sync_shell(&win);
     }
 
@@ -200,8 +201,11 @@ pub fn run_mobile_app() {
     timer.stop();
     sample_stop();
     if jni_bridge::should_preserve_bridge_on_exit() {
-        ctrl.borrow_mut().detach_bridge_for_recreate();
+        let mut c = ctrl.borrow_mut();
+        c.save_recreated_ui_state(&win);
+        c.detach_bridge_for_recreate();
     } else {
+        state::clear_recreated_state();
         ctrl.borrow_mut().stop_live(&win);
     }
     jni_bridge::clear_back_handler();

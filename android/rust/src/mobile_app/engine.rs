@@ -321,6 +321,7 @@ impl MobileCtrl {
                 self.motion.snap_error_alert(false);
                 if !self.routing.bridge_connected && self.headphones_connected && !self.monitor_on {
                     self.monitor_on = true;
+                    super::state::update_recreated_state(|st| st.monitor_on = true);
                     self.send_param(ParamId::MonEnable, 1.0);
                 }
                 self.sync_shell(win);
@@ -359,6 +360,9 @@ impl MobileCtrl {
                 self.live = true;
                 self.bypassed = jni_bridge::last_bypassed_state();
                 self.muted = jni_bridge::last_muted_state();
+                let saved_mon = super::state::snapshot_recreated_state().monitor_on;
+                self.monitor_on = saved_mon && self.headphones_connected;
+                self.send_param(ParamId::MonEnable, if self.monitor_on { 1.0 } else { 0.0 });
                 self.last_tel = FullTelemetry::default();
                 self.motion.snap_error_alert(false);
                 self.mark_charts_dirty();
@@ -589,6 +593,34 @@ mod tests {
         assert!(validate_persona_activation(true, "/data/v.onnx", true).is_ok());
     }
 
+    #[test]
+    fn attach_shm_fd_rejects_invalid_fd() {
+        assert!(crate::jni_bridge::attach_shm_fd(-1).is_err());
+    }
+
+    #[test]
+    fn recreated_mobile_state_roundtrips_focus_monitor_teleprompter_and_passage() {
+        use super::super::state::{
+            clear_recreated_state, snapshot_recreated_state, update_recreated_state,
+        };
+        clear_recreated_state();
+        update_recreated_state(|st| {
+            st.focus_mode = true;
+            st.teleprompter = true;
+            st.coach_passage = 2;
+            st.monitor_on = true;
+        });
+        let snap = snapshot_recreated_state();
+        assert!(snap.focus_mode);
+        assert!(snap.teleprompter);
+        assert_eq!(snap.coach_passage, 2);
+        assert!(snap.monitor_on);
+        clear_recreated_state();
+        assert_eq!(snapshot_recreated_state().coach_passage, 0);
+        assert!(!snapshot_recreated_state().focus_mode);
+        assert!(!snapshot_recreated_state().monitor_on);
+    }
+
     #[cfg(not(target_os = "android"))]
     #[test]
     fn focus_mode_renders_ribbon_and_hero_across_orientations() {
@@ -613,6 +645,13 @@ mod tests {
         let sh = win.global::<MobileShell>();
         sh.set_focus_mode(true);
         sh.set_engine_state("live".into());
+        sh.set_inset_top(0.0);
+        sh.set_inset_bottom(0.0);
+        let co = win.global::<MobileCoach>();
+        co.set_passage_text(
+            "When the sunlight strikes raindrops in the air, they act as a prism and form a rainbow."
+                .into(),
+        );
         let mut motion = crate::motion::MotionEngine::new();
         motion.snap_dark_mode(true);
         motion.snap_voice_mode(false);
@@ -633,19 +672,25 @@ mod tests {
         ));
 
         let shot_dir = std::env::var("N3K0_MOBILE_SHOT_DIR").ok();
+        // (filename, w, h, min_ribbon_h, expect_landscape, teleprompter, toast_visible)
         let cases = [
-            ("focus_360x780.png", 360u32, 780u32, 60.0f32),
-            ("focus_360x515.png", 360u32, 515u32, 50.0f32),
-            ("focus_800x360.png", 800u32, 360u32, 50.0f32),
+            ("focus_360x780.png", 360u32, 780u32, 60.0f32, false, false, false),
+            ("focus_360x515_tele_toast.png", 360u32, 515u32, 50.0f32, false, true, true),
+            ("focus_800x360.png", 800u32, 360u32, 50.0f32, true, false, false),
+            ("focus_1024x600.png", 1024u32, 600u32, 50.0f32, true, true, true),
         ];
 
-        for (fname, w, h, min_rh) in cases {
+        for (fname, w, h, min_rh, expect_land, tele_on, toast_on) in cases {
+            sh.set_coach_focus_teleprompter(tele_on);
+            sh.set_toast_visible(toast_on);
+            sh.set_toast_kind("ok".into());
+            sh.set_toast_text("Virtual Mic Bridge connected!".into());
+
             sw.set_size(PhysicalSize::new(w, h));
             let mut buf = vec![Rgb8Pixel::new(0, 0, 0); (w * h) as usize];
             sw.draw_if_needed(|renderer| {
                 renderer.render(&mut buf, w as usize);
             });
-            // Draw a second time after layout stabilizes
             sw.request_redraw();
             sw.draw_if_needed(|renderer| {
                 renderer.render(&mut buf, w as usize);
@@ -653,10 +698,29 @@ mod tests {
 
             let rw = win.get_focus_ribbon_w();
             let rh = win.get_focus_ribbon_h();
+            assert_eq!(
+                win.get_focus_is_landscape(),
+                expect_land,
+                "Focus Mode {w}x{h} expected is_landscape={expect_land}"
+            );
             assert!(
                 rw >= 200.0 && rh >= min_rh,
                 "Focus Mode {w}x{h} collapsed Pitch Ribbon: {rw:.1}x{rh:.1} (min_rh={min_rh})"
             );
+            if tele_on {
+                let th = win.get_focus_tele_h();
+                assert!(
+                    th >= 40.0,
+                    "Focus Mode {w}x{h} collapsed Teleprompter card: h={th:.1}"
+                );
+            }
+            if toast_on {
+                assert!(
+                    win.get_toast_y() >= 60.0,
+                    "Focus Mode {w}x{h} toast overlapped top bar: toast_y={:.1}",
+                    win.get_toast_y()
+                );
+            }
 
             if let Some(ref dir) = shot_dir {
                 let path = std::path::Path::new(dir).join(fname);

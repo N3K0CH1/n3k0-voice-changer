@@ -538,7 +538,7 @@ export component StageWorkspace inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             min-height: 0px;
-            clip: !ShellState.compact-mode;
+            clip: !ShellState.compact-mode && root.height < 640px;
             background: transparent;
 
         HorizontalLayout {

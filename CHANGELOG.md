@@ -1,5 +1,23 @@
 # Changelog
 
+## 6.1.2 (2026-12-30)
+
+Follow-up audit polish release fixing **12 verified findings** across Desktop Coach/backup sync, Seed-VC v2 mixed-EP priming, Android bridge re-attach & rotation state preservation, Mobile Focus Mode tablet/teleprompter/toast layout, and CI/test coverage — verified with strict C11 `-Werror`, **89** Desktop Rust tests, **17** Android Rust tests (with headless Focus Mode visual verification across `360×780`, `360×515`, `800×360`, and `1024×600`), and Android Kotlin unit tests.
+
+### Desktop & C11 Engine (`src/`, `rust/src/`, `ui/`)
+- **Voice Coach & Backup Import Sync (`core.rs`, `modals.rs`):** Persisted `cfg.coach_goal` inside `switch_voice_mode_core` (preventing Coach goal reversion after voice-mode switch + restart) and synchronized `coach.goal_idx`, `coach.auto_bypass`, and `pitch_graph.span_s` immediately on full backup import.
+- **Seed-VC v2 Mixed-EP Guard (`seedvc_engine.h`):** Included `ep_reg` in Seed-VC v2's `heavy_gpu` check so GPU-tightened async prime cushions activate only when all 4 ONNX sessions run on GPU.
+- **Stage Card Shadow Fidelity (`ui/stage.slint`):** Restricted Stage's lower-deck `clip` to cramped heights (`root.height < 640px && !compact-mode`) so Porcelain Light / Obsidian card drop-shadows stay completely unclipped at normal window sizes (`≥ 680 px`) while still clipping cleanly above the Dock below minimum height.
+
+### Android Bridge Re-Attach, Rotation State & Mobile Focus Mode (`android/`, `ui/mobile/`)
+- **Fail-Closed SHM Re-Attach & Retry (`jni_bridge.rs`, `platform_events.rs`):** Extracted shared `attach_shm_fd()` helper so `BridgeEngineTransport::reattach_remote()` returns `Err` (never `Ok` with `shm: None`) when `ashmem` dup/mmap fails, and allowed re-attach retries on subsequent `shm_fd` epoch/tier updates while not live.
+- **Seamless Rotation State Preservation (`state.rs`, `mod.rs`, `engine.rs`, `N3k0MainActivity.kt`, `AdbBridgeManager.kt`, `AdbMdnsDiscovery.kt`):** Preserved Focus Mode, teleprompter toggle, Voice Coach passage index, and live `monitor_on` (re-applying `MonEnable` when headphones are connected) across Activity recreation; guarded `isChangingConfigurations` bridge preservation with `hasActiveBridge()` against transient Binder ping hiccups; preserved live API 34+ NSD `ServiceInfoCallback`s across duplicate `onServiceFound` callbacks and cleaned them up on `onServiceLost`.
+- **Mobile Focus Mode Tablet, Teleprompter & Toast Polish (`main_mobile.slint`, `modals_mobile.slint`):** Offset Focus Mode toast banners below the `Porcelain`/`Exit` top bar, enabled the 2-column landscape layout on tall tablets/foldables (`width > height`, e.g. `1024×600`), and sized the landscape teleprompter `Flickable` so passage text never collapses.
+
+### CI, Packaging & Test Suite (`.github/workflows/`, `packaging/`, `tests/`)
+- Added a fast `test-android` job (`android/rust cargo test --locked --lib` + `./gradlew :app:testDebugUnitTest -x buildRustAndroid`) to `.github/workflows/test.yml`.
+- Added explicit `"regex": "$sha256\\s+$basename"` to Scoop's `autoupdate.hash`, generalized `male_speech` fixture caching across parameter tuples in `tests/suite/common.rs`, made `spectral_centroid` assert non-empty inputs `> 0.5 s`, and added regression tests for `attach_shm_fd`, `RecreatedMobileState`, `switch_voice_mode_core` `cfg.coach_goal`, tablet/teleprompter/toast Focus Mode layout, and `changing+finishing` / transient-ping lifecycle cases.
+
 ## 6.1.1 (2026-12-30)
 
 Focused audit-verified patch release fixing **17 confirmed findings** across the C11 DSP/neural/audio engine, Android bridge/lifecycle and Mobile Focus Mode UI, and Desktop polish — verified with strict C11 `-Werror`, **90** Desktop Rust workspace tests, **15** Android Rust unit tests (with live headless Focus Mode visual verification across `360×780`, `360×515`, and `800×360`), and Android Kotlin unit tests.

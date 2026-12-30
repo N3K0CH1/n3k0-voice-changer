@@ -394,12 +394,20 @@ impl StudioController {
             self.hud_pos = (self.cfg.hud_pos[0], self.cfg.hud_pos[1]);
         }
         if !self.coach.active {
-            self.coach.goal_idx = if self.cfg.voice_mode == MODE_MASC { 2 } else { 0 };
+            let default_goal = if self.cfg.voice_mode == MODE_MASC { 2 } else { 0 };
+            self.coach.goal_idx = self
+                .cfg
+                .coach_goal
+                .map(|g| g.clamp(0, 2) as usize)
+                .unwrap_or(default_goal);
+            self.cfg.coach_goal = Some(self.coach.goal_idx as i32);
             self.coach_pitch_graph.target_band = Some((
                 COACH_BANDS[self.coach.goal_idx].0,
                 COACH_BANDS[self.coach.goal_idx].1,
             ));
         }
+        self.coach.auto_bypass = self.cfg.coach_auto_bypass;
+        self.pitch_graph.span_s = (self.cfg.pitch_window_s as f64).clamp(5.0, 30.0);
 
         self.undo.clear();
         self.sync_undo_buttons(win);

@@ -508,6 +508,23 @@ pub struct BridgeEngineTransport {
     stopped: AtomicBool,
 }
 
+/// Maps a freshly duplicated, caller-owned `ashmem` FD and closes the FD immediately
+/// (the kernel VMA keeps the shared-memory backing alive until `SharedMemTelemetryReader` drops).
+pub(crate) fn attach_shm_fd(dup_fd: i32) -> Result<SharedMemTelemetryReader, String> {
+    if dup_fd < 0 {
+        return Err("UID 2000 bridge did not provide a valid ashmem FD".into());
+    }
+    let mapped = SharedMemTelemetryReader::map_fd(dup_fd);
+    unsafe {
+        libc::close(dup_fd);
+    }
+    mapped
+}
+
+fn attach_shm() -> Result<SharedMemTelemetryReader, String> {
+    attach_shm_fd(bridge_dup_shm_fd())
+}
+
 impl BridgeEngineTransport {
     pub fn start_remote(
         low_latency: bool,
@@ -557,18 +574,7 @@ impl BridgeEngineTransport {
             return Err("UID 2000 virtual mic bridge failed to start audio session".into());
         }
 
-        // Acquire a freshly dup'd, race-free SHM FD, mmap it, and close the dup'd FD immediately
-        // (the kernel VMA keeps the ashmem backing alive cleanly until SharedMemTelemetryReader drops).
-        let dup_fd = bridge_dup_shm_fd();
-        let shm = if dup_fd >= 0 {
-            let mapped = SharedMemTelemetryReader::map_fd(dup_fd).ok();
-            unsafe {
-                libc::close(dup_fd);
-            }
-            mapped
-        } else {
-            None
-        };
+        let shm = attach_shm().ok();
         Ok(Self {
             shm,
             stopped: AtomicBool::new(false),
@@ -582,23 +588,12 @@ impl BridgeEngineTransport {
         if !call_bool("bridgeIsAlive") {
             return Err("No active UID 2000 bridge session to reattach".into());
         }
-        let dup_fd = bridge_dup_shm_fd();
-        let shm = if dup_fd >= 0 {
-            let mapped = SharedMemTelemetryReader::map_fd(dup_fd).ok();
-            unsafe {
-                libc::close(dup_fd);
-            }
-            mapped
-        } else {
-            None
-        };
-        if let Some(ref r) = shm {
-            if !r.is_alive() {
-                return Err("Preserved UID 2000 bridge session is no longer alive".into());
-            }
+        let shm = attach_shm()?;
+        if !shm.is_alive() {
+            return Err("Preserved UID 2000 bridge session is no longer alive".into());
         }
         Ok(Self {
-            shm,
+            shm: Some(shm),
             stopped: AtomicBool::new(false),
         })
     }
