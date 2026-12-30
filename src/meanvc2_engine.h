@@ -160,6 +160,7 @@ typedef struct {
     int failed;            /* atomic */
     int loading;           /* atomic */
     int ep_active_pub;     /* atomic */
+    int all_gpu_pub;       /* atomic: 1 only when content+dit+voc all run on non-CPU EP */
     int loaded_preset_pub; /* atomic: single source of truth for RT preset/window/stride adoption */
     int last_ms_x10;       /* atomic */
     uint32_t load_gen; /* atomic */
@@ -719,10 +720,10 @@ static void mvc_release_sessions(MeanVc2Engine *m) {
 
 static int mvc_prime_wait48(const MeanVc2Engine *m, int preset) {
     if (!m->use_async) return 0; /* With v_right = 4 on BOTH presets, offline Step 2 balance never goes negative! */
-    int ep = __atomic_load_n(&m->ep_active_pub, __ATOMIC_ACQUIRE);
-    if (preset == 1) return (ep != N3K0_EP_ACTIVE_CPU) ? 960 : 1440;  /* 20 ms GPU / 30 ms CPU */
+    int all_gpu = __atomic_load_n(&m->all_gpu_pub, __ATOMIC_ACQUIRE);
+    if (preset == 1) return all_gpu ? 960 : 1440;  /* 20 ms GPU / 30 ms CPU */
     /* 120ms live async Step 4/7/10 runs 2x DiT + 24f Vocos starting at 0 surplus: give 110 ms CPU / 50 ms GPU cushion */
-    return (ep != N3K0_EP_ACTIVE_CPU) ? 2400 : 5280;
+    return all_gpu ? 2400 : 5280;
 }
 
 static int mvc_calc_latency_samples(const MeanVc2Engine *m, int preset) {
@@ -928,6 +929,8 @@ static int mvc_load_sync_impl(MeanVc2Engine *m, const char *model_dir, const cha
 
     mvc_reset_worker_caches(m);
     m->warned_run = 0;
+    int all_gpu = (ep_cont != N3K0_EP_ACTIVE_CPU && ep_dit != N3K0_EP_ACTIVE_CPU && ep_voc != N3K0_EP_ACTIVE_CPU);
+    __atomic_store_n(&m->all_gpu_pub, all_gpu, __ATOMIC_RELEASE);
     __atomic_store_n(&m->ep_active_pub, ep_act, __ATOMIC_RELEASE);
     __atomic_store_n(&m->loaded_preset_pub, m->loaded_preset, __ATOMIC_RELEASE);
     if (!check_gen) {

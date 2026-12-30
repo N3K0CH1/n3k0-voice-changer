@@ -889,10 +889,18 @@ impl StudioController {
         motion.scene.effects_tier = eff_tier;
         motion.scene.glow_scale = eff_glow;
 
+        let default_goal = if cfg.voice_mode == MODE_MASC { 2 } else { 0 };
         let coach = CoachState {
-            goal_idx: if cfg.voice_mode == MODE_MASC { 2 } else { 0 },
+            goal_idx: cfg
+                .coach_goal
+                .map(|g| g.clamp(0, 2) as usize)
+                .unwrap_or(default_goal),
+            auto_bypass: cfg.coach_auto_bypass,
             ..Default::default()
         };
+
+        let mut pitch_graph = PitchGraphState::default();
+        pitch_graph.span_s = (cfg.pitch_window_s as f64).clamp(5.0, 30.0);
 
         let mut coach_pitch = PitchGraphState::default();
         coach_pitch.backend_badge = "COACH".into();
@@ -953,7 +961,7 @@ impl StudioController {
             accent_picker: AccentPickerState::default(),
             optical: OpticalBridge::default(),
             hub: IntegrationsHub::default(),
-            pitch_graph: PitchGraphState::default(),
+            pitch_graph,
             last_stage_pitch_px: (0, 0),
             mic_gate_dragging: false,
             eq_canvas: EqCanvasState::default(),

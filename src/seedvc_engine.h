@@ -178,6 +178,7 @@ typedef struct {
     int failed;        /* atomic */
     int loading;       /* atomic */
     int ep_active_pub; /* atomic */
+    int heavy_gpu_pub; /* atomic: 1 only when content+estimator+vocoder all run on non-CPU EP */
     int last_ms_x10;   /* atomic */
     uint32_t load_gen; /* atomic */
     uint32_t seen_load_gen;
@@ -823,9 +824,9 @@ static void svc_chunk_geometry(int chunk_ms, int *act_fn, int *right_fn, int *ch
 
 static int svc_async_prime_wait48(const SeedVcEngine *s, int chunk16) {
     int chunk48 = chunk16 * 3;
-    int ep = __atomic_load_n(&s->ep_active_pub, __ATOMIC_ACQUIRE);
+    int heavy_gpu = __atomic_load_n(&s->heavy_gpu_pub, __ATOMIC_ACQUIRE);
     /* On GPU (T_infer ~35-70 ms), 160 ms prime margin (7680 samp) saves up to -160 ms live latency! */
-    if (ep != N3K0_EP_ACTIVE_CPU && chunk48 > 7680) return 7680;
+    if (heavy_gpu && chunk48 > 7680) return 7680;
     return chunk48;
 }
 
@@ -1058,6 +1059,8 @@ static int svc_load_sync_impl(SeedVcEngine *s, const char *model_dir, const char
     s->warned_run = 0;
     if (chunk_ms < SVC_MIN_CHUNK_MS) chunk_ms = SVC_MIN_CHUNK_MS;
     if (chunk_ms > SVC_MAX_CHUNK_MS) chunk_ms = SVC_MAX_CHUNK_MS;
+    int heavy_gpu = (ep_ce != N3K0_EP_ACTIVE_CPU && ep_est != N3K0_EP_ACTIVE_CPU && ep_voc != N3K0_EP_ACTIVE_CPU);
+    __atomic_store_n(&s->heavy_gpu_pub, heavy_gpu, __ATOMIC_RELEASE);
     __atomic_store_n(&s->ep_active_pub, ep_act, __ATOMIC_RELEASE);
     /* Only touch RT-owned active_chunk_ms/pending_chunk_ms on sync loads (!check_gen);
      * async reloads adopt req_cms cleanly on RT when mix <= 1e-6 via load_gen! */

@@ -344,6 +344,35 @@ impl MobileCtrl {
         }
     }
 
+    /// Re-attaches Rust UI state and ashmem telemetry to a live UID 2000 bridge session
+    /// preserved across Activity recreation (e.g. rotation or OS background reclamation).
+    pub(crate) fn reattach_preserved_bridge(&mut self, win: &MobileWindow) -> bool {
+        if self.live || !self.routing.bridge_connected {
+            return false;
+        }
+        if !jni_bridge::has_preserved_live_bridge_session() {
+            return false;
+        }
+        match BridgeEngineTransport::reattach_remote() {
+            Ok(tr) => {
+                self.transport = Some(Box::new(tr));
+                self.live = true;
+                self.bypassed = jni_bridge::last_bypassed_state();
+                self.muted = jni_bridge::last_muted_state();
+                self.last_tel = FullTelemetry::default();
+                self.motion.snap_error_alert(false);
+                self.mark_charts_dirty();
+                self.sync_shell(win);
+                self.sync_foreground_notification();
+                true
+            }
+            Err(err) => {
+                log::warn!("Preserved bridge reattach declined: {err}");
+                false
+            }
+        }
+    }
+
     pub(crate) fn finish_coach_session(&mut self, win: &MobileWindow) {
         if !self.coach_active {
             return;
@@ -558,5 +587,92 @@ mod tests {
         assert!(validate_persona_activation(true, "", true).is_err());
         assert!(validate_persona_activation(true, "/data/missing.onnx", false).is_err());
         assert!(validate_persona_activation(true, "/data/v.onnx", true).is_ok());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn focus_mode_renders_ribbon_and_hero_across_orientations() {
+        use std::rc::Rc;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, WindowAdapter};
+        use slint::{PhysicalSize, Rgb8Pixel};
+
+        struct HeadlessSwPlatform(Rc<MinimalSoftwareWindow>);
+        impl Platform for HeadlessSwPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let sw = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let _ = slint::platform::set_platform(Box::new(HeadlessSwPlatform(sw.clone())));
+
+        let win = MobileWindow::new().expect("MobileWindow::new");
+        let sh = win.global::<MobileShell>();
+        sh.set_focus_mode(true);
+        sh.set_engine_state("live".into());
+        let mut motion = crate::motion::MotionEngine::new();
+        motion.snap_dark_mode(true);
+        motion.snap_voice_mode(false);
+        motion.set_voice_telemetry(true, -18.0, 185.0, true);
+        motion.step(0.05);
+        let opt = win.global::<MobileOptical>();
+        opt.set_hero_hz("185 Hz".into());
+        opt.set_hero_delta("+8.0 st · 1.19×".into());
+        opt.set_hero_vowel("/æ/ open bright".into());
+        opt.set_core_image(crate::software_canvas::render_core_software(
+            &motion.scene,
+            256,
+        ));
+        opt.set_ribbon_image(crate::software_canvas::render_pitch_ribbon_software(
+            &motion.scene,
+            640,
+            108,
+        ));
+
+        let shot_dir = std::env::var("N3K0_MOBILE_SHOT_DIR").ok();
+        let cases = [
+            ("focus_360x780.png", 360u32, 780u32, 60.0f32),
+            ("focus_360x515.png", 360u32, 515u32, 50.0f32),
+            ("focus_800x360.png", 800u32, 360u32, 50.0f32),
+        ];
+
+        for (fname, w, h, min_rh) in cases {
+            sw.set_size(PhysicalSize::new(w, h));
+            let mut buf = vec![Rgb8Pixel::new(0, 0, 0); (w * h) as usize];
+            sw.draw_if_needed(|renderer| {
+                renderer.render(&mut buf, w as usize);
+            });
+            // Draw a second time after layout stabilizes
+            sw.request_redraw();
+            sw.draw_if_needed(|renderer| {
+                renderer.render(&mut buf, w as usize);
+            });
+
+            let rw = win.get_focus_ribbon_w();
+            let rh = win.get_focus_ribbon_h();
+            assert!(
+                rw >= 200.0 && rh >= min_rh,
+                "Focus Mode {w}x{h} collapsed Pitch Ribbon: {rw:.1}x{rh:.1} (min_rh={min_rh})"
+            );
+
+            if let Some(ref dir) = shot_dir {
+                let path = std::path::Path::new(dir).join(fname);
+                let mut raw = Vec::with_capacity((w * h * 3) as usize);
+                for px in &buf {
+                    raw.push(px.r);
+                    raw.push(px.g);
+                    raw.push(px.b);
+                }
+                let file = std::fs::File::create(&path).expect("create shot png");
+                let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+                enc.set_color(png::ColorType::Rgb);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut writer = enc.write_header().expect("png header");
+                writer.write_image_data(&raw).expect("png data");
+            }
+        }
     }
 }

@@ -1,5 +1,23 @@
 # Changelog
 
+## 6.1.1 (2026-12-30)
+
+Focused audit-verified patch release fixing **17 confirmed findings** across the C11 DSP/neural/audio engine, Android bridge/lifecycle and Mobile Focus Mode UI, and Desktop polish — verified with strict C11 `-Werror`, **90** Desktop Rust workspace tests, **15** Android Rust unit tests (with live headless Focus Mode visual verification across `360×780`, `360×515`, and `800×360`), and Android Kotlin unit tests.
+
+### C11 DSP, Neural Engines & Cross-Platform Audio (`src/`)
+- **Dry-Mix Noise Gate Integrity (`n3k0_dsp_core.c`):** Restored noise-gate attenuation on the dry portion of Pure DSP `wet < 1.0` mixes (`gate_aligned`, latency-matched through FlashSR's `np_gate_delay` when active) while preserving raw ungated passthrough for A/B `bypass = 1.0`.
+- **Click-Free Monitor Fade-Out & Unified Gain Headroom (`linux_audio.h`, `n3k0_win_audio.c`, `n3k0_android_audio.c`):** Kept Linux (PipeWire/PulseAudio) and Android (AAudio) monitor streams open until the 5 ms `mon_gain_sm` fade-out completes (bounded by a 45 ms deadline), reset `mon_gain_sm = 0.0f` on monitor stream open for clean fade-ins, and unified linear monitor gain caps to `4.0` (`+12 dB`, matching `N3K0_PARAM_MON_GAIN`) across Linux, Windows, and Android.
+- **Mixed-EP Prime Cushion, RVC Morph Carrier Reset & Spectrum History (`meanvc2_engine.h`, `seedvc_engine.h`, `rvc_engine.h`, `n3k0_dsp_core.c`):** Required all heavy inference sessions to run on GPU (`all_gpu_pub` / `heavy_gpu_pub`) before tightening async prime margins in MeanVC2 and Seed-VC v2; reset `rvc->morph_carrier = 0` on model load and stream reset; cleared stale `spec_pre_hist`/`spec_post_hist` buffers when entering neural mode or toggling live spectrum analysis on.
+
+### Android Bridge Lifecycle & Mobile Focus Mode UI (`android/`, `ui/mobile/`)
+- **Seamless Preserved Bridge Re-Attach & Clean Idle Rotation (`N3k0MainActivity.kt`, `N3k0PlatformBridge.kt`, `android/rust/`):** Implemented `BridgeEngineTransport::reattach_remote()` + `reattach_preserved_bridge()` so recreating the Activity (rotation or OS background reclamation) re-attaches live `ashmem` telemetry, `bypassed`/`muted` state, and controls without interrupting Discord/VoIP audio; tightened `shouldPreserveBridgeOnDestroy()` so idle or Standalone Tier 0 rotations never skip cleanup.
+- **Wireless Bridge Spawn, Hot-Swap & Capture Recovery (`AdbBridgeManager.kt`, `AdbMdnsDiscovery.kt`, `N3k0AudioBridgeService.kt`):** Guarded `clearActiveBridge()` with `wirelessSpawning` so killing an orphaned wireless bridge mid-spawn never turns off `adb_wifi_enabled` early, restored `adb_wifi_enabled` when hot-swapping Wireless→Shizuku, drained `captureReopenRequested` via `getAndSet(false)` even when `rec == null`, and registered API 34+ NSD `ServiceInfoCallback` replacements before unregistering the previous callback.
+- **Mobile Focus Mode Portrait & Landscape Layout (`ui/mobile/modals_mobile.slint`):** Removed `alignment: space-between` from the outer `VerticalLayout` (which overrode `vertical-stretch: 1` on the center viewport and collapsed Hero Hz, Badges, and Pitch Ribbon in portrait) and sized the landscape Focus Mode orb strictly from `land-mid-h` so the left column clears the floating transport dock cleanly at `800×360` and shorter heights.
+
+### Desktop Polish & Test Suite (`ui/`, `rust/src/`, `tests/`)
+- **Desktop Persistence, Sizing & Layout Guards (`ui/main.slint`, `ui/stage.slint`, `rust/src/app/`):** Initialized and persisted Desktop `coach_goal`, `coach_auto_bypass`, and `pitch_window_s` in `AppConfig`; matched `accent-modal-w` to `ModalDialog`'s `root.width - 32px` formula; skipped transient `< 1 px` Stage pitch-monitor resize redraws; elided `"Live pitch monitor"` and clipped Stage's non-GL lower deck above the Dock when forced below minimum height.
+- **Regression Tests & Speedups (`tests/suite/`, `android/rust/`, `android/app/src/test/`):** Added dry-mix gate vs A/B bypass DSP test, headless Mobile Focus Mode orientation render test (`360×780`, `360×515`, `800×360`), Kotlin lifecycle/bridge state tests, clamped `spectral_centroid` bounds, and memoized the default `male_speech` fixture via `OnceLock`.
+
 ## 6.1.0 (2026-12-29)
 
 Major full-codebase audio quality, visual craft, and Android reliability release resolving **44 verified bugs and acoustic bottlenecks** across the C11 DSP/ONNX neural pipelines, Desktop Rust/GLSL/Slint UI, and Android Kotlin/Rust/Mobile UI — verified by apples-to-apples multi-judge audio benchmarks + ears-on listening, **88/88** workspace tests, Android Gradle + unit tests, and 12 live headless AFTER screenshots.

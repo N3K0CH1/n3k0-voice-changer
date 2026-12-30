@@ -319,3 +319,54 @@ fn source_filter_voiced_and_sibilant_lift() {
         "sibilant centroid shift too small: {c0:.0} -> {c1:.0} Hz"
     );
 }
+
+#[test]
+fn dry_mix_respects_noise_gate_while_bypass_passes_raw() {
+    let mut rng = Rng::new(404);
+    // Steady -55 dBFS background noise floor, well below a -35 dB noise gate
+    let noise: Vec<f32> = (0..SR * 2).map(|_| (0.0018 * rng.normal()) as f32).collect();
+    let in_db = 20.0 * (rms(&noise[SR / 2..3 * SR / 2]) + 1e-12).log10();
+    assert!(in_db > -60.0 && in_db < -50.0, "unexpected input noise floor {in_db:.1} dBFS");
+
+    // wet=0.0 with closed gate must remain gated silent (no dry noise leak!)
+    let (y0, st0) = run_offline(
+        &noise,
+        &with_overrides(flat_params(), &[("wet", 0.0), ("gate", -35.0), ("bypass", 0.0)]),
+        false,
+        &[],
+    );
+    let lat0 = st0.initial_latency_samples as usize;
+    let y0_db = 20.0 * (rms(&y0[SR / 2 + lat0..3 * SR / 2 + lat0]) + 1e-12).log10();
+    assert!(
+        y0_db < -75.0,
+        "wet=0.0 leaked ungated dry noise: {y0_db:.1} dBFS (input {in_db:.1} dBFS)"
+    );
+
+    // wet=0.5 with closed gate must also remain gated silent
+    let (y5, st5) = run_offline(
+        &noise,
+        &with_overrides(flat_params(), &[("wet", 0.5), ("gate", -35.0), ("bypass", 0.0)]),
+        false,
+        &[],
+    );
+    let lat5 = st5.initial_latency_samples as usize;
+    let y5_db = 20.0 * (rms(&y5[SR / 2 + lat5..3 * SR / 2 + lat5]) + 1e-12).log10();
+    assert!(
+        y5_db < -75.0,
+        "wet=0.5 leaked ungated dry noise: {y5_db:.1} dBFS (input {in_db:.1} dBFS)"
+    );
+
+    // A/B bypass=1.0 must still pass the raw ungated dry signal cleanly
+    let (yb, stb) = run_offline(
+        &noise,
+        &with_overrides(flat_params(), &[("wet", 0.0), ("gate", -35.0), ("bypass", 1.0)]),
+        false,
+        &[],
+    );
+    let latb = stb.initial_latency_samples as usize;
+    let yb_db = 20.0 * (rms(&yb[SR / 2 + latb..3 * SR / 2 + latb]) + 1e-12).log10();
+    assert!(
+        (yb_db - in_db).abs() < 3.0,
+        "A/B bypass attenuated raw dry audio: {yb_db:.1} dBFS vs input {in_db:.1} dBFS"
+    );
+}

@@ -119,6 +119,7 @@ object AdbBridgeManager {
     private var activeShmPfd: ParcelFileDescriptor? = null
     private var activeBridgeEpoch: Int = 0
     private val adbWifiToggledByUs = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val wirelessSpawning = java.util.concurrent.atomic.AtomicBoolean(false)
     private val pairingInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
     private val discoveryLock = Any()
     private val discoveryHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -613,6 +614,7 @@ object AdbBridgeManager {
         val ctx = appCtx ?: return
         val ks = keyStore ?: return
         var bridgeStartedOk = false
+        wirelessSpawning.set(true)
 
         try {
             if (allowToggleWifiAdb) {
@@ -760,6 +762,7 @@ object AdbBridgeManager {
             wizardStep = 4
             wizardStatus = "Bridge startup error: ${e.message}"
         } finally {
+            wirelessSpawning.set(false)
             // Only turn off adb_wifi_enabled immediately if bridge spawn failed OR USB adb_enabled == 1
             // keeps adbd alive; turning off adb_wifi_enabled on Android 11-16 while wireless-only
             // SIGKILLs the freshly spawned BridgeMain child process! Cleanup runs in disconnectBridge/clearActiveBridge.
@@ -826,11 +829,15 @@ object AdbBridgeManager {
         if (prevBridge != null && prevBridge.asBinder() !== newBinder) {
             val toStop = prevBridge
             val unbindShizuku = (prevTier == 2 && tier != 2)
+            val restoreWirelessWifi = (prevTier == 1 && tier != 1)
             executor.execute {
                 runCatching { toStop.stopSession() }
                 runCatching { toStop.shutdown() }
                 if (unbindShizuku) {
                     runCatching { Shizuku.unbindUserService(shizukuUserServiceArgs, shizukuConn, true) }
+                }
+                if (restoreWirelessWifi) {
+                    restoreAdbWifiIfToggled()
                 }
             }
         }
@@ -860,6 +867,9 @@ object AdbBridgeManager {
         clearActiveBridge(reason)
     }
 
+    internal fun shouldRestoreAdbWifiOnClear(wasWirelessTier: Boolean, isWirelessSpawning: Boolean): Boolean =
+        wasWirelessTier && !isWirelessSpawning
+
     @Synchronized
     private fun clearActiveBridge(reason: String) {
         Log.i(TAG, "Clearing active bridge: $reason")
@@ -872,7 +882,7 @@ object AdbBridgeManager {
         activeTier = 0
         runCatching { activeShmPfd?.close() }
         activeShmPfd = null
-        if (wasWirelessTier) {
+        if (shouldRestoreAdbWifiOnClear(wasWirelessTier, wirelessSpawning.get())) {
             restoreAdbWifiIfToggled()
         }
         probeAndEmitState()

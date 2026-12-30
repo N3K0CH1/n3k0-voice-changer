@@ -535,8 +535,15 @@ export component StageWorkspace inherits Rectangle {
         }
 
         // ============================================================ MAIN DECK: LEFT VOICE CONTROLS + RIGHT TELEMETRY
-        HorizontalLayout {
+        Rectangle {
             vertical-stretch: 1;
+            min-height: 0px;
+            clip: !ShellState.compact-mode;
+            background: transparent;
+
+        HorizontalLayout {
+            width: 100%;
+            height: 100%;
             spacing: ShellState.compact-mode ? 0px : (Theme.compact-density ? 7px : 10px);
 
             // ---- LEFT COLUMN (Compact Orb Hero in Compact Mode + Voice Presets & Quick Controls)
@@ -892,6 +899,8 @@ export component StageWorkspace inherits Rectangle {
                                 font-weight: 700;
                                 color: Theme.text-primary;
                                 vertical-alignment: center;
+                                min-width: 0px;
+                                overflow: elide;
                             }
                             HorizontalLayout {
                                 spacing: 9px;
@@ -1126,5 +1135,6 @@ export component StageWorkspace inherits Rectangle {
                 }
             }
         }
+        } // end lower main deck clip wrapper
     }
 }

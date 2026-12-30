@@ -27,6 +27,7 @@ import {
 
 export component MobileFocusOverlay inherits Rectangle {
     property <bool> is-landscape: root.width > root.height && root.height < 540px;
+    property <length> land-mid-h: max(120px, root.height - MobileShell.inset-top - MobileShell.inset-bottom - 140px);
     out property <length> ribbon-w: root.is-landscape ? land-ribbon.width : port-ribbon.width;
     out property <length> ribbon-h: root.is-landscape ? land-ribbon.height : port-ribbon.height;
 
@@ -51,15 +52,15 @@ export component MobileFocusOverlay inherits Rectangle {
     }
 
     VerticalLayout {
-        padding-top: MobileShell.inset-top + 14px;
-        padding-bottom: MobileShell.inset-bottom + 18px;
+        padding-top: MobileShell.inset-top + (root.is-landscape ? 8px : 14px);
+        padding-bottom: MobileShell.inset-bottom + (root.is-landscape ? 10px : 18px);
         padding-left: 18px + MobileShell.inset-left;
         padding-right: 18px + MobileShell.inset-right;
-        spacing: 14px;
-        alignment: space-between;
+        spacing: root.is-landscape ? 8px : 14px;
 
         // Top bar
         HorizontalLayout {
+            vertical-stretch: 0;
             alignment: space-between;
             spacing: 8px;
             VerticalLayout {
@@ -88,7 +89,7 @@ export component MobileFocusOverlay inherits Rectangle {
         }
 
         // Portrait: single scrollable body (zero nested Flickables!); Landscape: clean 2-column split!
-        Rectangle {
+        mid-box := Rectangle {
             vertical-stretch: 1;
             min-height: 0px;
             background: transparent;
@@ -102,14 +103,22 @@ export component MobileFocusOverlay inherits Rectangle {
                 content-height: max(self.height, focus-body.preferred-height);
                 interactive: focus-body.preferred-height > self.height;
 
-                focus-body := VerticalLayout {
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
                     width: focus-flick.width;
-                    height: max(focus-flick.height, self.preferred-height);
-                    alignment: center;
-                    spacing: root.height < 540px ? 8px : 12px;
+                    height: focus-flick.content-height;
+                    background: transparent;
+
+                    focus-body := VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        alignment: center;
+                        spacing: root.height < 540px ? 8px : 12px;
 
                     HorizontalLayout {
                         alignment: center;
+                        vertical-stretch: 0;
                         Rectangle {
                             width: root.height < 520px ? 108px : (MobileShell.coach-focus-teleprompter ? 156px : 204px);
                             height: self.width;
@@ -149,18 +158,22 @@ export component MobileFocusOverlay inherits Rectangle {
                             ? (Theme.high-contrast ? Theme.accent-gold : Theme.gold-record-grad)
                             : Theme.text-primary;
                         horizontal-alignment: center;
+                        vertical-stretch: 0;
                     }
 
                     HorizontalLayout {
                         alignment: center;
                         spacing: 8px;
+                        vertical-stretch: 0;
                         BadgePill { text: MobileOptical.hero-delta; }
                         BadgePill { text: MobileOptical.hero-vowel; live: MobileShell.engine-state == "live"; }
                     }
 
                     // Floating translucent Pitch Ribbon (zero flat opaque box!)
                     port-ribbon := Rectangle {
+                        width: 100%;
                         height: root.height < 520px ? 54px : 68px;
+                        vertical-stretch: 0;
                         border-radius: 16px;
                         background: Theme.floating-pill-bg;
                         border-width: 1px;
@@ -216,6 +229,7 @@ export component MobileFocusOverlay inherits Rectangle {
                         }
                     }
                 }
+                }
             }
 
             // Landscape 2-column layout (zero nested Flickables, keeps Orb + Ribbon + Teleprompter visible side by side!)
@@ -225,16 +239,17 @@ export component MobileFocusOverlay inherits Rectangle {
                 height: 100%;
                 spacing: 14px;
 
-                // Left column: Vocal Core Orb + Hero Hz + Badges
+                // Left column: Vocal Core Orb + Hero Hz + Badges (sized strictly from mid-box.height)
                 VerticalLayout {
-                    width: min(240px, parent.width * 0.42);
+                    width: min(260px, parent.width * 0.42);
                     alignment: center;
-                    spacing: 6px;
+                    spacing: 4px;
 
                     HorizontalLayout {
                         alignment: center;
+                        vertical-stretch: 0;
                         Rectangle {
-                            width: clamp(root.height - 235px, 76px, 128px);
+                            width: clamp(root.land-mid-h - 76px, 56px, 128px);
                             height: self.width;
                             background: transparent;
                             transform-scale: land-orb-ta.pressed ? 0.94 : 1.0;
@@ -265,18 +280,20 @@ export component MobileFocusOverlay inherits Rectangle {
                     Text {
                         text: MobileOptical.hero-hz;
                         font-family: Theme.font-display;
-                        font-size: 26px;
+                        font-size: root.land-mid-h < 185px ? 20px : 24px;
                         font-weight: 700;
                         letter-spacing: -0.8px;
                         color: MobileOptical.gold-streak-active
                             ? (Theme.high-contrast ? Theme.accent-gold : Theme.gold-record-grad)
                             : Theme.text-primary;
                         horizontal-alignment: center;
+                        vertical-stretch: 0;
                     }
 
                     HorizontalLayout {
                         alignment: center;
                         spacing: 6px;
+                        vertical-stretch: 0;
                         BadgePill { text: MobileOptical.hero-delta; }
                         BadgePill { text: MobileOptical.hero-vowel; live: MobileShell.engine-state == "live"; }
                     }

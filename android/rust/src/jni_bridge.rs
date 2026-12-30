@@ -274,6 +274,18 @@ pub fn should_preserve_bridge_on_exit() -> bool {
     call_bool("shouldPreserveBridgeOnExit")
 }
 
+pub fn has_preserved_live_bridge_session() -> bool {
+    call_bool("hasPreservedLiveBridgeSession")
+}
+
+pub fn last_bypassed_state() -> bool {
+    call_bool("isLastBypassedState")
+}
+
+pub fn last_muted_state() -> bool {
+    call_bool("isLastMutedState")
+}
+
 pub fn get_data_dir() -> String {
     call_str("getDataDir")
 }
@@ -557,6 +569,34 @@ impl BridgeEngineTransport {
         } else {
             None
         };
+        Ok(Self {
+            shm,
+            stopped: AtomicBool::new(false),
+        })
+    }
+
+    /// Re-attaches to an already-running UID 2000 bridge session preserved across
+    /// Activity recreation (orientation change / OS background reclaim) without
+    /// interrupting the live audio stream.
+    pub fn reattach_remote() -> Result<Self, String> {
+        if !call_bool("bridgeIsAlive") {
+            return Err("No active UID 2000 bridge session to reattach".into());
+        }
+        let dup_fd = bridge_dup_shm_fd();
+        let shm = if dup_fd >= 0 {
+            let mapped = SharedMemTelemetryReader::map_fd(dup_fd).ok();
+            unsafe {
+                libc::close(dup_fd);
+            }
+            mapped
+        } else {
+            None
+        };
+        if let Some(ref r) = shm {
+            if !r.is_alive() {
+                return Err("Preserved UID 2000 bridge session is no longer alive".into());
+            }
+        }
         Ok(Self {
             shm,
             stopped: AtomicBool::new(false),

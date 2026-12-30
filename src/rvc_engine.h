@@ -1704,6 +1704,7 @@ static int rvc_load_sync_impl(RvcEngine *r, const char *voice_path, const char *
         pthread_mutex_unlock(&r->state_lock);
         return 0;
     }
+    r->morph_carrier = 0;
     __atomic_store_n(&r->ep_active_pub, r->rvc_ep_active, __ATOMIC_RELEASE);
     __atomic_store_n(&r->sr_pub, r->rvc_sr, __ATOMIC_RELEASE);
     {
@@ -2789,6 +2790,7 @@ static void *rvc_worker_loop(void *arg) {
                 memset(r->sola_tail, 0, sizeof(r->sola_tail));
                 r->have_sola = 0;
                 r->w_rnd_valid = 0;
+                r->morph_carrier = 0;
                 r->worker_gen = my_gen;
             }
 
@@ -3093,6 +3095,7 @@ static void rvc_reset_stream(RvcEngine *r) {
         memset(r->sola_tail, 0, sizeof(r->sola_tail));
         r->have_sola = 0;
         r->w_rnd_valid = 0;
+        r->morph_carrier = 0;
     }
 }
 

@@ -177,11 +177,14 @@ class N3k0MainActivity : GameActivity() {
         unregisterDeviceAndThermalMonitors()
         N3k0PlatformBridge.detachActivity(this)
         // Preserve active UID 2000 bridge + Foreground Service across configuration changes
-        // and OS background Activity reclamation (`!isFinishing`) so live Discord calls survive!
-        val preserveBridge = isChangingConfigurations ||
-            (!isFinishing &&
-                N3k0PlatformBridge.lastLiveState &&
-                com.n3k0.voicechanger.adb.AdbBridgeManager.isBridgeConnected())
+        // and OS background Activity reclamation (`!isFinishing`) so live Discord calls survive,
+        // but never preserve when idle or running Standalone Tier 0!
+        val preserveBridge = shouldPreserveBridgeOnDestroy(
+            isChangingConfigurations = isChangingConfigurations,
+            isFinishing = isFinishing,
+            lastLiveState = N3k0PlatformBridge.lastLiveState,
+            bridgeConnected = com.n3k0.voicechanger.adb.AdbBridgeManager.isBridgeConnected()
+        )
         N3k0PlatformBridge.markPreservingBridgeOnExit(preserveBridge)
         if (preserveBridge) {
             N3k0PlatformBridge.markRustNotReady()
@@ -573,5 +576,13 @@ class N3k0MainActivity : GameActivity() {
                     low.contains("hubert-base")
                 )
         }
+
+        @JvmStatic
+        internal fun shouldPreserveBridgeOnDestroy(
+            isChangingConfigurations: Boolean,
+            isFinishing: Boolean,
+            lastLiveState: Boolean,
+            bridgeConnected: Boolean
+        ): Boolean = (isChangingConfigurations || !isFinishing) && lastLiveState && bridgeConnected
     }
 }

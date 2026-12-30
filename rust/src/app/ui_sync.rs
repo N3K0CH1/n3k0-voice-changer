@@ -248,6 +248,7 @@ impl StudioController {
         if (bits & DirtyFlags::PARAMS_STAGE_DSP) != 0 {
             let st = win.global::<StageState>();
             st.set_pitch_mode(self.cfg.pitch_mode);
+            st.set_pitch_window_sec(self.cfg.pitch_window_s);
             st.set_adapt_enabled(self.cfg.auto_formant);
             st.set_formant(slider_param_for("formant", self.cfg.formant, def_of("formant")));
             st.set_target_hz(slider_param_for("target_hz", self.cfg.target_hz, def_of("target_hz")));

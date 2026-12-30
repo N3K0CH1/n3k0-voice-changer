@@ -90,12 +90,19 @@ class AdbMdnsDiscovery(
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private fun registerApi34ServiceCallback(serviceInfo: NsdServiceInfo) {
-        val cb = object : NsdManager.ServiceInfoCallback {
+        val key = serviceInfo.serviceName.orEmpty()
+        lateinit var cb: NsdManager.ServiceInfoCallback
+        cb = object : NsdManager.ServiceInfoCallback {
             @Volatile
             private var matchedLocal = false
 
             override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
                 Log.w(TAG, "NSD ServiceInfoCallback registration failed: code=$errorCode")
+                synchronized(lockObj) {
+                    if (activeInfoCallbacks[key] === cb) {
+                        activeInfoCallbacks.remove(key)
+                    }
+                }
             }
 
             override fun onServiceUpdated(info: NsdServiceInfo) {
@@ -122,12 +129,7 @@ class AdbMdnsDiscovery(
         }
         synchronized(lockObj) {
             if (!running.get() || callbackExec.isShutdown) return
-            val key = serviceInfo.serviceName.orEmpty()
-            activeInfoCallbacks.remove(key)?.let { prev ->
-                runCatching {
-                    nsd.unregisterServiceInfoCallback(prev as NsdManager.ServiceInfoCallback)
-                }
-            }
+            val prev = activeInfoCallbacks[key]
             val regOk = runCatching {
                 nsd.registerServiceInfoCallback(serviceInfo, callbackExec, cb)
                 true
@@ -136,6 +138,11 @@ class AdbMdnsDiscovery(
             }.getOrDefault(false)
             if (regOk) {
                 activeInfoCallbacks[key] = cb
+                if (prev != null) {
+                    runCatching {
+                        nsd.unregisterServiceInfoCallback(prev as NsdManager.ServiceInfoCallback)
+                    }
+                }
             }
         }
     }

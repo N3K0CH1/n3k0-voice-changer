@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.n3k0.voicechanger
+
+import com.n3k0.voicechanger.adb.AdbBridgeManager
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Regression tests for Activity lifecycle bridge preservation (M1) and Wireless ADB
+ * toggle restore guards during bridge re-spawn / hot-swap (M5).
+ */
+class LifecycleAndBridgeStateTest {
+
+    @Test
+    fun preserveBridgeOnlyWhenLiveAndConnectedOnConfigChangeOrBackgroundReclaim() {
+        // Active UID 2000 bridge call survives rotation and OS background reclamation
+        assertTrue(
+            N3k0MainActivity.shouldPreserveBridgeOnDestroy(
+                isChangingConfigurations = true,
+                isFinishing = false,
+                lastLiveState = true,
+                bridgeConnected = true
+            )
+        )
+        assertTrue(
+            N3k0MainActivity.shouldPreserveBridgeOnDestroy(
+                isChangingConfigurations = false,
+                isFinishing = false,
+                lastLiveState = true,
+                bridgeConnected = true
+            )
+        )
+
+        // M1 regression guard: rotating while idle or on Standalone Tier 0 must NOT skip cleanup
+        assertFalse(
+            N3k0MainActivity.shouldPreserveBridgeOnDestroy(
+                isChangingConfigurations = true,
+                isFinishing = false,
+                lastLiveState = false,
+                bridgeConnected = true
+            )
+        )
+        assertFalse(
+            N3k0MainActivity.shouldPreserveBridgeOnDestroy(
+                isChangingConfigurations = true,
+                isFinishing = false,
+                lastLiveState = true,
+                bridgeConnected = false
+            )
+        )
+        assertFalse(
+            N3k0MainActivity.shouldPreserveBridgeOnDestroy(
+                isChangingConfigurations = true,
+                isFinishing = false,
+                lastLiveState = false,
+                bridgeConnected = false
+            )
+        )
+
+        // User-initiated finish (Back / swipe away) stops bridge cleanly
+        assertFalse(
+            N3k0MainActivity.shouldPreserveBridgeOnDestroy(
+                isChangingConfigurations = false,
+                isFinishing = true,
+                lastLiveState = true,
+                bridgeConnected = true
+            )
+        )
+    }
+
+    @Test
+    fun wirelessWifiRestoreSkippedMidSpawnAndAllowedAfterDeath() {
+        // M5 regression guard: clearing an old wireless bridge while spawning its replacement
+        // must NOT turn off adb_wifi_enabled mid-spawn.
+        assertFalse(
+            AdbBridgeManager.shouldRestoreAdbWifiOnClear(
+                wasWirelessTier = true,
+                isWirelessSpawning = true
+            )
+        )
+        assertTrue(
+            AdbBridgeManager.shouldRestoreAdbWifiOnClear(
+                wasWirelessTier = true,
+                isWirelessSpawning = false
+            )
+        )
+        assertFalse(
+            AdbBridgeManager.shouldRestoreAdbWifiOnClear(
+                wasWirelessTier = false,
+                isWirelessSpawning = false
+            )
+        )
+        assertFalse(
+            AdbBridgeManager.shouldRestoreAdbWifiOnClear(
+                wasWirelessTier = false,
+                isWirelessSpawning = true
+            )
+        )
+    }
+}

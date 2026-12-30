@@ -229,7 +229,7 @@ static void win_mon_cb(ma_device *dev, void *out, const void *in, ma_uint32 fram
     int mst = __atomic_load_n(&wa->mon_enabled, __ATOMIC_ACQUIRE);
     float gain = n3k0_load_f32_bits(&wa->mon_gain_bits);
     if (!isfinite(gain) || gain < 0.0f) gain = 0.0f;
-    if (gain > 2.5f) gain = 2.5f;
+    if (gain > 4.0f) gain = 4.0f;
     float tgt_g = (mst == 2) ? gain : 0.0f;
     if (mst != 2 && wa->mon_gain_sm <= 1e-4f) {
         wa->mon_gain_sm = 0.0f;

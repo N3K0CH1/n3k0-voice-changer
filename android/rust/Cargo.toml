@@ -2,7 +2,7 @@
 
 [package]
 name = "n3k0-android"
-version = "6.1.0"
+version = "6.1.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "N3K0 Voice Changer Android native Slint 1.19 + C11 DSP + OpenGL ES 3.0 cdylib"

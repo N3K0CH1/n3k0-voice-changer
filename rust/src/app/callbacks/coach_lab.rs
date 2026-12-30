@@ -24,9 +24,14 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
                 run_ctrl(&win, &c, EditPolicy::Keep, |s| {
                     let gi = idx.clamp(0, 2) as usize;
                     s.coach.goal_idx = gi;
+                    s.cfg.coach_goal = Some(gi as i32);
                     s.coach_pitch_graph.target_band = Some((COACH_BANDS[gi].0, COACH_BANDS[gi].1));
                     // OPTICAL_SCENE updates motion.scene.corridor_lo/hi even while engine is stopped!
-                    s.dirty.set(DirtyFlags::CHART_COACH_PITCH | DirtyFlags::OPTICAL_SCENE);
+                    s.dirty.set(
+                        DirtyFlags::CHART_COACH_PITCH
+                            | DirtyFlags::OPTICAL_SCENE
+                            | DirtyFlags::CONFIG_SAVE,
+                    );
                 });
             }
         });
@@ -38,6 +43,8 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
             if let Some(win) = w.upgrade() {
                 run_ctrl(&win, &c, EditPolicy::Keep, |s| {
                     s.coach.auto_bypass = on;
+                    s.cfg.coach_auto_bypass = on;
+                    s.dirty.set(DirtyFlags::CONFIG_SAVE);
                     if s.coach.active {
                         if on && !s.bypass {
                             s.coach.forced_bypass = true;

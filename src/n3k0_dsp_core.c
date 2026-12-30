@@ -240,6 +240,7 @@ struct N3k0Engine {
     float spec_pre_hist[SF_WIN];
     float spec_post_hist[SF_WIN];
     int spec_tick;
+    int spec_was_on;
     int hpf_mode;
     double comp_gr_db;
     PitchTracker pt;
@@ -316,6 +317,7 @@ struct N3k0Engine {
     int sw_phase, sw_hold;
     double sw_gain, sm_mute, sm_comp;
     float dry_aligned[BLOCK_SIZE];
+    float gate_aligned[BLOCK_SIZE];
 
 #ifndef N3K0_DSP_PURE_ONLY
     N3k0NeuralCtx *neural;
@@ -332,6 +334,7 @@ struct N3k0Engine {
     int svc_active_last;
     int svc_dsp_skipped;
     int np_dry_pos;
+    float np_gate_delay[N3K0_NP_LAT_PIPE];
     float w_rvcout[BLOCK_SIZE];
     float w_rvcmix[BLOCK_SIZE];
     float w_yrvc[BLOCK_SIZE];
@@ -356,6 +359,7 @@ struct N3k0Engine {
     float w_psout[BLOCK_SIZE];
     float w_ydsp[BLOCK_SIZE];
     float w_dsp_dry[BLOCK_SIZE];
+    float w_dsp_gate[BLOCK_SIZE];
     float w_sorted[750];
     double w_vbs[BLOCK_SIZE];
     double w_vsf[BLOCK_SIZE];
@@ -589,6 +593,7 @@ N3k0Engine *n3k0_engine_create(const N3k0EngineInitOpts *opts) {
     memset(e->spec_pre_hist, 0, sizeof(e->spec_pre_hist));
     memset(e->spec_post_hist, 0, sizeof(e->spec_post_hist));
     e->spec_tick = 0;
+    e->spec_was_on = 0;
     svf_set_highpass(&e->comp_sc_hpf, 120.0, 0.7071, SAMPLE_RATE);
     e->hpf_mode = -1;
 
@@ -809,6 +814,7 @@ void n3k0_engine_reset_dsp(N3k0Engine *e) {
         n3k0_neural_np_reset_state(e->neural);
         float *np_del = n3k0_neural_np_dry_delay_buf(e->neural);
         if (np_del) memset(np_del, 0, sizeof(float) * N3K0_NP_LAT_PIPE);
+        memset(e->np_gate_delay, 0, sizeof(e->np_gate_delay));
         e->np_dry_pos = 0;
         e->last_gtcrn_strength = (p->denoise > 0.001 && p->denoise_mode == 1) ? p->denoise : 0.0;
     }
@@ -825,6 +831,7 @@ void n3k0_engine_reset_dsp(N3k0Engine *e) {
     memset(e->spec_pre_hist, 0, sizeof(e->spec_pre_hist));
     memset(e->spec_post_hist, 0, sizeof(e->spec_post_hist));
     e->spec_tick = 0;
+    e->spec_was_on = 0;
     svf_reset(&e->hpf1);
     svf_reset(&e->hpf2);
     svf_reset(&e->contour);
@@ -1877,6 +1884,10 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
             sf_reset(&e->sf);
             cep_reset(&e->cep);
             svf_reset(&e->contour);
+            memset(e->spec_pre_hist, 0, sizeof(e->spec_pre_hist));
+            memset(e->spec_post_hist, 0, sizeof(e->spec_post_hist));
+            e->spec_tick = 0;
+            e->spec_was_on = 0;
         }
         if ((full_rvc || full_pcnsf) && !was_np_skipped && e->neural) {
             n3k0_neural_np_reset_state(e->neural);
@@ -1963,6 +1974,7 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         if (skip_dsp) {
             e->w_ydsp[i] = 0.0f;
             e->w_dsp_dry[i] = 0.0f;
+            e->w_dsp_gate[i] = 1.0f;
             if (e->sw_phase == 1) {
                 e->sw_gain = 0.0;
             } else if (e->sw_phase == 2) {
@@ -1991,6 +2003,7 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
             }
             e->w_ydsp[i] = (float)(v * e->sw_gain);
             e->w_dsp_dry[i] = (float)(dry * e->sw_gain);
+            e->w_dsp_gate[i] = (float)gate;
         }
     }
 
@@ -2003,11 +2016,13 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         if (full_mvc) {
             memcpy(e->w_ydsp, e->w_ymvc, sizeof(float) * BLOCK_SIZE);
             memcpy(e->w_dsp_dry, e->w_mvc_dry, sizeof(float) * BLOCK_SIZE);
+            for (int i = 0; i < BLOCK_SIZE; i++) e->w_dsp_gate[i] = 1.0f;
         } else {
             for (int i = 0; i < BLOCK_SIZE; i++) {
                 double m = (double)mvcmix[i];
                 e->w_ydsp[i] = (float)((1.0 - m) * (double)e->w_ydsp[i] + m * (double)e->w_ymvc[i]);
                 e->w_dsp_dry[i] = (float)((1.0 - m) * (double)e->w_dsp_dry[i] + m * (double)e->w_mvc_dry[i]);
+                e->w_dsp_gate[i] = (float)((1.0 - m) * (double)e->w_dsp_gate[i] + m);
             }
         }
     }
@@ -2015,11 +2030,13 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         if (full_svc) {
             memcpy(e->w_ydsp, e->w_ysvc, sizeof(float) * BLOCK_SIZE);
             memcpy(e->w_dsp_dry, e->w_svc_dry, sizeof(float) * BLOCK_SIZE);
+            for (int i = 0; i < BLOCK_SIZE; i++) e->w_dsp_gate[i] = 1.0f;
         } else {
             for (int i = 0; i < BLOCK_SIZE; i++) {
                 double m = (double)svcmix[i];
                 e->w_ydsp[i] = (float)((1.0 - m) * (double)e->w_ydsp[i] + m * (double)e->w_ysvc[i]);
                 e->w_dsp_dry[i] = (float)((1.0 - m) * (double)e->w_dsp_dry[i] + m * (double)e->w_svc_dry[i]);
+                e->w_dsp_gate[i] = (float)((1.0 - m) * (double)e->w_dsp_gate[i] + m);
             }
         }
     }
@@ -2039,43 +2056,56 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
 
     for (int i = 0; i < BLOCK_SIZE; i++) {
         float d_in = (full_rvc || full_pcnsf) ? 0.0f : e->w_dsp_dry[i];
+        float g_in = (full_rvc || full_pcnsf) ? 1.0f : e->w_dsp_gate[i];
         float d_del = d_in;
+        float g_del = g_in;
         if (np_dry_delay) {
             d_del = np_dry_delay[e->np_dry_pos];
             np_dry_delay[e->np_dry_pos] = d_in;
+            g_del = e->np_gate_delay[e->np_dry_pos];
+            e->np_gate_delay[e->np_dry_pos] = g_in;
             if (++e->np_dry_pos >= np_dlen) e->np_dry_pos = 0;
         }
         float d_dsp = d_in;
+        float g_dsp = g_in;
         if (!(full_rvc || full_pcnsf) && np_avail_now) {
             double m_np = np_mix_0 + (np_mix_1 - np_mix_0) * ((double)(i + 1) / (double)BLOCK_SIZE);
             if (m_np >= 1.0 - 1e-6) {
                 d_dsp = d_del;
+                g_dsp = g_del;
             } else if (m_np > 1e-6) {
                 double g_dry = m_np < 0.5 ? (1.0 - 2.0 * m_np) : 0.0;
                 double g_hyb = m_np > 0.5 ? (2.0 * m_np - 1.0) : 0.0;
                 d_dsp = (float)(g_hyb * (double)d_del + g_dry * (double)d_in);
+                g_dsp = (float)(g_hyb * (double)g_del + g_dry * (double)g_in);
             }
         }
         double y_sig = (double)e->w_ydsp[i];
         double d_al = (double)d_dsp;
+        double g_al = (double)g_dsp;
         /* Blend PC-NSF first, then RVC on top, so RVC <-> PC-NSF crossfades smoothly with zero hard cut! */
         if (full_pcnsf) {
             y_sig = (double)e->w_ypc[i];
             d_al = (double)e->w_pc_dry[i];
+            g_al = 1.0;
         } else if (pcnsf_running) {
             double mp = (double)pcmix[i];
             y_sig = (1.0 - mp) * y_sig + mp * (double)e->w_ypc[i];
             d_al = (1.0 - mp) * d_al + mp * (double)e->w_pc_dry[i];
+            g_al = (1.0 - mp) * g_al + mp;
         }
         if (full_rvc) {
             y_sig = (double)e->w_yrvc[i];
             d_al = (double)e->w_rvc_dry[i];
+            g_al = 1.0;
         } else if (rvc_running) {
             double mr = (double)rvcmix[i];
             y_sig = (1.0 - mr) * y_sig + mr * (double)e->w_yrvc[i];
             d_al = (1.0 - mr) * d_al + mr * (double)e->w_rvc_dry[i];
+            g_al = (1.0 - mr) * g_al + mr;
         }
         e->dry_aligned[i] = (float)d_al;
+        e->gate_aligned[i] = (float)g_al;
         wet_blend[i] = isfinite(y_sig) ? y_sig : 0.0;
     }
 #else
@@ -2089,6 +2119,7 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
     (void)full_svc;
     for (int i = 0; i < BLOCK_SIZE; i++) {
         e->dry_aligned[i] = e->w_dsp_dry[i];
+        e->gate_aligned[i] = e->w_dsp_gate[i];
         wet_blend[i] = isfinite(e->w_ydsp[i]) ? (double)e->w_ydsp[i] : 0.0;
     }
 #endif
@@ -2144,7 +2175,8 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
         y_post_spec[i] = v;
 
         double d_al = (double)e->dry_aligned[i];
-        double y_sig = e->sm_wet * v + (1.0 - e->sm_wet) * d_al;
+        double g_al = (double)e->gate_aligned[i];
+        double y_sig = e->sm_wet * v + (1.0 - e->sm_wet) * (d_al * g_al);
         if (e->byp > 1e-6) y_sig = (1.0 - e->byp) * y_sig + e->byp * d_al;
         if (!isfinite(y_sig)) y_sig = 0.0;
         out[i] = (float)y_sig;
@@ -2153,6 +2185,12 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
 
     /* Live 32-band Pre/Post Spectrum in neural modes (reuses idle SFStage 2048-pt RFFT at zero alloc!) */
     if (skip_dsp && p.spec_enable) {
+        if (!e->spec_was_on) {
+            memset(e->spec_pre_hist, 0, sizeof(e->spec_pre_hist));
+            memset(e->spec_post_hist, 0, sizeof(e->spec_post_hist));
+            e->spec_tick = 0;
+            e->spec_was_on = 1;
+        }
         memmove(e->spec_pre_hist, e->spec_pre_hist + BLOCK_SIZE, sizeof(float) * (SF_WIN - BLOCK_SIZE));
         memmove(e->spec_post_hist, e->spec_post_hist + BLOCK_SIZE, sizeof(float) * (SF_WIN - BLOCK_SIZE));
         for (int i = 0; i < BLOCK_SIZE; i++) {
@@ -2174,6 +2212,8 @@ void n3k0_engine_process(N3k0Engine *e, const float *in, float *out) {
                 e->sf.post_pow[k] = e->sf.xre[k] * e->sf.xre[k] + e->sf.xim[k] * e->sf.xim[k];
             n3k0_spec_update_band(e->spec.post_db, e->sf.post_pow, SF_NB, SAMPLE_RATE);
         }
+    } else {
+        e->spec_was_on = 0;
     }
 
     const double lim_rel = exp(-1.0 / (0.065 * SAMPLE_RATE));

@@ -830,7 +830,8 @@ class N3k0AudioBridgeService : IN3k0AudioBridge.Stub {
         var consecutiveErrors = 0
 
         while (running.get() && !Thread.currentThread().isInterrupted) {
-            if (rec == null || captureReopenRequested.compareAndSet(true, false)) {
+            val reopenRequested = captureReopenRequested.getAndSet(false)
+            if (rec == null || reopenRequested) {
                 val reopened = reopenCaptureInLoop(rec)
                 if (reopened != null) {
                     rec = reopened.first

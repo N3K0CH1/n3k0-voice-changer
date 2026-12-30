@@ -227,6 +227,7 @@ struct LinuxAudio {
     int mon_enabled;      /* atomic */
     uint32_t mon_gain_bits; /* atomic float bits via n3k0_{load,store}_f32_bits */
     float mon_gain_sm;    /* consumer-owned 5 ms smooth monitor gain ramp */
+    int mon_faded_out;    /* atomic: set by RT callback once fade-out reaches 0 */
     int mon_want_state;   /* atomic: desired monitor open/close for worker thread */
     int mon_needs_reopen; /* atomic: set by aa_mon_error_cb on disconnect/error */
     int cap_needs_reopen; /* atomic: set by aa_cap_error_cb on USB-C/BT route disconnect */
@@ -343,10 +344,11 @@ static aaudio_data_callback_result_t aa_mon_data_cb(AAudioStream *stream, void *
     float *out_st = (float *)audioData;
     int en = __atomic_load_n(&la->mon_enabled, __ATOMIC_ACQUIRE) &&
              __atomic_load_n(&g_mon_allowed, __ATOMIC_ACQUIRE);
+    if (en) __atomic_store_n(&la->mon_faded_out, 0, __ATOMIC_RELEASE);
 
     float gain = n3k0_load_f32_bits(&la->mon_gain_bits);
     if (!isfinite(gain) || gain < 0.0f) gain = 0.0f;
-    if (gain > 2.0f) gain = 2.0f;
+    if (gain > 4.0f) gain = 4.0f;
     float tgt_g = en ? gain : 0.0f;
 
     int out_sr = la->mon_stream_sr;
@@ -354,6 +356,8 @@ static aaudio_data_callback_result_t aa_mon_data_cb(AAudioStream *stream, void *
         la->mon_gain_sm = 0.0f;
         rt_ring_consumer_discard(&la->mon_ring, la->mon_target);
         memset(out_st, 0, (size_t)numFrames * 2u * sizeof(float));
+        if (__atomic_exchange_n(&la->mon_faded_out, 1, __ATOMIC_ACQ_REL) == 0)
+            aa_wake_fd(la->mon_wake_fd);
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
     }
 
@@ -394,7 +398,13 @@ static aaudio_data_callback_result_t aa_mon_data_cb(AAudioStream *stream, void *
         out_st[2 * i] *= g;
         out_st[2 * i + 1] *= g;
     }
-    la->mon_gain_sm = (!en && g <= 1e-4f) ? 0.0f : g;
+    if (!en && g <= 1e-4f) {
+        la->mon_gain_sm = 0.0f;
+        if (__atomic_exchange_n(&la->mon_faded_out, 1, __ATOMIC_ACQ_REL) == 0)
+            aa_wake_fd(la->mon_wake_fd);
+    } else {
+        la->mon_gain_sm = g;
+    }
     int32_t x = AAudioStream_getXRunCount(stream);
     if (x > 0) __atomic_store_n(&la->xruns, (uint32_t)x, __ATOMIC_RELAXED);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
@@ -444,6 +454,8 @@ static int aa_open_monitor_locked(LinuxAudio *la) {
 
     __atomic_store_n(&la->mon_open, 0, __ATOMIC_SEQ_CST);
     while (__atomic_load_n(&la->mon_pushing, __ATOMIC_SEQ_CST) != 0) usleep(50);
+    la->mon_gain_sm = 0.0f;
+    __atomic_store_n(&la->mon_faded_out, 0, __ATOMIC_RELEASE);
     rt_ring_reset(&la->mon_ring, la->mon_target);
     rt_ring_push_zeros(&la->mon_ring, (unsigned)la->mon_target, 6144u);
 
@@ -464,6 +476,8 @@ static void aa_close_monitor_locked(LinuxAudio *la) {
     AAudioStream_requestStop(la->mon_stream);
     AAudioStream_close(la->mon_stream);
     la->mon_stream = NULL;
+    la->mon_gain_sm = 0.0f;
+    __atomic_store_n(&la->mon_faded_out, 1, __ATOMIC_RELEASE);
 }
 
 static void aa_close_capture_locked(LinuxAudio *la) {
@@ -528,6 +542,7 @@ static void *aa_mon_worker_loop(void *arg) {
     LinuxAudio *la = (LinuxAudio *)arg;
     uint64_t next_retry_ms = 0;
     uint64_t next_cap_retry_ms = 0;
+    uint64_t mon_close_deadline_ms = 0;
     int cap_retry_cnt = 0;
 
     while (!__atomic_load_n(&la->mon_stop, __ATOMIC_ACQUIRE)) {
@@ -566,9 +581,12 @@ static void *aa_mon_worker_loop(void *arg) {
         }
         if (reopen && la->mon_stream) {
             aa_close_monitor_locked(la);
+            mon_close_deadline_ms = 0;
             next_retry_ms = now + 500ULL;
         }
+        int waiting_fade = 0;
         if (want) {
+            mon_close_deadline_ms = 0;
             if (!la->mon_stream && now >= next_retry_ms) {
                 if (aa_open_monitor_locked(la) != 0) {
                     next_retry_ms = aa_now_ms() + 600ULL;
@@ -578,7 +596,20 @@ static void *aa_mon_worker_loop(void *arg) {
             }
         } else {
             if (la->mon_stream) {
-                aa_close_monitor_locked(la);
+                if (!__atomic_load_n(&la->mon_faded_out, __ATOMIC_ACQUIRE)) {
+                    if (mon_close_deadline_ms == 0) mon_close_deadline_ms = now + 45ULL;
+                    if (now < mon_close_deadline_ms) {
+                        waiting_fade = 1;
+                    } else {
+                        aa_close_monitor_locked(la);
+                        mon_close_deadline_ms = 0;
+                    }
+                } else {
+                    aa_close_monitor_locked(la);
+                    mon_close_deadline_ms = 0;
+                }
+            } else {
+                mon_close_deadline_ms = 0;
             }
             next_retry_ms = 0;
         }
@@ -587,11 +618,14 @@ static void *aa_mon_worker_loop(void *arg) {
         pthread_mutex_unlock(&la->mon_lock);
 
         int timeout_ms = -1;
+        if (waiting_fade) {
+            timeout_ms = 10;
+        }
         if (waiting_retry) {
             uint64_t rem = (next_retry_ms > now) ? (next_retry_ms - now) : 25ULL;
             int t = rem > 600ULL ? 600 : (int)rem;
             if (t < 25) t = 25;
-            timeout_ms = t;
+            if (timeout_ms < 0 || t < timeout_ms) timeout_ms = t;
         }
         if (waiting_cap) {
             uint64_t rem = (next_cap_retry_ms > now) ? (next_cap_retry_ms - now) : 25ULL;
@@ -735,7 +769,8 @@ void n3k0_la_push_out(LinuxAudio *la, const float *out_src, int mon_on, float mo
         aa_wake_fd(la->mon_wake_fd);
     }
 
-    if (allow_mon) {
+    int keep_feed = allow_mon || !__atomic_load_n(&la->mon_faded_out, __ATOMIC_ACQUIRE);
+    if (keep_feed) {
         __atomic_fetch_add(&la->mon_pushing, 1, __ATOMIC_SEQ_CST);
         if (__atomic_load_n(&la->mon_open, __ATOMIC_SEQ_CST)) {
             rt_ring_push(&la->mon_ring, out_src, BLOCK_SIZE, 6144u);

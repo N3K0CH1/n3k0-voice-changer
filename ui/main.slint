@@ -109,7 +109,7 @@ export component MainWindow inherits Window {
     out property <length> dock-mic-w: dock-mic-box.width;
     out property <length> dock-out-w: dock-out-box.width;
     out property <length> cal-meter-w: max(120px, min(580px, root.width - 32px) - 48px);
-    out property <length> accent-modal-w: max(240px, min(440px, root.width - 64px) - 36px);
+    out property <length> accent-modal-w: max(240px, min(440px, root.width - 32px) - 36px);
     out property <float> ribbon-logical-w: max(160.0, (OpticalState.focus-mode ? focus-overlay.ribbon-w : stage-ws.ribbon-w) / 1px);
     out property <float> ribbon-logical-h: max(44.0, (OpticalState.focus-mode ? focus-overlay.ribbon-h : stage-ws.ribbon-h) / 1px);
 

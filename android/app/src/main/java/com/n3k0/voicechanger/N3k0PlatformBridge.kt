@@ -103,6 +103,16 @@ object N3k0PlatformBridge {
     @JvmStatic
     fun shouldPreserveBridgeOnExit(): Boolean = preserveBridgeOnExit
 
+    @JvmStatic
+    fun hasPreservedLiveBridgeSession(): Boolean =
+        lastLiveState && AdbBridgeManager.isBridgeConnected() && bridgeIsAlive()
+
+    @JvmStatic
+    fun isLastBypassedState(): Boolean = lastBypassedState
+
+    @JvmStatic
+    fun isLastMutedState(): Boolean = lastMutedState
+
     fun detachActivity(activity: N3k0MainActivity) {
         if (activityRef?.get() === activity) {
             activityRef = null

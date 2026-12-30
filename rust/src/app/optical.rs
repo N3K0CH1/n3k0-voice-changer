@@ -962,11 +962,15 @@ impl StudioController {
 
         // Re-render Stage Pitch Monitor automatically as the 220ms Horizon collapse/expand animates
         if self.cfg.last_workspace == 0 && !self.cfg.compact_mode {
-            let pw = (win.get_stage_pitch_w().round() as u32).max(200);
-            let ph = (win.get_stage_pitch_h().round() as u32).max(84);
-            if self.last_stage_pitch_px != (pw, ph) {
-                self.dirty.set(DirtyFlags::CHART_PITCH);
-                self.sync_dirty(win);
+            let raw_w = win.get_stage_pitch_w();
+            let raw_h = win.get_stage_pitch_h();
+            if raw_w.is_finite() && raw_w >= 1.0 && raw_h.is_finite() && raw_h >= 1.0 {
+                let pw = (raw_w.round() as u32).max(200);
+                let ph = (raw_h.round() as u32).max(84);
+                if self.last_stage_pitch_px != (pw, ph) {
+                    self.dirty.set(DirtyFlags::CHART_PITCH);
+                    self.sync_dirty(win);
+                }
             }
         }
 

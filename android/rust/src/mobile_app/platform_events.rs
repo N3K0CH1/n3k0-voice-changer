@@ -82,17 +82,21 @@ impl MobileCtrl {
                     && (!was_connected || snap.shm_fd != old_shm || snap.detected_tier != old_tier);
                 self.routing = snap;
 
+                let mut reattached = false;
                 if !was_connected && now_connected {
-                    if win.global::<MobileShell>().get_active_modal() == "routing_wizard" {
-                        self.set_active_modal(win, "");
+                    reattached = !self.live && self.reattach_preserved_bridge(win);
+                    if !reattached {
+                        if win.global::<MobileShell>().get_active_modal() == "routing_wizard" {
+                            self.set_active_modal(win, "");
+                        }
+                        self.show_toast(
+                            win,
+                            "ok",
+                            "Virtual Mic Bridge connected! Discord & apps will use N3K0.",
+                        );
                     }
-                    self.show_toast(
-                        win,
-                        "ok",
-                        "Virtual Mic Bridge connected! Discord & apps will use N3K0.",
-                    );
                 }
-                if swapped_bridge && self.live {
+                if !reattached && swapped_bridge && self.live {
                     self.restart_live_preserving_coach(win);
                 } else if was_connected && !now_connected && self.live {
                     self.stop_live(win);

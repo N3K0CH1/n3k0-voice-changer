@@ -437,9 +437,19 @@ pub fn wire(win: &MainWindow, ctrl: &Rc<RefCell<StudioController>>) {
         st.on_pitch_window_changed(move |sec| {
             if let Some(win) = w.upgrade() {
                 run_ctrl(&win, &c, EditPolicy::Commit, |s| {
-                    s.pitch_graph.span_s = (sec as f64).clamp(5.0, 30.0);
-                    win.global::<StageState>().set_pitch_window_sec(sec);
-                    s.dirty.set(DirtyFlags::CHART_PITCH | DirtyFlags::OPTICAL_SCENE);
+                    let norm = match sec {
+                        5 => 5,
+                        30 => 30,
+                        _ => 10,
+                    };
+                    s.cfg.pitch_window_s = norm;
+                    s.pitch_graph.span_s = norm as f64;
+                    win.global::<StageState>().set_pitch_window_sec(norm);
+                    s.dirty.set(
+                        DirtyFlags::CHART_PITCH
+                            | DirtyFlags::OPTICAL_SCENE
+                            | DirtyFlags::CONFIG_SAVE,
+                    );
                 });
             }
         });
