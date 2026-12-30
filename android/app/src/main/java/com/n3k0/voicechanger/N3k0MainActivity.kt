@@ -184,8 +184,10 @@ class N3k0MainActivity : GameActivity() {
             isFinishing = isFinishing,
             lastLiveState = N3k0PlatformBridge.lastLiveState,
             bridgeConnected = com.n3k0.voicechanger.adb.AdbBridgeManager.isBridgeConnected(),
-            hasActiveBridge = com.n3k0.voicechanger.adb.AdbBridgeManager.hasActiveBridge()
+            hasActiveBridge = com.n3k0.voicechanger.adb.AdbBridgeManager.hasActiveBridge(),
+            liveIsBridge = N3k0PlatformBridge.lastLiveIsBridge
         )
+        N3k0PlatformBridge.markRecreatingOnExit(isChangingConfigurations)
         N3k0PlatformBridge.markPreservingBridgeOnExit(preserveBridge)
         if (preserveBridge) {
             N3k0PlatformBridge.markRustNotReady()
@@ -584,11 +586,12 @@ class N3k0MainActivity : GameActivity() {
             isFinishing: Boolean,
             lastLiveState: Boolean,
             bridgeConnected: Boolean,
-            hasActiveBridge: Boolean = bridgeConnected
+            hasActiveBridge: Boolean = bridgeConnected,
+            liveIsBridge: Boolean = true
         ): Boolean {
-            if (!lastLiveState) return false
-            if (isChangingConfigurations) return bridgeConnected || hasActiveBridge
-            return !isFinishing && bridgeConnected
+            if (!lastLiveState || !liveIsBridge) return false
+            if (isChangingConfigurations || !isFinishing) return bridgeConnected || hasActiveBridge
+            return false
         }
     }
 }

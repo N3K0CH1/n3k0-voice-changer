@@ -368,11 +368,13 @@ impl VirtualMic {
 
     pub fn ensure(&self) -> Result<(), String> {
         if IS_WIN {
-            return if !find_vbcable_sink(true).is_empty() {
-                Ok(())
-            } else {
-                Err("VB-Cable / virtual audio driver not found — click 'Install VB-Cable (1-Click)' in Setup Wizard".into())
-            };
+            if !find_vbcable_sink(true).is_empty() {
+                return Ok(());
+            }
+            if windows::win_vbcable_missing_output(true) {
+                return Err("VB-Cable Output recording device is disabled — enable 'CABLE Output' in Windows Sound settings".into());
+            }
+            return Err("VB-Cable / virtual audio driver not found — click 'Install VB-Cable (1-Click)' in Setup Wizard".into());
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -535,5 +537,33 @@ mod tests {
         g.clear();
         assert_eq!(g.restore_target("fallback_mic"), Some("fallback_mic"));
         assert_eq!(g.restore_target("N3K0_VoiceChanger_Mic"), None);
+    }
+
+    #[test]
+    fn win_vbcable_requires_recording_output_and_keeps_third_party_fallback() {
+        let dev = |name: &str| AudioDevice {
+            name: name.to_string(),
+            desc: name.to_string(),
+        };
+        let sinks_vb = vec![dev("CABLE Input (VB-Audio Virtual Cable)")];
+        let sources_empty: Vec<AudioDevice> = vec![];
+        assert!(
+            windows::pick_win_virtual_pair_from(&sources_empty, &sinks_vb).is_none(),
+            "sink-only VB-Cable without CABLE Output must not be treated as ready"
+        );
+        assert!(windows::win_vbcable_missing_output_from(&sources_empty, &sinks_vb));
+
+        let sources_vb = vec![dev("CABLE Output (VB-Audio Virtual Cable)")];
+        let pair = windows::pick_win_virtual_pair_from(&sources_vb, &sinks_vb)
+            .expect("paired VB-Cable must succeed");
+        assert_eq!(pair.0, "CABLE Input (VB-Audio Virtual Cable)");
+        assert_eq!(pair.1, "CABLE Output (VB-Audio Virtual Cable)");
+        assert!(!windows::win_vbcable_missing_output_from(&sources_vb, &sinks_vb));
+
+        let sinks_vm = vec![dev("Virtual Speaker (Virtual Audio Driver)")];
+        let vm = windows::pick_win_virtual_pair_from(&sources_empty, &sinks_vm)
+            .expect("third-party sink-only fallback must remain available");
+        assert_eq!(vm.0, "Virtual Speaker (Virtual Audio Driver)");
+        assert!(vm.1.is_empty());
     }
 }

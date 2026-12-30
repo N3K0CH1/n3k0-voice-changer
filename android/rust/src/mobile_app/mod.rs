@@ -200,13 +200,20 @@ pub fn run_mobile_app() {
     // Virtual Mic Bridge call is live, detach cleanly WITHOUT stopping the remote audio bridge or FGS!
     timer.stop();
     sample_stop();
-    if jni_bridge::should_preserve_bridge_on_exit() {
+    let preserve_bridge = jni_bridge::should_preserve_bridge_on_exit();
+    let recreating = preserve_bridge || jni_bridge::is_activity_recreating_on_exit();
+    {
         let mut c = ctrl.borrow_mut();
-        c.save_recreated_ui_state(&win);
-        c.detach_bridge_for_recreate();
-    } else {
-        state::clear_recreated_state();
-        ctrl.borrow_mut().stop_live(&win);
+        if recreating {
+            c.save_recreated_ui_state(&win);
+        } else {
+            state::clear_recreated_state();
+        }
+        if preserve_bridge {
+            c.detach_bridge_for_recreate(&win);
+        } else {
+            c.stop_live(&win);
+        }
     }
     jni_bridge::clear_back_handler();
     jni_bridge::clear_event_sender();

@@ -138,6 +138,7 @@ impl MobileCtrl {
             "{} · {} {} · {} ({:.2}×)",
             target, vmode, emode, self.cfg.preset, self.cfg.formant
         );
+        jni_bridge::set_last_live_is_bridge(self.live && self.routing.bridge_connected);
         jni_bridge::update_foreground_state(
             self.live,
             self.effective_bypass(),

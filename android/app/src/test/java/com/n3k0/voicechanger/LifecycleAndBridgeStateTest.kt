@@ -5,6 +5,7 @@ import com.n3k0.voicechanger.adb.AdbBridgeManager
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Regression tests for Activity lifecycle bridge preservation (M1) and Wireless ADB
@@ -93,6 +94,57 @@ class LifecycleAndBridgeStateTest {
                 hasActiveBridge = true
             )
         )
+
+        // Background reclamation with transient Binder ping hiccup still preserves active bridge
+        assertTrue(
+            N3k0MainActivity.shouldPreserveBridgeOnDestroy(
+                isChangingConfigurations = false,
+                isFinishing = false,
+                lastLiveState = true,
+                bridgeConnected = false,
+                hasActiveBridge = true,
+                liveIsBridge = true
+            )
+        )
+
+        // Standalone live session with an idle/stale bridge handle must NOT preserve bridge
+        assertFalse(
+            N3k0MainActivity.shouldPreserveBridgeOnDestroy(
+                isChangingConfigurations = true,
+                isFinishing = false,
+                lastLiveState = true,
+                bridgeConnected = true,
+                hasActiveBridge = true,
+                liveIsBridge = false
+            )
+        )
+        assertFalse(
+            N3k0MainActivity.shouldPreserveBridgeOnDestroy(
+                isChangingConfigurations = false,
+                isFinishing = false,
+                lastLiveState = true,
+                bridgeConnected = true,
+                hasActiveBridge = true,
+                liveIsBridge = false
+            )
+        )
+    }
+
+    @Test
+    fun tryRestoreFlagPreservesStateOnFailureAndClearsOnRetrySuccess() {
+        val flag = AtomicBoolean(true)
+
+        // SecurityException or false return must keep flag armed for subsequent retry
+        assertFalse(AdbBridgeManager.tryRestoreFlag(flag) { false })
+        assertTrue(flag.get())
+
+        assertFalse(AdbBridgeManager.tryRestoreFlag(flag) { throw SecurityException("transient") })
+        assertTrue(flag.get())
+
+        // Once Settings.Global write succeeds, flag clears and further calls are no-ops
+        assertTrue(AdbBridgeManager.tryRestoreFlag(flag) { true })
+        assertFalse(flag.get())
+        assertFalse(AdbBridgeManager.tryRestoreFlag(flag) { true })
     }
 
     @Test

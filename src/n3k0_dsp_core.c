@@ -46,6 +46,7 @@ static pthread_mutex_t g_n3k0_log_lock = PTHREAD_MUTEX_INITIALIZER;
 static N3k0LogFn g_n3k0_log_fn = NULL;
 static void *g_n3k0_log_user = NULL;
 static int g_n3k0_log_inflight = 0; /* atomic: callbacks currently executing outside lock */
+static _Thread_local int g_n3k0_log_cb_depth = 0;
 
 void n3k0_log_set_cb(N3k0LogFn fn, void *user) {
     pthread_mutex_lock(&g_n3k0_log_lock);
@@ -55,7 +56,8 @@ void n3k0_log_set_cb(N3k0LogFn fn, void *user) {
     g_n3k0_log_user = user;
     pthread_mutex_unlock(&g_n3k0_log_lock);
     if (prev_fn && (prev_fn != fn || prev_user != user)) {
-        while (__atomic_load_n(&g_n3k0_log_inflight, __ATOMIC_ACQUIRE) != 0) {
+        int self_depth = g_n3k0_log_cb_depth;
+        while (__atomic_load_n(&g_n3k0_log_inflight, __ATOMIC_ACQUIRE) > self_depth) {
 #ifdef _WIN32
             Sleep(1);
 #else
@@ -87,7 +89,9 @@ void n3k0_logf(int level, const char *fmt, ...) {
         if (fn) __atomic_fetch_add(&g_n3k0_log_inflight, 1, __ATOMIC_SEQ_CST);
         pthread_mutex_unlock(&g_n3k0_log_lock);
         if (fn) {
+            g_n3k0_log_cb_depth++;
             fn(level, msg, user);
+            g_n3k0_log_cb_depth--;
             __atomic_fetch_sub(&g_n3k0_log_inflight, 1, __ATOMIC_RELEASE);
             return;
         }

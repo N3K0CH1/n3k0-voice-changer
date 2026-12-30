@@ -49,6 +49,8 @@ object N3k0PlatformBridge {
     private var cachedCaptureSilenced: Boolean = false
     @Volatile
     private var preserveBridgeOnExit: Boolean = false
+    @Volatile
+    private var recreatingOnExit: Boolean = false
     private val pendingPickLock = Any()
     @Volatile
     private var rustReady: Boolean = false
@@ -73,6 +75,10 @@ object N3k0PlatformBridge {
         private set
 
     @Volatile
+    var lastLiveIsBridge: Boolean = false
+        private set
+
+    @Volatile
     var lastBypassedState: Boolean = false
         private set
 
@@ -93,6 +99,7 @@ object N3k0PlatformBridge {
         appContext = activity.applicationContext
         activityRef = WeakReference(activity)
         preserveBridgeOnExit = false
+        recreatingOnExit = false
         AdbBridgeManager.init(activity.applicationContext)
     }
 
@@ -100,8 +107,20 @@ object N3k0PlatformBridge {
         preserveBridgeOnExit = preserve
     }
 
+    fun markRecreatingOnExit(recreating: Boolean) {
+        recreatingOnExit = recreating
+    }
+
     @JvmStatic
     fun shouldPreserveBridgeOnExit(): Boolean = preserveBridgeOnExit
+
+    @JvmStatic
+    fun isActivityRecreatingOnExit(): Boolean = recreatingOnExit
+
+    @JvmStatic
+    fun setLastLiveIsBridge(isBridge: Boolean) {
+        lastLiveIsBridge = isBridge
+    }
 
     @JvmStatic
     fun hasPreservedLiveBridgeSession(): Boolean =
@@ -143,6 +162,7 @@ object N3k0PlatformBridge {
         }
         nativeReady = false
         lastLiveState = false
+        lastLiveIsBridge = false
         AdbBridgeManager.stopDiscoveries()
         AdbBridgeManager.bridgeStopEngine()
         val ctx = appContext ?: return
@@ -153,6 +173,7 @@ object N3k0PlatformBridge {
 
     fun forceStopWhenNativeUnavailable() {
         lastLiveState = false
+        lastLiveIsBridge = false
         AdbBridgeManager.bridgeStopEngine()
         val ctx = appContext ?: return
         N3k0QuickTileService.requestSync(ctx)

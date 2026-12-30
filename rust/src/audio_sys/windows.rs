@@ -702,8 +702,10 @@ pub fn win_raw_devices(force: bool) -> (Vec<AudioDevice>, Vec<AudioDevice>) {
     }
 }
 
-pub fn pick_win_virtual_pair(force: bool) -> Option<(String, String, &'static str)> {
-    let (sources, sinks) = win_raw_devices(force);
+pub fn pick_win_virtual_pair_from(
+    sources: &[AudioDevice],
+    sinks: &[AudioDevice],
+) -> Option<(String, String, &'static str)> {
     for &(play_hint, cap_hint, lbl) in WIN_VIRTUAL_SINKS {
         if let Some(sink) = sinks
             .iter()
@@ -717,7 +719,12 @@ pub fn pick_win_virtual_pair(force: bool) -> Option<(String, String, &'static st
             }
         }
     }
+    // Keep sink-only fallback only for third-party drivers whose capture endpoint may be renamed;
+    // standard VB-Cable requires CABLE Output to be enabled so apps can actually receive audio.
     for &(play_hint, _cap_hint, lbl) in WIN_VIRTUAL_SINKS {
+        if play_hint == "cable input" {
+            continue;
+        }
         if let Some(sink) = sinks
             .iter()
             .find(|d| d.name.to_lowercase().contains(play_hint))
@@ -726,6 +733,26 @@ pub fn pick_win_virtual_pair(force: bool) -> Option<(String, String, &'static st
         }
     }
     None
+}
+
+pub fn win_vbcable_missing_output_from(sources: &[AudioDevice], sinks: &[AudioDevice]) -> bool {
+    let has_in = sinks
+        .iter()
+        .any(|d| d.name.to_lowercase().contains("cable input"));
+    let has_out = sources
+        .iter()
+        .any(|d| d.name.to_lowercase().contains("cable output"));
+    has_in && !has_out
+}
+
+pub fn win_vbcable_missing_output(force: bool) -> bool {
+    let (sources, sinks) = win_raw_devices(force);
+    win_vbcable_missing_output_from(&sources, &sinks)
+}
+
+pub fn pick_win_virtual_pair(force: bool) -> Option<(String, String, &'static str)> {
+    let (sources, sinks) = win_raw_devices(force);
+    pick_win_virtual_pair_from(&sources, &sinks)
 }
 
 pub fn win_any_default_capture_is_virtual() -> bool {

@@ -57,12 +57,23 @@ pub fn apply_preset_share_value(
     let pm_opt = val.get("pitch_mode").and_then(|x| x.as_i64());
     let af_opt = val.get("auto_formant").and_then(|x| x.as_bool());
 
+    if let Some(vm) = vm_opt {
+        if vm != MODE_FEM as i64 && vm != MODE_MASC as i64 {
+            return Err("Share code contains an invalid voice_mode");
+        }
+    }
+    if let Some(pm) = pm_opt {
+        if !(0..=2).contains(&pm) {
+            return Err("Share code contains an invalid pitch_mode");
+        }
+    }
+
     if valid_params.is_empty() && vm_opt.is_none() && pm_opt.is_none() && af_opt.is_none() {
         return Err("Share code contains no valid preset parameters");
     }
 
     if let Some(vm) = vm_opt {
-        let next_mode = if vm as i32 == MODE_MASC {
+        let next_mode = if vm == MODE_MASC as i64 {
             MODE_MASC
         } else {
             MODE_FEM
@@ -100,7 +111,7 @@ pub fn apply_preset_share_value(
     }
 
     if let Some(pm) = pm_opt {
-        cfg.pitch_mode = (pm as i32).clamp(0, 2);
+        cfg.pitch_mode = pm as i32;
     }
     if let Some(af) = af_opt {
         cfg.auto_formant = af;
@@ -116,4 +127,51 @@ pub fn apply_preset_share_value(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Shared Preset".to_string());
     Ok(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_preset_share_rejects_i64_truncation_bypass_and_keeps_cfg_unchanged() {
+        let mut cfg = AppConfig {
+            voice_mode: MODE_FEM,
+            pitch_mode: 1,
+            ..AppConfig::default()
+        };
+        let orig_pitch = cfg.get_param("pitch_st");
+
+        // 4294967297 == (1 << 32) + 1: would truncate to 1 (MODE_MASC) under `as i32`
+        let bad_vm = serde_json::json!({
+            "name": "EvilVM",
+            "voice_mode": 4_294_967_297_i64,
+            "params": { "pitch_st": 5.0 }
+        });
+        assert!(apply_preset_share_value(&mut cfg, &bad_vm).is_err());
+        assert_eq!(cfg.voice_mode, MODE_FEM);
+        assert_eq!(cfg.get_param("pitch_st"), orig_pitch);
+
+        // 4294967296 == (1 << 32): would truncate to 0 under `as i32`
+        let bad_pm = serde_json::json!({
+            "name": "EvilPM",
+            "pitch_mode": 4_294_967_296_i64,
+            "params": { "pitch_st": 5.0 }
+        });
+        assert!(apply_preset_share_value(&mut cfg, &bad_pm).is_err());
+        assert_eq!(cfg.pitch_mode, 1);
+        assert_eq!(cfg.get_param("pitch_st"), orig_pitch);
+
+        // Valid values still apply cleanly
+        let good = serde_json::json!({
+            "name": "Clean",
+            "voice_mode": 1,
+            "pitch_mode": 2,
+            "params": { "pitch_st": -3.5 }
+        });
+        assert_eq!(apply_preset_share_value(&mut cfg, &good).unwrap(), "Clean");
+        assert_eq!(cfg.voice_mode, MODE_MASC);
+        assert_eq!(cfg.pitch_mode, 2);
+        assert!((cfg.get_param("pitch_st") - (-3.5)).abs() < 1e-6);
+    }
 }

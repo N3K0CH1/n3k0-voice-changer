@@ -59,6 +59,7 @@ struct N3k0Host {
 
 static pthread_mutex_t g_host_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_host_active = 0;
+static _Thread_local int g_host_cb_depth = 0;
 
 static void host_emit(N3k0Host *h, int kind, const char *msg) {
     if (!h) return;
@@ -68,7 +69,9 @@ static void host_emit(N3k0Host *h, int kind, const char *msg) {
     if (cb) __atomic_fetch_add(&h->cb_inflight, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&h->cb_lock);
     if (cb) {
+        g_host_cb_depth++;
         cb(kind, msg ? msg : "", user);
+        g_host_cb_depth--;
         __atomic_fetch_sub(&h->cb_inflight, 1, __ATOMIC_RELEASE);
     }
 }
@@ -230,7 +233,7 @@ void n3k0_host_stop(N3k0Host *h) {
     pthread_mutex_unlock(&h->cb_lock);
 
     if (h->sess) n3k0_session_request_stop(h->sess);
-    if (h->th_started) {
+    if (h->th_started && !pthread_equal(pthread_self(), h->th)) {
         pthread_join(h->th, NULL);
         h->th_started = 0;
     }
@@ -238,7 +241,8 @@ void n3k0_host_stop(N3k0Host *h) {
         n3k0_session_destroy(h->sess);
         h->sess = NULL;
     }
-    while (__atomic_load_n(&h->cb_inflight, __ATOMIC_ACQUIRE) != 0) {
+    int self_depth = g_host_cb_depth;
+    while (__atomic_load_n(&h->cb_inflight, __ATOMIC_ACQUIRE) > self_depth) {
 #ifdef _WIN32
         Sleep(1);
 #else

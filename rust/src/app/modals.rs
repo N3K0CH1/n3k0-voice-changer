@@ -407,6 +407,15 @@ impl StudioController {
             ));
         }
         self.coach.auto_bypass = self.cfg.coach_auto_bypass;
+        if self.coach.active {
+            if self.coach.auto_bypass && !self.bypass {
+                self.coach.forced_bypass = true;
+                self.set_bypass(win, true, false);
+            } else if !self.coach.auto_bypass && self.coach.forced_bypass {
+                self.coach.forced_bypass = false;
+                self.set_bypass(win, false, false);
+            }
+        }
         self.pitch_graph.span_s = (self.cfg.pitch_window_s as f64).clamp(5.0, 30.0);
 
         self.undo.clear();

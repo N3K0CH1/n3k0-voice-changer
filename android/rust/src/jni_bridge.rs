@@ -274,6 +274,18 @@ pub fn should_preserve_bridge_on_exit() -> bool {
     call_bool("shouldPreserveBridgeOnExit")
 }
 
+pub fn is_activity_recreating_on_exit() -> bool {
+    call_bool("isActivityRecreatingOnExit")
+}
+
+pub fn set_last_live_is_bridge(is_bridge: bool) {
+    call_void(
+        "setLastLiveIsBridge",
+        "(Z)V",
+        &[JValue::Bool(is_bridge as u8)],
+    );
+}
+
 pub fn has_preserved_live_bridge_session() -> bool {
     call_bool("hasPreservedLiveBridgeSession")
 }
@@ -574,9 +586,15 @@ impl BridgeEngineTransport {
             return Err("UID 2000 virtual mic bridge failed to start audio session".into());
         }
 
-        let shm = attach_shm().ok();
+        let shm = match attach_shm() {
+            Ok(s) => s,
+            Err(err) => {
+                call_void("bridgeStopEngine", "()V", &[]);
+                return Err(format!("UID 2000 bridge telemetry attach failed: {err}"));
+            }
+        };
         Ok(Self {
-            shm,
+            shm: Some(shm),
             stopped: AtomicBool::new(false),
         })
     }

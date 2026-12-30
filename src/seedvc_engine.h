@@ -178,7 +178,7 @@ typedef struct {
     int failed;        /* atomic */
     int loading;       /* atomic */
     int ep_active_pub; /* atomic */
-    int heavy_gpu_pub; /* atomic: 1 only when content+estimator+vocoder all run on non-CPU EP */
+    int heavy_gpu_pub; /* atomic: 1 only when content+regulator+estimator+vocoder all run on non-CPU EP */
     int last_ms_x10;   /* atomic */
     uint32_t load_gen; /* atomic */
     uint32_t seen_load_gen;

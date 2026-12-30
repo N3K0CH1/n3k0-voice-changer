@@ -10,6 +10,7 @@
 #ifdef __linux__
 #include <poll.h>
 #include <sys/eventfd.h>
+#include <time.h>
 #include <unistd.h>
 #elif defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -17,6 +18,7 @@
 #endif
 #include <windows.h>
 #else
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -80,6 +82,24 @@ static inline void n3k0_wake_signal(const N3k0Wake *w) {
 #endif
 }
 
+static inline void n3k0_wake_sleep_fallback_ms(int timeout_ms) {
+#ifdef _WIN32
+    DWORD ms = (timeout_ms <= 0) ? 1u : (timeout_ms > 10000 ? 10000u : (DWORD)timeout_ms);
+    Sleep(ms);
+#else
+    struct timespec ts;
+    if (timeout_ms <= 0) {
+        ts.tv_sec = 0;
+        ts.tv_nsec = 100000L; /* 100 us */
+    } else {
+        int clamped = timeout_ms > 10000 ? 10000 : timeout_ms;
+        ts.tv_sec = clamped / 1000;
+        ts.tv_nsec = (long)(clamped % 1000) * 1000000L;
+    }
+    nanosleep(&ts, NULL);
+#endif
+}
+
 static inline void n3k0_wake_wait_ms(const N3k0Wake *w, int timeout_ms) {
 #ifdef __linux__
     if (w->fd >= 0) {
@@ -90,14 +110,14 @@ static inline void n3k0_wake_wait_ms(const N3k0Wake *w, int timeout_ms) {
             (void)r;
         }
     } else {
-        usleep(timeout_ms > 0 ? 1000 : 100);
+        n3k0_wake_sleep_fallback_ms(timeout_ms);
     }
 #elif defined(_WIN32)
     if (w->ev) WaitForSingleObject(w->ev, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms);
-    else Sleep(1);
+    else n3k0_wake_sleep_fallback_ms(timeout_ms);
 #else
     (void)w;
-    usleep(timeout_ms > 0 ? 1000 : 100);
+    n3k0_wake_sleep_fallback_ms(timeout_ms);
 #endif
 }
 

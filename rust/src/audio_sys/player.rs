@@ -144,29 +144,78 @@ impl SamplePlayer {
 
         #[cfg(not(target_os = "windows"))]
         {
-            let mut pw_args = Vec::new();
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+
+            let clamped_frac = start_frac.clamp(0.0, 0.995);
+            let start_idx = ((self.cached_pcm.len() as f64) * clamped_frac) as usize;
+            let eff_gain = if gain.is_finite() {
+                gain.clamp(0.0, 4.0)
+            } else {
+                1.0
+            };
+            let pcm_bytes: Vec<u8> = if start_idx < self.cached_pcm.len() {
+                let slice = &self.cached_pcm[start_idx..];
+                let mut buf = Vec::with_capacity(slice.len() * 4);
+                for &s in slice {
+                    let v = (s * eff_gain).clamp(-1.0, 1.0);
+                    buf.extend_from_slice(&v.to_le_bytes());
+                }
+                buf
+            } else {
+                Vec::new()
+            };
+
+            let spawn_raw = |prog: &str, args: &[String]| -> std::io::Result<Child> {
+                Command::new(prog)
+                    .args(args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+            };
+
+            let mut pw_args = vec![
+                "--raw".to_string(),
+                "--rate=48000".to_string(),
+                "--channels=1".to_string(),
+                "--format=f32".to_string(),
+            ];
             if !target_dev.is_empty() && target_dev != "default" {
                 pw_args.push("--target".to_string());
                 pw_args.push(target_dev.to_string());
             }
-            pw_args.push("--".to_string());
-            pw_args.push(path.to_string_lossy().into_owned());
+            pw_args.push("-".to_string());
 
-            let child = super::linux::spawn_daemon("pw-play", &pw_args).or_else(|_| {
-                let mut pa_args = Vec::new();
+            let child = spawn_raw("pw-play", &pw_args).or_else(|_| {
+                let mut pa_args = vec![
+                    "--raw".to_string(),
+                    "--rate=48000".to_string(),
+                    "--channels=1".to_string(),
+                    "--format=float32le".to_string(),
+                ];
                 if !target_dev.is_empty() && target_dev != "default" {
                     pa_args.push("-d".to_string());
                     pa_args.push(target_dev.to_string());
                 }
-                pa_args.push("--".to_string());
-                pa_args.push(path.to_string_lossy().into_owned());
-                super::linux::spawn_daemon("paplay", &pa_args)
+                spawn_raw("paplay", &pa_args)
             });
             match child {
-                Ok(c) => {
+                Ok(mut c) => {
+                    if let Some(mut stdin) = c.stdin.take() {
+                        let _ = std::thread::Builder::new()
+                            .name("n3k0-play-fb".into())
+                            .spawn(move || {
+                                for chunk in pcm_bytes.chunks(16384) {
+                                    if stdin.write_all(chunk).is_err() {
+                                        break;
+                                    }
+                                }
+                            });
+                    }
                     self.fallback_proc = Some(c);
                     self.started_at = Some(Instant::now());
-                    self.start_frac = 0.0;
+                    self.start_frac = clamped_frac;
                     self.total_dur = (self.cached_pcm.len() as f64 / 48000.0)
                         .max(total_dur)
                         .max(0.1);

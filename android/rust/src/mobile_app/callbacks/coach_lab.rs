@@ -83,6 +83,7 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
                 }
                 s.mark_cfg_dirty();
                 s.sync_shell(&win);
+                s.sync_foreground_notification();
             }
         });
 

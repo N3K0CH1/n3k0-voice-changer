@@ -587,12 +587,26 @@ object AdbBridgeManager {
         runCatching { latch.await(55, TimeUnit.SECONDS) }
     }
 
-    /** Synchronously restores `adb_wifi_enabled = 0` if toggled by us (called on job cancel/finally). */
+    internal fun tryRestoreFlag(
+        flag: java.util.concurrent.atomic.AtomicBoolean,
+        writeAction: () -> Boolean
+    ): Boolean {
+        if (!flag.get()) return false
+        val ok = runCatching { writeAction() }.getOrDefault(false)
+        if (ok) {
+            flag.set(false)
+        }
+        return ok
+    }
+
+    /** Synchronously restores `adb_wifi_enabled = 0` if toggled by us (clears flag only on write success). */
     fun restoreAdbWifiIfToggled() {
-        if (adbWifiToggledByUs.compareAndSet(true, false)) {
+        val ctx = appCtx ?: return
+        val restored = tryRestoreFlag(adbWifiToggledByUs) {
+            Settings.Global.putInt(ctx.contentResolver, "adb_wifi_enabled", 0)
+        }
+        if (restored) {
             discoveredConnectEndpoint = null
-            val ctx = appCtx ?: return
-            runCatching { Settings.Global.putInt(ctx.contentResolver, "adb_wifi_enabled", 0) }
         }
     }
 

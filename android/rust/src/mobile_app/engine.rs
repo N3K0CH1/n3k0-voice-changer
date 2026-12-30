@@ -450,7 +450,25 @@ impl MobileCtrl {
 
     /// Detaches an active UID 2000 bridge transport without stopping the remote audio session
     /// or Foreground Service (used on Activity recreation or OS background reclamation).
-    pub(crate) fn detach_bridge_for_recreate(&mut self) {
+    /// Cleanly terminates any active remote Test Lab recording, Coach practice session
+    /// (releasing Auto A/B Bypass & syncing Kotlin foreground state), and in-progress calibration
+    /// so no unowned remote state leaks across recreation!
+    pub(crate) fn detach_bridge_for_recreate(&mut self, win: &MobileWindow) {
+        if self.lab_recording {
+            if let Some(ref tr) = self.transport {
+                tr.record_stop();
+            }
+            self.lab_recording = false;
+            win.global::<MobileLab>().set_recording(false);
+        }
+        if self.coach_active {
+            self.finish_coach_session(win);
+        }
+        if self.calib_phase == 1 {
+            self.calib_phase = 0;
+            self.calib_start = None;
+            win.global::<MobileCalib>().set_phase(0);
+        }
         if self.routing.bridge_connected {
             if let Some(tr) = self.transport.take() {
                 tr.detach_without_stopping();

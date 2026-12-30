@@ -1973,6 +1973,11 @@ pub fn save_config_with_gen(
         }
     }
     fs::create_dir_all(&paths.config_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&paths.config_dir, fs::Permissions::from_mode(0o700));
+    }
     let seq = SAVE_CONFIG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = paths
         .config_dir
@@ -1980,10 +1985,19 @@ pub fn save_config_with_gen(
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let write_res = (|| -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+        }
         f.write_all(json.as_bytes())?;
         f.sync_all()?;
         Ok(())
@@ -2313,4 +2327,42 @@ pub fn parse_semver(tag: &str) -> Option<(u32, u32, u32, u32, String)> {
         return None;
     }
     Some((maj, min, pat, if pre.is_empty() { 1 } else { 0 }, pre.to_string()))
+}
+
+#[cfg(all(test, unix))]
+mod unix_perm_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn save_config_enforces_private_unix_permissions() {
+        let base = std::env::temp_dir().join(format!(
+            "n3k0_cfg_perm_test_{}_{}",
+            std::process::id(),
+            SAVE_CONFIG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let cfg_dir = base.join("conf");
+        let cfg_path = cfg_dir.join("config.json");
+        let paths = AppPaths {
+            root_dir: base.clone(),
+            assets_dir: base.join("assets"),
+            config_dir: cfg_dir.clone(),
+            config_path: cfg_path.clone(),
+            lock_path: cfg_dir.join("app.lock"),
+            echo_conf_path: cfg_dir.join("echo.conf"),
+            record_dir: base.join("rec"),
+            rvc_models_dir: base.join("models"),
+            rvc_voices_dir: base.join("voices"),
+        };
+
+        let cfg = AppConfig::default();
+        save_config(&paths, &cfg).expect("save_config should succeed");
+
+        let dir_mode = fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777;
+        let file_mode = fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+        let _ = fs::remove_dir_all(&base);
+
+        assert_eq!(dir_mode, 0o700, "config_dir must be owner-only 0700");
+        assert_eq!(file_mode, 0o600, "config.json must be owner-only 0600");
+    }
 }

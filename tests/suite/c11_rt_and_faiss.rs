@@ -21,6 +21,7 @@ const C_HARNESS: &str = r#"
 #include <string.h>
 
 #include "n3k0_log.h"
+#include "n3k0_wake.h"
 #include "rt_ring.h"
 #include "rvc_engine.h"
 
@@ -656,6 +657,24 @@ static void test_valid_faiss_and_voronoi_retrieval(const char *dir) {
     }
 }
 
+static void test_n3k0_wake_fallback_timeout(void) {
+    N3k0Wake w;
+    n3k0_wake_reset(&w);
+    CHECK(!n3k0_wake_is_open(&w));
+#ifdef __linux__
+    struct timespec t0, t1;
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t0) == 0);
+    n3k0_wake_wait_ms(&w, 35);
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t1) == 0);
+    double elapsed_ms = (double)(t1.tv_sec - t0.tv_sec) * 1000.0
+                      + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    /* Must honor caller timeout (~35ms), not spin at 1ms */
+    CHECK(elapsed_ms >= 20.0 && elapsed_ms < 500.0);
+#else
+    n3k0_wake_wait_ms(&w, 5);
+#endif
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2);
     const char *dir = argv[1];
@@ -664,6 +683,7 @@ int main(int argc, char **argv) {
     test_rt_ring_producer_overflow_cap();
     test_rt_ring_capture_overrun_and_silence_trim();
     test_rt_ring_playback_underrun_and_asrc();
+    test_n3k0_wake_fallback_timeout();
     test_malformed_faiss_and_npy(dir);
     test_valid_faiss_and_voronoi_retrieval(dir);
     printf("c11_rt_and_faiss: ALL PASSED\n");

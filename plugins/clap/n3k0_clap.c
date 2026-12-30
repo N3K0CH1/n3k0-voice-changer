@@ -394,7 +394,7 @@ static void clap_reset_io_buffers(N3k0ClapInst *inst, int reinit_lut) {
 static const char *const kFeatures[] = {"audio-effect", "pitch-shifter", "voice", "mono", "stereo", NULL};
 
 #ifndef N3K0_VERSION
-#define N3K0_VERSION "6.1.2"
+#define N3K0_VERSION "6.1.3"
 #endif
 
 static const clap_plugin_descriptor_t kDesc = {

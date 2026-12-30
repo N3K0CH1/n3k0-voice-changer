@@ -1,5 +1,26 @@
 # Changelog
 
+## 6.1.3 (2026-12-30)
+
+Final audit-convergence hardening release fixing **14 verified bugs and edge cases** across Desktop config security, share-code & Windows VB-Cable validation, Linux Test Lab playback, Android Activity recreation & Wireless ADB restore, C11 engine hardening, and CI release parity — verified with strict C11 `-Werror`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, **92** Desktop Rust workspace tests, **19** Android Rust unit tests, and Android Kotlin unit tests.
+
+### Desktop Rust, Security, Audio & CI (`rust/src/`, `.github/workflows/`)
+- **Config File & Directory Permissions (`config.rs`):** Enforced owner-only Unix permissions (`0700` on `config_dir` and `0600` on `config.*.tmp` before atomic rename to `config.json`) so persisted local API tokens are never group- or world-readable.
+- **Share-Code `i64` Validation (`domain/share.rs`):** Validated `voice_mode` (`0 | 1`) and `pitch_mode` (`0..=2`) as full `i64` values before mutating `AppConfig`, eliminating `i64 as i32` truncation bypasses.
+- **Active Voice Coach Backup Reconciliation (`app/modals.rs`):** Reconciled `coach.forced_bypass` and live engine bypass state when importing a `.n3k0profile` backup while a Voice Coach session is active.
+- **Windows VB-Cable Output Validation (`audio_sys/windows.rs`, `audio_sys/mod.rs`):** Required an enabled `CABLE Output` recording endpoint for standard VB-Cable (preserving sink-only fallback for third-party drivers) and returned a clear actionable diagnostic when `CABLE Output` is disabled.
+- **Linux Test Lab Fallback Playback (`audio_sys/player.rs`):** Streamed already-decoded `f32le` 48 kHz mono PCM from `start_frac` scaled by `gain` directly to `pw-play` / `paplay` stdin on Linux fallback, preserving exact seek offset and audition gain without temp files.
+- **OpenGL Shader Error Cleanup (`gpu_renderer/gl_state.rs`):** Deleted intermediate vertex/fragment shader handles on `create_shader` / `create_program` failure paths.
+- **CI Release Version Parity (`.github/workflows/build.yml`):** Added release tag vs. `Cargo.toml` version parity guards to both Linux and Windows build jobs (matching Android).
+
+### Android Lifecycle, Detach Cleanup & Wireless ADB (`android/`)
+- **Idle/Standalone Rotation State & Bridge Preservation Accuracy (`N3k0MainActivity.kt`, `N3k0PlatformBridge.kt`, `android/rust/`):** Tracked `isActivityRecreatingOnExit` and `lastLiveIsBridge` across the JNI boundary so Focus Mode, teleprompter, and Coach passage survive idle/Standalone rotations; gated bridge preservation on `liveIsBridge` (preventing Standalone sessions with a stale bridge handle from skipping teardown) while honoring `hasActiveBridge` on OS background reclamation too.
+- **Clean Detach & Fail-Closed Bridge Start (`engine.rs`, `jni_bridge.rs`, `callbacks/coach_lab.rs`):** Stopped active Test Lab recording, finished active Coach sessions (releasing `coach_forced_bypass` and syncing Kotlin notification state), and cancelled in-progress calibration before detaching a preserved bridge; made `BridgeEngineTransport::start_remote()` stop the remote engine and return `Err` if `attach_shm()` fails; synced Kotlin foreground notification state on Coach `auto_bypass` changes.
+- **Retry-Safe Wireless ADB Restore (`AdbBridgeManager.kt`):** Cleared `adbWifiToggledByUs` and `discoveredConnectEndpoint` only after `Settings.Global.putInt("adb_wifi_enabled", 0)` succeeds so transient failures stay armed for retry.
+
+### C11 Engine Hardening (`src/`)
+- **Wakeup Fallback Timeout & Defensive Callback Reentrancy (`n3k0_wake.h`, `n3k0_dsp_core.c`, `n3k0_engine_api.c`, `seedvc_engine.h`):** Honored caller `timeout_ms` in `n3k0_wake_wait_ms()` when `eventfd` / `CreateEvent` is unavailable (eliminating 1 ms busy-wait spin), added thread-local reentrancy guards in `n3k0_log_set_cb()` and `n3k0_host_stop()` for direct C-API callers, and updated `heavy_gpu_pub`'s comment to match all 4 GPU sessions.
+
 ## 6.1.2 (2026-12-30)
 
 Follow-up audit polish release fixing **12 verified findings** across Desktop Coach/backup sync, Seed-VC v2 mixed-EP priming, Android bridge re-attach & rotation state preservation, Mobile Focus Mode tablet/teleprompter/toast layout, and CI/test coverage — verified with strict C11 `-Werror`, **89** Desktop Rust tests, **17** Android Rust tests (with headless Focus Mode visual verification across `360×780`, `360×515`, `800×360`, and `1024×600`), and Android Kotlin unit tests.
