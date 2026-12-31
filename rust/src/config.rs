@@ -2362,7 +2362,7 @@ mod unix_perm_tests {
         fs::write(&cfg_path, "{}").unwrap();
         fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o644)).unwrap();
 
-        save_config(&paths, &cfg).expect("save_config should succeed");
+        save_config_with_gen(&paths, &cfg, None).expect("save_config should succeed");
 
         let dir_mode = fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777;
         let file_mode = fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
@@ -2391,7 +2391,7 @@ mod unix_perm_tests {
             rvc_models_dir: unowned_dir.join("models"),
             rvc_voices_dir: unowned_dir.join("voices"),
         };
-        let err = save_config(&paths, &AppConfig::default())
+        let err = save_config_with_gen(&paths, &AppConfig::default(), None)
             .expect_err("chmod failure on unowned config_dir must not return Ok");
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     }
