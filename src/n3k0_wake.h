@@ -82,9 +82,13 @@ static inline void n3k0_wake_signal(const N3k0Wake *w) {
 #endif
 }
 
+/* Fallback sleep when no eventfd/CreateEvent handle exists.
+ * timeout_ms <= 0 uses a short slice (100 us Unix / 1 ms Windows) because
+ * n3k0_wake_signal() is a no-op without an OS event handle and cannot interrupt
+ * an infinite sleep. Positive timeouts are honored in full without clamping. */
 static inline void n3k0_wake_sleep_fallback_ms(int timeout_ms) {
 #ifdef _WIN32
-    DWORD ms = (timeout_ms <= 0) ? 1u : (timeout_ms > 10000 ? 10000u : (DWORD)timeout_ms);
+    DWORD ms = (timeout_ms <= 0) ? 1u : (DWORD)timeout_ms;
     Sleep(ms);
 #else
     struct timespec ts;
@@ -92,9 +96,8 @@ static inline void n3k0_wake_sleep_fallback_ms(int timeout_ms) {
         ts.tv_sec = 0;
         ts.tv_nsec = 100000L; /* 100 us */
     } else {
-        int clamped = timeout_ms > 10000 ? 10000 : timeout_ms;
-        ts.tv_sec = clamped / 1000;
-        ts.tv_nsec = (long)(clamped % 1000) * 1000000L;
+        ts.tv_sec = timeout_ms / 1000;
+        ts.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
     }
     nanosleep(&ts, NULL);
 #endif

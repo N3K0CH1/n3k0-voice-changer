@@ -9,9 +9,10 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::audio_sys::{
     active_virtual_mic_target, any_default_capture_is_virtual, default_device_for,
-    default_device_fresh_for, ensure_no_feedback, evacuate_stray_sink_writers, find_vbcable_sink,
-    inspect_virtual_graph, is_own_virtual_mic, linux_graph_event_seq, list_devices_for,
-    restore_default_capture_target, set_default_source, virtual_mic_display_name, DeviceFlow,
+    default_device_fresh_for, ensure_no_feedback, evacuate_stray_sink_writers,
+    inspect_virtual_graph, is_own_virtual_mic, is_vbcable_installed, is_vbcable_output_disabled,
+    linux_graph_event_seq, list_devices_for, restore_default_capture_target, set_default_source,
+    virtual_mic_display_name, DeviceFlow,
 };
 use crate::config::{parse_param_text, preset_by_name, VoiceMode, IS_WIN};
 use crate::engine_ffi::{EngineEvent, FullTelemetry};
@@ -72,7 +73,7 @@ impl StudioController {
         let sinks = list_devices_for(DeviceFlow::Render, force);
         let def_src = default_device_for(DeviceFlow::Capture);
         let def_sink = default_device_for(DeviceFlow::Render);
-        let vbcable_present = !IS_WIN || !find_vbcable_sink(false).is_empty();
+        let vbcable_present = is_vbcable_installed(false);
         let vmic_display = virtual_mic_display_name(false);
         self.apply_refreshed_devices(
             win,
@@ -165,11 +166,18 @@ impl StudioController {
 
         if vbcable_present {
             self.devices.vbcable_needs_reboot = false;
-            if self.devices.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady)
-                && !self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
-            {
-                sys.set_vbcable_status("".into());
-                sys.set_vbcable_progress(0.0);
+            if !self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
+                if IS_WIN && is_vbcable_output_disabled(false) {
+                    sys.set_vbcable_status(
+                        "VB-Cable is installed, but 'CABLE Output' is disabled in Windows Sound settings — enable it under Recording devices.".into(),
+                    );
+                    sys.set_vbcable_progress(0.0);
+                } else if self.devices.vbcable_last_outcome
+                    != Some(VbCableOutcomeKind::InstalledReady)
+                {
+                    sys.set_vbcable_status("".into());
+                    sys.set_vbcable_progress(0.0);
+                }
             }
         }
         let prev_missing = self.devices.vbcable_missing;

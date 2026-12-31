@@ -53,20 +53,37 @@ pub fn apply_preset_share_value(
         })
         .unwrap_or_default();
 
-    let vm_opt = val.get("voice_mode").and_then(|x| x.as_i64());
-    let pm_opt = val.get("pitch_mode").and_then(|x| x.as_i64());
-    let af_opt = val.get("auto_formant").and_then(|x| x.as_bool());
-
-    if let Some(vm) = vm_opt {
-        if vm != MODE_FEM as i64 && vm != MODE_MASC as i64 {
-            return Err("Share code contains an invalid voice_mode");
+    let vm_opt = match val.get("voice_mode") {
+        Some(raw) => {
+            let vm = raw
+                .as_i64()
+                .ok_or("Share code contains an invalid voice_mode")?;
+            if vm != MODE_FEM as i64 && vm != MODE_MASC as i64 {
+                return Err("Share code contains an invalid voice_mode");
+            }
+            Some(vm)
         }
-    }
-    if let Some(pm) = pm_opt {
-        if !(0..=2).contains(&pm) {
-            return Err("Share code contains an invalid pitch_mode");
+        None => None,
+    };
+    let pm_opt = match val.get("pitch_mode") {
+        Some(raw) => {
+            let pm = raw
+                .as_i64()
+                .ok_or("Share code contains an invalid pitch_mode")?;
+            if !(0..=2).contains(&pm) {
+                return Err("Share code contains an invalid pitch_mode");
+            }
+            Some(pm)
         }
-    }
+        None => None,
+    };
+    let af_opt = match val.get("auto_formant") {
+        Some(raw) => Some(
+            raw.as_bool()
+                .ok_or("Share code contains an invalid auto_formant")?,
+        ),
+        None => None,
+    };
 
     if valid_params.is_empty() && vm_opt.is_none() && pm_opt.is_none() && af_opt.is_none() {
         return Err("Share code contains no valid preset parameters");
@@ -161,6 +178,30 @@ mod tests {
         assert!(apply_preset_share_value(&mut cfg, &bad_pm).is_err());
         assert_eq!(cfg.pitch_mode, 1);
         assert_eq!(cfg.get_param("pitch_st"), orig_pitch);
+
+        // Wrong-type / overflowing known fields alongside valid params must return Err & leave cfg intact
+        let bad_cases = [
+            serde_json::json!({ "voice_mode": u64::MAX, "params": { "pitch_st": 5.0 } }),
+            serde_json::json!({ "voice_mode": 1.5, "params": { "pitch_st": 5.0 } }),
+            serde_json::json!({ "voice_mode": "1", "params": { "pitch_st": 5.0 } }),
+            serde_json::json!({ "voice_mode": null, "params": { "pitch_st": 5.0 } }),
+            serde_json::json!({ "pitch_mode": u64::MAX, "params": { "pitch_st": 5.0 } }),
+            serde_json::json!({ "pitch_mode": 1.5, "params": { "pitch_st": 5.0 } }),
+            serde_json::json!({ "pitch_mode": "2", "params": { "pitch_st": 5.0 } }),
+            serde_json::json!({ "pitch_mode": null, "params": { "pitch_st": 5.0 } }),
+            serde_json::json!({ "auto_formant": 1, "params": { "pitch_st": 5.0 } }),
+            serde_json::json!({ "auto_formant": "true", "params": { "pitch_st": 5.0 } }),
+            serde_json::json!({ "auto_formant": null, "params": { "pitch_st": 5.0 } }),
+        ];
+        for bad in &bad_cases {
+            assert!(
+                apply_preset_share_value(&mut cfg, bad).is_err(),
+                "expected Err for malformed share payload: {bad}"
+            );
+            assert_eq!(cfg.voice_mode, MODE_FEM);
+            assert_eq!(cfg.pitch_mode, 1);
+            assert_eq!(cfg.get_param("pitch_st"), orig_pitch);
+        }
 
         // Valid values still apply cleanly
         let good = serde_json::json!({

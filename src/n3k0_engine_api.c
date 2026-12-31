@@ -46,6 +46,8 @@ struct N3k0Host {
     void *user;
     pthread_mutex_t cb_lock;
     int cb_inflight; /* atomic: callbacks currently executing outside cb_lock */
+    int refcount;    /* atomic: owner + live thread + active host_emit frames */
+    int stop_called; /* atomic: ensures n3k0_host_stop() releases owner ref once */
 
     pthread_t th;
     int th_started;
@@ -61,18 +63,42 @@ static pthread_mutex_t g_host_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_host_active = 0;
 static _Thread_local int g_host_cb_depth = 0;
 
+static void host_final_destroy(N3k0Host *h) {
+    if (!h) return;
+    if (h->sess) {
+        n3k0_session_destroy(h->sess);
+        h->sess = NULL;
+    }
+    pthread_mutex_destroy(&h->cb_lock);
+    free(h);
+    pthread_mutex_lock(&g_host_lifecycle_lock);
+    g_host_active = 0;
+    pthread_mutex_unlock(&g_host_lifecycle_lock);
+}
+
+static inline void host_unref(N3k0Host *h) {
+    if (!h) return;
+    if (__atomic_sub_fetch(&h->refcount, 1, __ATOMIC_ACQ_REL) == 0) {
+        host_final_destroy(h);
+    }
+}
+
 static void host_emit(N3k0Host *h, int kind, const char *msg) {
     if (!h) return;
     pthread_mutex_lock(&h->cb_lock);
     N3k0EventCb cb = h->cb;
     void *user = h->user;
-    if (cb) __atomic_fetch_add(&h->cb_inflight, 1, __ATOMIC_SEQ_CST);
+    if (cb) {
+        __atomic_fetch_add(&h->refcount, 1, __ATOMIC_ACQ_REL);
+        __atomic_fetch_add(&h->cb_inflight, 1, __ATOMIC_SEQ_CST);
+    }
     pthread_mutex_unlock(&h->cb_lock);
     if (cb) {
         g_host_cb_depth++;
         cb(kind, msg ? msg : "", user);
         g_host_cb_depth--;
         __atomic_fetch_sub(&h->cb_inflight, 1, __ATOMIC_RELEASE);
+        host_unref(h);
     }
 }
 
@@ -104,11 +130,17 @@ static void host_publish_telemetry(N3k0Engine *e, void *user) {
 
 static void *n3k0_live_thread(void *arg) {
     N3k0Host *h = (N3k0Host *)arg;
+    /* Synchronize with n3k0_host_start() so h->th and h->th_started are visible
+     * before any callback can inspect them (e.g. reentrant n3k0_host_stop). */
+    pthread_mutex_lock(&h->cb_lock);
+    pthread_mutex_unlock(&h->cb_lock);
+
     int rc = n3k0_session_run(h->sess);
     __atomic_store_n(&h->alive, 0, __ATOMIC_RELEASE);
     char code_buf[32];
     snprintf(code_buf, sizeof(code_buf), "%d", rc);
     host_emit(h, N3K0_EV_EXITED, code_buf);
+    host_unref(h);
     return NULL;
 }
 
@@ -133,6 +165,7 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
     }
     h->cb = cb;
     h->user = user;
+    __atomic_store_n(&h->refcount, 1, __ATOMIC_RELEASE);
     pthread_mutex_init(&h->cb_lock, NULL);
 
     Params init_p = n3k0_params_default();
@@ -187,60 +220,75 @@ N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user)
             usleep(50);
 #endif
         }
-        pthread_mutex_destroy(&h->cb_lock);
-        free(h);
-        pthread_mutex_lock(&g_host_lifecycle_lock);
-        g_host_active = 0;
-        pthread_mutex_unlock(&g_host_lifecycle_lock);
+        host_unref(h);
         return NULL;
     }
 
     __atomic_store_n(&h->alive, 1, __ATOMIC_RELEASE);
-    if (pthread_create(&h->th, NULL, n3k0_live_thread, h) != 0) {
-        __atomic_store_n(&h->alive, 0, __ATOMIC_RELEASE);
-        n3k0_log_set_cb(NULL, NULL);
-        pthread_mutex_lock(&h->cb_lock);
-        h->cb = NULL;
-        h->user = NULL;
-        pthread_mutex_unlock(&h->cb_lock);
-        n3k0_session_destroy(h->sess);
-        while (__atomic_load_n(&h->cb_inflight, __ATOMIC_ACQUIRE) != 0) {
-#ifdef _WIN32
-            Sleep(1);
-#else
-            usleep(50);
-#endif
-        }
-        pthread_mutex_destroy(&h->cb_lock);
-        free(h);
-        pthread_mutex_lock(&g_host_lifecycle_lock);
-        g_host_active = 0;
-        pthread_mutex_unlock(&g_host_lifecycle_lock);
-        return NULL;
-    }
-    h->th_started = 1;
-    return h;
-}
-
-void n3k0_host_stop(N3k0Host *h) {
-    if (!h) return;
-    /* g_host_active remains 1 until teardown completes, serializing starts without holding
-     * g_host_lifecycle_lock across thread join or callback drain. */
-    n3k0_log_set_cb(NULL, NULL);
+    /* Hold cb_lock across pthread_create so n3k0_live_thread observes h->th and h->th_started == 1
+     * before entering n3k0_session_run or emitting any event callback. */
     pthread_mutex_lock(&h->cb_lock);
+    __atomic_fetch_add(&h->refcount, 1, __ATOMIC_ACQ_REL);
+    int pc_rc = pthread_create(&h->th, NULL, n3k0_live_thread, h);
+    if (pc_rc == 0) {
+        h->th_started = 1;
+        pthread_mutex_unlock(&h->cb_lock);
+        return h;
+    }
+    __atomic_fetch_sub(&h->refcount, 1, __ATOMIC_ACQ_REL);
     h->cb = NULL;
     h->user = NULL;
     pthread_mutex_unlock(&h->cb_lock);
 
-    if (h->sess) n3k0_session_request_stop(h->sess);
-    if (h->th_started && !pthread_equal(pthread_self(), h->th)) {
-        pthread_join(h->th, NULL);
+    __atomic_store_n(&h->alive, 0, __ATOMIC_RELEASE);
+    n3k0_log_set_cb(NULL, NULL);
+    while (__atomic_load_n(&h->cb_inflight, __ATOMIC_ACQUIRE) != 0) {
+#ifdef _WIN32
+        Sleep(1);
+#else
+        usleep(50);
+#endif
+    }
+    host_unref(h);
+    return NULL;
+}
+
+void n3k0_host_stop(N3k0Host *h) {
+    if (!h) return;
+    if (__atomic_exchange_n(&h->stop_called, 1, __ATOMIC_ACQ_REL) != 0) return;
+
+    /* g_host_active remains 1 until host_final_destroy() runs (refcount == 0), serializing
+     * starts without holding g_host_lifecycle_lock across thread join or callback drain. */
+    n3k0_log_set_cb(NULL, NULL);
+    pthread_mutex_lock(&h->cb_lock);
+    h->cb = NULL;
+    h->user = NULL;
+    int started = h->th_started;
+    pthread_t th = h->th;
+    int is_live_thread = started && pthread_equal(pthread_self(), th);
+    if (is_live_thread) {
         h->th_started = 0;
     }
-    if (h->sess) {
-        n3k0_session_destroy(h->sess);
-        h->sess = NULL;
+    pthread_mutex_unlock(&h->cb_lock);
+
+    if (h->sess) n3k0_session_request_stop(h->sess);
+
+    if (is_live_thread) {
+        /* Reentrant stop from inside a live-thread event callback: detach the live thread
+         * and release only the owner ref. h->sess, h->cb_lock, and h stay alive until
+         * host_emit() and n3k0_live_thread() finish unwinding and drop refcount to 0. */
+        pthread_detach(th);
+        host_unref(h);
+        return;
     }
+
+    if (started) {
+        pthread_join(th, NULL);
+        pthread_mutex_lock(&h->cb_lock);
+        h->th_started = 0;
+        pthread_mutex_unlock(&h->cb_lock);
+    }
+
     int self_depth = g_host_cb_depth;
     while (__atomic_load_n(&h->cb_inflight, __ATOMIC_ACQUIRE) > self_depth) {
 #ifdef _WIN32
@@ -249,11 +297,9 @@ void n3k0_host_stop(N3k0Host *h) {
         usleep(50);
 #endif
     }
-    pthread_mutex_destroy(&h->cb_lock);
-    free(h);
-    pthread_mutex_lock(&g_host_lifecycle_lock);
-    g_host_active = 0;
-    pthread_mutex_unlock(&g_host_lifecycle_lock);
+    /* Releases owner ref: destroys immediately when self_depth == 0, or defers to the
+     * outer host_emit() frame on this thread when called reentrantly from a log callback. */
+    host_unref(h);
 }
 
 int n3k0_host_is_alive(const N3k0Host *h) {

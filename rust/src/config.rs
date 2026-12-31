@@ -1976,7 +1976,7 @@ pub fn save_config_with_gen(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&paths.config_dir, fs::Permissions::from_mode(0o700));
+        fs::set_permissions(&paths.config_dir, fs::Permissions::from_mode(0o700))?;
     }
     let seq = SAVE_CONFIG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = paths
@@ -1996,7 +1996,7 @@ pub fn save_config_with_gen(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
         f.write_all(json.as_bytes())?;
         f.sync_all()?;
@@ -2356,6 +2356,12 @@ mod unix_perm_tests {
         };
 
         let cfg = AppConfig::default();
+        // Pre-create permissive 0755 dir and 0644 config file to confirm save_config tightens both
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::set_permissions(&cfg_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&cfg_path, "{}").unwrap();
+        fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o644)).unwrap();
+
         save_config(&paths, &cfg).expect("save_config should succeed");
 
         let dir_mode = fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777;
@@ -2364,5 +2370,29 @@ mod unix_perm_tests {
 
         assert_eq!(dir_mode, 0o700, "config_dir must be owner-only 0700");
         assert_eq!(file_mode, 0o600, "config.json must be owner-only 0600");
+    }
+
+    #[test]
+    fn save_config_propagates_unix_chmod_failure() {
+        // Non-root users cannot chmod /etc (create_dir_all("/etc") is a no-op because it exists,
+        // so the failure occurs specifically at set_permissions). Skip if running as root.
+        let unowned_dir = PathBuf::from("/etc");
+        if fs::set_permissions(&unowned_dir, fs::Permissions::from_mode(0o755)).is_ok() {
+            return;
+        }
+        let paths = AppPaths {
+            root_dir: unowned_dir.clone(),
+            assets_dir: unowned_dir.join("assets"),
+            config_dir: unowned_dir.clone(),
+            config_path: unowned_dir.join("n3k0_never_written.json"),
+            lock_path: unowned_dir.join("app.lock"),
+            echo_conf_path: unowned_dir.join("echo.conf"),
+            record_dir: unowned_dir.join("rec"),
+            rvc_models_dir: unowned_dir.join("models"),
+            rvc_voices_dir: unowned_dir.join("voices"),
+        };
+        let err = save_config(&paths, &AppConfig::default())
+            .expect_err("chmod failure on unowned config_dir must not return Ok");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }

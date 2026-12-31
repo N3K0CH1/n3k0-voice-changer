@@ -300,6 +300,15 @@ impl MobileCtrl {
                 .map(|h| Box::new(LocalEngineTransport::new(Arc::new(h))) as Box<dyn EngineTransport>)
         };
 
+        self.finish_start_live_result(win, started);
+    }
+
+    pub(crate) fn finish_start_live_result(
+        &mut self,
+        win: &MobileWindow,
+        started: Result<Box<dyn EngineTransport>, String>,
+    ) {
+        let sh = win.global::<MobileShell>();
         match started {
             Ok(tr) => {
                 self.transport = Some(tr);
@@ -340,6 +349,7 @@ impl MobileCtrl {
                 self.transport = None;
                 self.motion.set_error_alert(true);
                 sh.set_engine_state("error".into());
+                self.sync_foreground_notification();
                 self.show_toast(win, "err", &err);
             }
         }
@@ -354,9 +364,19 @@ impl MobileCtrl {
         if !jni_bridge::has_preserved_live_bridge_session() {
             return false;
         }
-        match BridgeEngineTransport::reattach_remote() {
+        let res = BridgeEngineTransport::reattach_remote()
+            .map(|tr| Box::new(tr) as Box<dyn EngineTransport>);
+        self.finish_reattach_result(win, res)
+    }
+
+    pub(crate) fn finish_reattach_result(
+        &mut self,
+        win: &MobileWindow,
+        res: Result<Box<dyn EngineTransport>, String>,
+    ) -> bool {
+        match res {
             Ok(tr) => {
-                self.transport = Some(Box::new(tr));
+                self.transport = Some(tr);
                 self.live = true;
                 self.bypassed = jni_bridge::last_bypassed_state();
                 self.muted = jni_bridge::last_muted_state();
@@ -372,6 +392,13 @@ impl MobileCtrl {
             }
             Err(err) => {
                 log::warn!("Preserved bridge reattach declined: {err}");
+                self.live = false;
+                self.transport = None;
+                // Stop any unattachable remote engine and synchronize Kotlin FGS/bridge state
+                // so a stale preserved session can never linger after a failed reattach.
+                jni_bridge::bridge_stop_engine();
+                self.sync_shell(win);
+                self.sync_foreground_notification();
                 false
             }
         }
@@ -464,10 +491,21 @@ impl MobileCtrl {
         if self.coach_active {
             self.finish_coach_session(win);
         }
-        if self.calib_phase == 1 {
+        if self.calib_phase == 1 || self.calib_started_relearn {
+            let had_relearn = self.calib_started_relearn;
             self.calib_phase = 0;
             self.calib_start = None;
+            self.calib_started_relearn = false;
             win.global::<MobileCalib>().set_phase(0);
+            if had_relearn {
+                self.cfg.f0_est = self.calib_prev_f0;
+                self.cfg.timbre_est = self.calib_prev_vtl;
+                self.cfg.h12_est = self.calib_prev_h12;
+                self.cfg.profile_conf = self.calib_prev_conf;
+                if let Some(ref tr) = self.transport {
+                    tr.relearn();
+                }
+            }
         }
         if self.routing.bridge_connected {
             if let Some(tr) = self.transport.take() {
@@ -498,10 +536,21 @@ impl MobileCtrl {
         self.coach_last_tel_at = None;
         self.coach_streak_s = 0.0;
         win.global::<MobileCoach>().set_active(false);
-        if self.calib_phase == 1 {
+        if self.calib_phase == 1 || self.calib_started_relearn {
+            let had_relearn = self.calib_started_relearn;
             self.calib_phase = 0;
             self.calib_start = None;
+            self.calib_started_relearn = false;
             win.global::<MobileCalib>().set_phase(0);
+            if had_relearn {
+                self.cfg.f0_est = self.calib_prev_f0;
+                self.cfg.timbre_est = self.calib_prev_vtl;
+                self.cfg.h12_est = self.calib_prev_h12;
+                self.cfg.profile_conf = self.calib_prev_conf;
+                if let Some(ref tr) = self.transport {
+                    tr.relearn();
+                }
+            }
         }
         self.motion.set_voice_telemetry(false, -90.0, 0.0, false);
         self.motion.set_gold_streak(false);
@@ -640,26 +689,48 @@ mod tests {
     }
 
     #[cfg(not(target_os = "android"))]
-    #[test]
-    fn focus_mode_renders_ribbon_and_hero_across_orientations() {
+    fn with_headless_mobile_window<
+        F: FnOnce(&MobileWindow, &std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>),
+    >(
+        f: F,
+    ) {
+        use std::cell::RefCell;
         use std::rc::Rc;
+        use std::sync::Mutex;
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{Platform, WindowAdapter};
-        use slint::{PhysicalSize, Rgb8Pixel};
 
-        struct HeadlessSwPlatform(Rc<MinimalSoftwareWindow>);
+        static UI_TEST_LOCK: Mutex<()> = Mutex::new(());
+        thread_local! {
+            static LAST_SW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
+        }
+
+        struct HeadlessSwPlatform;
         impl Platform for HeadlessSwPlatform {
             fn create_window_adapter(
                 &self,
             ) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-                Ok(self.0.clone())
+                let sw = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                LAST_SW.with(|cell| *cell.borrow_mut() = Some(sw.clone()));
+                Ok(sw)
             }
         }
 
-        let sw = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        let _ = slint::platform::set_platform(Box::new(HeadlessSwPlatform(sw.clone())));
-
+        let _guard = UI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = slint::platform::set_platform(Box::new(HeadlessSwPlatform));
         let win = MobileWindow::new().expect("MobileWindow::new");
+        let sw = LAST_SW
+            .with(|cell| cell.borrow_mut().take())
+            .expect("HeadlessSwPlatform should create MinimalSoftwareWindow");
+        f(&win, &sw);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn focus_mode_renders_ribbon_and_hero_across_orientations() {
+        use slint::{PhysicalSize, Rgb8Pixel};
+
+        with_headless_mobile_window(|win, sw| {
         let sh = win.global::<MobileShell>();
         sh.set_focus_mode(true);
         sh.set_engine_state("live".into());
@@ -756,5 +827,112 @@ mod tests {
                 writer.write_image_data(&raw).expect("png data");
             }
         }
+        });
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn failed_start_reattach_sync_foreground_and_detach_resets_calibration() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use crate::jni_bridge::test_spy;
+
+        struct FakeTransport {
+            relearn_calls: Arc<AtomicUsize>,
+            detach_calls: Arc<AtomicUsize>,
+            stop_calls: Arc<AtomicUsize>,
+        }
+        impl EngineTransport for FakeTransport {
+            fn set_param_id(&self, _id: ParamId, _val: f64) {}
+            fn set_params_batch(&self, _items: &[(ParamId, f64)]) {}
+            fn relearn(&self) {
+                self.relearn_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            fn record_start(&self, _wet: &str, _dry: &str) {}
+            fn record_stop(&self) {}
+            fn rvc_load(&self, _v: &str, _v2: &str, _vec: &str, _fcpe: &str, _idx: &str) {}
+            fn rvc_unload(&self) {}
+            fn poll_telemetry(&self, _out: &mut FullTelemetry) -> bool {
+                false
+            }
+            fn is_alive(&self) -> bool {
+                true
+            }
+            fn stop(&self) {
+                self.stop_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            fn detach_without_stopping(&self) {
+                self.detach_calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        with_headless_mobile_window(|win, _sw| {
+            let mirror = Arc::new(super::super::state::BackMirror::new());
+            let mut ctrl = MobileCtrl::new(mirror);
+            ctrl.routing.bridge_connected = true;
+
+            // 1. Failed remote start must synchronize FGS stopped & lastLiveIsBridge = false
+            test_spy::reset();
+            test_spy::LAST_FGS_LIVE.store(true, Ordering::SeqCst);
+            test_spy::LAST_LIVE_IS_BRIDGE.store(true, Ordering::SeqCst);
+            ctrl.finish_start_live_result(win, Err("injected attach_shm failure".into()));
+            assert!(!ctrl.live);
+            assert!(ctrl.transport.is_none());
+            assert!(test_spy::FGS_SYNC_COUNT.load(Ordering::SeqCst) >= 1);
+            assert!(!test_spy::LAST_FGS_LIVE.load(Ordering::SeqCst));
+            assert!(!test_spy::LAST_LIVE_IS_BRIDGE.load(Ordering::SeqCst));
+
+            // 2. Failed preserved-bridge reattach must stop unattachable bridge & sync FGS stopped
+            test_spy::reset();
+            test_spy::LAST_FGS_LIVE.store(true, Ordering::SeqCst);
+            test_spy::LAST_LIVE_IS_BRIDGE.store(true, Ordering::SeqCst);
+            let ok = ctrl.finish_reattach_result(win, Err("injected reattach failure".into()));
+            assert!(!ok);
+            assert!(!ctrl.live);
+            assert_eq!(test_spy::BRIDGE_STOP_COUNT.load(Ordering::SeqCst), 1);
+            assert!(test_spy::FGS_SYNC_COUNT.load(Ordering::SeqCst) >= 1);
+            assert!(!test_spy::LAST_FGS_LIVE.load(Ordering::SeqCst));
+            assert!(!test_spy::LAST_LIVE_IS_BRIDGE.load(Ordering::SeqCst));
+
+            // 3. Detaching bridge during active calibration must restore baseline, clear relearn flag,
+            //    reset remote estimator via tr.relearn(), and detach without stopping bridge
+            let relearn_calls = Arc::new(AtomicUsize::new(0));
+            let detach_calls = Arc::new(AtomicUsize::new(0));
+            let stop_calls = Arc::new(AtomicUsize::new(0));
+            ctrl.transport = Some(Box::new(FakeTransport {
+                relearn_calls: Arc::clone(&relearn_calls),
+                detach_calls: Arc::clone(&detach_calls),
+                stop_calls: Arc::clone(&stop_calls),
+            }));
+            ctrl.live = true;
+            ctrl.calib_phase = 1;
+            ctrl.calib_start = Some(Instant::now());
+            ctrl.calib_started_relearn = true;
+            ctrl.calib_prev_f0 = 132.5;
+            ctrl.calib_prev_vtl = 1280.0;
+            ctrl.calib_prev_h12 = Some(2.4);
+            ctrl.calib_prev_conf = 0.9;
+            ctrl.cfg.f0_est = 0.0;
+            ctrl.cfg.timbre_est = 0.0;
+            ctrl.cfg.h12_est = None;
+            ctrl.cfg.profile_conf = 0.0;
+
+            ctrl.detach_bridge_for_recreate(win);
+
+            assert!(!ctrl.live);
+            assert!(ctrl.transport.is_none());
+            assert_eq!(ctrl.calib_phase, 0);
+            assert!(ctrl.calib_start.is_none());
+            assert!(!ctrl.calib_started_relearn);
+            assert!((ctrl.cfg.f0_est - 132.5).abs() < 1e-6);
+            assert!((ctrl.cfg.timbre_est - 1280.0).abs() < 1e-6);
+            assert_eq!(ctrl.cfg.h12_est, Some(2.4));
+            assert!((ctrl.cfg.profile_conf - 0.9).abs() < 1e-6);
+            assert_eq!(relearn_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(detach_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(stop_calls.load(Ordering::SeqCst), 0);
+
+            ctrl.shutdown_cfg_saver();
+        });
     }
 }

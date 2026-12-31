@@ -670,8 +670,37 @@ static void test_n3k0_wake_fallback_timeout(void) {
                       + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
     /* Must honor caller timeout (~35ms), not spin at 1ms */
     CHECK(elapsed_ms >= 20.0 && elapsed_ms < 500.0);
+
+    /* Zero and negative timeouts on uninitialized fallback must return promptly without hanging */
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t0) == 0);
+    n3k0_wake_wait_ms(&w, 0);
+    n3k0_wake_wait_ms(&w, -1);
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t1) == 0);
+    double short_ms = (double)(t1.tv_sec - t0.tv_sec) * 1000.0
+                    + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    CHECK(short_ms < 100.0);
+
+    /* Initialized eventfd handle must wake immediately when signaled */
+    CHECK(n3k0_wake_init(&w) == 0);
+    CHECK(n3k0_wake_is_open(&w));
+    n3k0_wake_signal(&w);
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t0) == 0);
+    n3k0_wake_wait_ms(&w, 500);
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t1) == 0);
+    double sig_ms = (double)(t1.tv_sec - t0.tv_sec) * 1000.0
+                  + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    CHECK(sig_ms < 150.0);
+    n3k0_wake_close(&w);
+    CHECK(!n3k0_wake_is_open(&w));
 #else
     n3k0_wake_wait_ms(&w, 5);
+    n3k0_wake_wait_ms(&w, 0);
+    n3k0_wake_wait_ms(&w, -1);
+    if (n3k0_wake_init(&w) == 0) {
+        n3k0_wake_signal(&w);
+        n3k0_wake_wait_ms(&w, 200);
+        n3k0_wake_close(&w);
+    }
 #endif
 }
 

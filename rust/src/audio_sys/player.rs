@@ -144,7 +144,6 @@ impl SamplePlayer {
 
         #[cfg(not(target_os = "windows"))]
         {
-            use std::io::Write;
             use std::process::{Command, Stdio};
 
             let clamped_frac = start_frac.clamp(0.0, 0.995);
@@ -201,18 +200,12 @@ impl SamplePlayer {
                 spawn_raw("paplay", &pa_args)
             });
             match child {
-                Ok(mut c) => {
-                    if let Some(mut stdin) = c.stdin.take() {
-                        let _ = std::thread::Builder::new()
+                Ok(c) => {
+                    let c = spawn_fallback_feeder(c, pcm_bytes, |f| {
+                        std::thread::Builder::new()
                             .name("n3k0-play-fb".into())
-                            .spawn(move || {
-                                for chunk in pcm_bytes.chunks(16384) {
-                                    if stdin.write_all(chunk).is_err() {
-                                        break;
-                                    }
-                                }
-                            });
-                    }
+                            .spawn(f)
+                    })?;
                     self.fallback_proc = Some(c);
                     self.started_at = Some(Instant::now());
                     self.start_frac = clamped_frac;
@@ -254,5 +247,61 @@ impl SamplePlayer {
 impl Drop for SamplePlayer {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn spawn_fallback_feeder<F>(
+    mut child: Child,
+    pcm_bytes: Vec<u8>,
+    spawn_fn: F,
+) -> Result<Child, String>
+where
+    F: FnOnce(Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<std::thread::JoinHandle<()>>,
+{
+    use std::io::Write;
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Fallback playback process did not expose stdin pipe".into());
+    };
+    let task: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
+        for chunk in pcm_bytes.chunks(16384) {
+            if stdin.write_all(chunk).is_err() {
+                break;
+            }
+        }
+    });
+    match spawn_fn(task) {
+        Ok(_handle) => Ok(child),
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!("Could not spawn audio playback feeder thread: {e}"))
+        }
+    }
+}
+
+#[cfg(all(test, not(target_os = "windows")))]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn spawn_fallback_feeder_returns_err_and_kills_child_when_thread_spawn_fails() {
+        let child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn cat");
+        let res = spawn_fallback_feeder(child, vec![0u8; 64], |_task| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "injected thread spawn failure",
+            ))
+        });
+        let err = res.expect_err("thread spawn failure must propagate as Err");
+        assert!(err.contains("injected thread spawn failure"), "unexpected err: {err}");
     }
 }

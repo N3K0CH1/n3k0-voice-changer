@@ -278,12 +278,37 @@ pub fn is_activity_recreating_on_exit() -> bool {
     call_bool("isActivityRecreatingOnExit")
 }
 
+#[cfg(test)]
+pub(crate) mod test_spy {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    pub static LAST_LIVE_IS_BRIDGE: AtomicBool = AtomicBool::new(false);
+    pub static LAST_FGS_LIVE: AtomicBool = AtomicBool::new(false);
+    pub static FGS_SYNC_COUNT: AtomicUsize = AtomicUsize::new(0);
+    pub static BRIDGE_STOP_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn reset() {
+        LAST_LIVE_IS_BRIDGE.store(false, Ordering::SeqCst);
+        LAST_FGS_LIVE.store(false, Ordering::SeqCst);
+        FGS_SYNC_COUNT.store(0, Ordering::SeqCst);
+        BRIDGE_STOP_COUNT.store(0, Ordering::SeqCst);
+    }
+}
+
 pub fn set_last_live_is_bridge(is_bridge: bool) {
+    #[cfg(test)]
+    test_spy::LAST_LIVE_IS_BRIDGE.store(is_bridge, Ordering::SeqCst);
     call_void(
         "setLastLiveIsBridge",
         "(Z)V",
         &[JValue::Bool(is_bridge as u8)],
     );
+}
+
+pub fn bridge_stop_engine() {
+    #[cfg(test)]
+    test_spy::BRIDGE_STOP_COUNT.fetch_add(1, Ordering::SeqCst);
+    call_void("bridgeStopEngine", "()V", &[]);
 }
 
 pub fn has_preserved_live_bridge_session() -> bool {
@@ -447,6 +472,11 @@ pub fn set_call_mode_enabled(enabled: bool) {
 }
 
 pub fn update_foreground_state(live: bool, bypassed: bool, muted: bool, summary: &str) {
+    #[cfg(test)]
+    {
+        test_spy::LAST_FGS_LIVE.store(live, Ordering::SeqCst);
+        test_spy::FGS_SYNC_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
     let _ = with_bridge(|env, cls| {
         let js = env.new_string(summary).ok()?;
         env.call_static_method(

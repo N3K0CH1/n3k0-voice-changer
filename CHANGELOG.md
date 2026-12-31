@@ -1,5 +1,23 @@
 # Changelog
 
+## 6.1.4 (2026-12-31)
+
+Targeted post-audit hardening release fixing **8 verified bugs** plus CI verification gaps across the C11 host API, Desktop config/share/VB-Cable/playback paths, Android error-path foreground sync & calibration detach, and GitHub Actions — verified with strict C11 `-Werror`, reentrant-callback ASan/UBSan/TSan stress, `cargo clippy --locked --workspace --all-targets -- -D warnings`, **94** Desktop Rust workspace tests, **21** Android Rust unit tests, and Android Kotlin unit tests.
+
+### C11 Engine & Wakeup (`src/`)
+- **Refcounted Deferred C11 Host Teardown (`n3k0_engine_api.c`):** Added atomic `refcount`, `stop_called`, and `cb_lock` startup handoff to `N3k0Host` so reentrant `n3k0_host_stop()` calls from inside live-thread (`WARN`/`ERROR`/`READY`/`EXITED`) or log callbacks safely detach/unwind without freeing `h->sess`, `h->cb_lock`, or `h->cb_inflight` while still in use, and verified all three callback teardown paths under ASan + UBSan + TSan.
+- **Unclamped Positive Fallback Timeouts (`n3k0_wake.h`):** Removed the undocumented 10 s cap for positive timeouts in `n3k0_wake_sleep_fallback_ms()` while documenting the short fallback slice for `timeout_ms <= 0` when no `eventfd`/`CreateEvent` handle exists.
+
+### Desktop Rust, Security & Windows/Linux Audio (`rust/src/`)
+- **Strict Unix Config Permission Propagation (`config.rs`):** Propagated both `set_permissions(0700)` and `set_permissions(0600)` errors via `?` in `save_config_with_gen()` instead of discarding failures with `let _ =`.
+- **VB-Cable Installed vs. Output-Disabled Distinction (`audio_sys/{windows,mod}.rs`, `vbcable/mod.rs`, `app/{modals,engine_coord,engine_worker}.rs`):** Separated raw driver presence (`is_vbcable_installed`) from strict paired engine readiness (`find_vbcable_sink`), so a disabled `CABLE Output` recording endpoint no longer triggers redundant installer downloads or "not installed" UI banners and instead directs users to enable `CABLE Output` in Windows Sound settings.
+- **Strict Share-Code Type Validation (`domain/share.rs`):** Rejected present `voice_mode`, `pitch_mode`, and `auto_formant` fields with invalid JSON types or `u64` overflow (`u64::MAX`, floats, strings, `null`) without mutating `AppConfig`, even alongside valid `params`.
+- **Linux Fallback Playback Spawn Handling (`audio_sys/player.rs`):** Handled feeder thread spawn failure (and missing stdin) by terminating/reaping the `pw-play`/`paplay` child and returning `Err` instead of silently succeeding.
+
+### Android Lifecycle & CI (`android/`, `.github/workflows/`)
+- **Failed Start/Reattach Foreground Sync & Calibration Detach (`engine.rs`, `jni_bridge.rs`):** Synchronized Kotlin `lastLiveState`/`lastLiveIsBridge` and `N3k0ForegroundService` on both `start_live` and `reattach_preserved_bridge` error paths (stopping unattachable remote bridge sessions on failed reattach), and cleared `calib_started_relearn`, restored prior baseline config, and reset the remote estimator (`tr.relearn()`) when detaching mid-calibration.
+- **CI Release-Asset Hash Verification & Android Triggers (`test.yml`, `build-android.yml`):** Added conditional published-release SHA-256 verification for AUR, Scoop, and WinGet manifests on post-tag commits in `test.yml`, added the reentrant `n3k0_host_stop()` test to `test-sanitizers`, and added root `Cargo.toml` to `build-android.yml` path filters.
+
 ## 6.1.3 (2026-12-30)
 
 Final audit-convergence hardening release fixing **14 verified bugs and edge cases** across Desktop config security, share-code & Windows VB-Cable validation, Linux Test Lab playback, Android Activity recreation & Wireless ADB restore, C11 engine hardening, and CI release parity — verified with strict C11 `-Werror`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, **92** Desktop Rust workspace tests, **19** Android Rust unit tests, and Android Kotlin unit tests.

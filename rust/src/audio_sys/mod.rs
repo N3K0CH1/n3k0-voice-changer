@@ -115,6 +115,25 @@ pub fn find_vbcable_source(force: bool) -> String {
         .unwrap_or_default()
 }
 
+/// True when a Windows virtual cable driver is installed (including when `CABLE Input` exists
+/// but `CABLE Output` is currently disabled in Windows Sound settings). Use `find_vbcable_sink`
+/// for strict engine readiness.
+pub fn is_vbcable_installed(force: bool) -> bool {
+    if !IS_WIN {
+        return true;
+    }
+    windows::win_vbcable_installed(force)
+}
+
+/// True when VB-Cable `CABLE Input` is present on Windows but its paired recording device
+/// `CABLE Output` is disabled/missing.
+pub fn is_vbcable_output_disabled(force: bool) -> bool {
+    if !IS_WIN {
+        return false;
+    }
+    windows::win_vbcable_missing_output(force)
+}
+
 pub fn active_virtual_mic_target() -> String {
     if IS_WIN {
         find_vbcable_source(true)
@@ -552,6 +571,11 @@ mod tests {
             "sink-only VB-Cable without CABLE Output must not be treated as ready"
         );
         assert!(windows::win_vbcable_missing_output_from(&sources_empty, &sinks_vb));
+        assert!(
+            windows::win_vbcable_installed_from(&sources_empty, &sinks_vb),
+            "sink-only VB-Cable must still report as installed for installer/UI detection"
+        );
+        assert!(!windows::win_vbcable_installed_from(&sources_empty, &[]));
 
         let sources_vb = vec![dev("CABLE Output (VB-Audio Virtual Cable)")];
         let pair = windows::pick_win_virtual_pair_from(&sources_vb, &sinks_vb)

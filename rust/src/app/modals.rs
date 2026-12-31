@@ -10,7 +10,9 @@ use std::time::Instant;
 use serde_json::Value;
 use slint::{ComponentHandle, SharedString};
 
-use crate::audio_sys::{find_vbcable_sink, virtual_mic_display_name};
+use crate::audio_sys::{
+    is_vbcable_installed, is_vbcable_output_disabled, virtual_mic_display_name,
+};
 use crate::charts::hex_to_hsv;
 use crate::config::{
     import_full_profile, sanitize, virtual_mic_desc, HostLocalConfig, DENOISE_GTCRN, IS_WIN,
@@ -141,7 +143,15 @@ impl StudioController {
     pub(super) fn apply_wizard_vmic_ui(&self, win: &MainWindow, present: bool, vm: &str) {
         let ms = win.global::<ModalState>();
         if IS_WIN {
-            if present {
+            if present && is_vbcable_output_disabled(false) {
+                ms.set_wiz_vmic_title(
+                    "VB-Cable installed — enable 'CABLE Output' in Windows Sound".into(),
+                );
+                ms.set_wiz_vmic_color(self.pal.amber.to_slint());
+                ms.set_wiz_vmic_desc(
+                    "CABLE Input was detected, but its recording device 'CABLE Output' is disabled in Windows Sound settings. Enable 'CABLE Output' under Recording devices, then click Re-check.".into(),
+                );
+            } else if present {
                 ms.set_wiz_vmic_title(SharedString::from(format!(
                     "Virtual audio cable detected: {vm}"
                 )));
@@ -197,12 +207,17 @@ impl StudioController {
                 );
                 return;
             }
-            let present = !find_vbcable_sink(true).is_empty();
+            let present = is_vbcable_installed(true);
             let vm = virtual_mic_display_name(false);
             self.devices.vmic_display = vm.clone();
             if present {
                 self.devices.vbcable_needs_reboot = false;
-                if self.devices.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady) {
+                if is_vbcable_output_disabled(false) {
+                    sys.set_vbcable_status(
+                        "VB-Cable is installed, but 'CABLE Output' is disabled in Windows Sound settings — enable it under Recording devices.".into(),
+                    );
+                    sys.set_vbcable_progress(0.0);
+                } else if self.devices.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady) {
                     sys.set_vbcable_status("".into());
                     sys.set_vbcable_progress(0.0);
                 }

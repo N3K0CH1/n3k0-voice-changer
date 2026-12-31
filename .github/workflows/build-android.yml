@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'Cargo.toml'
       - 'android/**'
       - 'src/**'
       - 'crates/n3k0-engine-sys/**'
@@ -17,6 +18,7 @@ on:
       - '.github/workflows/build-android.yml'
   pull_request:
     paths:
+      - 'Cargo.toml'
       - 'android/**'
       - 'src/**'
       - 'crates/n3k0-engine-sys/**'

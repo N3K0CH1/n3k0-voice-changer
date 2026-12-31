@@ -13,8 +13,8 @@ use std::time::Duration;
 use crate::audio_sys::{
     active_virtual_mic_target, any_default_capture_is_virtual, default_device_for,
     default_device_fresh_for, detach_virtual_clients, extract_wav_peaks, find_vbcable_sink,
-    is_own_virtual_mic, list_devices_for, restore_default_capture_target, set_default_source,
-    virtual_mic_display_name, AudioDevice, DeviceFlow, EchoCancel, VirtualMic,
+    is_own_virtual_mic, is_vbcable_installed, list_devices_for, restore_default_capture_target,
+    set_default_source, virtual_mic_display_name, AudioDevice, DeviceFlow, EchoCancel, VirtualMic,
 };
 use crate::config::{echo_mic, virtual_sink, AppConfig, AppPaths, IS_WIN};
 use crate::engine_ffi::{EngineHost, HostStartConfig};
@@ -527,7 +527,7 @@ fn worker_loop(
                 let sinks = list_devices_for(DeviceFlow::Render, if IS_WIN { false } else { force });
                 let default_source = default_device_for(DeviceFlow::Capture);
                 let default_sink = default_device_for(DeviceFlow::Render);
-                let vbcable_present = !IS_WIN || !find_vbcable_sink(false).is_empty();
+                let vbcable_present = is_vbcable_installed(false);
                 let vmic_display = virtual_mic_display_name(false);
                 let _ = ui_tx.send(UiEvent::Worker(WorkerResult::DevicesRefreshed {
                     gen,

@@ -159,7 +159,7 @@ mod win_installer {
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     use crate::audio_sys::{
-        find_vbcable_sink,
+        find_vbcable_sink, is_vbcable_installed, is_vbcable_output_disabled,
         windows::{restore_win_defaults_if_hijacked, snapshot_win_defaults},
     };
 
@@ -284,6 +284,15 @@ mod win_installer {
             return VbCableSetupOutcome {
                 kind: VbCableOutcomeKind::InstalledReady,
                 message: "Virtual audio cable is already installed and ready.".into(),
+                speakers_restored: false,
+                mic_restored: false,
+            };
+        }
+        if is_vbcable_output_disabled(false) {
+            on_progress(100, "VB-Cable is installed — enable 'CABLE Output' in Windows Sound".into());
+            return VbCableSetupOutcome {
+                kind: VbCableOutcomeKind::Failed,
+                message: "VB-Cable is already installed, but its recording device 'CABLE Output' is disabled — enable 'CABLE Output' in Windows Sound settings and click Re-check.".into(),
                 speakers_restored: false,
                 mic_restored: false,
             };
@@ -454,7 +463,7 @@ mod win_installer {
                     let (sr, mr) = restore_win_defaults_if_hijacked(&snap);
                     speakers_restored |= sr;
                     mic_restored |= mr;
-                    if detected_step.is_none() && !find_vbcable_sink(true).is_empty() {
+                    if detected_step.is_none() && is_vbcable_installed(true) {
                         detected_step = Some(step);
                     }
                     if let Some(d_step) = detected_step {
@@ -480,14 +489,26 @@ mod win_installer {
                     (false, false) => "",
                 };
                 if detected {
-                    on_progress(100, "VB-Cable setup finished".into());
-                    VbCableSetupOutcome {
-                        kind: VbCableOutcomeKind::InstalledReady,
-                        message: format!(
-                            "VB-Cable installed and detected!{restore_note} (If Discord/VRChat don't list CABLE Output yet, restart Windows once.)"
-                        ),
-                        speakers_restored,
-                        mic_restored,
+                    if is_vbcable_output_disabled(false) {
+                        on_progress(100, "VB-Cable installed — enable 'CABLE Output' in Windows Sound".into());
+                        VbCableSetupOutcome {
+                            kind: VbCableOutcomeKind::Failed,
+                            message: format!(
+                                "VB-Cable installed!{restore_note} However, 'CABLE Output' is currently disabled in Windows Sound settings — enable it under Recording devices so Discord & N3K0 can use it."
+                            ),
+                            speakers_restored,
+                            mic_restored,
+                        }
+                    } else {
+                        on_progress(100, "VB-Cable setup finished".into());
+                        VbCableSetupOutcome {
+                            kind: VbCableOutcomeKind::InstalledReady,
+                            message: format!(
+                                "VB-Cable installed and detected!{restore_note} (If Discord/VRChat don't list CABLE Output yet, restart Windows once.)"
+                            ),
+                            speakers_restored,
+                            mic_restored,
+                        }
                     }
                 } else if code != 0 && code != ERROR_SUCCESS_REBOOT_REQUIRED {
                     VbCableSetupOutcome {

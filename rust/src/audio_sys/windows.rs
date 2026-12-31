@@ -750,6 +750,16 @@ pub fn win_vbcable_missing_output(force: bool) -> bool {
     win_vbcable_missing_output_from(&sources, &sinks)
 }
 
+pub fn win_vbcable_installed_from(sources: &[AudioDevice], sinks: &[AudioDevice]) -> bool {
+    pick_win_virtual_pair_from(sources, sinks).is_some()
+        || win_vbcable_missing_output_from(sources, sinks)
+}
+
+pub fn win_vbcable_installed(force: bool) -> bool {
+    let (sources, sinks) = win_raw_devices(force);
+    win_vbcable_installed_from(&sources, &sinks)
+}
+
 pub fn pick_win_virtual_pair(force: bool) -> Option<(String, String, &'static str)> {
     let (sources, sinks) = win_raw_devices(force);
     pick_win_virtual_pair_from(&sources, &sinks)
