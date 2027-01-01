@@ -83,7 +83,7 @@ jobs:
             TAG_SHA=$(git ls-remote origin "refs/tags/v${CARGO_VER}" 2>/dev/null | awk '{print $1}')
           fi
           if [ -n "$TAG_SHA" ] && [ "${GITHUB_SHA:-}" != "$TAG_SHA" ]; then
-            SUMS_CODE=$(curl -sS -L -o /tmp/release_sums.txt -w "%{http_code}" "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${CARGO_VER}/SHA256SUMS.txt")
+            SUMS_CODE=$(curl -sS -L -o /tmp/release_sums.txt -w "%{http_code}" "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${CARGO_VER}/SHA256SUMS.txt" || true)
             if [ "$SUMS_CODE" = "200" ]; then
               PUB_TAR_SHA=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/v${CARGO_VER}.tar.gz" | sha256sum | awk '{print $1}')
               PUB_ZIP_SHA=$(awk -v f="n3k0-voice-changer-${CARGO_VER}-windows-x64.zip" '$2 == f {print $1}' /tmp/release_sums.txt)
@@ -144,13 +144,15 @@ jobs:
           typedef struct {
               N3k0Host *host; /* atomic */
               int stop_kind;
+              const char *match_substr;
               int stopped_in_cb; /* atomic */
+              pthread_t stopper_tid;
           } ReentrantStopCtx;
 
           static void reentrant_stop_cb(int kind, const char *msg, void *user) {
-              (void)msg;
               ReentrantStopCtx *ctx = (ReentrantStopCtx *)user;
               if (kind != ctx->stop_kind) return;
+              if (ctx->match_substr && (!msg || !strstr(msg, ctx->match_substr))) return;
               N3k0Host *h = NULL;
               for (int i = 0; i < 50000; i++) {
                   h = __atomic_load_n(&ctx->host, __ATOMIC_ACQUIRE);
@@ -158,6 +160,7 @@ jobs:
                   sched_yield();
               }
               if (h) {
+                  ctx->stopper_tid = pthread_self();
                   n3k0_host_stop(h);
                   __atomic_store_n(&ctx->stopped_in_cb, 1, __ATOMIC_RELEASE);
               }
@@ -282,6 +285,7 @@ jobs:
                   ReentrantStopCtx lctx;
                   memset(&lctx, 0, sizeof(lctx));
                   lctx.stop_kind = N3K0_EV_ERROR;
+                  lctx.match_substr = "sanitizer synthetic external log error";
                   N3k0HostConfig hcfg;
                   memset(&hcfg, 0, sizeof(hcfg));
                   hcfg.in_dev = "N3K0_VoiceChanger_Mic";
@@ -289,7 +293,7 @@ jobs:
                   N3k0Host *h = n3k0_host_start(&hcfg, reentrant_stop_cb, &lctx);
                   if (!h) return 28;
                   __atomic_store_n(&lctx.host, h, __ATOMIC_RELEASE);
-                  /* Invoke host_log_bridge on this external thread while live thread also runs */
+                  /* Invoke host_log_bridge on this external thread; match_substr ignores any live-thread error */
                   n3k0_logf(N3K0_LOG_ERROR, "sanitizer synthetic external log error");
                   for (int wait = 0; wait < 5000 && !__atomic_load_n(&lctx.stopped_in_cb, __ATOMIC_ACQUIRE); wait++) {
                       struct timespec ts = {0, 1000000L};
@@ -299,6 +303,10 @@ jobs:
                       fprintf(stderr, "external log-callback reentrant stop did not fire\n");
                       n3k0_host_stop(h);
                       return 29;
+                  }
+                  if (!pthread_equal(lctx.stopper_tid, pthread_self())) {
+                      fprintf(stderr, "external log-callback stop ran on wrong thread\n");
+                      return 31;
                   }
                   N3k0Host *probe = NULL;
                   for (int wait = 0; wait < 5000 && !probe; wait++) {

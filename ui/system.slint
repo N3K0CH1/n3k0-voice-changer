@@ -11,6 +11,7 @@ import {
     ChipButton,
     GlassChip,
     GlassSurface,
+    NoticeBanner,
     ParamRow,
     ScrollPane,
     SegmentedControl,
@@ -320,6 +321,7 @@ export component SystemWorkspace inherits Rectangle {
     callback wizard-clicked();
     callback install-vbcable-clicked();
     callback download-vbcable-clicked();
+    callback open-vmic-setup-clicked();
     callback diagnostics-clicked();
     callback backup-export-clicked();
     callback backup-import-clicked();
@@ -780,11 +782,14 @@ export component SystemWorkspace inherits Rectangle {
                         link-clicked => { root.download-vbcable-clicked(); }
                     }
 
-                    if SystemState.is-windows && !SystemState.vbcable-missing && SystemState.vbcable-output-disabled: Text {
+                    if SystemState.is-windows && !SystemState.vbcable-missing && SystemState.vbcable-output-disabled: NoticeBanner {
+                        tone: "amber";
                         text: "VB-Cable installed — enable 'CABLE Output' in Windows Sound settings under Recording devices.";
-                        font-size: 10.8px;
-                        color: Theme.accent-amber;
-                        wrap: word-wrap;
+                        font-size: 10.6px;
+                        h-pad: 10px;
+                        v-pad: 6px;
+                        link-label: "Check setup…";
+                        link-clicked => { root.open-vmic-setup-clicked(); }
                     }
 
                     if SystemState.is-windows && !SystemState.vbcable-missing && !SystemState.vbcable-output-disabled: Text {

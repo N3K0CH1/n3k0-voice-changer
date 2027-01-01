@@ -204,6 +204,10 @@ mod tests {
             assert_eq!(cfg.get_param("pitch_st"), orig_pitch);
         }
 
+        // Out-of-range non-finite JSON number fails cleanly at JSON parse without mutating cfg
+        assert!(serde_json::from_str::<serde_json::Value>(r#"{"params":{"pitch_st":1e999}}"#).is_err());
+        assert_eq!(cfg.get_param("pitch_st"), orig_pitch);
+
         // Valid values still apply cleanly
         let good = serde_json::json!({
             "name": "Clean",

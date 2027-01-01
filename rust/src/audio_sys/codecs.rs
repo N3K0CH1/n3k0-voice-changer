@@ -340,9 +340,12 @@ pub fn decode_audio_to_48k_mono(path: &Path) -> Result<Vec<f32>, String> {
     Ok(samples)
 }
 
+pub const fn wav_max_samples() -> usize {
+    ((u32::MAX - 36) / 2) as usize
+}
+
 pub fn write_wav_16bit_48k_mono(path: &Path, samples: &[f32]) -> std::io::Result<()> {
-    let max_samples = ((u32::MAX - 36) / 2) as usize;
-    if samples.len() > max_samples {
+    if samples.len() > wav_max_samples() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "WAV audio exceeds 4 GiB RIFF container limit",
@@ -498,4 +501,16 @@ pub fn find_paired_dry(wet_path: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_max_samples_respects_4gib_riff_u32_boundary() {
+        let max = wav_max_samples() as u64;
+        assert!(36u64 + 2 * max <= u32::MAX as u64);
+        assert!(36u64 + 2 * (max + 1) > u32::MAX as u64);
+    }
 }

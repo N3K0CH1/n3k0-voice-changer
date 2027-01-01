@@ -594,22 +594,14 @@ impl StudioController {
         }
 
         // Virtual Mic Routing Shield pill
-        let (shield_lbl, shield_tone) = if self.devices.vbcable_missing {
-            ("Install Virtual Mic".to_string(), "amber")
-        } else if self.devices.vbcable_output_disabled {
-            ("Enable CABLE Output".to_string(), "amber")
-        } else if self.engine_state == EngineState::Error {
-            ("Audio Error".to_string(), "rose")
-        } else if !self.connected_apps.is_empty() {
-            (
-                format!("Live · {}", self.connected_apps[0]),
-                "emerald",
-            )
-        } else if live {
-            ("Virtual Mic Live".to_string(), "emerald")
-        } else {
-            ("Virtual Mic Ready".to_string(), "indigo")
-        };
+        let (shield_lbl, shield_tone) = compute_route_shield(
+            self.devices.vbcable_missing,
+            self.devices.vbcable_output_disabled,
+            self.engine_state,
+            self.devices.last_error_is_vbcable,
+            self.connected_apps.first().map(String::as_str),
+            live,
+        );
         if shield_lbl != self.optical.last_shield_label {
             self.optical.last_shield_label = shield_lbl;
             op.set_route_shield_label(SharedString::from(self.optical.last_shield_label.as_str()));
@@ -1672,5 +1664,62 @@ impl StudioController {
             _ => {}
         }
         let _ = win.global::<ShellState>();
+    }
+}
+
+pub(crate) fn compute_route_shield(
+    vbcable_missing: bool,
+    vbcable_output_disabled: bool,
+    engine_state: EngineState,
+    last_error_is_vbcable: bool,
+    connected_app: Option<&str>,
+    live: bool,
+) -> (String, &'static str) {
+    if vbcable_missing {
+        ("Install Virtual Mic".to_string(), "amber")
+    } else if engine_state == EngineState::Error && !last_error_is_vbcable {
+        ("Audio Error".to_string(), "rose")
+    } else if vbcable_output_disabled {
+        ("Enable CABLE Output".to_string(), "amber")
+    } else if engine_state == EngineState::Error {
+        ("Audio Error".to_string(), "rose")
+    } else if let Some(app) = connected_app {
+        (format!("Live · {app}"), "emerald")
+    } else if live {
+        ("Virtual Mic Live".to_string(), "emerald")
+    } else {
+        ("Virtual Mic Ready".to_string(), "indigo")
+    }
+}
+
+#[cfg(test)]
+mod route_shield_tests {
+    use super::*;
+
+    #[test]
+    fn route_shield_precedence_distinguishes_disabled_vbcable_and_audio_errors() {
+        assert_eq!(
+            compute_route_shield(true, false, EngineState::Error, false, None, false),
+            ("Install Virtual Mic".to_string(), "amber")
+        );
+        // Unrelated audio error while CABLE Output is disabled surfaces as rose Audio Error
+        assert_eq!(
+            compute_route_shield(false, true, EngineState::Error, false, None, false),
+            ("Audio Error".to_string(), "rose")
+        );
+        // VB-Cable-caused disabled error surfaces actionable amber Enable CABLE Output
+        assert_eq!(
+            compute_route_shield(false, true, EngineState::Error, true, None, false),
+            ("Enable CABLE Output".to_string(), "amber")
+        );
+        // Live session with flags cleared renders emerald Virtual Mic Live
+        assert_eq!(
+            compute_route_shield(false, false, EngineState::Live, false, None, true),
+            ("Virtual Mic Live".to_string(), "emerald")
+        );
+        assert_eq!(
+            compute_route_shield(false, false, EngineState::Live, false, Some("Discord"), true),
+            ("Live · Discord".to_string(), "emerald")
+        );
     }
 }

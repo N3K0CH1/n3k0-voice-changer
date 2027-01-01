@@ -10,6 +10,7 @@
 //! JNI local-reference discipline: EVERY outbound call runs inside `env.with_local_frame(...)`
 //! so the permanently attached `GameActivity` (`android_main`) thread never leaks local refs.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 
@@ -218,21 +219,42 @@ fn with_bridge<R>(f: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> Option<R>) -> 
     frame_res.ok().flatten()
 }
 
-fn call_void(method: &str, sig: &str, args: &[JValue<'_, '_>]) {
-    let ok = with_bridge(|env, cls| {
+static WARNED_JNI_METHODS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+
+#[cfg(test)]
+static JNI_WARN_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn warn_jni_none(method: &'static str) {
+    let set = WARNED_JNI_METHODS.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.insert(method) {
+        #[cfg(test)]
+        JNI_WARN_COUNT.fetch_add(1, Ordering::SeqCst);
+        #[cfg(target_os = "android")]
+        log::warn!("JNI {method}() failed or bridge VM unavailable (suppressing repeats)");
+    }
+}
+
+fn with_bridge_named<R>(
+    method: &'static str,
+    f: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> Option<R>,
+) -> Option<R> {
+    let res = with_bridge(f);
+    if res.is_none() {
+        warn_jni_none(method);
+    }
+    res
+}
+
+fn call_void(method: &'static str, sig: &str, args: &[JValue<'_, '_>]) {
+    let _ = with_bridge_named(method, |env, cls| {
         env.call_static_method(cls, method, sig, args).ok()?;
         Some(())
     });
-    #[cfg(target_os = "android")]
-    if ok.is_none() {
-        log::warn!("JNI call_void({method}) failed or bridge VM unavailable");
-    }
-    #[cfg(not(target_os = "android"))]
-    let _ = ok;
 }
 
-fn call_str(method: &str) -> String {
-    let res = with_bridge(|env, cls| {
+fn call_str(method: &'static str) -> String {
+    with_bridge_named(method, |env, cls| {
         let v = env
             .call_static_method(cls, method, "()Ljava/lang/String;", &[])
             .ok()?
@@ -244,40 +266,28 @@ fn call_str(method: &str) -> String {
         let js = JString::from(v);
         let s: String = env.get_string(&js).ok()?.into();
         Some(s)
-    });
-    #[cfg(target_os = "android")]
-    if res.is_none() {
-        log::warn!("JNI call_str({method}) failed or bridge VM unavailable");
-    }
-    res.unwrap_or_default()
+    })
+    .unwrap_or_default()
 }
 
-fn call_bool(method: &str) -> bool {
-    let res = with_bridge(|env, cls| {
+fn call_bool(method: &'static str) -> bool {
+    with_bridge_named(method, |env, cls| {
         env.call_static_method(cls, method, "()Z", &[])
             .ok()?
             .z()
             .ok()
-    });
-    #[cfg(target_os = "android")]
-    if res.is_none() {
-        log::warn!("JNI call_bool({method}) failed or bridge VM unavailable");
-    }
-    res.unwrap_or(false)
+    })
+    .unwrap_or(false)
 }
 
-fn call_int(method: &str) -> i32 {
-    let res = with_bridge(|env, cls| {
+fn call_int(method: &'static str) -> i32 {
+    with_bridge_named(method, |env, cls| {
         env.call_static_method(cls, method, "()I", &[])
             .ok()?
             .i()
             .ok()
-    });
-    #[cfg(target_os = "android")]
-    if res.is_none() {
-        log::warn!("JNI call_int({method}) failed or bridge VM unavailable");
-    }
-    res.unwrap_or(-1)
+    })
+    .unwrap_or(-1)
 }
 
 pub fn on_rust_ready() {
@@ -394,7 +404,7 @@ pub fn open_wireless_settings() {
 }
 
 pub fn submit_pairing_code(code: &str) {
-    let _ = with_bridge(|env, cls| {
+    let _ = with_bridge_named("submitPairingCode", |env, cls| {
         let jc = env.new_string(code).ok()?;
         env.call_static_method(
             cls,
@@ -420,7 +430,7 @@ pub fn cancel_contentvec_download() {
 }
 
 pub fn delete_rvc_voice(path: &str) -> bool {
-    with_bridge(|env, cls| {
+    with_bridge_named("deleteRvcVoice", |env, cls| {
         let jp = env.new_string(path).ok()?;
         env.call_static_method(
             cls,
@@ -456,7 +466,7 @@ pub fn set_all_apps_mode(enabled: bool) {
 }
 
 pub fn toggle_target_app(pkg: &str) {
-    let _ = with_bridge(|env, cls| {
+    let _ = with_bridge_named("toggleTargetApp", |env, cls| {
         let jp = env.new_string(pkg).ok()?;
         env.call_static_method(
             cls,
@@ -495,7 +505,7 @@ pub fn update_foreground_state(live: bool, bypassed: bool, muted: bool, summary:
         test_spy::LAST_FGS_LIVE.store(live, Ordering::SeqCst);
         test_spy::FGS_SYNC_COUNT.fetch_add(1, Ordering::SeqCst);
     }
-    let _ = with_bridge(|env, cls| {
+    let _ = with_bridge_named("updateForegroundState", |env, cls| {
         let js = env.new_string(summary).ok()?;
         env.call_static_method(
             cls,
@@ -514,7 +524,7 @@ pub fn update_foreground_state(live: bool, bypassed: bool, muted: bool, summary:
 }
 
 pub fn pick_file(kind: &str) {
-    let _ = with_bridge(|env, cls| {
+    let _ = with_bridge_named("pickFile", |env, cls| {
         let jk = env.new_string(kind).ok()?;
         env.call_static_method(
             cls,
@@ -528,7 +538,7 @@ pub fn pick_file(kind: &str) {
 }
 
 pub fn share_file(path: &str, mime: &str) {
-    let _ = with_bridge(|env, cls| {
+    let _ = with_bridge_named("shareFile", |env, cls| {
         let jp = env.new_string(path).ok()?;
         let jm = env.new_string(mime).ok()?;
         env.call_static_method(
@@ -543,7 +553,7 @@ pub fn share_file(path: &str, mime: &str) {
 }
 
 pub fn copy_to_clipboard(text: &str) {
-    let _ = with_bridge(|env, cls| {
+    let _ = with_bridge_named("copyToClipboard", |env, cls| {
         let jt = env.new_string(text).ok()?;
         env.call_static_method(
             cls,
@@ -595,7 +605,7 @@ impl BridgeEngineTransport {
         conf_init: f64,
         params: &[(String, f64)],
     ) -> Result<Self, String> {
-        let ok = with_bridge(|env, cls| {
+        let ok = with_bridge_named("bridgeStartEngine", |env, cls| {
             let str_cls = env.find_class("java/lang/String").ok()?;
             let key_arr = env
                 .new_object_array(params.len() as i32, str_cls, JObject::null())
@@ -684,7 +694,7 @@ impl EngineTransport for BridgeEngineTransport {
         if items.is_empty() {
             return;
         }
-        let _ = with_bridge(|env, cls| {
+        let _ = with_bridge_named("bridgeSetParamsBatch", |env, cls| {
             let ids: Vec<i32> = items.iter().map(|&(id, _)| id as i32).collect();
             let vals: Vec<f64> = items.iter().map(|&(_, v)| v).collect();
             let jids = env.new_int_array(ids.len() as i32).ok()?;
@@ -707,7 +717,7 @@ impl EngineTransport for BridgeEngineTransport {
     }
 
     fn record_start(&self, wet_path: &str, dry_path: &str) {
-        let _ = with_bridge(|env, cls| {
+        let _ = with_bridge_named("bridgeRecordStart", |env, cls| {
             let jw = env.new_string(wet_path).ok()?;
             let jd = env.new_string(dry_path).ok()?;
             env.call_static_method(
@@ -726,7 +736,7 @@ impl EngineTransport for BridgeEngineTransport {
     }
 
     fn rvc_load(&self, voice: &str, voice2: &str, vec: &str, fcpe: &str, index: &str) {
-        let _ = with_bridge(|env, cls| {
+        let _ = with_bridge_named("bridgeRvcLoad", |env, cls| {
             let jv1 = env.new_string(voice).ok()?;
             let jv2 = env.new_string(voice2).ok()?;
             let jvc = env.new_string(vec).ok()?;
@@ -1008,3 +1018,24 @@ pub extern "system" fn Java_com_n3k0_voicechanger_N3k0PlatformBridge_nativeOnToa
 // Keep unused imports suppressed cleanly on non-android host checks
 #[allow(dead_code)]
 fn _keep_jni_types(_a: jdouble, _b: jdoubleArray, _c: jintArray) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warn_jni_none_deduplicates_per_method_when_vm_absent() {
+        let before = JNI_WARN_COUNT.load(Ordering::SeqCst);
+        for _ in 0..5 {
+            let _ = with_bridge_named("testDedupMethodA", |_, _| Some(()));
+        }
+        let after_a = JNI_WARN_COUNT.load(Ordering::SeqCst);
+        assert_eq!(after_a - before, 1, "repeated calls to same missing method must warn once");
+
+        for _ in 0..4 {
+            let _ = with_bridge_named("testDedupMethodB", |_, _| Some(()));
+        }
+        let after_b = JNI_WARN_COUNT.load(Ordering::SeqCst);
+        assert_eq!(after_b - after_a, 1, "distinct method must warn independently once");
+    }
+}

@@ -943,13 +943,13 @@ pub fn preset_by_name(voice_mode: i32, name: &str) -> &'static PresetDef {
     if let Some(found) = list.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
         return found;
     }
-    if !name.is_empty() {
+    if !name.trim().is_empty() {
         #[cfg(target_os = "android")]
         log::warn!("Unknown preset {name:?} for voice_mode={voice_mode}; falling back to Medium");
         #[cfg(not(target_os = "android"))]
         eprintln!("[n3k0] WARN: unknown preset {name:?} for voice_mode={voice_mode}; falling back to Medium");
     }
-    &list[1]
+    list.get(1).unwrap_or(&list[0])
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2448,11 +2448,26 @@ mod unix_perm_tests {
             "window_w": 800
         })));
         assert_eq!(compact_cfg.window_w, 800);
+        assert_eq!(
+            sanitize(Some(&serde_json::json!({"compact_mode": true, "window_w": 439}))).window_w,
+            MIN_COMPACT_WIDTH
+        );
+        assert_eq!(
+            sanitize(Some(&serde_json::json!({"compact_mode": true, "window_w": 440}))).window_w,
+            MIN_COMPACT_WIDTH
+        );
+        assert_eq!(
+            sanitize(Some(&serde_json::json!({"compact_mode": true, "window_w": 441}))).window_w,
+            441
+        );
 
         let full_cfg = sanitize(Some(&serde_json::json!({
             "compact_mode": false,
             "window_w": 800
         })));
         assert_eq!(full_cfg.window_w, MIN_FULL_WIDTH);
+
+        assert_eq!(preset_by_name(MODE_FEM, "").name, "Medium");
+        assert_eq!(preset_by_name(MODE_MASC, "   ").name, "Medium");
     }
 }

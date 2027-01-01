@@ -115,10 +115,36 @@ static inline void n3k0_wake_wait_ms(const N3k0Wake *w, int timeout_ms) {
 #ifdef __linux__
     if (w->fd >= 0) {
         struct pollfd pfd = {.fd = w->fd, .events = POLLIN};
-        if (poll(&pfd, 1, eff_ms) > 0) {
-            uint64_t v = 0;
-            ssize_t r = read(w->fd, &v, sizeof(v));
-            (void)r;
+        int rem_ms = eff_ms;
+        struct timespec deadline;
+        int have_deadline = 0;
+        if (rem_ms > 0 && clock_gettime(CLOCK_MONOTONIC, &deadline) == 0) {
+            deadline.tv_sec += rem_ms / 1000;
+            deadline.tv_nsec += (long)(rem_ms % 1000) * 1000000L;
+            if (deadline.tv_nsec >= 1000000000L) {
+                deadline.tv_sec += 1;
+                deadline.tv_nsec -= 1000000000L;
+            }
+            have_deadline = 1;
+        }
+        for (;;) {
+            int pr = poll(&pfd, 1, rem_ms);
+            if (pr > 0) {
+                uint64_t v = 0;
+                ssize_t r = read(w->fd, &v, sizeof(v));
+                (void)r;
+                break;
+            }
+            if (pr == -1 && errno == EINTR && have_deadline) {
+                struct timespec now;
+                if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) break;
+                int64_t diff_ms = (int64_t)(deadline.tv_sec - now.tv_sec) * 1000
+                                + (int64_t)(deadline.tv_nsec - now.tv_nsec) / 1000000;
+                if (diff_ms <= 0) break;
+                rem_ms = (diff_ms > 2147483647LL) ? 2147483647 : (int)diff_ms;
+                continue;
+            }
+            break;
         }
     } else {
         n3k0_wake_sleep_fallback_ms(eff_ms);

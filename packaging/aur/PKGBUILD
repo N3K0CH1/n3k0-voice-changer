@@ -1,6 +1,6 @@
 # Maintainer: N3K0CH1 <https://github.com/N3K0CH1/n3k0-voice-changer>
 pkgname=n3k0-voice-changer
-pkgver=6.1.5
+pkgver=6.1.6
 pkgrel=1
 pkgdesc="Real-time voice feminization & masculinization studio (native Rust + Slint over C11 HNM-PSOLA, PC-NSF-HiFiGAN, MeanVC2, Seed-VC v2, RVC v2, GTCRN, FlashSR, CLAP)"
 arch=('x86_64')

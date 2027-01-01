@@ -808,6 +808,7 @@ impl StudioController {
                             self.devices.vbcable_needs_reboot = false;
                             self.devices.vbcable_missing = false;
                             self.devices.vbcable_output_disabled = false;
+                            self.devices.last_error_is_vbcable = false;
                             sys.set_vbcable_missing(false);
                             sys.set_vbcable_output_disabled(false);
                             if self.engine.is_none() && self.engine_state == EngineState::Error {

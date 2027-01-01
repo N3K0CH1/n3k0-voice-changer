@@ -54,6 +54,7 @@ impl SamplePlayer {
             engine_ffi::sample_stop();
             self.native_active = false;
             self.started_at = None;
+            self.playing_dry = false;
             return false;
         }
         #[cfg(not(target_os = "windows"))]
@@ -64,6 +65,7 @@ impl SamplePlayer {
                 }
                 self.fallback_proc = None;
                 self.started_at = None;
+                self.playing_dry = false;
             }
         }
         false
@@ -330,5 +332,20 @@ mod tests {
         assert_eq!(bytes.len(), 4);
         let sample = f32::from_le_bytes(bytes.try_into().unwrap());
         assert!((sample - (-1.0)).abs() < 1e-6);
+
+        // Natural expiry in is_playing() must also clear playing_dry on both native & fallback paths
+        let mut p_nat = SamplePlayer::new();
+        p_nat.native_active = true;
+        p_nat.playing_dry = true;
+        assert!(!p_nat.is_playing());
+        assert!(!p_nat.playing_dry());
+
+        let mut p_fb = SamplePlayer::new();
+        let mut done_child = Command::new("true").spawn().expect("spawn true");
+        let _ = done_child.wait();
+        p_fb.fallback_proc = Some(done_child);
+        p_fb.playing_dry = true;
+        assert!(!p_fb.is_playing());
+        assert!(!p_fb.playing_dry());
     }
 }

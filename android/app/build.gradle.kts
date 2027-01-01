@@ -32,8 +32,8 @@ android {
         applicationId = "com.n3k0.voicechanger"
         minSdk = 29
         targetSdk = 35
-        versionCode = 60105
-        versionName = "6.1.5"
+        versionCode = 60106
+        versionName = "6.1.6"
 
         ndk {
             abiFilters.clear()

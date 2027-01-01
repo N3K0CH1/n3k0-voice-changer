@@ -202,6 +202,9 @@ impl StudioController {
         }
         if IS_WIN {
             if self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
+                // Intentionally freeze VB-Cable presence/disabled flags and status while the
+                // Windows driver installer is running: Core Audio endpoints register transiently
+                // mid-install, and VbCableSetupDone refreshes authoritative state on completion.
                 ms.set_wiz_vmic_title("Installing VB-Cable…".into());
                 ms.set_wiz_vmic_color(self.pal.accent_hi.to_slint());
                 ms.set_wiz_vmic_desc(
@@ -216,10 +219,15 @@ impl StudioController {
             if present {
                 self.devices.vbcable_needs_reboot = false;
                 if output_disabled {
-                    sys.set_vbcable_status(
-                        "VB-Cable is installed, but 'CABLE Output' is disabled in Windows Sound settings — enable it under Recording devices.".into(),
-                    );
-                    sys.set_vbcable_progress(0.0);
+                    if !matches!(
+                        self.devices.vbcable_last_outcome,
+                        Some(VbCableOutcomeKind::Failed | VbCableOutcomeKind::Cancelled)
+                    ) {
+                        sys.set_vbcable_status(
+                            "VB-Cable is installed, but 'CABLE Output' is disabled in Windows Sound settings — enable it under Recording devices.".into(),
+                        );
+                        sys.set_vbcable_progress(0.0);
+                    }
                 } else if !matches!(
                     self.devices.vbcable_last_outcome,
                     Some(

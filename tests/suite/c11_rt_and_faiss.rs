@@ -19,6 +19,10 @@ const C_HARNESS: &str = r#"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <signal.h>
+#include <sys/time.h>
+#endif
 
 #include "n3k0_log.h"
 #include "n3k0_wake.h"
@@ -657,6 +661,14 @@ static void test_valid_faiss_and_voronoi_retrieval(const char *dir) {
     }
 }
 
+#ifdef __linux__
+static volatile sig_atomic_t g_alrm_hits = 0;
+static void wake_alrm_handler(int sig) {
+    (void)sig;
+    g_alrm_hits++;
+}
+#endif
+
 static void test_n3k0_wake_fallback_timeout(void) {
     N3k0Wake w;
     n3k0_wake_reset(&w);
@@ -670,6 +682,47 @@ static void test_n3k0_wake_fallback_timeout(void) {
                       + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
     /* Must honor caller timeout (~35ms), not spin at 1ms */
     CHECK(elapsed_ms >= 20.0 && elapsed_ms < 500.0);
+
+    /* Signal-interrupted (EINTR) nanosleep fallback AND eventfd poll must both retry remaining time */
+    {
+        struct sigaction sa, old_sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = wake_alrm_handler;
+        /* Deliberately omit SA_RESTART so SIGALRM interrupts nanosleep/poll with EINTR */
+        CHECK(sigaction(SIGALRM, &sa, &old_sa) == 0);
+
+        struct itimerval it;
+        memset(&it, 0, sizeof(it));
+        it.it_value.tv_usec = 10000; /* 10 ms */
+        g_alrm_hits = 0;
+        CHECK(setitimer(ITIMER_REAL, &it, NULL) == 0);
+        CHECK(clock_gettime(CLOCK_MONOTONIC, &t0) == 0);
+        n3k0_wake_wait_ms(&w, 35);
+        CHECK(clock_gettime(CLOCK_MONOTONIC, &t1) == 0);
+        double fb_eintr_ms = (double)(t1.tv_sec - t0.tv_sec) * 1000.0
+                           + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+        CHECK(g_alrm_hits >= 1);
+        CHECK(fb_eintr_ms >= 22.0 && fb_eintr_ms < 500.0);
+
+        /* Also verify eventfd poll() retries across EINTR */
+        CHECK(n3k0_wake_init(&w) == 0);
+        memset(&it, 0, sizeof(it));
+        it.it_value.tv_usec = 10000; /* 10 ms */
+        g_alrm_hits = 0;
+        CHECK(setitimer(ITIMER_REAL, &it, NULL) == 0);
+        CHECK(clock_gettime(CLOCK_MONOTONIC, &t0) == 0);
+        n3k0_wake_wait_ms(&w, 35);
+        CHECK(clock_gettime(CLOCK_MONOTONIC, &t1) == 0);
+        double poll_eintr_ms = (double)(t1.tv_sec - t0.tv_sec) * 1000.0
+                             + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+        CHECK(g_alrm_hits >= 1);
+        CHECK(poll_eintr_ms >= 22.0 && poll_eintr_ms < 500.0);
+        n3k0_wake_close(&w);
+
+        memset(&it, 0, sizeof(it));
+        setitimer(ITIMER_REAL, &it, NULL);
+        sigaction(SIGALRM, &old_sa, NULL);
+    }
 
     /* Zero and negative timeouts on uninitialized fallback must return promptly without hanging */
     CHECK(clock_gettime(CLOCK_MONOTONIC, &t0) == 0);
@@ -711,13 +764,14 @@ static void test_n3k0_wake_fallback_timeout(void) {
     }
 #endif
 
-    /* Degenerate nb <= 2 must never divide by zero or produce NaN/Inf in n3k0_spec_update_band */
+    /* Degenerate nb <= 1 leaves bands untouched; nb == 2 stays finite in n3k0_spec_update_band */
     float bands[N3K0_SPEC_BANDS];
-    for (int i = 0; i < N3K0_SPEC_BANDS; i++) bands[i] = -90.0f;
+    for (int i = 0; i < N3K0_SPEC_BANDS; i++) bands[i] = -77.0f;
     double pow2[2] = {0.0, 0.25};
+    n3k0_spec_update_band(bands, pow2, 1, 48000.0);
+    for (int i = 0; i < N3K0_SPEC_BANDS; i++) CHECK(bands[i] == -77.0f);
     n3k0_spec_update_band(bands, pow2, 2, 48000.0);
     for (int i = 0; i < N3K0_SPEC_BANDS; i++) CHECK(isfinite(bands[i]));
-    n3k0_spec_update_band(bands, pow2, 1, 48000.0);
 }
 
 int main(int argc, char **argv) {

@@ -139,8 +139,9 @@ typedef struct {
 N3k0Host *n3k0_host_start(const N3k0HostConfig *cfg, N3k0EventCb cb, void *user);
 /* Stops the live session, joins worker threads, and frees `h` (invalidates pointer).
  * Contract: single external owner calls n3k0_host_stop(h) (concurrent external calls are UB);
- * reentrant calls from inside a live-thread event callback safely detach and defer teardown
- * until the callback and live thread unwind. All accessors below must precede n3k0_host_stop(h). */
+ * reentrant calls from inside a live-thread event callback or from a log callback on any thread
+ * safely detach/defer teardown until the callback and live thread unwind. All accessors below
+ * must precede n3k0_host_stop(h). */
 void n3k0_host_stop(N3k0Host *h);
 int n3k0_host_is_alive(const N3k0Host *h);
 int n3k0_host_set_param_id(N3k0Host *h, int param_id, double val);

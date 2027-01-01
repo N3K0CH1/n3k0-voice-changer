@@ -701,6 +701,9 @@ pub(crate) fn extract_zip_entry_checked(
         }
         return Ok(());
     }
+    if pos < cd.len() {
+        return Err("truncated ZIP central directory entry".into());
+    }
     Err(format!("archive did not contain {entry_suffix}"))
 }
 
@@ -754,5 +757,33 @@ mod tests {
         let _ = fs::remove_file(&tmp);
         let _ = fs::remove_file(&dst);
         assert!(err.contains("corrupt ZIP central directory"), "got: {err}");
+    }
+
+    #[test]
+    fn extract_zip_entry_checked_rejects_truncated_cd_trailing_bytes() {
+        let tmp = std::env::temp_dir().join(format!(
+            "n3k0_updater_trunc_cd_{}.zip",
+            std::process::id()
+        ));
+        let dst = std::env::temp_dir().join(format!(
+            "n3k0_updater_trunc_out_{}.bin",
+            std::process::id()
+        ));
+        // 20-byte truncated CD (< 46 bytes) + 22-byte EOCD pointing to offset 0, size 20
+        let mut zip = vec![0u8; 20 + 22];
+        zip[0..4].copy_from_slice(b"PK\x01\x02");
+        let eocd = 20;
+        zip[eocd..eocd + 4].copy_from_slice(b"PK\x05\x06");
+        zip[eocd + 10..eocd + 12].copy_from_slice(&1u16.to_le_bytes());
+        zip[eocd + 12..eocd + 16].copy_from_slice(&20u32.to_le_bytes());
+        zip[eocd + 16..eocd + 20].copy_from_slice(&0u32.to_le_bytes());
+        fs::write(&tmp, &zip).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let err = extract_zip_entry_checked(&tmp, "foo.bin", &dst, 1024 * 1024, "", &cancel)
+            .expect_err("truncated CD must return Err");
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(&dst);
+        assert!(err.contains("truncated ZIP central directory"), "got: {err}");
     }
 }

@@ -174,10 +174,15 @@ impl StudioController {
             self.devices.vbcable_needs_reboot = false;
             if !self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
                 if output_disabled {
-                    sys.set_vbcable_status(
-                        "VB-Cable is installed, but 'CABLE Output' is disabled in Windows Sound settings — enable it under Recording devices.".into(),
-                    );
-                    sys.set_vbcable_progress(0.0);
+                    if !matches!(
+                        self.devices.vbcable_last_outcome,
+                        Some(VbCableOutcomeKind::Failed | VbCableOutcomeKind::Cancelled)
+                    ) {
+                        sys.set_vbcable_status(
+                            "VB-Cable is installed, but 'CABLE Output' is disabled in Windows Sound settings — enable it under Recording devices.".into(),
+                        );
+                        sys.set_vbcable_progress(0.0);
+                    }
                 } else if !matches!(
                     self.devices.vbcable_last_outcome,
                     Some(
@@ -521,6 +526,7 @@ impl StudioController {
 
         if !preserve_error || self.engine_state != EngineState::Error {
             self.engine_state = EngineState::Stopped;
+            self.devices.last_error_is_vbcable = false;
         }
         self.connected_apps.clear();
         self.pitch_graph.live = false;
@@ -923,6 +929,26 @@ impl StudioController {
                             || self.persona_lib.mvc_loaded_key.is_some()
                             || self.persona_lib.svc_loaded_key.is_some();
                         self.engine = Some(host);
+                        let had_stale_vbcable_flag = clear_vbcable_flags_on_start_ok(&mut self.devices);
+                        if had_stale_vbcable_flag {
+                            let sys = win.global::<SystemState>();
+                            sys.set_vbcable_missing(false);
+                            sys.set_vbcable_output_disabled(false);
+                            if !self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
+                                && !matches!(
+                                    self.devices.vbcable_last_outcome,
+                                    Some(
+                                        VbCableOutcomeKind::InstalledReady
+                                            | VbCableOutcomeKind::Failed
+                                            | VbCableOutcomeKind::Cancelled
+                                    )
+                                )
+                            {
+                                sys.set_vbcable_status("".into());
+                                sys.set_vbcable_progress(0.0);
+                            }
+                            self.refresh_devices_async(win, false);
+                        }
                         self.push_all_params_to_engine();
                         self.last_tel.seq = 0;
                         self.last_spk_sw = 0;
@@ -940,13 +966,38 @@ impl StudioController {
                             DirtyFlags::STATUS
                                 | DirtyFlags::COACH
                                 | DirtyFlags::HUD
-                                | DirtyFlags::TRAY,
+                                | DirtyFlags::TRAY
+                                | DirtyFlags::OPTICAL_SCENE,
                         );
                         self.sync_dirty(win);
                         self.last_status_snap = Instant::now();
                         self.refresh_status_snapshot();
                     }
                     Err(err) => {
+                        let vbcable_err_kind = if IS_WIN && err.contains("VB-Cable") {
+                            let out_disabled = is_vbcable_output_disabled(false)
+                                || err.contains("Output recording device is disabled");
+                            let kind = apply_vbcable_error_to_registry(&mut self.devices, out_disabled);
+                            let sys = win.global::<SystemState>();
+                            sys.set_vbcable_missing(self.devices.vbcable_missing);
+                            sys.set_vbcable_output_disabled(self.devices.vbcable_output_disabled);
+                            if out_disabled
+                                && !self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running())
+                                && !matches!(
+                                    self.devices.vbcable_last_outcome,
+                                    Some(VbCableOutcomeKind::Failed | VbCableOutcomeKind::Cancelled)
+                                )
+                            {
+                                sys.set_vbcable_status(
+                                    "VB-Cable is installed, but 'CABLE Output' is disabled in Windows Sound settings — enable it under Recording devices.".into(),
+                                );
+                                sys.set_vbcable_progress(0.0);
+                            }
+                            Some(kind)
+                        } else {
+                            self.devices.last_error_is_vbcable = false;
+                            None
+                        };
                         if is_reconnect {
                             if let Some(att) = self.reconnect.schedule_next_attempt(Instant::now()) {
                                 if let Some(old_tid) = self.reconnect.toast_id.take() {
@@ -978,15 +1029,8 @@ impl StudioController {
                         self.pending_wizard_calib = false;
                         self.engine_state = EngineState::Error;
                         self.log_warn(format!("Engine start failed: {err}"));
-                        if IS_WIN && !is_reconnect && err.contains("VB-Cable") {
-                            let sys = win.global::<SystemState>();
-                            if is_vbcable_output_disabled(false)
-                                || err.contains("Output recording device is disabled")
-                            {
-                                self.devices.vbcable_missing = false;
-                                self.devices.vbcable_output_disabled = true;
-                                sys.set_vbcable_missing(false);
-                                sys.set_vbcable_output_disabled(true);
+                        if let Some(kind) = vbcable_err_kind {
+                            if kind == VbCableStartErrKind::OutputDisabled {
                                 self.push_toast_with_action(
                                     win,
                                     "VB-Cable is installed, but 'CABLE Output' is disabled in Windows Sound settings!",
@@ -996,10 +1040,6 @@ impl StudioController {
                                     ToastActionKind::OpenVirtualMicSetup,
                                 );
                             } else {
-                                self.devices.vbcable_missing = true;
-                                self.devices.vbcable_output_disabled = false;
-                                sys.set_vbcable_missing(true);
-                                sys.set_vbcable_output_disabled(false);
                                 self.push_toast_with_action(
                                     win,
                                     "Windows virtual mic not installed yet — set up VB-Cable in 1 click!",
@@ -1022,6 +1062,7 @@ impl StudioController {
                                 4500,
                             );
                         }
+                        self.dirty.set(DirtyFlags::OPTICAL_SCENE);
                         self.stop_engine_inner(win, false, true);
                     }
                 }
@@ -2162,5 +2203,95 @@ impl StudioController {
             self.last_status_snap = Instant::now();
             self.refresh_status_snapshot();
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VbCableStartErrKind {
+    Missing,
+    OutputDisabled,
+}
+
+/// Clears stale Windows VB-Cable missing/disabled flags after a live engine start succeeds.
+/// Returns `true` if either banner flag had been set.
+pub(crate) fn clear_vbcable_flags_on_start_ok(
+    devices: &mut super::state::DeviceRegistry,
+) -> bool {
+    devices.last_error_is_vbcable = false;
+    let had_flag = devices.vbcable_missing || devices.vbcable_output_disabled;
+    devices.vbcable_missing = false;
+    devices.vbcable_output_disabled = false;
+    had_flag
+}
+
+/// Updates `DeviceRegistry` VB-Cable flags on a Windows VB-Cable start/reconnect failure,
+/// enforcing the `vbcable_missing` XOR `vbcable_output_disabled` invariant.
+pub(crate) fn apply_vbcable_error_to_registry(
+    devices: &mut super::state::DeviceRegistry,
+    output_disabled: bool,
+) -> VbCableStartErrKind {
+    devices.last_error_is_vbcable = true;
+    if output_disabled {
+        devices.vbcable_missing = false;
+        devices.vbcable_output_disabled = true;
+        VbCableStartErrKind::OutputDisabled
+    } else {
+        devices.vbcable_missing = true;
+        devices.vbcable_output_disabled = false;
+        VbCableStartErrKind::Missing
+    }
+}
+
+#[cfg(test)]
+mod vbcable_state_tests {
+    use super::*;
+    use crate::app::optical::compute_route_shield;
+    use crate::app::state::DeviceRegistry;
+
+    #[test]
+    fn start_ok_clears_stale_disabled_and_missing_flags_for_emerald_shield() {
+        let mut dev = DeviceRegistry {
+            vbcable_output_disabled: true,
+            last_error_is_vbcable: true,
+            ..Default::default()
+        };
+        assert!(clear_vbcable_flags_on_start_ok(&mut dev));
+        assert!(!dev.vbcable_missing);
+        assert!(!dev.vbcable_output_disabled);
+        assert!(!dev.last_error_is_vbcable);
+        assert_eq!(
+            compute_route_shield(
+                dev.vbcable_missing,
+                dev.vbcable_output_disabled,
+                EngineState::Live,
+                dev.last_error_is_vbcable,
+                None,
+                true,
+            ),
+            ("Virtual Mic Live".to_string(), "emerald")
+        );
+    }
+
+    #[test]
+    fn vbcable_error_helper_maintains_missing_xor_disabled_on_start_and_reconnect() {
+        let mut dev = DeviceRegistry {
+            vbcable_missing: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            apply_vbcable_error_to_registry(&mut dev, true),
+            VbCableStartErrKind::OutputDisabled
+        );
+        assert!(!dev.vbcable_missing);
+        assert!(dev.vbcable_output_disabled);
+        assert!(dev.last_error_is_vbcable);
+
+        assert_eq!(
+            apply_vbcable_error_to_registry(&mut dev, false),
+            VbCableStartErrKind::Missing
+        );
+        assert!(dev.vbcable_missing);
+        assert!(!dev.vbcable_output_disabled);
+        assert!(dev.last_error_is_vbcable);
     }
 }
