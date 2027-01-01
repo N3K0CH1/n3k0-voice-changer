@@ -725,7 +725,7 @@ mod tests {
             let mut rt_paths = crate::config::AppPaths::resolve();
             rt_paths.config_dir = rt_dir.clone();
             rt_paths.config_path = rt_dir.join("config.json");
-            crate::config::save_config(&rt_paths, &rt_cfg).expect("save_config");
+            crate::config::save_config_with_gen(&rt_paths, &rt_cfg, None).expect("save_config");
             rt_cfg = crate::config::load_config(&rt_paths);
             let _ = std::fs::remove_dir_all(&rt_dir);
             assert_eq!(rt_cfg.window_w, bw);
@@ -1190,8 +1190,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let paths = crate::config::AppPaths::with_override_dir(&dir);
         let g_old = crate::config::next_save_config_gen();
+        let _g_new = crate::config::next_save_config_gen();
         let cfg_new = AppConfig { formant: 1.27, ..AppConfig::default() };
-        crate::config::save_config(&paths, &cfg_new).expect("save newer config");
+        crate::config::save_config_with_gen(&paths, &cfg_new, None).expect("save newer config");
         let cfg_stale = AppConfig { formant: 0.91, ..AppConfig::default() };
         crate::config::save_config_with_gen(&paths, &cfg_stale, Some(g_old))
             .expect("stale gen should no-op cleanly");
