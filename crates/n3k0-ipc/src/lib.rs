@@ -755,9 +755,23 @@ impl LocalIpcServer {
         #[cfg(unix)]
         if self.wake_wr >= 0 {
             let b: u8 = 1;
-            unsafe {
-                let _ = libc::write(self.wake_wr, &b as *const u8 as *const libc::c_void, 1);
+            loop {
+                let rc = unsafe {
+                    libc::write(self.wake_wr, &b as *const u8 as *const libc::c_void, 1)
+                };
+                if rc < 0
+                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                {
+                    continue;
+                }
+                break;
             }
+            // Close the write end before joining so POLLHUP guarantees poll(..., -1) wakes
+            // even if the non-blocking write could not enqueue a byte.
+            unsafe {
+                libc::close(self.wake_wr);
+            }
+            self.wake_wr = -1;
         }
         #[cfg(windows)]
         unsafe {

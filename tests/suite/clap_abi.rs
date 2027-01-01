@@ -748,15 +748,21 @@ fn clap_plugin_abi_full_lifecycle() {
         assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "Auto (Speech)");
         assert!((par.value_to_text.unwrap())(p_ptr, 8, 0.0, txt_buf.as_mut_ptr(), 64));
         assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "Off");
-        // Verify P_INTONATION (9) & P_FRIC (13) corrected bounds and % / x formatting
+        // Verify P_FORMANT (2), P_TARGET_HZ (3), P_INTONATION (9) & P_FRIC (13) match src/n3k0_params.h bounds
+        let mut info_fmt: ClapParamInfo = std::mem::zeroed();
+        assert!((par.get_info.unwrap())(p_ptr, 2, &mut info_fmt));
+        assert!((info_fmt.min_value - 0.70).abs() < 1e-6 && (info_fmt.max_value - 1.50).abs() < 1e-6);
+        let mut info_tgt: ClapParamInfo = std::mem::zeroed();
+        assert!((par.get_info.unwrap())(p_ptr, 3, &mut info_tgt));
+        assert!((info_tgt.min_value - 80.0).abs() < 1e-6 && (info_tgt.max_value - 400.0).abs() < 1e-6);
         let mut info_int: ClapParamInfo = std::mem::zeroed();
         assert!((par.get_info.unwrap())(p_ptr, 9, &mut info_int));
-        assert!((info_int.min_value - 0.60).abs() < 1e-6 && (info_int.max_value - 1.60).abs() < 1e-6);
+        assert!((info_int.min_value - 0.50).abs() < 1e-6 && (info_int.max_value - 2.00).abs() < 1e-6);
         assert!((par.value_to_text.unwrap())(p_ptr, 9, 1.25, txt_buf.as_mut_ptr(), 64));
         assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "1.25x");
         let mut info_fric: ClapParamInfo = std::mem::zeroed();
         assert!((par.get_info.unwrap())(p_ptr, 13, &mut info_fric));
-        assert!((info_fric.min_value - 0.80).abs() < 1e-6 && (info_fric.max_value - 1.20).abs() < 1e-6);
+        assert!((info_fric.min_value - 0.75).abs() < 1e-6 && (info_fric.max_value - 1.25).abs() < 1e-6);
         assert!((par.value_to_text.unwrap())(p_ptr, 13, 1.10, txt_buf.as_mut_ptr(), 64));
         assert_eq!(CStr::from_ptr(txt_buf.as_ptr()).to_str().unwrap(), "1.10x");
         let mut parsed_v = -1.0f64;

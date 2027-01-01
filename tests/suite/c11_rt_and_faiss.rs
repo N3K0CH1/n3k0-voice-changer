@@ -806,6 +806,9 @@ fn find_c_compiler() -> Option<String> {
 #[test]
 fn c11_rt_ring_and_faiss_parser_harness() {
     let Some(cc) = find_c_compiler() else {
+        if std::env::var("N3K0_REQUIRE_ENGINE").ok().as_deref() == Some("1") {
+            panic!("N3K0_REQUIRE_ENGINE=1 set but no C compiler found on PATH for c11_rt_and_faiss");
+        }
         eprintln!("skipping c11_rt_and_faiss: no C compiler found on PATH");
         return;
     };

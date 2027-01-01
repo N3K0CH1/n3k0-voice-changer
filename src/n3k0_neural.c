@@ -242,6 +242,7 @@ int n3k0_neural_rvc_load_sync(N3k0NeuralCtx *ctx, const char *voice, const char 
     if (!r) return 0;
     if (!rvc_load_sync2(r, voice, vec, fcpe, idx_path, voice2, ep_pref)) return 0;
     r->active_chunk_ms = rvc_quantize_chunk_ms(chunk_ms);
+    r->pending_chunk_ms = 0;
     __atomic_store_n(&r->latency_samples, rvc_calc_latency_samples(r, chunk_ms), __ATOMIC_RELEASE);
     r->seen_load_gen = __atomic_load_n(&r->load_gen, __ATOMIC_ACQUIRE);
     r->prime_started = 0;

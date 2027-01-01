@@ -176,4 +176,18 @@ class LifecycleAndBridgeStateTest {
             )
         )
     }
+
+    @Test
+    fun emitExternalActionQueuesWhenNativeLoadedButRustNotReady() {
+        N3k0PlatformBridge.clearPendingExternalActionForTest()
+        N3k0PlatformBridge.markNativeLoaded()
+        N3k0PlatformBridge.markRustNotReady()
+        N3k0PlatformBridge.emitExternalAction("toggle")
+        org.junit.Assert.assertEquals(
+            "toggle",
+            N3k0PlatformBridge.peekPendingExternalActionForTest()
+        )
+        N3k0PlatformBridge.clearPendingExternalActionForTest()
+        N3k0PlatformBridge.markNativeDestroyed()
+    }
 }

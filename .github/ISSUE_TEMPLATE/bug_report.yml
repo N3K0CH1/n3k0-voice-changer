@@ -23,7 +23,7 @@ body:
     id: version
     attributes:
       label: App Version
-      placeholder: "e.g., v6.1.6 (shown in bottom-right dock)"
+      placeholder: "e.g., v6.1.7 (shown in bottom-right dock)"
     validations:
       required: true
   - type: dropdown

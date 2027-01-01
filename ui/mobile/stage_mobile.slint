@@ -180,14 +180,18 @@ export component MobileTouchSlider inherits VerticalLayout {
                     let w = max((track-box.width - 24px) / 1px, 1.0);
                     let f = clamp((self.mouse-x / 1px - 12.0) / w, 0.0, 1.0);
                     let raw = root.minimum + f * (root.maximum - root.minimum);
-                    let stepped = root.step > 0.0 ? round(raw / root.step) * root.step : raw;
+                    let stepped = root.step > 0.0
+                        ? (round((raw - root.minimum) / root.step) * root.step + root.minimum)
+                        : raw;
                     let clamped = clamp(stepped, root.minimum, root.maximum);
                     root.changed(clamped);
                 } else if (ev.kind == PointerEventKind.move && self.pressed) {
                     let w = max((track-box.width - 24px) / 1px, 1.0);
                     let f = clamp((self.mouse-x / 1px - 12.0) / w, 0.0, 1.0);
                     let raw = root.minimum + f * (root.maximum - root.minimum);
-                    let stepped = root.step > 0.0 ? round(raw / root.step) * root.step : raw;
+                    let stepped = root.step > 0.0
+                        ? (round((raw - root.minimum) / root.step) * root.step + root.minimum)
+                        : raw;
                     let clamped = clamp(stepped, root.minimum, root.maximum);
                     if (abs(clamped - root.value) >= root.step * 0.45) {
                         root.changed(clamped);
@@ -335,7 +339,7 @@ export component MobileStageWorkspace inherits Flickable {
                 seg-height: 42px;
                 font-size: 11.5px;
                 a11y-label: "Engine mode";
-                options: ["Pure DSP", "Hybrid", "Persona"];
+                options: root.width < 380px ? ["DSP", "Hybrid", "Persona"] : ["Pure DSP", "Hybrid", "Persona"];
                 selected: MobileShell.engine-mode;
                 changed(i) => {
                     MobileShell.haptic(0);
@@ -568,7 +572,7 @@ export component MobileStageWorkspace inherits Flickable {
 
                     // Raymarched 3D Vocal Core Orb (Tap = Go Live / Stop, unified with Desktop!)
                     hero-orb := Rectangle {
-                        width: root.width < 390px ? 92px : 112px;
+                        width: root.width < 360px ? 82px : (root.width < 390px ? 92px : 112px);
                         height: self.width;
                         horizontal-stretch: 0;
                         background: transparent;

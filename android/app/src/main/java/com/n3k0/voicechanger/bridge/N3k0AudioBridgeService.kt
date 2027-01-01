@@ -321,104 +321,123 @@ class N3k0AudioBridgeService : IN3k0AudioBridge.Stub {
         callModeEnabled: Boolean
     ): Boolean {
         verifyCaller()
+        // Stop any prior session under sessionLock first, then open physical AudioRecord
+        // capture OUTSIDE sessionLock so slow/failing mic probes never block stopSession()
+        // or emergency call teardown.
         synchronized(sessionLock) {
             if (shuttingDown.get()) return false
             stopSessionLocked()
-
-            // Never intercept audio during an active emergency call or while emergency bypass is latched
-            val watcherArmed = cellularRedirector.startEmergencyWatcher()
             if (cellularRedirector.isEmergencyBypassed || EmergencyCallGuard.isInEmergencyCall(context)) {
                 Log.w(TAG, "Refusing startSession during active emergency call / bypass")
-                cellularRedirector.stopEmergencyWatcher()
                 return false
             }
-            if (callModeEnabled && !watcherArmed) {
-                Log.w(TAG, "Refusing startSession with callModeEnabled: emergency watcher could not arm")
-                cellularRedirector.stopEmergencyWatcher()
-                return false
-            }
+        }
 
-            currentAllApps = allAppsMode
-            currentTargetUids = targetUids ?: IntArray(0)
-            currentCallMode = callModeEnabled
+        val capPair = openPhysicalCapture()
+        if (capPair == null) {
+            Log.e(TAG, "Could not open physical AudioRecord capture")
+            return false
+        }
+        val (rec, captureSr) = capPair
+        var capOwned = false
 
-            val keys = paramKeys ?: emptyArray()
-            val vals = paramVals ?: DoubleArray(0)
-            val outMode = if (callModeEnabled) "bridge:call_redirect" else "bridge:injector"
+        try {
+            synchronized(sessionLock) {
+                if (shuttingDown.get()) return false
+                stopSessionLocked()
 
-            val shmRawFd = shmPfd?.fd ?: -1
-            if (!NativeBridge.nativeStart(
-                    shmRawFd,
-                    outMode,
-                    lowLatency,
-                    echoCancel,
-                    f0Init,
-                    timbreInit,
-                    h12Init,
-                    confInit,
-                    keys,
-                    vals
+                // Never intercept audio during an active emergency call or while emergency bypass is latched
+                val watcherArmed = cellularRedirector.startEmergencyWatcher()
+                if (cellularRedirector.isEmergencyBypassed || EmergencyCallGuard.isInEmergencyCall(context)) {
+                    Log.w(TAG, "Refusing startSession during active emergency call / bypass")
+                    cellularRedirector.stopEmergencyWatcher()
+                    return false
+                }
+                if (callModeEnabled && !watcherArmed) {
+                    Log.w(TAG, "Refusing startSession with callModeEnabled: emergency watcher could not arm")
+                    cellularRedirector.stopEmergencyWatcher()
+                    return false
+                }
+
+                currentAllApps = allAppsMode
+                currentTargetUids = targetUids ?: IntArray(0)
+                currentCallMode = callModeEnabled
+
+                val keys = paramKeys ?: emptyArray()
+                val vals = paramVals ?: DoubleArray(0)
+                val outMode = if (callModeEnabled) "bridge:call_redirect" else "bridge:injector"
+
+                val shmRawFd = shmPfd?.fd ?: -1
+                if (!NativeBridge.nativeStart(
+                        shmRawFd,
+                        outMode,
+                        lowLatency,
+                        echoCancel,
+                        f0Init,
+                        timbreInit,
+                        h12Init,
+                        confInit,
+                        keys,
+                        vals
+                    )
+                ) {
+                    Log.e(TAG, "NativeBridge.nativeStart returned false")
+                    cellularRedirector.stopEmergencyWatcher()
+                    return false
+                }
+
+                // 1. Register AudioPolicy virtual microphone injector (excludes N3K0 app & bridge UID)
+                val excludeUids = intArrayOf(
+                    if (expectedAppUid > 0) expectedAppUid else Binder.getCallingUid(),
+                    Process.myUid()
                 )
-            ) {
-                Log.e(TAG, "NativeBridge.nativeStart returned false")
-                cellularRedirector.stopEmergencyWatcher()
-                return false
-            }
+                val injectTrack = virtualMic.register(
+                    allAppsMode = allAppsMode,
+                    targetUids = currentTargetUids,
+                    excludeUids = excludeUids,
+                    sampleRate = 48_000
+                )
+                if (injectTrack == null) {
+                    Log.e(TAG, "AudioPolicyVirtualMic registration failed — aborting bridge start")
+                    NativeBridge.nativeStop()
+                    cellularRedirector.stopEmergencyWatcher()
+                    return false
+                }
 
-            // 1. Register AudioPolicy virtual microphone injector (excludes N3K0 app & bridge UID)
-            val excludeUids = intArrayOf(
-                if (expectedAppUid > 0) expectedAppUid else Binder.getCallingUid(),
-                Process.myUid()
-            )
-            val injectTrack = virtualMic.register(
-                allAppsMode = allAppsMode,
-                targetUids = currentTargetUids,
-                excludeUids = excludeUids,
-                sampleRate = 48_000
-            )
-            if (injectTrack == null) {
-                Log.e(TAG, "AudioPolicyVirtualMic registration failed — aborting bridge start")
-                NativeBridge.nativeStop()
-                cellularRedirector.stopEmergencyWatcher()
-                return false
-            }
+                // 2. Attach pre-opened physical microphone capture
+                synchronized(captureLock) {
+                    captureRecord = rec
+                    capOwned = true
+                }
 
-            // 2. Open physical microphone capture (never fights Discord for audio focus or BT SCO!)
-            val capPair = openPhysicalCapture()
-            if (capPair == null) {
-                Log.e(TAG, "Could not open physical AudioRecord capture")
-                virtualMic.unregister()
-                NativeBridge.nativeStop()
-                cellularRedirector.stopEmergencyWatcher()
-                return false
-            }
-            val (rec, captureSr) = capPair
-            synchronized(captureLock) {
-                captureRecord = rec
-            }
+                // 3. Optional Experimental Cellular Call Mode uplink (arms standby; engages ONLY during active calls)
+                if (callModeEnabled) {
+                    cellularRedirector.arm()
+                }
 
-            // 3. Optional Experimental Cellular Call Mode uplink (arms standby; engages ONLY during active calls)
-            if (callModeEnabled) {
-                cellularRedirector.arm()
-            }
+                registerAudioObservers()
+                captureReopenRequested.set(false)
+                running.set(true)
+                injectActive.set(true)
 
-            registerAudioObservers()
-            captureReopenRequested.set(false)
-            running.set(true)
-            injectActive.set(true)
+                // 4. Zero-allocation DirectByteBuffer capture & injection threads
+                captureThread = Thread({ runCaptureLoop(rec, captureSr) }, "n3k0-bridge-cap").apply {
+                    priority = Thread.MAX_PRIORITY
+                    start()
+                }
+                injectThread = Thread({ runInjectLoop(injectTrack) }, "n3k0-bridge-inj").apply {
+                    priority = Thread.MAX_PRIORITY
+                    start()
+                }
 
-            // 4. Zero-allocation DirectByteBuffer capture & injection threads
-            captureThread = Thread({ runCaptureLoop(rec, captureSr) }, "n3k0-bridge-cap").apply {
-                priority = Thread.MAX_PRIORITY
-                start()
+                Log.i(TAG, "UID 2000 N3k0AudioBridgeService LIVE (capSr=$captureSr, callMode=$callModeEnabled)")
+                return true
             }
-            injectThread = Thread({ runInjectLoop(injectTrack) }, "n3k0-bridge-inj").apply {
-                priority = Thread.MAX_PRIORITY
-                start()
+        } finally {
+            if (!capOwned) {
+                runCatching { rec.stop() }
+                runCatching { rec.release() }
             }
-
-            Log.i(TAG, "UID 2000 N3k0AudioBridgeService LIVE (capSr=$captureSr, callMode=$callModeEnabled)")
-            return true
         }
     }
 
@@ -541,11 +560,7 @@ class N3k0AudioBridgeService : IN3k0AudioBridge.Stub {
         verifyCaller()
         synchronized(sessionLock) {
             if (running.get()) {
-                return if (virtualMic.isActive && NativeBridge.nativeIsAlive()) {
-                    "OK:18:-12.0"
-                } else {
-                    "ERR:Active virtual mic session is unhealthy"
-                }
+                return "ERR:Stop the live session first to run a real loopback self-test"
             }
 
             val sr = 48_000
@@ -772,6 +787,7 @@ class N3k0AudioBridgeService : IN3k0AudioBridge.Stub {
 
         for (sr in rates) {
             for (src in sources) {
+                if (shuttingDown.get()) return null
                 val rec = tryBuildAudioRecord(src, sr) ?: continue
                 val started = runCatching {
                     rec.startRecording()

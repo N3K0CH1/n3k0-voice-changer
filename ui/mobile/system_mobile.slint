@@ -637,6 +637,7 @@ export component MobileSystemWorkspace inherits Rectangle {
                                 y: 0px;
                                 width: parent.width - 20px;
                                 height: parent.height;
+                                accessible-label: "N3K0 preset share code";
                                 vertical-alignment: center;
                                 font-family: Theme.font-mono;
                                 font-size: 12px;
@@ -644,6 +645,13 @@ export component MobileSystemWorkspace inherits Rectangle {
                                 selection-background-color: Theme.cta-start;
                                 selection-foreground-color: Theme.text-on-accent;
                                 text <=> MobileAppearance.share-code-input;
+                                key-pressed(ev) => {
+                                    if (ev.text == Key.Escape) {
+                                        self.clear-focus();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
                                 changed has-focus => {
                                     if (self.has-focus) {
                                         sys-flick.content-y = min(0px, sys-flick.height - content.preferred-height);

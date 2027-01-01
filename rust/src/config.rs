@@ -219,7 +219,8 @@ impl ModeProfile {
         let pitch_mode = obj
             .get("pitch_mode")
             .and_then(|v| v.as_i64())
-            .map(|pm| PitchMode::from_i32((pm as i32).clamp(0, 2)));
+            .filter(|&pm| (0..=2).contains(&pm))
+            .map(|pm| PitchMode::from_i32(pm as i32));
         let auto_formant = obj.get("auto_formant").and_then(|v| v.as_bool());
         let auto_cep = obj.get("auto_cep").and_then(|v| v.as_bool());
         let mut params = BTreeMap::new();
@@ -2440,8 +2441,15 @@ mod unix_perm_tests {
 
         let mp_ok = ModeProfile::from_json(&serde_json::json!({"preset": "light"})).unwrap();
         assert_eq!(mp_ok.preset.as_deref(), Some("Light"));
-        let mp_bad = ModeProfile::from_json(&serde_json::json!({"preset": "Bogus"})).unwrap();
+        let mp_bad = ModeProfile::from_json(&serde_json::json!({
+            "preset": "Bogus",
+            "pitch_mode": 4294967297_i64
+        }))
+        .unwrap();
         assert_eq!(mp_bad.preset, None);
+        assert_eq!(mp_bad.pitch_mode, None);
+        let mp_pm_ok = ModeProfile::from_json(&serde_json::json!({"pitch_mode": 2})).unwrap();
+        assert_eq!(mp_pm_ok.pitch_mode, Some(PitchMode::Auto));
 
         let compact_cfg = sanitize(Some(&serde_json::json!({
             "compact_mode": true,

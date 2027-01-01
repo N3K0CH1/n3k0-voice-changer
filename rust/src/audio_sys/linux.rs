@@ -327,7 +327,9 @@ fn linux_native_devices(force: bool) -> Option<LinuxDevSnap> {
     if !force {
         let g = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ts) = g.ts {
-            if ts.elapsed() < Duration::from_millis(800) {
+            if ts.elapsed() < Duration::from_millis(800)
+                && (!g.sources.is_empty() || !g.sinks.is_empty())
+            {
                 return Some(g.clone());
             }
         }

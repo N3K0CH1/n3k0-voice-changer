@@ -68,7 +68,7 @@ export global TooltipState {
     }
 
     public function hide-if(owner: string) {
-        if (text == owner) {
+        if (owner-id == "" && text == owner) {
             visible = false;
             owner-id = "";
         }

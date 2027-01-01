@@ -599,6 +599,8 @@ object AdbBridgeManager {
         return ok
     }
 
+    fun isWirelessSpawning(): Boolean = wirelessSpawning.get()
+
     /** Synchronously restores `adb_wifi_enabled = 0` if toggled by us (clears flag only on write success). */
     fun restoreAdbWifiIfToggled() {
         val ctx = appCtx ?: return
@@ -805,24 +807,31 @@ object AdbBridgeManager {
             }
             // Verify constant-time cryptographic token FIRST — never issue IPC (`interfaceDescriptor`) on an unauthenticated binder!
             if (!MessageDigest.isEqual(expected.toByteArray(), token.toByteArray())) return false
+            // Consume the valid one-shot token immediately so a rejected binder can never replay it.
+            pendingHandoffToken = null
+            pendingHandoffExpiryMs = 0L
             val desc = runCatching { binder.interfaceDescriptor }.getOrNull()
             if (desc != IN3k0AudioBridge.DESCRIPTOR) return false
             bridge = IN3k0AudioBridge.Stub.asInterface(binder) ?: return false
-            pendingHandoffToken = null
-            pendingHandoffExpiryMs = 0L
             latch = pendingHandoffLatch
         }
-        installActiveBridge(bridge, tier = 1)
+        if (!installActiveBridge(bridge, tier = 1)) return false
         latch?.countDown()
         return true
     }
 
-    private fun installActiveBridge(bridge: IN3k0AudioBridge, tier: Int) {
+    private fun installActiveBridge(bridge: IN3k0AudioBridge, tier: Int): Boolean {
         val prevBridge: IN3k0AudioBridge?
         val prevTier: Int
         val newBinder = bridge.asBinder()
         val recipient = IBinder.DeathRecipient {
             clearActiveBridgeIfMatches(newBinder, "Virtual Mic bridge process ended")
+        }
+
+        val linked = runCatching { newBinder.linkToDeath(recipient, 0) }.isSuccess
+        if (!linked) {
+            Log.w(TAG, "Refusing to install already-dead bridge binder (tier=$tier)")
+            return false
         }
 
         synchronized(this) {
@@ -838,7 +847,6 @@ object AdbBridgeManager {
             activeBridge = bridge
             activeTier = tier
             activeBridgeDeath = newBinder to recipient
-            runCatching { newBinder.linkToDeath(recipient, 0) }
         }
 
         // Cleanly tear down any previous bridge when hot-swapping between Tier 1 (Wireless) and Tier 2 (Shizuku)
@@ -875,6 +883,7 @@ object AdbBridgeManager {
         } else {
             runCatching { fetchedShm?.close() }
         }
+        return stillActive
     }
 
     @Synchronized

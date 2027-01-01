@@ -395,6 +395,7 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
                 let valid = s.calib_f0_res > 50.0;
+                let was_live = s.live;
                 if valid {
                     s.cfg.f0_est = (s.calib_f0_res * 10.0).round() / 10.0;
                     if s.calib_vtl_res > 500.0 {
@@ -406,19 +407,25 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
                     s.cfg.profile_conf = 1.0;
                     s.mark_cfg_dirty();
                     // Restart live transport so newly calibrated f0_est/timbre_est/h12_est take effect immediately!
-                    if s.live {
+                    if was_live {
                         s.restart_live_preserving_coach(&win);
                     }
                 }
-                s.calib_phase = 0;
-                s.calib_start = None;
-                s.calib_started_relearn = false;
-                s.set_active_modal(&win, "");
-                s.sync_shell(&win);
-                if valid {
-                    s.show_toast(&win, "ok", "Voice baseline calibrated & applied!");
+                let restart_failed = valid && was_live && !s.live;
+                if !restart_failed {
+                    s.calib_phase = 0;
+                    s.calib_start = None;
+                    s.calib_started_relearn = false;
+                    s.set_active_modal(&win, "");
+                    s.sync_shell(&win);
+                    if valid {
+                        s.show_toast(&win, "ok", "Voice baseline calibrated & applied!");
+                    } else {
+                        s.show_toast(&win, "warn", "Calibration incomplete — no baseline applied");
+                    }
                 } else {
-                    s.show_toast(&win, "warn", "Calibration incomplete — no baseline applied");
+                    s.calib_started_relearn = false;
+                    s.set_active_modal(&win, "");
                 }
             }
         });

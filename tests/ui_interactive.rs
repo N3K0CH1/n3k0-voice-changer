@@ -96,7 +96,12 @@ fn interactive_ui_callbacks_shortcuts_modals_and_all_views() {
     }))
     .expect("set interactive test platform");
 
-    let paths = AppPaths::resolve();
+    let test_dir = std::env::temp_dir().join(format!(
+        "n3k0-ui-interactive-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&test_dir);
+    let paths = AppPaths::with_override_dir(&test_dir);
     let cfg = AppConfig::default();
     let cli = CliArgs {
         demo: true,

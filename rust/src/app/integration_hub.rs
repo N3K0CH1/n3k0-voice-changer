@@ -493,6 +493,7 @@ impl StudioController {
                 if let Some(a) = args.first() {
                     let arg_s = match a {
                         OscArg::Float(f) if f.is_finite() => (f.round() as i32).to_string(),
+                        OscArg::Bool(b) => if *b { "1" } else { "0" }.to_string(),
                         _ => a.as_str_owned(),
                     };
                     let _ = self.handle_control_cmd(win, &format!("workspace {arg_s}"));

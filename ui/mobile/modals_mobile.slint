@@ -254,7 +254,7 @@ export component MobileFocusOverlay inherits Rectangle {
                         alignment: center;
                         vertical-stretch: 0;
                         Rectangle {
-                            width: clamp(root.land-mid-h - 84px, 56px, 164px);
+                            width: clamp(root.land-mid-h - 84px, 72px, 164px);
                             height: self.width;
                             background: transparent;
                             transform-scale: land-orb-ta.pressed ? 0.94 : 1.0;
@@ -577,6 +577,8 @@ export component MobileRoutingWizardModal inherits Rectangle {
                                 y: 0px;
                                 width: parent.width - 24px;
                                 height: parent.height;
+                                input-type: InputType.number;
+                                accessible-label: "6-digit Wireless Debugging pairing code";
                                 vertical-alignment: center;
                                 font-family: Theme.font-mono;
                                 font-size: 15px;
@@ -685,7 +687,9 @@ export component MobileAppPickerModal inherits Rectangle {
                 }
 
                 Flickable {
-                    height: min(340px, max(root.height - MobileShell.inset-top - MobileShell.inset-bottom - 172px, 120px));
+                    vertical-stretch: 1;
+                    min-height: 80px;
+                    preferred-height: min(340px, max(root.height - MobileShell.inset-top - MobileShell.inset-bottom - 172px, 120px));
                     content-width: self.width;
                     content-height: apps-col.preferred-height;
 

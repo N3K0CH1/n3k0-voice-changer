@@ -131,6 +131,7 @@ impl SamplePlayer {
             device_name
         };
 
+        let _ = total_dur;
         if engine_ffi::sample_play_f32(
             &self.cached_pcm,
             target_dev,
@@ -140,9 +141,7 @@ impl SamplePlayer {
             self.native_active = true;
             self.started_at = Some(Instant::now());
             self.start_frac = start_frac.clamp(0.0, 0.995);
-            self.total_dur = (self.cached_pcm.len() as f64 / 48000.0)
-                .max(total_dur)
-                .max(0.1);
+            self.total_dur = (self.cached_pcm.len() as f64 / 48000.0).max(0.1);
             self.playing_dry = dry;
             return Ok(());
         }
@@ -198,9 +197,7 @@ impl SamplePlayer {
                     self.fallback_proc = Some(c);
                     self.started_at = Some(Instant::now());
                     self.start_frac = clamped_frac;
-                    self.total_dur = (self.cached_pcm.len() as f64 / 48000.0)
-                        .max(total_dur)
-                        .max(0.1);
+                    self.total_dur = (self.cached_pcm.len() as f64 / 48000.0).max(0.1);
                     self.playing_dry = dry;
                     Ok(())
                 }

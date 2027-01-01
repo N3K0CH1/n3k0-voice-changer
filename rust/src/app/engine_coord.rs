@@ -791,27 +791,20 @@ impl StudioController {
                 }
             }
             WorkerResult::ConfigSaveResult { gen, res } => {
-                if gen != self.save_gen {
-                    return;
+                let err_msg = res.err();
+                if self.apply_config_save_result_state(gen, err_msg.is_none()) {
+                    if let Some(e) = err_msg {
+                        self.log_warn(format!("Failed saving config.json: {e}"));
+                        self.push_toast(
+                            win,
+                            &format!("Could not save settings: {e}"),
+                            ToastTone::Amber,
+                            4500,
+                        );
+                    }
                 }
-                match res {
-                    Ok(()) => {
-                        self.save_err_warned = false;
-                        self.save_retry_on_force = false;
-                    }
-                    Err(e) => {
-                        self.save_retry_on_force = true;
-                        if !self.save_err_warned {
-                            self.save_err_warned = true;
-                            self.log_warn(format!("Failed saving config.json: {e}"));
-                            self.push_toast(
-                                win,
-                                &format!("Could not save settings: {e}"),
-                                ToastTone::Amber,
-                                4500,
-                            );
-                        }
-                    }
+                if self.config_dirty {
+                    self.wake_ui();
                 }
             }
             WorkerResult::WavPeaksReady {
@@ -834,16 +827,7 @@ impl StudioController {
                 preserve_error,
                 restored_default,
             } => {
-                if restored_default {
-                    self.prev_default_restored = true;
-                    self.default_mic_guard.clear();
-                    if IS_WIN && !self.cfg.prev_default_source.is_empty() {
-                        self.cfg.prev_default_source.clear();
-                        self.mark_dirty();
-                        self.flush_save(true);
-                    }
-                }
-                if gen != self.engine_gen {
+                if !self.apply_stopped_default_mic_restore(gen, restored_default) {
                     return;
                 }
                 self.engine_busy = false;
@@ -1854,8 +1838,9 @@ impl StudioController {
                     self.mark_dirty();
                 }
             }
-            if tel.prof_conf > 0.0 {
+            if tel.prof_conf > 0.0 && (self.cfg.profile_conf - tel.prof_conf).abs() > 0.03 {
                 self.cfg.profile_conf = tel.prof_conf;
+                self.mark_dirty();
             }
         }
 
@@ -2204,6 +2189,47 @@ impl StudioController {
             self.refresh_status_snapshot();
         }
     }
+
+    pub(crate) fn apply_stopped_default_mic_restore(
+        &mut self,
+        gen: u64,
+        restored_default: bool,
+    ) -> bool {
+        if gen != self.engine_gen {
+            return false;
+        }
+        if restored_default {
+            self.prev_default_restored = true;
+            self.default_mic_guard.clear();
+            if IS_WIN && !self.cfg.prev_default_source.is_empty() {
+                self.cfg.prev_default_source.clear();
+                self.mark_dirty();
+                self.flush_save(true);
+            }
+        }
+        true
+    }
+
+    pub(crate) fn apply_config_save_result_state(&mut self, gen: u64, ok: bool) -> bool {
+        if gen != self.save_gen {
+            return false;
+        }
+        if ok {
+            self.save_err_warned = false;
+            self.save_retry_on_force = false;
+            false
+        } else {
+            self.config_dirty = true;
+            self.save_retry_on_force = true;
+            self.last_save = Instant::now();
+            if !self.save_err_warned {
+                self.save_err_warned = true;
+                true
+            } else {
+                false
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2293,5 +2319,68 @@ mod vbcable_state_tests {
         assert!(dev.vbcable_missing);
         assert!(!dev.vbcable_output_disabled);
         assert!(dev.last_error_is_vbcable);
+    }
+
+    #[test]
+    fn stale_stopped_gen_is_ignored_and_save_err_rearms_dirty() {
+        use std::sync::mpsc;
+        use std::sync::Arc;
+        use crate::audio_sys::{EchoCancel, VirtualMic};
+        use crate::app::CliArgs;
+        use crate::config::{AppConfig, AppPaths};
+
+        let tmp = std::env::temp_dir().join(format!(
+            "n3k0-coord-state-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let paths = AppPaths::with_override_dir(&tmp);
+        let (tx, _rx) = mpsc::channel();
+        let mut ctrl = crate::app::state::StudioController::new(
+            paths,
+            AppConfig::default(),
+            &CliArgs::default(),
+            None,
+            tx,
+            None,
+            Arc::new(VirtualMic::new()),
+            Arc::new(EchoCancel::new()),
+        );
+        // 1. Stale Stopped(gen=1) when engine_gen==2 must leave default-mic state untouched
+        ctrl.engine_gen = 2;
+        ctrl.prev_default_restored = false;
+        ctrl.default_mic_guard.record_original("real_usb_mic");
+        ctrl.cfg.prev_default_source = "real_usb_mic".into();
+        assert!(!ctrl.apply_stopped_default_mic_restore(1, true));
+        assert!(!ctrl.prev_default_restored);
+        assert_eq!(ctrl.default_mic_guard.restore_target(""), Some("real_usb_mic"));
+        assert_eq!(ctrl.cfg.prev_default_source, "real_usb_mic");
+
+        // Matching Stopped(gen=2) clears guard and marks restored
+        assert!(ctrl.apply_stopped_default_mic_restore(2, true));
+        assert!(ctrl.prev_default_restored);
+        assert_eq!(ctrl.default_mic_guard.restore_target(""), None);
+
+        // 2. Matching ConfigSaveResult::Err must re-arm config_dirty so housekeeping retries
+        ctrl.save_gen = 7;
+        ctrl.config_dirty = false;
+        ctrl.save_retry_on_force = false;
+        ctrl.save_err_warned = false;
+        assert!(ctrl.apply_config_save_result_state(7, false));
+        assert!(ctrl.config_dirty, "failed async save must re-arm config_dirty");
+        assert!(ctrl.save_retry_on_force);
+        // Second failure suppresses duplicate toast while keeping config_dirty armed
+        assert!(!ctrl.apply_config_save_result_state(7, false));
+        assert!(ctrl.config_dirty);
+        // Stale gen error does not touch current state
+        ctrl.config_dirty = false;
+        assert!(!ctrl.apply_config_save_result_state(6, false));
+        assert!(!ctrl.config_dirty);
+        // Matching Ok clears warning & retry flags
+        assert!(!ctrl.apply_config_save_result_state(7, true));
+        assert!(!ctrl.save_err_warned);
+        assert!(!ctrl.save_retry_on_force);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

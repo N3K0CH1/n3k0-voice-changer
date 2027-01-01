@@ -848,8 +848,7 @@ object N3k0PlatformBridge {
     }
 
     fun emitExternalAction(action: String) {
-        if (!nativeReady) return
-        runCatching { nativeOnExternalAction(action) }
+        queueOrEmitExternalAction(action)
     }
 
     /** Queues an external action when native/Slint is cold-starting so it executes immediately on `onRustReady()`. */
@@ -885,6 +884,13 @@ object N3k0PlatformBridge {
         if (action != null) {
             runCatching { nativeOnExternalAction(action) }
         }
+    }
+
+    internal fun peekPendingExternalActionForTest(): String? =
+        synchronized(pendingPickLock) { pendingExternalAction }
+
+    internal fun clearPendingExternalActionForTest() {
+        synchronized(pendingPickLock) { pendingExternalAction = null }
     }
 
     fun emitFilePicked(kind: String, path: String) {

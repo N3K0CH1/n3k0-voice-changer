@@ -641,7 +641,7 @@ export component StageWorkspace inherits Rectangle {
                 }
 
                 // Windows One-Click Virtual Mic Setup Banner
-                if SystemState.vbcable-missing: VbCableBanner {
+                if SystemState.is-windows && SystemState.vbcable-missing: VbCableBanner {
                     compact-style: true;
                     busy: SystemState.vbcable-busy;
                     progress: SystemState.vbcable-progress;

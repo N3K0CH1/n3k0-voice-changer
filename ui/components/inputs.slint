@@ -708,6 +708,7 @@ export component StudioCombo inherits Rectangle {
             key-pressed(ev) => {
                 if ev.text == Key.Escape {
                     popup.close();
+                    fs.focus();
                     return accept;
                 }
                 if root.model.length == 0 { return accept; }

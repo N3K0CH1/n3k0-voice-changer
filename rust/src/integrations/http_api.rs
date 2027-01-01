@@ -464,7 +464,11 @@ fn handle_http_conn(
                 return;
             }
             let mut body = raw[hdr_end..].to_vec();
-            while body.len() < clen && Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
+            let body_deadline = Instant::now() + Duration::from_millis(2000);
+            while body.len() < clen
+                && Instant::now() < body_deadline
+                && !stop.load(Ordering::Relaxed)
+            {
                 let want = (clen - body.len()).min(tmp.len());
                 match stream.read(&mut tmp[..want]) {
                     Ok(0) => break,

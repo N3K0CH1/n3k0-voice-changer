@@ -233,18 +233,18 @@ typedef struct {
 static const ParamSpec kParams[P_COUNT] = {
     {P_VOICE_MODE,   N3K0_PARAM_VOICE_MODE,   "Voice Mode",                0.0,   1.0,   0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
     {P_PITCH_MODE,   N3K0_PARAM_PITCH_MODE,   "Pitch Mode",                0.0,   2.0,   2.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
-    {P_FORMANT,      N3K0_PARAM_FORMANT,      "Timbre / Formant Ratio",    0.75,  1.40,  1.19, CLAP_PARAM_IS_AUTOMATABLE},
-    {P_TARGET_HZ,    N3K0_PARAM_TARGET_HZ,    "Target Pitch",              85.0,  260.0, 185.0, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_FORMANT,      N3K0_PARAM_FORMANT,      "Timbre / Formant Ratio",    0.70,  1.50,  1.19, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_TARGET_HZ,    N3K0_PARAM_TARGET_HZ,    "Target Pitch",              80.0,  400.0, 185.0, CLAP_PARAM_IS_AUTOMATABLE},
     {P_PITCH_ST,     N3K0_PARAM_PITCH_ST,     "Fixed Pitch Shift",        -12.0,  12.0,  6.0, CLAP_PARAM_IS_AUTOMATABLE},
     {P_DENOISE,      N3K0_PARAM_DENOISE,      "Pre-Denoiser",              0.0,   1.0,   0.0, CLAP_PARAM_IS_AUTOMATABLE},
     {P_WET,          N3K0_PARAM_WET,          "Effect Mix",                0.0,   1.0,   1.0, CLAP_PARAM_IS_AUTOMATABLE},
     {P_BYPASS,       N3K0_PARAM_BYPASS,       "A/B Bypass",                0.0,   1.0,   0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_BYPASS | CLAP_PARAM_IS_AUTOMATABLE},
     {P_AUTO_FORMANT, N3K0_PARAM_AUTO_FORMANT, "Adapt to My Voice",         0.0,   1.0,   1.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
-    {P_INTONATION,   N3K0_PARAM_INTONATION,   "Intonation",                0.60,  1.60,  1.25, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_INTONATION,   N3K0_PARAM_INTONATION,   "Intonation",                0.50,  2.00,  1.25, CLAP_PARAM_IS_AUTOMATABLE},
     {P_WARP,         N3K0_PARAM_WARP,         "Fant Formant Warp",         0.00,  1.50,  0.50, CLAP_PARAM_IS_AUTOMATABLE},
     {P_LIGHT,        N3K0_PARAM_LIGHT,        "Vocal Weight / Lightness",  0.00,  1.00,  0.30, CLAP_PARAM_IS_AUTOMATABLE},
     {P_BREATH,       N3K0_PARAM_BREATH,       "Breathiness / Air",         0.00,  1.00,  0.30, CLAP_PARAM_IS_AUTOMATABLE},
-    {P_FRIC,         N3K0_PARAM_FRIC,         "Sibilance Lift",            0.80,  1.20,  1.00, CLAP_PARAM_IS_AUTOMATABLE},
+    {P_FRIC,         N3K0_PARAM_FRIC,         "Sibilance Lift",            0.75,  1.25,  1.00, CLAP_PARAM_IS_AUTOMATABLE},
     {P_HNM,          N3K0_PARAM_HNM,          "HNM Residual Split",        0.0,   1.0,   1.0, CLAP_PARAM_IS_AUTOMATABLE},
     {P_RELEARN,      N3K0_PARAM_RELEARN,      "Relearn Voice Profile",     0.0,   1.0,   0.0, CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE},
 };
@@ -394,7 +394,7 @@ static void clap_reset_io_buffers(N3k0ClapInst *inst, int reinit_lut) {
 static const char *const kFeatures[] = {"audio-effect", "pitch-shifter", "voice", "mono", "stereo", NULL};
 
 #ifndef N3K0_VERSION
-#define N3K0_VERSION "6.1.6"
+#define N3K0_VERSION "6.1.7"
 #endif
 
 static const clap_plugin_descriptor_t kDesc = {

@@ -161,7 +161,11 @@ pub fn decode_audio_symphonia(path: &Path) -> Result<Vec<f32>, String> {
             return Err(format!("unsupported sample rate: {pkt_sr} Hz"));
         }
         let src_sr = match src_sr_opt {
-            Some(sr) if sr != pkt_sr => break,
+            Some(sr) if sr != pkt_sr => {
+                return Err(format!(
+                    "sample rate changed mid-stream ({sr} Hz -> {pkt_sr} Hz)"
+                ));
+            }
             Some(sr) => sr,
             None => {
                 src_sr_opt = Some(pkt_sr);

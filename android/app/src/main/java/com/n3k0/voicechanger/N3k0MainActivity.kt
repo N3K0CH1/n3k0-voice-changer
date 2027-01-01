@@ -433,7 +433,11 @@ class N3k0MainActivity : GameActivity() {
 
         val allPresent = names.all { n ->
             val f = File(modelsOut, n)
-            f.isFile && f.length() > 0L
+            if (!f.isFile || f.length() <= 0L) return@all false
+            val expectedLen = runCatching {
+                assets.openFd("models/$n").use { it.length }
+            }.getOrDefault(-1L)
+            expectedLen <= 0L || f.length() == expectedLen
         }
         if (allPresent && stampFile.isFile && runCatching { stampFile.readText().trim() }.getOrNull() == expectedStamp) {
             return
@@ -496,7 +500,7 @@ class N3k0MainActivity : GameActivity() {
             safeName = "file_${System.currentTimeMillis()}"
         }
 
-        val isContentVec = isContentVecFilename(safeName)
+        val isContentVec = (kind == "onnx") && isContentVecFilename(safeName)
         if (isContentVec) {
             // Canonicalize Chrome duplicate downloads like `vec-768-layer-12 (1).onnx` -> `vec-768-layer-12.onnx`
             safeName = "vec-768-layer-12.onnx"

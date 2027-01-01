@@ -675,11 +675,11 @@ fn win_cached_snapshot(force: bool) -> WinDeviceSnap {
         *g = snap.clone();
         return snap;
     }
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
     if force {
-        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
-        *g = WinDeviceSnap::default();
+        g.ts = None;
     }
-    WinDeviceSnap::default()
+    g.clone()
 }
 
 pub fn invalidate_win_dev_cache() {

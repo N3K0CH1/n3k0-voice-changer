@@ -591,10 +591,10 @@ export component ModalDialog inherits Rectangle {
     }
 
     card := GlassSurface {
-        width: min(root.max-w, parent.width - root.margin);
+        width: max(160px, min(root.max-w, parent.width - root.margin));
         height: root.auto-height
-            ? min(min(root.max-h, parent.height - root.margin), max(160px, modal-body.preferred-height))
-            : min(root.max-h, parent.height - root.margin);
+            ? max(160px, min(min(root.max-h, parent.height - root.margin), max(160px, modal-body.preferred-height)))
+            : max(160px, min(root.max-h, parent.height - root.margin));
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         corner-radius: root.radius;

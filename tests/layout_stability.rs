@@ -34,7 +34,12 @@ fn chart_containers_do_not_jump_across_hidpi_renders() {
     }))
     .expect("set test platform");
 
-    let paths = AppPaths::resolve();
+    let test_dir = std::env::temp_dir().join(format!(
+        "n3k0-layout-stability-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&test_dir);
+    let paths = AppPaths::with_override_dir(&test_dir);
     let cfg = AppConfig::default();
     let cli = CliArgs {
         demo: true,

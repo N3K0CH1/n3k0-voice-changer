@@ -57,7 +57,7 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
         co.on_set_goal(move |idx| {
             if let Some(win) = w.upgrade() {
                 let mut s = c.borrow_mut();
-                s.coach_goal = (idx as usize).min(COACH_BANDS.len() - 1);
+                s.coach_goal = idx.clamp(0, (COACH_BANDS.len() as i32) - 1) as usize;
                 s.cfg.coach_goal = Some(s.coach_goal as i32);
                 let (lo, hi, _) = COACH_BANDS[s.coach_goal];
                 s.coach_chart.target_band = Some((lo, hi));
