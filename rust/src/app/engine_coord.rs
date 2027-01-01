@@ -66,7 +66,9 @@ impl StudioController {
             sys.set_mon_idx(0);
             win.global::<ModalState>().set_wiz_mic_idx(0);
             self.devices.vbcable_missing = false;
+            self.devices.vbcable_output_disabled = false;
             sys.set_vbcable_missing(false);
+            sys.set_vbcable_output_disabled(false);
             return;
         }
         let sources = list_devices_for(DeviceFlow::Capture, force);
@@ -74,6 +76,7 @@ impl StudioController {
         let def_src = default_device_for(DeviceFlow::Capture);
         let def_sink = default_device_for(DeviceFlow::Render);
         let vbcable_present = is_vbcable_installed(false);
+        let vbcable_output_disabled = is_vbcable_output_disabled(false);
         let vmic_display = virtual_mic_display_name(false);
         self.apply_refreshed_devices(
             win,
@@ -82,6 +85,7 @@ impl StudioController {
             def_src,
             def_sink,
             vbcable_present,
+            vbcable_output_disabled,
             vmic_display,
         );
     }
@@ -95,6 +99,7 @@ impl StudioController {
         default_source: String,
         default_sink: String,
         vbcable_present: bool,
+        vbcable_output_disabled: bool,
         vmic_display: String,
     ) {
         let prev_selected_mic = (self.devices.selected_mic_idx >= 0
@@ -164,26 +169,35 @@ impl StudioController {
         self.devices.selected_mon_idx = mon_idx;
         sys.set_mon_idx(mon_idx);
 
+        let output_disabled = IS_WIN && !self.demo_mode && vbcable_present && vbcable_output_disabled;
         if vbcable_present {
             self.devices.vbcable_needs_reboot = false;
             if !self.devices.vbcable_installer.as_ref().is_some_and(|i| i.is_running()) {
-                if IS_WIN && is_vbcable_output_disabled(false) {
+                if output_disabled {
                     sys.set_vbcable_status(
                         "VB-Cable is installed, but 'CABLE Output' is disabled in Windows Sound settings — enable it under Recording devices.".into(),
                     );
                     sys.set_vbcable_progress(0.0);
-                } else if self.devices.vbcable_last_outcome
-                    != Some(VbCableOutcomeKind::InstalledReady)
-                {
+                } else if !matches!(
+                    self.devices.vbcable_last_outcome,
+                    Some(
+                        VbCableOutcomeKind::InstalledReady
+                            | VbCableOutcomeKind::Failed
+                            | VbCableOutcomeKind::Cancelled
+                    )
+                ) {
                     sys.set_vbcable_status("".into());
                     sys.set_vbcable_progress(0.0);
                 }
             }
         }
         let prev_missing = self.devices.vbcable_missing;
+        let prev_disabled = self.devices.vbcable_output_disabled;
         self.devices.vmic_display = vmic_display.clone();
         self.devices.vbcable_missing = IS_WIN && !self.demo_mode && !vbcable_present;
+        self.devices.vbcable_output_disabled = output_disabled;
         sys.set_vbcable_missing(self.devices.vbcable_missing);
+        sys.set_vbcable_output_disabled(self.devices.vbcable_output_disabled);
         win.global::<StageState>()
             .set_vmic_name(SharedString::from(vmic_display.as_str()));
         if IS_WIN
@@ -192,7 +206,9 @@ impl StudioController {
         {
             self.apply_wizard_vmic_ui(win, vbcable_present, &vmic_display);
         }
-        if self.devices.vbcable_missing != prev_missing {
+        if self.devices.vbcable_missing != prev_missing
+            || self.devices.vbcable_output_disabled != prev_disabled
+        {
             self.dirty.set(DirtyFlags::OPTICAL_SCENE);
             self.commit(win);
         }
@@ -668,6 +684,7 @@ impl StudioController {
                 default_source,
                 default_sink,
                 vbcable_present,
+                vbcable_output_disabled,
                 vmic_display,
             } => {
                 if gen == self.device_gen {
@@ -678,6 +695,7 @@ impl StudioController {
                         default_source,
                         default_sink,
                         vbcable_present,
+                        vbcable_output_disabled,
                         vmic_display,
                     );
                 }
@@ -961,16 +979,36 @@ impl StudioController {
                         self.engine_state = EngineState::Error;
                         self.log_warn(format!("Engine start failed: {err}"));
                         if IS_WIN && !is_reconnect && err.contains("VB-Cable") {
-                            self.devices.vbcable_missing = true;
-                            win.global::<SystemState>().set_vbcable_missing(true);
-                            self.push_toast_with_action(
-                                win,
-                                "Windows virtual mic not installed yet — set up VB-Cable in 1 click!",
-                                ToastTone::Amber,
-                                7000,
-                                "Set up…",
-                                ToastActionKind::OpenVirtualMicSetup,
-                            );
+                            let sys = win.global::<SystemState>();
+                            if is_vbcable_output_disabled(false)
+                                || err.contains("Output recording device is disabled")
+                            {
+                                self.devices.vbcable_missing = false;
+                                self.devices.vbcable_output_disabled = true;
+                                sys.set_vbcable_missing(false);
+                                sys.set_vbcable_output_disabled(true);
+                                self.push_toast_with_action(
+                                    win,
+                                    "VB-Cable is installed, but 'CABLE Output' is disabled in Windows Sound settings!",
+                                    ToastTone::Amber,
+                                    7000,
+                                    "Check setup…",
+                                    ToastActionKind::OpenVirtualMicSetup,
+                                );
+                            } else {
+                                self.devices.vbcable_missing = true;
+                                self.devices.vbcable_output_disabled = false;
+                                sys.set_vbcable_missing(true);
+                                sys.set_vbcable_output_disabled(false);
+                                self.push_toast_with_action(
+                                    win,
+                                    "Windows virtual mic not installed yet — set up VB-Cable in 1 click!",
+                                    ToastTone::Amber,
+                                    7000,
+                                    "Set up…",
+                                    ToastActionKind::OpenVirtualMicSetup,
+                                );
+                            }
                         } else {
                             self.push_toast(
                                 win,

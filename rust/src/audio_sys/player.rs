@@ -115,6 +115,9 @@ impl SamplePlayer {
             self.cached_pcm = decode_audio_to_48k_mono(path)?;
             self.cached_key = cache_key;
         }
+        if self.cached_pcm.is_empty() {
+            return Err("Decoded audio is empty".into());
+        }
         let low_dev = device_name.to_ascii_lowercase();
         let is_win_vsink = IS_WIN
             && WIN_VIRTUAL_SINKS
@@ -147,23 +150,7 @@ impl SamplePlayer {
             use std::process::{Command, Stdio};
 
             let clamped_frac = start_frac.clamp(0.0, 0.995);
-            let start_idx = ((self.cached_pcm.len() as f64) * clamped_frac) as usize;
-            let eff_gain = if gain.is_finite() {
-                gain.clamp(0.0, 4.0)
-            } else {
-                1.0
-            };
-            let pcm_bytes: Vec<u8> = if start_idx < self.cached_pcm.len() {
-                let slice = &self.cached_pcm[start_idx..];
-                let mut buf = Vec::with_capacity(slice.len() * 4);
-                for &s in slice {
-                    let v = (s * eff_gain).clamp(-1.0, 1.0);
-                    buf.extend_from_slice(&v.to_le_bytes());
-                }
-                buf
-            } else {
-                Vec::new()
-            };
+            let pcm_bytes = encode_fallback_pcm_slice(&self.cached_pcm, clamped_frac, gain)?;
 
             let spawn_raw = |prog: &str, args: &[String]| -> std::io::Result<Child> {
                 Command::new(prog)
@@ -236,6 +223,7 @@ impl SamplePlayer {
             }
         }
         self.started_at = None;
+        self.playing_dry = false;
     }
 
     pub fn invalidate_cache(&mut self) {
@@ -248,6 +236,27 @@ impl Drop for SamplePlayer {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn encode_fallback_pcm_slice(pcm: &[f32], start_frac: f64, gain: f32) -> Result<Vec<u8>, String> {
+    let clamped_frac = start_frac.clamp(0.0, 0.995);
+    let start_idx = ((pcm.len() as f64) * clamped_frac) as usize;
+    if start_idx >= pcm.len() {
+        return Err("No audio samples remaining at requested seek position".into());
+    }
+    let eff_gain = if gain.is_finite() {
+        gain.clamp(0.0, 4.0)
+    } else {
+        1.0
+    };
+    let slice = &pcm[start_idx..];
+    let mut buf = Vec::with_capacity(slice.len() * 4);
+    for &s in slice {
+        let v = (s * eff_gain).clamp(-1.0, 1.0);
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    Ok(buf)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -303,5 +312,23 @@ mod tests {
         });
         let err = res.expect_err("thread spawn failure must propagate as Err");
         assert!(err.contains("injected thread spawn failure"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn stop_resets_playing_dry_and_empty_seek_slice_fails_cleanly() {
+        let mut p = SamplePlayer::new();
+        p.playing_dry = true;
+        p.stop();
+        assert!(!p.playing_dry());
+
+        assert!(
+            encode_fallback_pcm_slice(&[], 0.0, 1.0).is_err(),
+            "empty PCM fallback slice must return Err"
+        );
+        let bytes = encode_fallback_pcm_slice(&[0.5f32, -0.5f32], 0.5, 2.0)
+            .expect("non-empty slice must encode f32le");
+        assert_eq!(bytes.len(), 4);
+        let sample = f32::from_le_bytes(bytes.try_into().unwrap());
+        assert!((sample - (-1.0)).abs() < 1e-6);
     }
 }

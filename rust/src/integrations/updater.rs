@@ -546,7 +546,7 @@ pub(crate) fn extract_zip_entry_checked(
     let mut pos = 0usize;
     while pos + 46 <= cd.len() {
         if &cd[pos..pos + 4] != b"PK\x01\x02" {
-            break;
+            return Err("corrupt ZIP central directory signature".into());
         }
         let ver_made = u16::from_le_bytes(cd[pos + 4..pos + 6].try_into().unwrap());
         let gp_flags = u16::from_le_bytes(cd[pos + 8..pos + 10].try_into().unwrap());
@@ -559,8 +559,15 @@ pub(crate) fn extract_zip_entry_checked(
         let comment_len = u16::from_le_bytes(cd[pos + 32..pos + 34].try_into().unwrap()) as usize;
         let ext_attr = u32::from_le_bytes(cd[pos + 38..pos + 42].try_into().unwrap());
         let lfh_off_u32 = u32::from_le_bytes(cd[pos + 42..pos + 46].try_into().unwrap());
-        let name_end = pos + 46 + name_len;
-        if name_end > cd.len() || name_end + extra_len + comment_len > cd.len() {
+        let name_end = pos
+            .checked_add(46)
+            .and_then(|v| v.checked_add(name_len))
+            .ok_or_else(|| "ZIP entry metadata overflow".to_string())?;
+        let next_pos = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or_else(|| "ZIP entry metadata overflow".to_string())?;
+        if name_end > cd.len() || next_pos > cd.len() {
             return Err("truncated ZIP entry metadata".into());
         }
         let name_bytes = &cd[pos + 46..name_end];
@@ -573,7 +580,7 @@ pub(crate) fn extract_zip_entry_checked(
             return Err("unsafe path segment in ZIP archive".into());
         }
         let matches_target = name == entry_suffix || name.ends_with(&format!("/{entry_suffix}"));
-        pos = name_end + extra_len + comment_len;
+        pos = next_pos;
         if !matches_target {
             continue;
         }
@@ -715,4 +722,37 @@ fn verify_file_sha256(path: &Path, expected: &str, cancel: &AtomicBool) -> Resul
         }
     }
     Ok(hex_lower(&hasher.finalize()) == expected.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_zip_entry_checked_rejects_corrupt_cd_signature() {
+        let tmp = std::env::temp_dir().join(format!(
+            "n3k0_updater_corrupt_cd_{}.zip",
+            std::process::id()
+        ));
+        let dst = std::env::temp_dir().join(format!(
+            "n3k0_updater_corrupt_out_{}.bin",
+            std::process::id()
+        ));
+        // 46-byte bogus CD entry (bad signature "XXXX") + 22-byte EOCD pointing to offset 0, size 46
+        let mut zip = vec![0u8; 46 + 22];
+        zip[0..4].copy_from_slice(b"XXXX");
+        let eocd = 46;
+        zip[eocd..eocd + 4].copy_from_slice(b"PK\x05\x06");
+        zip[eocd + 10..eocd + 12].copy_from_slice(&1u16.to_le_bytes());
+        zip[eocd + 12..eocd + 16].copy_from_slice(&46u32.to_le_bytes());
+        zip[eocd + 16..eocd + 20].copy_from_slice(&0u32.to_le_bytes());
+        fs::write(&tmp, &zip).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let err = extract_zip_entry_checked(&tmp, "foo.bin", &dst, 1024 * 1024, "", &cancel)
+            .expect_err("bad CD signature must return Err");
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(&dst);
+        assert!(err.contains("corrupt ZIP central directory"), "got: {err}");
+    }
 }

@@ -19,6 +19,7 @@ pub const APP_NAME: &str = "N3K0 Voice Changer";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const IS_WIN: bool = cfg!(target_os = "windows");
 
+pub const MIN_COMPACT_WIDTH: i32 = 440;
 pub const MIN_FULL_WIDTH: i32 = 1120;
 pub const MAX_WINDOW_WIDTH: i32 = 4096;
 pub const MIN_WINDOW_HEIGHT: i32 = 680;
@@ -209,7 +210,12 @@ impl ModeProfile {
         let Value::Object(obj) = val else {
             return None;
         };
-        let preset = obj.get("preset").and_then(|v| v.as_str()).map(ToString::to_string);
+        let preset = obj.get("preset").and_then(|v| v.as_str()).and_then(|raw| {
+            ["Light", "Medium", "Strong"]
+                .iter()
+                .find(|&&b| b.eq_ignore_ascii_case(raw.trim()))
+                .map(|&b| b.to_string())
+        });
         let pitch_mode = obj
             .get("pitch_mode")
             .and_then(|v| v.as_i64())
@@ -820,9 +826,16 @@ pub const PRESET_KEYS: &[&str] = &[
 /// Percent-formatted parameters accept `0..=150` (as percent) and convert to `0.0..=1.5`.
 pub fn parse_param_text(key: &str, raw: &str) -> Option<f64> {
     let mut s = raw.trim().replace('×', "").replace('−', "-").replace(',', ".");
-    for suffix in ["dB", "db", "DB", "Hz", "hz", "HZ", "st", "ST", "ms", "MS", "%", "x", "X"] {
-        if let Some(stripped) = s.strip_suffix(suffix) {
-            s = stripped.trim().to_string();
+    loop {
+        let mut changed = false;
+        for suffix in ["dB", "db", "DB", "Hz", "hz", "HZ", "st", "ST", "ms", "MS", "%", "x", "X"] {
+            if let Some(stripped) = s.strip_suffix(suffix) {
+                s = stripped.trim().to_string();
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
         }
     }
     let val: f64 = s.parse().ok()?;
@@ -927,7 +940,16 @@ pub fn presets_for(voice_mode: i32) -> &'static [PresetDef] {
 
 pub fn preset_by_name(voice_mode: i32, name: &str) -> &'static PresetDef {
     let list = presets_for(voice_mode);
-    list.iter().find(|p| p.name.eq_ignore_ascii_case(name)).unwrap_or(&list[1])
+    if let Some(found) = list.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
+        return found;
+    }
+    if !name.is_empty() {
+        #[cfg(target_os = "android")]
+        log::warn!("Unknown preset {name:?} for voice_mode={voice_mode}; falling back to Medium");
+        #[cfg(not(target_os = "android"))]
+        eprintln!("[n3k0] WARN: unknown preset {name:?} for voice_mode={voice_mode}; falling back to Medium");
+    }
+    &list[1]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1599,7 +1621,12 @@ pub fn sanitize(raw: Option<&Value>) -> AppConfig {
     }
     if let Some(v) = obj.get("window_w").and_then(int_val) {
         if v > 0 {
-            cfg.window_w = v.clamp(MIN_FULL_WIDTH as i64, MAX_WINDOW_WIDTH as i64) as i32;
+            let min_w = if cfg.compact_mode {
+                MIN_COMPACT_WIDTH as i64
+            } else {
+                MIN_FULL_WIDTH as i64
+            };
+            cfg.window_w = v.clamp(min_w, MAX_WINDOW_WIDTH as i64) as i32;
         }
     }
     if let Some(v) = obj.get("window_h").and_then(int_val) {
@@ -2374,10 +2401,17 @@ mod unix_perm_tests {
 
     #[test]
     fn save_config_propagates_unix_chmod_failure() {
+        use std::os::unix::fs::MetadataExt;
         // Non-root users cannot chmod /etc (create_dir_all("/etc") is a no-op because it exists,
-        // so the failure occurs specifically at set_permissions). Skip if running as root.
+        // so the failure occurs specifically at set_permissions). Check ownership via metadata
+        // rather than probing with set_permissions so running as root never mutates /etc.
         let unowned_dir = PathBuf::from("/etc");
-        if fs::set_permissions(&unowned_dir, fs::Permissions::from_mode(0o755)).is_ok() {
+        let euid = unsafe { libc::geteuid() };
+        if euid == 0
+            || fs::metadata(&unowned_dir)
+                .map(|m| m.uid() == euid)
+                .unwrap_or(true)
+        {
             return;
         }
         let paths = AppPaths {
@@ -2394,5 +2428,31 @@ mod unix_perm_tests {
         let err = save_config_with_gen(&paths, &AppConfig::default(), None)
             .expect_err("chmod failure on unowned config_dir must not return Ok");
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn parse_param_text_mode_profile_and_compact_window_sanitize() {
+        assert!((parse_param_text("comp", "50%%").unwrap() - 0.50).abs() < 1e-6);
+        assert!((parse_param_text("comp", "1.5").unwrap() - 1.5).abs() < 1e-6);
+        assert!((parse_param_text("comp", "2.0").unwrap() - 0.02).abs() < 1e-6);
+        assert!((parse_param_text("comp", "35%").unwrap() - 0.35).abs() < 1e-6);
+        assert!((parse_param_text("comp", "0.35").unwrap() - 0.35).abs() < 1e-6);
+
+        let mp_ok = ModeProfile::from_json(&serde_json::json!({"preset": "light"})).unwrap();
+        assert_eq!(mp_ok.preset.as_deref(), Some("Light"));
+        let mp_bad = ModeProfile::from_json(&serde_json::json!({"preset": "Bogus"})).unwrap();
+        assert_eq!(mp_bad.preset, None);
+
+        let compact_cfg = sanitize(Some(&serde_json::json!({
+            "compact_mode": true,
+            "window_w": 800
+        })));
+        assert_eq!(compact_cfg.window_w, 800);
+
+        let full_cfg = sanitize(Some(&serde_json::json!({
+            "compact_mode": false,
+            "window_w": 800
+        })));
+        assert_eq!(full_cfg.window_w, MIN_FULL_WIDTH);
     }
 }

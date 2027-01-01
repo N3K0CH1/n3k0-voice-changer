@@ -1,5 +1,21 @@
 # Changelog
 
+## 6.1.5 (2027-01-01)
+
+Audit-verified polish release fixing **17 confirmed bugs and edge cases** across Windows VB-Cable disabled-output UI state, Desktop config/share/player/updater/codecs, Android start-error & calibration-detach state persistence, C11 wakeup/spectrum safety, and CI verification — verified with strict C11 `-Werror`, ASan/UBSan/TSan live-thread + external-log-callback reentrant teardown stress, `cargo clippy --locked --workspace --all-targets -- -D warnings`, **97** Desktop Rust workspace tests, **22** Android Rust unit tests, and Android Kotlin unit tests.
+
+### Desktop UI, VB-Cable State & Rust Modules (`ui/`, `rust/src/`)
+- **Complete VB-Cable Disabled-Output UI & Error Handling (`ui/{state,stage,system,sidebar}.slint`, `app/{state,optical,modals,engine_coord,engine_worker,integration_hub}.rs`):** Added `vbcable-output-disabled` across UI and worker state so an installed VB-Cable with disabled `CABLE Output` renders an amber notice on Stage, System, sidebar badge, and routing shield instead of green `"Virtual mic ready"`, branches properly on start errors without flipping `vbcable_missing = true`, and preserves `vbcable_status` across `Failed`/`Cancelled` setup outcomes.
+- **Strict Share-Code Params & Config Hardening (`domain/share.rs`, `config.rs`):** Rejected non-numeric / non-finite present `PRESET_KEYS` values (and non-object `params`) without mutating `AppConfig`; normalized `ModeProfile::from_json` preset strings; looped `parse_param_text` suffix stripping until stable (`"50%%"`); logged `preset_by_name` fallback warnings; preserved compact `window_w` (`>= 440 px`) in `sanitize()` when `compact_mode == true`; and checked `geteuid()`/`metadata("/etc").uid()` in `unix_perm_tests` without mutating `/etc`.
+- **Player, Codecs, Updater & Worker Safety (`audio_sys/{player,codecs}.rs`, `integrations/updater.rs`, `app/engine_worker.rs`):** Reset `playing_dry = false` in `SamplePlayer::stop()` and rejected empty PCM slices before playback; guarded `write_wav_16bit_48k_mono` against `> 4 GiB` `u32` overflow; returned `Err` on corrupt ZIP central-directory signatures with `checked_add` offsets in `extract_zip_entry_checked`; and reported `copy_errors: n_files` on failed `CopyRvcFiles` dispatch.
+
+### Android Lifecycle & JNI Observability (`android/rust/src/`)
+- **Failed-Start Reset, Calibration Persistence & Dead-Code Cleanup (`mobile_app/engine.rs`, `jni_bridge.rs`):** Reset `monitor_on` and `last_tel` and synced `MobileShell` (preserving `"error"` state) on `finish_start_live_result(Err)`; called `mark_cfg_dirty()` when restoring `calib_prev_*` in both `detach_bridge_for_recreate` and `stop_live_inner`; removed dead `tr.relearn()` lines after `transport.take()` in `stop_live_inner`; and added `#[cfg(target_os = "android")] log::warn!` when JNI bridge invocations fail.
+
+### C11 Engine & CI Verification (`src/`, `.github/workflows/test.yml`)
+- **`n3k0_wake.h`, `dsp_math.h` & `n3k0_engine_api.h`:** Retried `nanosleep()` across `EINTR` with `rem` and normalized `timeout_ms < 0` to non-blocking `0` across all wakeup backends; guarded `n3k0_spec_update_band` for degenerate `nb <= 2`; documented the single-owner `n3k0_host_stop(h)` and accessor-lifetime contract.
+- **CI Hardening (`.github/workflows/test.yml`):** Distinguished HTTP `404` ("not yet published") from network/5xx errors in live release-asset SHA-256 verification and expanded `test-sanitizers` to also stress external-thread log-callback reentrant `n3k0_host_stop()` (`WARN`, `ERROR`, `EXITED`, and external `n3k0_logf`) with failure diagnostics.
+
 ## 6.1.4 (2026-12-31)
 
 Targeted post-audit hardening release fixing **8 verified bugs** plus CI verification gaps across the C11 host API, Desktop config/share/VB-Cable/playback paths, Android error-path foreground sync & calibration detach, and GitHub Actions — verified with strict C11 `-Werror`, reentrant-callback ASan/UBSan/TSan stress, `cargo clippy --locked --workspace --all-targets -- -D warnings`, **94** Desktop Rust workspace tests, **21** Android Rust unit tests, and Android Kotlin unit tests.

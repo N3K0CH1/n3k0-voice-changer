@@ -393,7 +393,7 @@ export component SystemWorkspace inherits Rectangle {
                         checked: OpticalState.sys-category == "audio";
                         clicked => { root.commit-inputs(); OpticalState.sys-category = "audio"; sys-scroll.scroll-to-top(); root.focus-released(); }
                     }
-                    if SystemState.vbcable-missing: Rectangle {
+                    if SystemState.vbcable-missing || SystemState.vbcable-output-disabled: Rectangle {
                         x: parent.width - 7px;
                         y: -2px;
                         width: 8px;
@@ -780,7 +780,14 @@ export component SystemWorkspace inherits Rectangle {
                         link-clicked => { root.download-vbcable-clicked(); }
                     }
 
-                    if SystemState.is-windows && !SystemState.vbcable-missing: Text {
+                    if SystemState.is-windows && !SystemState.vbcable-missing && SystemState.vbcable-output-disabled: Text {
+                        text: "VB-Cable installed — enable 'CABLE Output' in Windows Sound settings under Recording devices.";
+                        font-size: 10.8px;
+                        color: Theme.accent-amber;
+                        wrap: word-wrap;
+                    }
+
+                    if SystemState.is-windows && !SystemState.vbcable-missing && !SystemState.vbcable-output-disabled: Text {
                         text: "Virtual mic ready: " + StageState.vmic-name;
                         font-size: 10.8px;
                         color: Theme.accent-emerald;

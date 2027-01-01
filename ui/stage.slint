@@ -650,6 +650,16 @@ export component StageWorkspace inherits Rectangle {
                     link-clicked => { root.open-vmic-setup-clicked(); }
                 }
 
+                if SystemState.is-windows && !SystemState.vbcable-missing && SystemState.vbcable-output-disabled: NoticeBanner {
+                    tone: "amber";
+                    text: "VB-Cable installed — enable 'CABLE Output' in Windows Sound settings under Recording devices.";
+                    font-size: 10.6px;
+                    h-pad: 10px;
+                    v-pad: 6px;
+                    link-label: "Check setup…";
+                    link-clicked => { root.open-vmic-setup-clicked(); }
+                }
+
                 // Voice Presets & Quick Controls Card
                 Card {
                     title: "Voice Presets";
@@ -657,8 +667,8 @@ export component StageWorkspace inherits Rectangle {
                     icon-commands: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z M19 10v2a7 7 0 0 1-14 0v-2";
                     icon-color: Theme.accent-b;
                     vertical-stretch: 1;
-                    pad: (Theme.compact-density || (SystemState.vbcable-missing && PersonaState.any-persona-enable)) ? 8px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 10px : 12px);
-                    body-spacing: (Theme.compact-density || (SystemState.vbcable-missing && PersonaState.any-persona-enable)) ? 4px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 5px : 7px);
+                    pad: (Theme.compact-density || ((SystemState.vbcable-missing || SystemState.vbcable-output-disabled) && PersonaState.any-persona-enable)) ? 8px : ((SystemState.vbcable-missing || SystemState.vbcable-output-disabled || PersonaState.any-persona-enable) ? 10px : 12px);
+                    body-spacing: (Theme.compact-density || ((SystemState.vbcable-missing || SystemState.vbcable-output-disabled) && PersonaState.any-persona-enable)) ? 4px : ((SystemState.vbcable-missing || SystemState.vbcable-output-disabled || PersonaState.any-persona-enable) ? 5px : 7px);
 
                     if PersonaState.any-persona-enable: NoticeBanner {
                         text: PersonaState.seedvc-enable
@@ -681,8 +691,8 @@ export component StageWorkspace inherits Rectangle {
                             horizontal-stretch: 1;
                             min-width: 0px;
                             preferred-width: 0px;
-                            compact: SystemState.vbcable-missing && PersonaState.any-persona-enable;
-                            card-min-h: (SystemState.vbcable-missing && PersonaState.any-persona-enable) ? 54px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px);
+                            compact: (SystemState.vbcable-missing || SystemState.vbcable-output-disabled) && PersonaState.any-persona-enable;
+                            card-min-h: ((SystemState.vbcable-missing || SystemState.vbcable-output-disabled) && PersonaState.any-persona-enable) ? 54px : ((SystemState.vbcable-missing || SystemState.vbcable-output-disabled || PersonaState.any-persona-enable) ? 64px : 82px);
                             name: "Light";
                             desc: StageState.light-desc;
                             dots: 1;
@@ -695,8 +705,8 @@ export component StageWorkspace inherits Rectangle {
                             horizontal-stretch: 1;
                             min-width: 0px;
                             preferred-width: 0px;
-                            compact: SystemState.vbcable-missing && PersonaState.any-persona-enable;
-                            card-min-h: (SystemState.vbcable-missing && PersonaState.any-persona-enable) ? 54px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px);
+                            compact: (SystemState.vbcable-missing || SystemState.vbcable-output-disabled) && PersonaState.any-persona-enable;
+                            card-min-h: ((SystemState.vbcable-missing || SystemState.vbcable-output-disabled) && PersonaState.any-persona-enable) ? 54px : ((SystemState.vbcable-missing || SystemState.vbcable-output-disabled || PersonaState.any-persona-enable) ? 64px : 82px);
                             name: "Medium";
                             desc: StageState.medium-desc;
                             dots: 2;
@@ -709,8 +719,8 @@ export component StageWorkspace inherits Rectangle {
                             horizontal-stretch: 1;
                             min-width: 0px;
                             preferred-width: 0px;
-                            compact: SystemState.vbcable-missing && PersonaState.any-persona-enable;
-                            card-min-h: (SystemState.vbcable-missing && PersonaState.any-persona-enable) ? 54px : ((SystemState.vbcable-missing || PersonaState.any-persona-enable) ? 64px : 82px);
+                            compact: (SystemState.vbcable-missing || SystemState.vbcable-output-disabled) && PersonaState.any-persona-enable;
+                            card-min-h: ((SystemState.vbcable-missing || SystemState.vbcable-output-disabled) && PersonaState.any-persona-enable) ? 54px : ((SystemState.vbcable-missing || SystemState.vbcable-output-disabled || PersonaState.any-persona-enable) ? 64px : 82px);
                             name: "Strong";
                             desc: StageState.strong-desc;
                             dots: 3;
@@ -755,7 +765,7 @@ export component StageWorkspace inherits Rectangle {
 
                     SubCard {
                         vertical-stretch: 0;
-                        pad: (SystemState.vbcable-missing && PersonaState.any-persona-enable) ? 6px : 8px;
+                        pad: ((SystemState.vbcable-missing || SystemState.vbcable-output-disabled) && PersonaState.any-persona-enable) ? 6px : 8px;
                         Text {
                             text: "Pitch mode";
                             font-size: 10.6px;

@@ -35,23 +35,21 @@ pub fn apply_preset_share_value(
         return Err("Invalid n3k0:// share code");
     }
 
-    let valid_params: Vec<(&str, f64)> = val
-        .get("params")
-        .and_then(|v| v.as_object())
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, v)| {
-                    if PRESET_KEYS.contains(&k.as_str()) {
-                        v.as_f64()
-                            .filter(|x| x.is_finite())
-                            .map(|fv| (k.as_str(), fv))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut valid_params: Vec<(&str, f64)> = Vec::new();
+    if let Some(raw_params) = val.get("params") {
+        let obj = raw_params
+            .as_object()
+            .ok_or("Share code contains an invalid params object")?;
+        for (k, v) in obj {
+            if PRESET_KEYS.contains(&k.as_str()) {
+                let fv = v
+                    .as_f64()
+                    .filter(|x| x.is_finite())
+                    .ok_or("Share code contains an invalid preset parameter")?;
+                valid_params.push((k.as_str(), fv));
+            }
+        }
+    }
 
     let vm_opt = match val.get("voice_mode") {
         Some(raw) => {
@@ -192,6 +190,9 @@ mod tests {
             serde_json::json!({ "auto_formant": 1, "params": { "pitch_st": 5.0 } }),
             serde_json::json!({ "auto_formant": "true", "params": { "pitch_st": 5.0 } }),
             serde_json::json!({ "auto_formant": null, "params": { "pitch_st": 5.0 } }),
+            serde_json::json!({ "voice_mode": 1, "params": { "pitch_st": "x" } }),
+            serde_json::json!({ "voice_mode": 1, "params": { "formant": null } }),
+            serde_json::json!({ "voice_mode": 1, "params": "not_an_object" }),
         ];
         for bad in &bad_cases {
             assert!(

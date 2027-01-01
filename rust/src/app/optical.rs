@@ -596,6 +596,8 @@ impl StudioController {
         // Virtual Mic Routing Shield pill
         let (shield_lbl, shield_tone) = if self.devices.vbcable_missing {
             ("Install Virtual Mic".to_string(), "amber")
+        } else if self.devices.vbcable_output_disabled {
+            ("Enable CABLE Output".to_string(), "amber")
         } else if self.engine_state == EngineState::Error {
             ("Audio Error".to_string(), "rose")
         } else if !self.connected_apps.is_empty() {

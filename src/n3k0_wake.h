@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #ifdef __linux__
+#include <errno.h>
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <time.h>
@@ -18,6 +19,7 @@
 #endif
 #include <windows.h>
 #else
+#include <errno.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -83,15 +85,15 @@ static inline void n3k0_wake_signal(const N3k0Wake *w) {
 }
 
 /* Fallback sleep when no eventfd/CreateEvent handle exists.
- * timeout_ms <= 0 uses a short slice (100 us Unix / 1 ms Windows) because
- * n3k0_wake_signal() is a no-op without an OS event handle and cannot interrupt
- * an infinite sleep. Positive timeouts are honored in full without clamping. */
+ * timeout_ms <= 0 uses a short slice (100 us Unix / 1 ms Windows) so non-positive
+ * timeouts never hang when no OS wakeup handle exists. Positive timeouts are
+ * honored in full, retrying nanosleep() across EINTR. */
 static inline void n3k0_wake_sleep_fallback_ms(int timeout_ms) {
 #ifdef _WIN32
     DWORD ms = (timeout_ms <= 0) ? 1u : (DWORD)timeout_ms;
     Sleep(ms);
 #else
-    struct timespec ts;
+    struct timespec ts, rem;
     if (timeout_ms <= 0) {
         ts.tv_sec = 0;
         ts.tv_nsec = 100000L; /* 100 us */
@@ -99,28 +101,34 @@ static inline void n3k0_wake_sleep_fallback_ms(int timeout_ms) {
         ts.tv_sec = timeout_ms / 1000;
         ts.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
     }
-    nanosleep(&ts, NULL);
+    while (nanosleep(&ts, &rem) == -1 && errno == EINTR) {
+        ts = rem;
+    }
 #endif
 }
 
+/* Waits for a wakeup signal up to timeout_ms milliseconds.
+ * Non-positive timeouts (<= 0) never block indefinitely on any backend: they perform
+ * a non-blocking poll when an OS wakeup handle is open, or a short yield slice on fallback. */
 static inline void n3k0_wake_wait_ms(const N3k0Wake *w, int timeout_ms) {
+    int eff_ms = timeout_ms < 0 ? 0 : timeout_ms;
 #ifdef __linux__
     if (w->fd >= 0) {
         struct pollfd pfd = {.fd = w->fd, .events = POLLIN};
-        if (poll(&pfd, 1, timeout_ms) > 0) {
+        if (poll(&pfd, 1, eff_ms) > 0) {
             uint64_t v = 0;
             ssize_t r = read(w->fd, &v, sizeof(v));
             (void)r;
         }
     } else {
-        n3k0_wake_sleep_fallback_ms(timeout_ms);
+        n3k0_wake_sleep_fallback_ms(eff_ms);
     }
 #elif defined(_WIN32)
-    if (w->ev) WaitForSingleObject(w->ev, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms);
-    else n3k0_wake_sleep_fallback_ms(timeout_ms);
+    if (w->ev) WaitForSingleObject(w->ev, (DWORD)eff_ms);
+    else n3k0_wake_sleep_fallback_ms(eff_ms);
 #else
     (void)w;
-    n3k0_wake_sleep_fallback_ms(timeout_ms);
+    n3k0_wake_sleep_fallback_ms(eff_ms);
 #endif
 }
 

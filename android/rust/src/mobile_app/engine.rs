@@ -347,7 +347,10 @@ impl MobileCtrl {
             Err(err) => {
                 self.live = false;
                 self.transport = None;
+                self.monitor_on = false;
+                self.last_tel = FullTelemetry::default();
                 self.motion.set_error_alert(true);
+                self.sync_shell(win);
                 sh.set_engine_state("error".into());
                 self.sync_foreground_notification();
                 self.show_toast(win, "err", &err);
@@ -502,6 +505,7 @@ impl MobileCtrl {
                 self.cfg.timbre_est = self.calib_prev_vtl;
                 self.cfg.h12_est = self.calib_prev_h12;
                 self.cfg.profile_conf = self.calib_prev_conf;
+                self.mark_cfg_dirty();
                 if let Some(ref tr) = self.transport {
                     tr.relearn();
                 }
@@ -547,9 +551,7 @@ impl MobileCtrl {
                 self.cfg.timbre_est = self.calib_prev_vtl;
                 self.cfg.h12_est = self.calib_prev_h12;
                 self.cfg.profile_conf = self.calib_prev_conf;
-                if let Some(ref tr) = self.transport {
-                    tr.relearn();
-                }
+                self.mark_cfg_dirty();
             }
         }
         self.motion.set_voice_telemetry(false, -90.0, 0.0, false);
@@ -871,13 +873,19 @@ mod tests {
             let mut ctrl = MobileCtrl::new(mirror);
             ctrl.routing.bridge_connected = true;
 
-            // 1. Failed remote start must synchronize FGS stopped & lastLiveIsBridge = false
+            // 1. Failed remote start must reset monitor_on/last_tel, sync shell to "error",
+            //    and synchronize FGS stopped & lastLiveIsBridge = false
             test_spy::reset();
             test_spy::LAST_FGS_LIVE.store(true, Ordering::SeqCst);
             test_spy::LAST_LIVE_IS_BRIDGE.store(true, Ordering::SeqCst);
+            ctrl.monitor_on = true;
+            ctrl.last_tel.seq = 42;
             ctrl.finish_start_live_result(win, Err("injected attach_shm failure".into()));
             assert!(!ctrl.live);
+            assert!(!ctrl.monitor_on);
+            assert_eq!(ctrl.last_tel.seq, 0);
             assert!(ctrl.transport.is_none());
+            assert_eq!(win.global::<MobileShell>().get_engine_state().as_str(), "error");
             assert!(test_spy::FGS_SYNC_COUNT.load(Ordering::SeqCst) >= 1);
             assert!(!test_spy::LAST_FGS_LIVE.load(Ordering::SeqCst));
             assert!(!test_spy::LAST_LIVE_IS_BRIDGE.load(Ordering::SeqCst));
@@ -894,8 +902,8 @@ mod tests {
             assert!(!test_spy::LAST_FGS_LIVE.load(Ordering::SeqCst));
             assert!(!test_spy::LAST_LIVE_IS_BRIDGE.load(Ordering::SeqCst));
 
-            // 3. Detaching bridge during active calibration must restore baseline, clear relearn flag,
-            //    reset remote estimator via tr.relearn(), and detach without stopping bridge
+            // 3. Detaching bridge during active calibration must restore baseline, mark cfg dirty,
+            //    clear relearn flag, reset remote estimator via tr.relearn(), and detach without stopping bridge
             let relearn_calls = Arc::new(AtomicUsize::new(0));
             let detach_calls = Arc::new(AtomicUsize::new(0));
             let stop_calls = Arc::new(AtomicUsize::new(0));
@@ -905,6 +913,7 @@ mod tests {
                 stop_calls: Arc::clone(&stop_calls),
             }));
             ctrl.live = true;
+            ctrl.cfg_dirty = false;
             ctrl.calib_phase = 1;
             ctrl.calib_start = Some(Instant::now());
             ctrl.calib_started_relearn = true;
@@ -924,6 +933,7 @@ mod tests {
             assert_eq!(ctrl.calib_phase, 0);
             assert!(ctrl.calib_start.is_none());
             assert!(!ctrl.calib_started_relearn);
+            assert!(ctrl.cfg_dirty, "restored baseline must mark cfg_dirty for persistence");
             assert!((ctrl.cfg.f0_est - 132.5).abs() < 1e-6);
             assert!((ctrl.cfg.timbre_est - 1280.0).abs() < 1e-6);
             assert_eq!(ctrl.cfg.h12_est, Some(2.4));
@@ -931,6 +941,27 @@ mod tests {
             assert_eq!(relearn_calls.load(Ordering::SeqCst), 1);
             assert_eq!(detach_calls.load(Ordering::SeqCst), 1);
             assert_eq!(stop_calls.load(Ordering::SeqCst), 0);
+
+            // 4. Stopping live session mid-calibration must stop transport, restore baseline, and mark cfg dirty
+            let stop_calls2 = Arc::new(AtomicUsize::new(0));
+            ctrl.transport = Some(Box::new(FakeTransport {
+                relearn_calls: Arc::new(AtomicUsize::new(0)),
+                detach_calls: Arc::new(AtomicUsize::new(0)),
+                stop_calls: Arc::clone(&stop_calls2),
+            }));
+            ctrl.live = true;
+            ctrl.cfg_dirty = false;
+            ctrl.calib_phase = 1;
+            ctrl.calib_started_relearn = true;
+            ctrl.calib_prev_f0 = 141.0;
+            ctrl.cfg.f0_est = 0.0;
+            ctrl.stop_live(win);
+            assert!(!ctrl.live);
+            assert_eq!(ctrl.calib_phase, 0);
+            assert!(!ctrl.calib_started_relearn);
+            assert!(ctrl.cfg_dirty);
+            assert!((ctrl.cfg.f0_est - 141.0).abs() < 1e-6);
+            assert_eq!(stop_calls2.load(Ordering::SeqCst), 1);
 
             ctrl.shutdown_cfg_saver();
         });

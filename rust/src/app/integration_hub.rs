@@ -807,7 +807,9 @@ impl StudioController {
                         VbCableOutcomeKind::InstalledReady => {
                             self.devices.vbcable_needs_reboot = false;
                             self.devices.vbcable_missing = false;
+                            self.devices.vbcable_output_disabled = false;
                             sys.set_vbcable_missing(false);
+                            sys.set_vbcable_output_disabled(false);
                             if self.engine.is_none() && self.engine_state == EngineState::Error {
                                 self.engine_state = EngineState::Stopped;
                                 self.dirty.set(

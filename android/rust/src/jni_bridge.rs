@@ -219,14 +219,20 @@ fn with_bridge<R>(f: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> Option<R>) -> 
 }
 
 fn call_void(method: &str, sig: &str, args: &[JValue<'_, '_>]) {
-    let _ = with_bridge(|env, cls| {
+    let ok = with_bridge(|env, cls| {
         env.call_static_method(cls, method, sig, args).ok()?;
         Some(())
     });
+    #[cfg(target_os = "android")]
+    if ok.is_none() {
+        log::warn!("JNI call_void({method}) failed or bridge VM unavailable");
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = ok;
 }
 
 fn call_str(method: &str) -> String {
-    with_bridge(|env, cls| {
+    let res = with_bridge(|env, cls| {
         let v = env
             .call_static_method(cls, method, "()Ljava/lang/String;", &[])
             .ok()?
@@ -238,28 +244,40 @@ fn call_str(method: &str) -> String {
         let js = JString::from(v);
         let s: String = env.get_string(&js).ok()?.into();
         Some(s)
-    })
-    .unwrap_or_default()
+    });
+    #[cfg(target_os = "android")]
+    if res.is_none() {
+        log::warn!("JNI call_str({method}) failed or bridge VM unavailable");
+    }
+    res.unwrap_or_default()
 }
 
 fn call_bool(method: &str) -> bool {
-    with_bridge(|env, cls| {
+    let res = with_bridge(|env, cls| {
         env.call_static_method(cls, method, "()Z", &[])
             .ok()?
             .z()
             .ok()
-    })
-    .unwrap_or(false)
+    });
+    #[cfg(target_os = "android")]
+    if res.is_none() {
+        log::warn!("JNI call_bool({method}) failed or bridge VM unavailable");
+    }
+    res.unwrap_or(false)
 }
 
 fn call_int(method: &str) -> i32 {
-    with_bridge(|env, cls| {
+    let res = with_bridge(|env, cls| {
         env.call_static_method(cls, method, "()I", &[])
             .ok()?
             .i()
             .ok()
-    })
-    .unwrap_or(-1)
+    });
+    #[cfg(target_os = "android")]
+    if res.is_none() {
+        log::warn!("JNI call_int({method}) failed or bridge VM unavailable");
+    }
+    res.unwrap_or(-1)
 }
 
 pub fn on_rust_ready() {

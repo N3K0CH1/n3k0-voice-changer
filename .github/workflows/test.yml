@@ -82,16 +82,25 @@ jobs:
           if [ -z "$TAG_SHA" ]; then
             TAG_SHA=$(git ls-remote origin "refs/tags/v${CARGO_VER}" 2>/dev/null | awk '{print $1}')
           fi
-          if [ -n "$TAG_SHA" ] && [ "${GITHUB_SHA:-}" != "$TAG_SHA" ] && \
-             curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${CARGO_VER}/SHA256SUMS.txt" -o /tmp/release_sums.txt 2>/dev/null; then
-            PUB_TAR_SHA=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/v${CARGO_VER}.tar.gz" | sha256sum | awk '{print $1}')
-            PUB_ZIP_SHA=$(awk -v f="n3k0-voice-changer-${CARGO_VER}-windows-x64.zip" '$2 == f {print $1}' /tmp/release_sums.txt)
-            PUB_EXE_SHA=$(awk -v f="n3k0-voice-changer-${CARGO_VER}-windows-x64-setup.exe" '$2 == f {print $1}' /tmp/release_sums.txt)
-            rm -f /tmp/release_sums.txt
-            test "${AUR_SHA,,}" = "${PUB_TAR_SHA,,}" || { echo "AUR SHA mismatch: manifest=$AUR_SHA published=$PUB_TAR_SHA"; exit 1; }
-            test "${SCOOP_SHA,,}" = "${PUB_ZIP_SHA,,}" || { echo "Scoop SHA mismatch: manifest=$SCOOP_SHA published=$PUB_ZIP_SHA"; exit 1; }
-            test "${WINGET_SHA,,}" = "${PUB_EXE_SHA,,}" || { echo "WinGet SHA mismatch: manifest=$WINGET_SHA published=$PUB_EXE_SHA"; exit 1; }
-            echo "Verified exact published SHA-256 hashes for v${CARGO_VER} (AUR, Scoop, WinGet)"
+          if [ -n "$TAG_SHA" ] && [ "${GITHUB_SHA:-}" != "$TAG_SHA" ]; then
+            SUMS_CODE=$(curl -sS -L -o /tmp/release_sums.txt -w "%{http_code}" "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${CARGO_VER}/SHA256SUMS.txt")
+            if [ "$SUMS_CODE" = "200" ]; then
+              PUB_TAR_SHA=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/v${CARGO_VER}.tar.gz" | sha256sum | awk '{print $1}')
+              PUB_ZIP_SHA=$(awk -v f="n3k0-voice-changer-${CARGO_VER}-windows-x64.zip" '$2 == f {print $1}' /tmp/release_sums.txt)
+              PUB_EXE_SHA=$(awk -v f="n3k0-voice-changer-${CARGO_VER}-windows-x64-setup.exe" '$2 == f {print $1}' /tmp/release_sums.txt)
+              rm -f /tmp/release_sums.txt
+              test "${AUR_SHA,,}" = "${PUB_TAR_SHA,,}" || { echo "AUR SHA mismatch: manifest=$AUR_SHA published=$PUB_TAR_SHA"; exit 1; }
+              test "${SCOOP_SHA,,}" = "${PUB_ZIP_SHA,,}" || { echo "Scoop SHA mismatch: manifest=$SCOOP_SHA published=$PUB_ZIP_SHA"; exit 1; }
+              test "${WINGET_SHA,,}" = "${PUB_EXE_SHA,,}" || { echo "WinGet SHA mismatch: manifest=$WINGET_SHA published=$PUB_EXE_SHA"; exit 1; }
+              echo "Verified exact published SHA-256 hashes for v${CARGO_VER} (AUR, Scoop, WinGet)"
+            elif [ "$SUMS_CODE" = "404" ]; then
+              rm -f /tmp/release_sums.txt
+              echo "Release v${CARGO_VER} SHA256SUMS.txt not yet published (HTTP 404); skipping live hash check"
+            else
+              rm -f /tmp/release_sums.txt
+              echo "Failed fetching v${CARGO_VER} SHA256SUMS.txt (HTTP ${SUMS_CODE})"
+              exit 1
+            fi
           fi
 
       - name: Verify CMake Linux CLAP symbol isolation
@@ -128,6 +137,7 @@ jobs:
           #include <string.h>
           #include <time.h>
           #include "src/n3k0_engine_api.h"
+          #include "src/n3k0_log.h"
           #include "src/n3k0_dsp.h"
           #include "src/rt_ring.h"
 
@@ -247,6 +257,7 @@ jobs:
                       nanosleep(&ts, NULL);
                   }
                   if (!__atomic_load_n(&rctx.stopped_in_cb, __ATOMIC_ACQUIRE)) {
+                      fprintf(stderr, "reentrant stop cb did not fire for case %d (kind=%d)\n", ci, stop_kinds[ci]);
                       n3k0_host_stop(h);
                       return 20 + ci;
                   }
@@ -259,7 +270,48 @@ jobs:
                           nanosleep(&ts, NULL);
                       }
                   }
-                  if (!probe) return 24 + ci;
+                  if (!probe) {
+                      fprintf(stderr, "deferred host_final_destroy did not release g_host_active for case %d\n", ci);
+                      return 24 + ci;
+                  }
+                  n3k0_host_stop(probe);
+              }
+
+              /* 5. External-thread log-callback reentrant n3k0_host_stop() (verifies non-live-thread host_emit unwind) */
+              {
+                  ReentrantStopCtx lctx;
+                  memset(&lctx, 0, sizeof(lctx));
+                  lctx.stop_kind = N3K0_EV_ERROR;
+                  N3k0HostConfig hcfg;
+                  memset(&hcfg, 0, sizeof(hcfg));
+                  hcfg.in_dev = "N3K0_VoiceChanger_Mic";
+                  hcfg.out_dev = "n3k0_san_missing_out";
+                  N3k0Host *h = n3k0_host_start(&hcfg, reentrant_stop_cb, &lctx);
+                  if (!h) return 28;
+                  __atomic_store_n(&lctx.host, h, __ATOMIC_RELEASE);
+                  /* Invoke host_log_bridge on this external thread while live thread also runs */
+                  n3k0_logf(N3K0_LOG_ERROR, "sanitizer synthetic external log error");
+                  for (int wait = 0; wait < 5000 && !__atomic_load_n(&lctx.stopped_in_cb, __ATOMIC_ACQUIRE); wait++) {
+                      struct timespec ts = {0, 1000000L};
+                      nanosleep(&ts, NULL);
+                  }
+                  if (!__atomic_load_n(&lctx.stopped_in_cb, __ATOMIC_ACQUIRE)) {
+                      fprintf(stderr, "external log-callback reentrant stop did not fire\n");
+                      n3k0_host_stop(h);
+                      return 29;
+                  }
+                  N3k0Host *probe = NULL;
+                  for (int wait = 0; wait < 5000 && !probe; wait++) {
+                      probe = n3k0_host_start(&hcfg, NULL, NULL);
+                      if (!probe) {
+                          struct timespec ts = {0, 1000000L};
+                          nanosleep(&ts, NULL);
+                      }
+                  }
+                  if (!probe) {
+                      fprintf(stderr, "external log-callback teardown did not release g_host_active\n");
+                      return 30;
+                  }
                   n3k0_host_stop(probe);
               }
               printf("Sanitizer harness PASS (pops=%d lat=%u)\n", pops, st.final_latency_samples);

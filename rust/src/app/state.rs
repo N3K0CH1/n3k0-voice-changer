@@ -512,6 +512,7 @@ pub struct DeviceRegistry {
     pub vbcable_installer: Option<VbCableInstaller>,
     pub vbcable_setup_gen: u64,
     pub vbcable_missing: bool,
+    pub vbcable_output_disabled: bool,
     pub vbcable_needs_reboot: bool,
     pub vbcable_last_outcome: Option<VbCableOutcomeKind>,
 }
@@ -530,6 +531,7 @@ impl Default for DeviceRegistry {
             vbcable_installer: None,
             vbcable_setup_gen: 0,
             vbcable_missing: false,
+            vbcable_output_disabled: false,
             vbcable_needs_reboot: false,
             vbcable_last_outcome: None,
         }

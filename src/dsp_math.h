@@ -520,6 +520,7 @@ static inline void n3k0_spec_init(N3k0Spec *sp) {
 
 /* Update 32 log-spaced bands (80 Hz .. 20 kHz) from a power spectrum of length nb */
 static inline void n3k0_spec_update_band(float *dst_db, const double *pow_spec, int nb, double sr) {
+    if (!dst_db || !pow_spec || nb <= 1 || sr <= 0.0) return;
     const double f_lo = 80.0, f_hi = 20000.0;
     const double ratio = pow(f_hi / f_lo, 1.0 / (double)N3K0_SPEC_BANDS);
     const double bin_hz = sr / (double)((nb - 1) * 2);
@@ -529,6 +530,7 @@ static inline void n3k0_spec_update_band(float *dst_db, const double *pow_spec, 
         int k0 = (int)(fl / bin_hz);
         int k1 = (int)(fh / bin_hz);
         if (k0 < 1) k0 = 1;
+        if (k0 >= nb) k0 = nb - 1;
         if (k1 < k0) k1 = k0;
         if (k1 >= nb) k1 = nb - 1;
         double sum = 0.0;

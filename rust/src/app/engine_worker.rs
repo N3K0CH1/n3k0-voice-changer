@@ -13,8 +13,9 @@ use std::time::Duration;
 use crate::audio_sys::{
     active_virtual_mic_target, any_default_capture_is_virtual, default_device_for,
     default_device_fresh_for, detach_virtual_clients, extract_wav_peaks, find_vbcable_sink,
-    is_own_virtual_mic, is_vbcable_installed, list_devices_for, restore_default_capture_target,
-    set_default_source, virtual_mic_display_name, AudioDevice, DeviceFlow, EchoCancel, VirtualMic,
+    is_own_virtual_mic, is_vbcable_installed, is_vbcable_output_disabled, list_devices_for,
+    restore_default_capture_target, set_default_source, virtual_mic_display_name, AudioDevice,
+    DeviceFlow, EchoCancel, VirtualMic,
 };
 use crate::config::{echo_mic, virtual_sink, AppConfig, AppPaths, IS_WIN};
 use crate::engine_ffi::{EngineHost, HostStartConfig};
@@ -124,6 +125,7 @@ pub enum WorkerResult {
         default_source: String,
         default_sink: String,
         vbcable_present: bool,
+        vbcable_output_disabled: bool,
         vmic_display: String,
     },
     RvcFilesCopied {
@@ -528,6 +530,7 @@ fn worker_loop(
                 let default_source = default_device_for(DeviceFlow::Capture);
                 let default_sink = default_device_for(DeviceFlow::Render);
                 let vbcable_present = is_vbcable_installed(false);
+                let vbcable_output_disabled = is_vbcable_output_disabled(false);
                 let vmic_display = virtual_mic_display_name(false);
                 let _ = ui_tx.send(UiEvent::Worker(WorkerResult::DevicesRefreshed {
                     gen,
@@ -536,6 +539,7 @@ fn worker_loop(
                     default_source,
                     default_sink,
                     vbcable_present,
+                    vbcable_output_disabled,
                     vmic_display,
                 }));
                 wake();
@@ -549,7 +553,7 @@ fn worker_loop(
                 if !dispatched {
                     let _ = ui_tx.send(UiEvent::Worker(WorkerResult::RvcFilesCopied {
                         count: 0,
-                        copy_errors: n_files.max(1),
+                        copy_errors: n_files,
                         last_onnx: String::new(),
                         last_idx: String::new(),
                     }));

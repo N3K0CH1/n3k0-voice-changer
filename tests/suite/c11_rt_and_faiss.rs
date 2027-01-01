@@ -680,9 +680,16 @@ static void test_n3k0_wake_fallback_timeout(void) {
                     + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
     CHECK(short_ms < 100.0);
 
-    /* Initialized eventfd handle must wake immediately when signaled */
+    /* Initialized eventfd handle must wake immediately when signaled, AND -1 must not hang */
     CHECK(n3k0_wake_init(&w) == 0);
     CHECK(n3k0_wake_is_open(&w));
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t0) == 0);
+    n3k0_wake_wait_ms(&w, -1);
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t1) == 0);
+    double neg_ms = (double)(t1.tv_sec - t0.tv_sec) * 1000.0
+                  + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    CHECK(neg_ms < 100.0);
+
     n3k0_wake_signal(&w);
     CHECK(clock_gettime(CLOCK_MONOTONIC, &t0) == 0);
     n3k0_wake_wait_ms(&w, 500);
@@ -697,11 +704,20 @@ static void test_n3k0_wake_fallback_timeout(void) {
     n3k0_wake_wait_ms(&w, 0);
     n3k0_wake_wait_ms(&w, -1);
     if (n3k0_wake_init(&w) == 0) {
+        n3k0_wake_wait_ms(&w, -1);
         n3k0_wake_signal(&w);
         n3k0_wake_wait_ms(&w, 200);
         n3k0_wake_close(&w);
     }
 #endif
+
+    /* Degenerate nb <= 2 must never divide by zero or produce NaN/Inf in n3k0_spec_update_band */
+    float bands[N3K0_SPEC_BANDS];
+    for (int i = 0; i < N3K0_SPEC_BANDS; i++) bands[i] = -90.0f;
+    double pow2[2] = {0.0, 0.25};
+    n3k0_spec_update_band(bands, pow2, 2, 48000.0);
+    for (int i = 0; i < N3K0_SPEC_BANDS; i++) CHECK(isfinite(bands[i]));
+    n3k0_spec_update_band(bands, pow2, 1, 48000.0);
 }
 
 int main(int argc, char **argv) {

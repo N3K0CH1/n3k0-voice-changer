@@ -341,6 +341,13 @@ pub fn decode_audio_to_48k_mono(path: &Path) -> Result<Vec<f32>, String> {
 }
 
 pub fn write_wav_16bit_48k_mono(path: &Path, samples: &[f32]) -> std::io::Result<()> {
+    let max_samples = ((u32::MAX - 36) / 2) as usize;
+    if samples.len() > max_samples {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "WAV audio exceeds 4 GiB RIFF container limit",
+        ));
+    }
     if let Some(par) = path.parent() {
         fs::create_dir_all(par)?;
     }

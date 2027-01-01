@@ -193,7 +193,9 @@ impl StudioController {
             let vm = virtual_mic_desc();
             self.devices.vmic_display = vm.clone();
             self.devices.vbcable_missing = false;
+            self.devices.vbcable_output_disabled = false;
             sys.set_vbcable_missing(false);
+            sys.set_vbcable_output_disabled(false);
             st.set_vmic_name(SharedString::from(vm.as_str()));
             self.apply_wizard_vmic_ui(win, true, &vm);
             return;
@@ -208,33 +210,49 @@ impl StudioController {
                 return;
             }
             let present = is_vbcable_installed(true);
+            let output_disabled = present && is_vbcable_output_disabled(false);
             let vm = virtual_mic_display_name(false);
             self.devices.vmic_display = vm.clone();
             if present {
                 self.devices.vbcable_needs_reboot = false;
-                if is_vbcable_output_disabled(false) {
+                if output_disabled {
                     sys.set_vbcable_status(
                         "VB-Cable is installed, but 'CABLE Output' is disabled in Windows Sound settings — enable it under Recording devices.".into(),
                     );
                     sys.set_vbcable_progress(0.0);
-                } else if self.devices.vbcable_last_outcome != Some(VbCableOutcomeKind::InstalledReady) {
+                } else if !matches!(
+                    self.devices.vbcable_last_outcome,
+                    Some(
+                        VbCableOutcomeKind::InstalledReady
+                            | VbCableOutcomeKind::Failed
+                            | VbCableOutcomeKind::Cancelled
+                    )
+                ) {
                     sys.set_vbcable_status("".into());
                     sys.set_vbcable_progress(0.0);
                 }
             }
             let prev_missing = self.devices.vbcable_missing;
+            let prev_disabled = self.devices.vbcable_output_disabled;
             self.devices.vbcable_missing = !self.demo_mode && !present;
+            self.devices.vbcable_output_disabled = !self.demo_mode && output_disabled;
             sys.set_vbcable_missing(self.devices.vbcable_missing);
+            sys.set_vbcable_output_disabled(self.devices.vbcable_output_disabled);
             st.set_vmic_name(SharedString::from(vm.as_str()));
             self.apply_wizard_vmic_ui(win, present, &vm);
-            if self.devices.vbcable_missing != prev_missing && !self.engine_state.is_live() {
+            if (self.devices.vbcable_missing != prev_missing
+                || self.devices.vbcable_output_disabled != prev_disabled)
+                && !self.engine_state.is_live()
+            {
                 self.step_motion_and_gpu(win, false);
             }
         } else {
             let vm = virtual_mic_desc();
             self.devices.vmic_display = vm.clone();
             self.devices.vbcable_missing = false;
+            self.devices.vbcable_output_disabled = false;
             sys.set_vbcable_missing(false);
+            sys.set_vbcable_output_disabled(false);
             st.set_vmic_name(SharedString::from(vm.as_str()));
             self.apply_wizard_vmic_ui(win, true, &vm);
         }
