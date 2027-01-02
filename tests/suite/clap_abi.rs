@@ -735,7 +735,7 @@ fn clap_plugin_abi_full_lifecycle() {
             let mut info: ClapParamInfo = std::mem::zeroed();
             assert!((par.get_info.unwrap())(p_ptr, i, &mut info));
             assert_ne!(info.flags & (1u32 << 5), 0, "param {i} should be automatable");
-            assert_eq!(info.flags & (1u32 << 2), 0, "param {i} should not be readonly");
+            assert_eq!(info.flags & (1u32 << 3), 0, "param {i} should not be readonly");
             if i == 7 {
                 assert_ne!(info.flags & (1u32 << 4), 0, "param 7 should carry bypass flag");
             }
@@ -1048,6 +1048,96 @@ fn clap_plugin_abi_full_lifecycle() {
             out_events: ptr::null(),
         };
         assert_eq!((p2.process.unwrap())(p2_ptr, &pr_p2), 1);
+
+        // Verify CLAP 64-bit audio-buffer (data64, data32 = NULL) processing & zeroing
+        let mut in64_l = [0.0f64; 512];
+        let mut in64_r = [0.0f64; 512];
+        for i in 0..512 {
+            let s = 0.25 * (2.0 * std::f64::consts::PI * 160.0 * (i as f64) / 48000.0).sin();
+            in64_l[i] = s;
+            in64_r[i] = s;
+        }
+        let mut out64_l = [99.0f64; 512];
+        let mut out64_r = [99.0f64; 512];
+        let mut in64_ptrs = [in64_l.as_mut_ptr(), in64_r.as_mut_ptr()];
+        let mut out64_ptrs = [out64_l.as_mut_ptr(), out64_r.as_mut_ptr()];
+        let ib64 = ClapAudioBuffer {
+            data32: ptr::null_mut(),
+            data64: in64_ptrs.as_mut_ptr(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let mut ob64 = ClapAudioBuffer {
+            data32: ptr::null_mut(),
+            data64: out64_ptrs.as_mut_ptr(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        // First verify null input zeros data64 output cleanly
+        let ib64_null = ClapAudioBuffer {
+            data32: ptr::null_mut(),
+            data64: ptr::null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let pr64_zero = ClapProcess {
+            steady_time: 0,
+            frames_count: 256,
+            transport: ptr::null(),
+            audio_inputs: &ib64_null,
+            audio_outputs: &mut ob64,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: ptr::null(),
+            out_events: ptr::null(),
+        };
+        assert_eq!((p2.process.unwrap())(p2_ptr, &pr64_zero), 1);
+        assert!(out64_l[..256].iter().all(|&v| v == 0.0) && out64_r[..256].iter().all(|&v| v == 0.0));
+
+        // Process several blocks of 64-bit audio and confirm finite non-zero output + repeated momentary Relearn
+        let mut relearn_ev = EvList {
+            items: [empty_param_ev(); 4],
+            count: 2,
+        };
+        relearn_ev.items[0].param_id = 15; // P_RELEARN
+        relearn_ev.items[0].value = 1.0;
+        relearn_ev.items[1].param_id = 15; // repeated 1.0 without intervening 0.0
+        relearn_ev.items[1].value = 1.0;
+        let rl_in = ClapInputEvents {
+            ctx: &mut relearn_ev as *mut EvList as *mut c_void,
+            size: Some(ev_size),
+            get: Some(ev_get),
+        };
+        let mut saw_nonzero64 = false;
+        for blk in 0..16 {
+            let pr64 = ClapProcess {
+                steady_time: (blk * 512) as i64,
+                frames_count: 512,
+                transport: ptr::null(),
+                audio_inputs: &ib64,
+                audio_outputs: &mut ob64,
+                audio_inputs_count: 1,
+                audio_outputs_count: 1,
+                in_events: if blk == 0 { &rl_in } else { ptr::null() },
+                out_events: ptr::null(),
+            };
+            assert_eq!((p2.process.unwrap())(p2_ptr, &pr64), 1);
+            for i in 0..512 {
+                assert!(out64_l[i].is_finite() && out64_r[i].is_finite());
+                if out64_l[i].abs() > 1e-4 {
+                    saw_nonzero64 = true;
+                }
+            }
+        }
+        assert!(saw_nonzero64, "64-bit CLAP buffer path must emit non-zero processed audio");
+        // Momentary P_RELEARN resets stored value to 0.0 so repeated 1.0 events always trigger
+        let mut rl_val = -1.0f64;
+        assert!((par.get_value.unwrap())(p2_ptr, 15, &mut rl_val));
+        assert!(rl_val.abs() < 1e-6, "momentary P_RELEARN must read back as 0.0");
+
         (p2.stop_processing.unwrap())(p2_ptr);
         (p2.deactivate.unwrap())(p2_ptr);
         (p2.destroy.unwrap())(p2_ptr);

@@ -182,10 +182,12 @@ class LifecycleAndBridgeStateTest {
         N3k0PlatformBridge.clearPendingExternalActionForTest()
         N3k0PlatformBridge.markNativeLoaded()
         N3k0PlatformBridge.markRustNotReady()
+        N3k0PlatformBridge.emitExternalAction("bypass")
+        N3k0PlatformBridge.emitExternalAction("mute")
         N3k0PlatformBridge.emitExternalAction("toggle")
         org.junit.Assert.assertEquals(
-            "toggle",
-            N3k0PlatformBridge.peekPendingExternalActionForTest()
+            listOf("bypass", "mute", "toggle"),
+            N3k0PlatformBridge.peekPendingExternalActionsForTest()
         )
         N3k0PlatformBridge.clearPendingExternalActionForTest()
         N3k0PlatformBridge.markNativeDestroyed()

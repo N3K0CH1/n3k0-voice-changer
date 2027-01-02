@@ -612,6 +612,48 @@ impl MobileCtrl {
         }
     }
 
+    /// Commits a finished calibration result and restarts the live transport without letting
+    /// `stop_live_inner()` roll the newly calibrated baseline back to `calib_prev_*`.
+    pub(crate) fn apply_calibration_result(&mut self, win: &MobileWindow) {
+        let valid = self.calib_f0_res > 50.0;
+        let was_live = self.live;
+        if valid {
+            self.cfg.f0_est = (self.calib_f0_res * 10.0).round() / 10.0;
+            if self.calib_vtl_res > 500.0 {
+                self.cfg.timbre_est = self.calib_vtl_res.round();
+            }
+            if let Some(h12) = self.calib_h12_res {
+                self.cfg.h12_est = Some(h12);
+            }
+            self.cfg.profile_conf = 1.0;
+            self.mark_cfg_dirty();
+            // Clear rollback state BEFORE stopping/restarting live transport so `stop_live_inner()`
+            // cannot overwrite the freshly applied baseline with `calib_prev_*`!
+            self.calib_started_relearn = false;
+            self.calib_phase = 0;
+            self.calib_start = None;
+            if was_live {
+                self.restart_live_preserving_coach(win);
+            }
+        }
+        let restart_failed = valid && was_live && !self.live;
+        if !restart_failed {
+            self.calib_phase = 0;
+            self.calib_start = None;
+            self.calib_started_relearn = false;
+            self.set_active_modal(win, "");
+            self.sync_shell(win);
+            if valid {
+                self.show_toast(win, "ok", "Voice baseline calibrated & applied!");
+            } else {
+                self.show_toast(win, "warn", "Calibration incomplete — no baseline applied");
+            }
+        } else {
+            self.calib_phase = 3;
+            self.set_active_modal(win, "");
+        }
+    }
+
     pub(crate) fn pause_live_output_for_preview(&mut self, pause: bool) {
         if self.lab_muted_live_for_preview == pause {
             return;
@@ -977,6 +1019,38 @@ mod tests {
             assert!((ctrl.cfg.profile_conf - 0.85).abs() < 1e-6);
             assert_eq!(relearn_calls2.load(Ordering::SeqCst), 0);
             assert_eq!(stop_calls2.load(Ordering::SeqCst), 1);
+
+            // 5. Applying calibration while live & calib_started_relearn==true must NOT roll back
+            //    the newly applied f0/timbre/h12/conf to calib_prev_* during hot-restart
+            ctrl.transport = Some(Box::new(FakeTransport {
+                relearn_calls: Arc::new(AtomicUsize::new(0)),
+                detach_calls: Arc::new(AtomicUsize::new(0)),
+                stop_calls: Arc::new(AtomicUsize::new(0)),
+            }));
+            ctrl.live = true;
+            ctrl.calib_phase = 2;
+            ctrl.calib_started_relearn = true;
+            ctrl.calib_prev_f0 = 118.0;
+            ctrl.calib_prev_vtl = 1150.0;
+            ctrl.calib_prev_h12 = Some(1.1);
+            ctrl.calib_prev_conf = 0.4;
+            ctrl.calib_f0_res = 204.34;
+            ctrl.calib_vtl_res = 1420.6;
+            ctrl.calib_h12_res = Some(3.2);
+            ctrl.apply_calibration_result(win);
+            assert!(
+                (ctrl.cfg.f0_est - 204.3).abs() < 1e-6,
+                "new f0_est must survive restart, got {}",
+                ctrl.cfg.f0_est
+            );
+            assert!(
+                (ctrl.cfg.timbre_est - 1421.0).abs() < 1e-6,
+                "new timbre_est must survive restart, got {}",
+                ctrl.cfg.timbre_est
+            );
+            assert_eq!(ctrl.cfg.h12_est, Some(3.2));
+            assert!((ctrl.cfg.profile_conf - 1.0).abs() < 1e-6);
+            assert!(!ctrl.calib_started_relearn);
 
             ctrl.shutdown_cfg_saver();
         });

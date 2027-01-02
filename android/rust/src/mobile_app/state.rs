@@ -235,7 +235,20 @@ impl MobileCtrl {
         let data_dir = {
             let d = jni_bridge::get_data_dir();
             if d.is_empty() {
-                PathBuf::from("/data/local/tmp/n3k0")
+                #[cfg(test)]
+                {
+                    static TEST_DIR_SEQ: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(1);
+                    let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+                    std::env::temp_dir().join(format!(
+                        "n3k0-android-test-{}-{seq}",
+                        std::process::id()
+                    ))
+                }
+                #[cfg(not(test))]
+                {
+                    PathBuf::from("/data/local/tmp/n3k0")
+                }
             } else {
                 PathBuf::from(d)
             }

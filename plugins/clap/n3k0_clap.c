@@ -132,6 +132,7 @@ typedef struct clap_plugin {
 
 /* Extension: clap.audio-ports */
 #define CLAP_AUDIO_PORT_IS_MAIN (1u << 0)
+#define CLAP_AUDIO_PORT_SUPPORTS_64BITS (1u << 1)
 typedef struct {
     clap_id id;
     char name[256];
@@ -394,7 +395,7 @@ static void clap_reset_io_buffers(N3k0ClapInst *inst, int reinit_lut) {
 static const char *const kFeatures[] = {"audio-effect", "pitch-shifter", "voice", "mono", "stereo", NULL};
 
 #ifndef N3K0_VERSION
-#define N3K0_VERSION "6.1.7"
+#define N3K0_VERSION "6.1.8"
 #endif
 
 static const clap_plugin_descriptor_t kDesc = {
@@ -419,9 +420,9 @@ static void clap_apply_event_flush(N3k0ClapInst *inst, const clap_event_header_t
     const ParamSpec *sp = &kParams[ev->param_id];
     double v = ev->value < sp->lo ? sp->lo : (ev->value > sp->hi ? sp->hi : ev->value);
     if (ev->param_id == P_RELEARN) {
-        double prev = clap_load_f64(&inst->pvals_bits[P_RELEARN]);
-        clap_store_f64(&inst->pvals_bits[P_RELEARN], v);
-        if (prev < 0.5 && v >= 0.5) {
+        /* Momentary trigger: every >= 0.5 event queues relearn; keep stored value at 0.0 */
+        clap_store_f64(&inst->pvals_bits[P_RELEARN], 0.0);
+        if (v >= 0.5) {
             __atomic_store_n(&inst->relearn_pending, 1, __ATOMIC_RELEASE);
         }
         return;
@@ -439,10 +440,14 @@ static void clap_apply_event_rt(N3k0ClapInst *inst, const clap_event_header_t *h
     const ParamSpec *sp = &kParams[ev->param_id];
     double v = ev->value < sp->lo ? sp->lo : (ev->value > sp->hi ? sp->hi : ev->value);
     if (ev->param_id == P_RELEARN) {
-        double prev = clap_load_f64(&inst->pvals_bits[P_RELEARN]);
-        clap_store_f64(&inst->pvals_bits[P_RELEARN], v);
-        if (prev < 0.5 && v >= 0.5 && inst->dsp) {
-            n3k0_dsp_set_param_id_rt(inst->dsp, sp->engine_param_id, 1.0);
+        /* Momentary trigger: every >= 0.5 event triggers relearn; keep stored value at 0.0 */
+        clap_store_f64(&inst->pvals_bits[P_RELEARN], 0.0);
+        if (v >= 0.5) {
+            if (inst->dsp) {
+                n3k0_dsp_set_param_id_rt(inst->dsp, sp->engine_param_id, 1.0);
+            } else {
+                __atomic_store_n(&inst->relearn_pending, 1, __ATOMIC_RELEASE);
+            }
         }
         return;
     }
@@ -457,7 +462,7 @@ static bool ap_get(const clap_plugin_t *p, uint32_t idx, bool is_in, clap_audio_
     memset(info, 0, sizeof(*info));
     info->id = is_in ? 0u : 1u;
     snprintf(info->name, sizeof(info->name), "%s", is_in ? "Main Input" : "Main Output");
-    info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+    info->flags = CLAP_AUDIO_PORT_IS_MAIN | CLAP_AUDIO_PORT_SUPPORTS_64BITS;
     info->channel_count = 2;
     info->port_type = "stereo";
     info->in_place_pair = is_in ? 1u : 0u;
@@ -786,10 +791,18 @@ static void clap_zero_outputs(const clap_process_t *proc) {
     if (!proc || proc->audio_outputs_count == 0 || !proc->audio_outputs) return;
     clap_audio_buffer_t *ob = &proc->audio_outputs[0];
     ob->constant_mask = 0u;
-    if (!ob->data32) return;
-    for (uint32_t c = 0; c < ob->channel_count; c++) {
-        if (ob->data32[c] && proc->frames_count > 0)
-            memset(ob->data32[c], 0, (size_t)proc->frames_count * sizeof(float));
+    if (proc->frames_count == 0) return;
+    if (ob->data32) {
+        for (uint32_t c = 0; c < ob->channel_count; c++) {
+            if (ob->data32[c])
+                memset(ob->data32[c], 0, (size_t)proc->frames_count * sizeof(float));
+        }
+    }
+    if (ob->data64) {
+        for (uint32_t c = 0; c < ob->channel_count; c++) {
+            if (ob->data64[c])
+                memset(ob->data64[c], 0, (size_t)proc->frames_count * sizeof(double));
+        }
     }
 }
 
@@ -845,17 +858,24 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
     }
     const clap_audio_buffer_t *ib = &proc->audio_inputs[0];
     clap_audio_buffer_t *ob = &proc->audio_outputs[0];
-    if (!ib->data32 || !ob->data32 || ib->channel_count == 0 || ob->channel_count == 0 ||
-        !ib->data32[0] || !ob->data32[0]) {
+    bool in_has32 = (ib->data32 != NULL && ib->channel_count > 0 && ib->data32[0] != NULL);
+    bool in_has64 = (!in_has32 && ib->data64 != NULL && ib->channel_count > 0 && ib->data64[0] != NULL);
+    bool out_has32 = (ob->data32 != NULL && ob->channel_count > 0 && ob->data32[0] != NULL);
+    bool out_has64 = (!out_has32 && ob->data64 != NULL && ob->channel_count > 0 && ob->data64[0] != NULL);
+    if ((!in_has32 && !in_has64) || (!out_has32 && !out_has64)) {
         while (ev_idx < nev) clap_apply_event_rt(inst, proc->in_events->get(proc->in_events, ev_idx++));
         clap_zero_outputs(proc);
         return CLAP_PROCESS_CONTINUE;
     }
     ob->constant_mask = 0u;
-    const float *in0 = ib->data32[0];
-    const float *in1 = (ib->channel_count > 1) ? ib->data32[1] : NULL;
-    float *out0 = ob->data32[0];
-    float *out1 = (ob->channel_count > 1) ? ob->data32[1] : NULL;
+    const float *in32_0 = in_has32 ? ib->data32[0] : NULL;
+    const float *in32_1 = (in_has32 && ib->channel_count > 1) ? ib->data32[1] : NULL;
+    const double *in64_0 = in_has64 ? ib->data64[0] : NULL;
+    const double *in64_1 = (in_has64 && ib->channel_count > 1) ? ib->data64[1] : NULL;
+    float *out32_0 = out_has32 ? ob->data32[0] : NULL;
+    float *out32_1 = (out_has32 && ob->channel_count > 1) ? ob->data32[1] : NULL;
+    double *out64_0 = out_has64 ? ob->data64[0] : NULL;
+    double *out64_1 = (out_has64 && ob->channel_count > 1) ? ob->data64[1] : NULL;
 
     if (!inst->resamp_active) {
         for (uint32_t i = 0; i < proc->frames_count; i++) {
@@ -865,8 +885,15 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
                 clap_apply_event_rt(inst, hdr);
                 ev_idx++;
             }
-            float s0 = isfinite(in0[i]) ? in0[i] : 0.0f;
-            float x = in1 ? (0.5f * (s0 + (isfinite(in1[i]) ? in1[i] : 0.0f))) : s0;
+            float x;
+            if (in_has32) {
+                float s0 = isfinite(in32_0[i]) ? in32_0[i] : 0.0f;
+                x = in32_1 ? (0.5f * (s0 + (isfinite(in32_1[i]) ? in32_1[i] : 0.0f))) : s0;
+            } else {
+                double s0 = isfinite(in64_0[i]) ? in64_0[i] : 0.0;
+                double xd = in64_1 ? (0.5 * (s0 + (isfinite(in64_1[i]) ? in64_1[i] : 0.0))) : s0;
+                x = (float)xd;
+            }
             float y = inst->out_fifo[inst->fill];
             inst->in_fifo[inst->fill++] = x;
             if (inst->fill >= 256) {
@@ -874,8 +901,13 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
                 inst->fill = 0;
                 clap_check_latency_change_rt(inst);
             }
-            out0[i] = y;
-            if (out1) out1[i] = y;
+            if (out_has32) {
+                out32_0[i] = y;
+                if (out32_1) out32_1[i] = y;
+            } else {
+                out64_0[i] = (double)y;
+                if (out64_1) out64_1[i] = (double)y;
+            }
         }
     } else {
         for (uint32_t i = 0; i < proc->frames_count; i++) {
@@ -885,8 +917,15 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
                 clap_apply_event_rt(inst, hdr);
                 ev_idx++;
             }
-            float s0 = isfinite(in0[i]) ? in0[i] : 0.0f;
-            float x = in1 ? (0.5f * (s0 + (isfinite(in1[i]) ? in1[i] : 0.0f))) : s0;
+            float x;
+            if (in_has32) {
+                float s0 = isfinite(in32_0[i]) ? in32_0[i] : 0.0f;
+                x = in32_1 ? (0.5f * (s0 + (isfinite(in32_1[i]) ? in32_1[i] : 0.0f))) : s0;
+            } else {
+                double s0 = isfinite(in64_0[i]) ? in64_0[i] : 0.0;
+                double xd = in64_1 ? (0.5 * (s0 + (isfinite(in64_1[i]) ? in64_1[i] : 0.0))) : s0;
+                x = (float)xd;
+            }
             inst->rs_in.hist[inst->rs_in.wpos++ & CLAP_SINC_MASK] = x;
             while (inst->rs_in.phase < 1.0) {
                 float x48 = clap_resamp_eval(&inst->rs_in);
@@ -900,8 +939,13 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
                 y = inst->rs_out_fifo[inst->rs_out_rpos++ & CLAP_OUT_FIFO_MASK];
             }
             if (!isfinite(y)) y = 0.0f;
-            out0[i] = y;
-            if (out1) out1[i] = y;
+            if (out_has32) {
+                out32_0[i] = y;
+                if (out32_1) out32_1[i] = y;
+            } else {
+                out64_0[i] = (double)y;
+                if (out64_1) out64_1[i] = (double)y;
+            }
         }
     }
 

@@ -125,6 +125,21 @@ class CellularCallRedirector(
         }
     }
 
+    /**
+     * Re-evaluates the emergency-call bypass latch against TelecomManager without starting
+     * persistent listeners (used before pre-capture checks in `startSession()` so a past
+     * emergency call can clear cleanly once Telecom confirms idle).
+     */
+    @Synchronized
+    fun refreshEmergencyBypassState() {
+        val telecomQuery = EmergencyCallGuard.queryInEmergencyCall(context)
+        if (telecomQuery == true) {
+            triggerEmergencyBypass("TelecomManager.isInEmergencyCall() active")
+        } else if (telecomQuery == false) {
+            maybeClearEmergencyLatch()
+        }
+    }
+
     /** Arms persistent emergency-call observers across the entire active bridge session. */
     @Synchronized
     fun startEmergencyWatcher(): Boolean {
@@ -419,13 +434,12 @@ class CellularCallRedirector(
 
     private fun maybeClearEmergencyLatch() {
         if (!emergencyBypassed.get()) return
-        // Fail closed: require explicit `false` from TelecomManager (null/true keeps latch armed)
-        if (EmergencyCallGuard.queryInEmergencyCall(context) != false) return
+        val telecomInEmergency = EmergencyCallGuard.queryInEmergencyCall(context)
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         @Suppress("DEPRECATION")
         val callState = runCatching { tm?.callState ?: TelephonyManager.CALL_STATE_OFFHOOK }
             .getOrDefault(TelephonyManager.CALL_STATE_OFFHOOK)
-        if (callState == TelephonyManager.CALL_STATE_IDLE) {
+        if (canClearEmergencyLatch(telecomInEmergency, callState)) {
             emergencyBypassed.set(false)
         }
     }
@@ -702,5 +716,8 @@ class CellularCallRedirector(
 
     companion object {
         private const val TAG = "CellularCallRedirect"
+
+        internal fun canClearEmergencyLatch(telecomInEmergency: Boolean?, callState: Int): Boolean =
+            telecomInEmergency == false && callState == TelephonyManager.CALL_STATE_IDLE
     }
 }

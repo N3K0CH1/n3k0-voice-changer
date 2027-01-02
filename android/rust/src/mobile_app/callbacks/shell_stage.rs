@@ -393,40 +393,7 @@ pub(crate) fn wire(win: &MobileWindow, ctrl: &Rc<RefCell<MobileCtrl>>) {
         let c = Rc::clone(ctrl);
         mc.on_apply(move || {
             if let Some(win) = w.upgrade() {
-                let mut s = c.borrow_mut();
-                let valid = s.calib_f0_res > 50.0;
-                let was_live = s.live;
-                if valid {
-                    s.cfg.f0_est = (s.calib_f0_res * 10.0).round() / 10.0;
-                    if s.calib_vtl_res > 500.0 {
-                        s.cfg.timbre_est = s.calib_vtl_res.round();
-                    }
-                    if let Some(h12) = s.calib_h12_res {
-                        s.cfg.h12_est = Some(h12);
-                    }
-                    s.cfg.profile_conf = 1.0;
-                    s.mark_cfg_dirty();
-                    // Restart live transport so newly calibrated f0_est/timbre_est/h12_est take effect immediately!
-                    if was_live {
-                        s.restart_live_preserving_coach(&win);
-                    }
-                }
-                let restart_failed = valid && was_live && !s.live;
-                if !restart_failed {
-                    s.calib_phase = 0;
-                    s.calib_start = None;
-                    s.calib_started_relearn = false;
-                    s.set_active_modal(&win, "");
-                    s.sync_shell(&win);
-                    if valid {
-                        s.show_toast(&win, "ok", "Voice baseline calibrated & applied!");
-                    } else {
-                        s.show_toast(&win, "warn", "Calibration incomplete — no baseline applied");
-                    }
-                } else {
-                    s.calib_started_relearn = false;
-                    s.set_active_modal(&win, "");
-                }
+                c.borrow_mut().apply_calibration_result(&win);
             }
         });
 

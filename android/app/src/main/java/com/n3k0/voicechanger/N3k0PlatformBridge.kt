@@ -55,7 +55,8 @@ object N3k0PlatformBridge {
     @Volatile
     private var rustReady: Boolean = false
     private var pendingPickedFile: Pair<String, String>? = null
-    private var pendingExternalAction: String? = null
+    private val pendingExternalActions = ArrayDeque<String>()
+    private const val MAX_PENDING_EXTERNAL_ACTIONS = 16
     private val pendingOrbEnable = java.util.concurrent.atomic.AtomicBoolean(false)
     private val contentVecDlRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private val contentVecDlCancel = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -124,7 +125,9 @@ object N3k0PlatformBridge {
 
     @JvmStatic
     fun hasPreservedLiveBridgeSession(): Boolean =
-        lastLiveState && AdbBridgeManager.isBridgeConnected() && bridgeIsAlive()
+        lastLiveState &&
+            (AdbBridgeManager.isBridgeConnected() || AdbBridgeManager.hasActiveBridge()) &&
+            bridgeIsAlive()
 
     @JvmStatic
     fun isLastBypassedState(): Boolean = lastBypassedState
@@ -197,19 +200,21 @@ object N3k0PlatformBridge {
         emitHeadphonesChanged(isHeadphonesConnected())
         emitThermalLevel(cachedThermalLevel)
         emitCaptureSilenced(cachedCaptureSilenced)
-        val (pendingFile, pendingAct) = synchronized(pendingPickLock) {
+        val (pendingFile, pendingActs) = synchronized(pendingPickLock) {
             rustReady = true
             val p = pendingPickedFile
             pendingPickedFile = null
-            val a = pendingExternalAction
-            pendingExternalAction = null
-            p to a
+            val acts = pendingExternalActions.toList()
+            pendingExternalActions.clear()
+            p to acts
         }
         if (pendingFile != null && nativeReady) {
             runCatching { nativeOnFilePicked(pendingFile.first, pendingFile.second) }
         }
-        if (pendingAct != null && nativeReady) {
-            runCatching { nativeOnExternalAction(pendingAct) }
+        if (nativeReady) {
+            for (act in pendingActs) {
+                runCatching { nativeOnExternalAction(act) }
+            }
         }
     }
 
@@ -851,11 +856,14 @@ object N3k0PlatformBridge {
         queueOrEmitExternalAction(action)
     }
 
-    /** Queues an external action when native/Slint is cold-starting so it executes immediately on `onRustReady()`. */
+    /** Queues an external action when native/Slint is cold-starting so it executes in FIFO order on `onRustReady()`. */
     fun queueOrEmitExternalAction(action: String) {
         synchronized(pendingPickLock) {
             if (!nativeReady || !rustReady) {
-                pendingExternalAction = action
+                if (pendingExternalActions.size >= MAX_PENDING_EXTERNAL_ACTIONS) {
+                    pendingExternalActions.removeFirst()
+                }
+                pendingExternalActions.addLast(action)
                 return
             }
         }
@@ -869,28 +877,34 @@ object N3k0PlatformBridge {
      */
     fun queueExternalActionForResume(action: String) {
         synchronized(pendingPickLock) {
-            pendingExternalAction = action
+            if (pendingExternalActions.size >= MAX_PENDING_EXTERNAL_ACTIONS) {
+                pendingExternalActions.removeFirst()
+            }
+            pendingExternalActions.addLast(action)
         }
     }
 
-    /** Called by `N3k0MainActivity.onResume()` to execute any deferred foreground action safely. */
+    /** Called by `N3k0MainActivity.onResume()` to execute any deferred foreground actions safely in FIFO order. */
     fun drainPendingExternalAction() {
-        val action = synchronized(pendingPickLock) {
+        val actions = synchronized(pendingPickLock) {
             if (!nativeReady || !rustReady) return
-            val act = pendingExternalAction
-            pendingExternalAction = null
-            act
+            val acts = pendingExternalActions.toList()
+            pendingExternalActions.clear()
+            acts
         }
-        if (action != null) {
+        for (action in actions) {
             runCatching { nativeOnExternalAction(action) }
         }
     }
 
     internal fun peekPendingExternalActionForTest(): String? =
-        synchronized(pendingPickLock) { pendingExternalAction }
+        synchronized(pendingPickLock) { pendingExternalActions.firstOrNull() }
+
+    internal fun peekPendingExternalActionsForTest(): List<String> =
+        synchronized(pendingPickLock) { pendingExternalActions.toList() }
 
     internal fun clearPendingExternalActionForTest() {
-        synchronized(pendingPickLock) { pendingExternalAction = null }
+        synchronized(pendingPickLock) { pendingExternalActions.clear() }
     }
 
     fun emitFilePicked(kind: String, path: String) {

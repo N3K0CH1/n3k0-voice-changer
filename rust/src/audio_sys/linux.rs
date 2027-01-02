@@ -322,20 +322,8 @@ struct LinuxDevSnap {
 static LINUX_DEV_CACHE: OnceLock<Mutex<LinuxDevSnap>> = OnceLock::new();
 
 #[cfg(not(target_os = "windows"))]
-fn linux_native_devices(force: bool) -> Option<LinuxDevSnap> {
-    let cache = LINUX_DEV_CACHE.get_or_init(|| Mutex::new(LinuxDevSnap::default()));
-    if !force {
-        let g = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ts) = g.ts {
-            if ts.elapsed() < Duration::from_millis(800)
-                && (!g.sources.is_empty() || !g.sinks.is_empty())
-            {
-                return Some(g.clone());
-            }
-        }
-    }
-    let json_str = engine_ffi::list_linux_devices_json()?;
-    let val: Value = serde_json::from_str(&json_str).ok()?;
+fn parse_linux_devices_snapshot(json_str: &str) -> Option<LinuxDevSnap> {
+    let val: Value = serde_json::from_str(json_str).ok()?;
     let parse_arr = |k: &str| -> Vec<AudioDevice> {
         val.get(k)
             .and_then(|v| v.as_array())
@@ -360,10 +348,15 @@ fn linux_native_devices(force: bool) -> Option<LinuxDevSnap> {
             })
             .unwrap_or_default()
     };
-    let snap = LinuxDevSnap {
+    let sources = parse_arr("sources");
+    let sinks = parse_arr("sinks");
+    if sources.is_empty() && sinks.is_empty() {
+        return None;
+    }
+    Some(LinuxDevSnap {
         ts: Some(Instant::now()),
-        sources: parse_arr("sources"),
-        sinks: parse_arr("sinks"),
+        sources,
+        sinks,
         default_source: val
             .get("default_source")
             .and_then(|v| v.as_str())
@@ -374,7 +367,24 @@ fn linux_native_devices(force: bool) -> Option<LinuxDevSnap> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
-    };
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn linux_native_devices(force: bool) -> Option<LinuxDevSnap> {
+    let cache = LINUX_DEV_CACHE.get_or_init(|| Mutex::new(LinuxDevSnap::default()));
+    if !force {
+        let g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ts) = g.ts {
+            if ts.elapsed() < Duration::from_millis(800)
+                && (!g.sources.is_empty() || !g.sinks.is_empty())
+            {
+                return Some(g.clone());
+            }
+        }
+    }
+    let json_str = engine_ffi::list_linux_devices_json()?;
+    let snap = parse_linux_devices_snapshot(&json_str)?;
     let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
     *g = snap.clone();
     Some(snap)
@@ -1190,4 +1200,25 @@ pub fn linux_close_echo_cancel(proc_slot: &mut Option<Child>) {
         }
     }
     invalidate_linux_dev_cache();
+}
+
+#[cfg(all(test, not(target_os = "windows")))]
+mod linux_dev_tests {
+    use super::*;
+
+    #[test]
+    fn parse_linux_devices_snapshot_treats_empty_snapshot_as_miss_for_pactl_fallback() {
+        assert!(
+            parse_linux_devices_snapshot(r#"{"sources":[],"sinks":[],"default_source":"","default_sink":""}"#)
+                .is_none(),
+            "empty native snapshot must return None so pactl fallback runs"
+        );
+        let snap = parse_linux_devices_snapshot(
+            r#"{"sources":[["alsa_input.usb","USB Mic"]],"sinks":[],"default_source":"alsa_input.usb","default_sink":""}"#,
+        )
+        .expect("populated native snapshot should parse");
+        assert_eq!(snap.sources.len(), 1);
+        assert_eq!(snap.sources[0].name, "alsa_input.usb");
+        assert_eq!(snap.default_source, "alsa_input.usb");
+    }
 }

@@ -40,4 +40,32 @@ class EmergencyCallGuardTest {
         assertTrue(EmergencyCallGuard.isEmergencyFailClosedResult(null))
         assertFalse(EmergencyCallGuard.isEmergencyFailClosedResult(false))
     }
+
+    @Test
+    fun emergencyLatchClearsOnlyWhenTelecomConfirmsFalseAndCallStateIdle() {
+        assertTrue(
+            CellularCallRedirector.canClearEmergencyLatch(
+                telecomInEmergency = false,
+                callState = android.telephony.TelephonyManager.CALL_STATE_IDLE
+            )
+        )
+        assertFalse(
+            CellularCallRedirector.canClearEmergencyLatch(
+                telecomInEmergency = true,
+                callState = android.telephony.TelephonyManager.CALL_STATE_IDLE
+            )
+        )
+        assertFalse(
+            CellularCallRedirector.canClearEmergencyLatch(
+                telecomInEmergency = null,
+                callState = android.telephony.TelephonyManager.CALL_STATE_IDLE
+            )
+        )
+        assertFalse(
+            CellularCallRedirector.canClearEmergencyLatch(
+                telecomInEmergency = false,
+                callState = android.telephony.TelephonyManager.CALL_STATE_OFFHOOK
+            )
+        )
+    }
 }

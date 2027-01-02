@@ -327,6 +327,9 @@ class N3k0AudioBridgeService : IN3k0AudioBridge.Stub {
         synchronized(sessionLock) {
             if (shuttingDown.get()) return false
             stopSessionLocked()
+            // Re-evaluate any latched emergency bypass against live Telecom state before checking
+            // isEmergencyBypassed so ending an emergency call does not permanently wedge restarts.
+            cellularRedirector.refreshEmergencyBypassState()
             if (cellularRedirector.isEmergencyBypassed || EmergencyCallGuard.isInEmergencyCall(context)) {
                 Log.w(TAG, "Refusing startSession during active emergency call / bypass")
                 return false

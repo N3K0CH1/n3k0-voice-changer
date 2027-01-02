@@ -165,7 +165,7 @@ impl ActiveOscServer {
     fn shutdown(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         #[cfg(unix)]
-        self.wake_wr.wake();
+        self.wake_wr.wake_and_close();
         #[cfg(windows)]
         {
             let p = self.port.load(Ordering::Acquire);

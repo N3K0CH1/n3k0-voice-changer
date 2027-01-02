@@ -815,9 +815,13 @@ object AdbBridgeManager {
             bridge = IN3k0AudioBridge.Stub.asInterface(binder) ?: return false
             latch = pendingHandoffLatch
         }
-        if (!installActiveBridge(bridge, tier = 1)) return false
-        latch?.countDown()
-        return true
+        val installed = try {
+            installActiveBridge(bridge, tier = 1)
+        } finally {
+            // Token is already consumed; always release the waiter so dead binders fail fast.
+            latch?.countDown()
+        }
+        return installed
     }
 
     private fun installActiveBridge(bridge: IN3k0AudioBridge, tier: Int): Boolean {

@@ -58,14 +58,16 @@ class BootBridgeJobService : JobService() {
     override fun onStopJob(params: JobParameters): Boolean {
         cancelled.set(true)
         worker?.interrupt()
-        // Synchronously restore adb_wifi_enabled = 0 only if the bridge did NOT connect and
-        // is not actively mid-spawn, so we never SIGKILL a fresh wireless BridgeMain child.
-        if (!AdbBridgeManager.isBridgeConnected() && !AdbBridgeManager.isWirelessSpawning()) {
+        // Synchronously restore adb_wifi_enabled = 0 only if no bridge is connected/active and
+        // none is actively mid-spawn, so a transient ping blip never SIGKILLs a live BridgeMain.
+        val connectedOrActive =
+            AdbBridgeManager.isBridgeConnected() || AdbBridgeManager.hasActiveBridge()
+        if (!connectedOrActive && !AdbBridgeManager.isWirelessSpawning()) {
             AdbBridgeManager.restoreAdbWifiIfToggled()
         }
         val prefs = applicationContext.getSharedPreferences(PREFS_BOOT, MODE_PRIVATE)
         val attempts = prefs.getInt(KEY_RETRIES, 0)
-        return !AdbBridgeManager.isBridgeConnected() && attempts < MAX_RETRIES
+        return !connectedOrActive && attempts < MAX_RETRIES
     }
 
     companion object {

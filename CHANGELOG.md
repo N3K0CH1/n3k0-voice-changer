@@ -1,5 +1,18 @@
 # Changelog
 
+## 6.1.8 (2027-01-02)
+
+Post-audit hardening release fixing all verified findings from the `v6.1.7` external audit plus full CLAP 1.2 64-bit audio buffer (`data64`) support — verified with strict C11 `-Werror`, ASan/UBSan/TSan real-time stress, `cargo clippy --locked --workspace --all-targets -- -D warnings`, **104** Desktop Rust workspace tests, **24** Android Rust unit tests, and Android Kotlin unit tests.
+
+### Android Lifecycle, Calibration & Bridge Reliability (`android/`)
+- **Emergency-Bypass Latch Recovery (`bridge/{N3k0AudioBridgeService,CellularCallRedirector}.kt`):** Added `refreshEmergencyBypassState()` before the pre-capture check in `startSession()` so ending an emergency call cleanly clears the bypass latch once `TelecomManager` confirms idle instead of wedging subsequent starts; added `canClearEmergencyLatch()` unit tests.
+- **Calibration Apply Baseline Persistence (`mobile_app/{engine,callbacks/shell_stage}.rs`):** Extracted `MobileCtrl::apply_calibration_result()` and cleared `calib_started_relearn` / `calib_phase` before calling `restart_live_preserving_coach()`, preventing `stop_live_inner()` from rolling newly calibrated `f0_est`/`timbre_est`/`h12_est`/`profile_conf` back to `calib_prev_*` during hot-restart.
+- **FIFO External Action Queue, Preserved-Bridge Reattach & Handoff Latch (`N3k0PlatformBridge.kt`, `adb/{BootBridgeJobService,AdbBridgeManager}.kt`, `mobile_app/state.rs`):** Replaced the single `pendingExternalAction` slot with a bounded FIFO `ArrayDeque<String>` so rapid Orb/FGS/Tile actions during cold boot or Activity recreation are never lost; guarded `hasPreservedLiveBridgeSession()` and `BootBridgeJobService.onStopJob()` with `hasActiveBridge()` against transient `pingBinder()` blips; always counted down the handoff `CountDownLatch` in `finally` when a dead binder fails `installActiveBridge()`; and isolated `MobileCtrl::new()` host tests from `/data/local/tmp/n3k0`.
+
+### Desktop Audio, Shutdown Wakeups & CLAP 1.2 (`rust/src/`, `plugins/clap/`, `tests/`)
+- **Linux Device Enumeration & Wakeup Shutdown (`audio_sys/linux.rs`, `integrations/{task_util,http_api,osc}.rs`):** Treated fresh empty native Linux device snapshots as misses (`None`) so `pactl` fallback stays reachable; retried `UnixWakeWrite::wake()` across `EINTR` and added `wake_and_close()` before `JoinHandle::join()` in HTTP and OSC servers to guarantee `POLLHUP` wakeup.
+- **CLAP 1.2 64-Bit Audio (`data64`), Momentary Relearn & ABI Tests (`plugins/clap/n3k0_clap.c`, `tests/suite/clap_abi.rs`):** Advertised `CLAP_AUDIO_PORT_SUPPORTS_64BITS` and added full `data64` processing and zeroing across direct 48 kHz and resampled 22.05–192 kHz paths; made `P_RELEARN` a momentary trigger (`>= 0.5` always fires and reads back `0.0`); and fixed `clap_abi.rs` to check `CLAP_PARAM_IS_READONLY` (`1u32 << 3`) plus added `data64` and repeated-relearn regression coverage.
+
 ## 6.1.7 (2027-01-01)
 
 Whole-codebase audit hardening release fixing all verified bugs and UI polish items from the `v6.1.6` 205-file scan across Desktop Rust, IPC, CLAP 1.2, Android (Kotlin + Rust), and Desktop/Mobile Slint UI — verified with strict C11 `-Werror`, ASan/UBSan/TSan real-time stress, `cargo clippy --locked --workspace --all-targets -- -D warnings`, **103** Desktop Rust workspace tests, **24** Android Rust unit tests, and Android Kotlin unit tests.
